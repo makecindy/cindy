@@ -1,10 +1,3 @@
-/**
- * OpenAI Responses / Chat Completions 的 bridge 最小公开类型。
- *
- * 这里只声明转换器实际读写的字段。Responses 请求来自 Codex，遇到未知 input item
- * 必须 fail-closed，不能静默删除上下文；其它顶层未知字段由转换器明确忽略。
- */
-
 import type { ServerResponse } from 'node:http';
 
 export interface ResponsesInputTextPart {
@@ -193,13 +186,11 @@ export interface ChatUserMessage {
 export interface ChatAssistantMessage {
   role: 'assistant';
   content?: string | null;
-  /** DeepSeek/Kimi/Moonshot 的思考模型要求带 tool_calls 的 assistant 消息携带非空 reasoning_content。 */
   reasoning_content?: string;
   tool_calls?: Array<{
     id: string;
     type: 'function';
     function: { name: string; arguments: string };
-    /** OpenAI 兼容层的厂商扩展；当前仅用于 Google Gemini thought signature。 */
     extra_content?: ChatToolCallExtraContent;
   }>;
 }
@@ -278,56 +269,23 @@ export type ChatPassthroughField =
   | 'logprobs'
   | 'top_logprobs';
 
-/** 同协议族内的上游差异，全部由数据表达（对齐 cc-switch / opencodex 的 per-provider 处理）。 */
 export interface ChatBridgeCapabilities {
   developerRole?: ChatDeveloperRole;
   parallelToolCalls?: boolean;
   maxTokensField?: ChatMaxTokensField;
   reasoningField?: ChatReasoningField;
-  /**
-   * Responses reasoning history 的 Chat 消息字段。默认未声明 = 省略历史 reasoning；
-   * 只有明确接受厂商扩展 `reasoning_content` 的上游才应开启。
-   */
   reasoningHistoryField?: ChatReasoningHistoryField;
-  /**
-   * Responses `input_image` 的上游等价形态。默认未声明 = fail closed；只由
-   * 已确认支持视觉输入的运行时（当前为 upstream 白名单）开启。
-   */
   imageInput?: ChatImageInput;
-  /** Responses `input_file` 的上游等价形态；默认未声明 = fail closed。 */
   fileInput?: ChatFileInput;
-  /** Responses `input_audio` 的上游等价形态；默认未声明 = fail closed。 */
   audioInput?: ChatAudioInput;
-  /** 仅对明确采用 `<think>...</think>` 内联推理方言的上游启用标签解析。 */
   inlineReasoning?: boolean;
-  /** 将 Responses reasoning.effort 映射成供应商接受的枚举值。未声明时原样使用。 */
   reasoningEffortMap?: Readonly<Record<string, string | boolean>>;
-  /** 只有显式列入的 Chat 可选字段才会转发，避免严格兼容端点因未知字段返回 400。 */
   passthroughFields?: readonly ChatPassthroughField[];
   streamUsage?: boolean;
-  /**
-   * thinking 模型(DeepSeek/Kimi/Moonshot)要求每个带 tool_calls 的 assistant 消息携带非空
-   * reasoning_content,否则上游报 `reasoning_content is missing in assistant tool call message`。
-   * 开启后为缺失的 tool_call assistant 消息注入占位文本。
-   */
   toolCallReasoningPlaceholder?: boolean;
-  /**
-   * reasoning 模型拒绝强制 tool_choice(如 DeepSeek `Thinking mode does not support this tool_choice`)。
-   * 开启后把具名 / required 的 tool_choice 降级为 'auto'。
-   */
   forceAutoToolChoice?: boolean;
-  /**
-   * Gemini 3 在工具结果下一轮强制校验 thought signature。Responses 历史不承载 Google 的
-   * `tool_calls[].extra_content`，开启后按 Google 官方兼容说明给每步首个 call 写入
-   * `skip_thought_signature_validator`，避免桥接历史在首个工具调用后稳定 400。
-   */
   googleThoughtSignaturePlaceholder?: boolean;
-  /** 缺少上游 usage 时仍生成 Responses 要求的完整零值 usage 结构。默认开启。 */
   zeroUsageOnMissing?: boolean;
-  /**
-   * Ollama/Qwen Chat 模板要求 system 只能出现在消息列表开头。
-   * `coalesce-leading` 把所有 system/developer 按原顺序合并成唯一的首条 system。
-   */
   systemMessagePolicy?: 'preserve' | 'coalesce-leading';
 }
 
@@ -341,16 +299,13 @@ export interface ChatBridgeLogger {
 export interface ChatBridgeUpstreamErrorInfo {
   status: number;
   body: string;
-  /** 可能含凭证，只能用于内存态关联，禁止写日志。 */
   requestHeaders: Readonly<Record<string, string>>;
 }
 
 export interface ChatBridgeProviderConfig {
   upstreamBase: string;
-  /** 缺省 `/chat/completions`；少数厂商可显式覆盖。 */
   chatCompletionsPath?: string;
   buildHeaders: () => Promise<Record<string, string>>;
-  /** 把 wire model 改成上游真实 model；缺省原样。 */
   rewriteModel?: (model: string) => string;
   capabilities?: ChatBridgeCapabilities;
   onUpstreamError?: (info: ChatBridgeUpstreamErrorInfo) => void | Promise<void>;
@@ -359,10 +314,6 @@ export interface ChatBridgeProviderConfig {
 export interface ChatBridgeHandleArgs {
   parsedBody: unknown;
   res: ServerResponse;
-  /**
-   * 经本地代理验证过的入站请求头快照(#4073)。bridge **不**透传它们,只从中解析稳定会话
-   * 标识映射为出站 `x-opencode-session`(见 session-header.ts);省略 = 不附加会话头。
-   */
   requestHeaders?: Readonly<Record<string, string>>;
 }
 
@@ -425,8 +376,6 @@ function parseCodexWrappedJson(value: string): unknown {
   const jsonStart = value.indexOf('{');
   if (jsonStart < 0) return null;
 
-  // Codex may append transport metadata after the serialized response body. Walk closing braces
-  // from right to left so braces in that metadata cannot prevent recovery of the response object.
   let jsonEnd = value.lastIndexOf('}');
   while (jsonEnd > jsonStart) {
     const parsed = parseJson(value.slice(jsonStart, jsonEnd + 1));
@@ -445,12 +394,6 @@ function stripCodexErrorMetadata(value: string): string {
   return value.slice(0, end);
 }
 
-/**
- * Classifies an unsupported-image error emitted by this bridge. Direct OpenAI-style response
- * bodies and Codex's `unexpected status 400 ...` rendering are both accepted; current Codex
- * extracts `error.message`, while older/future runtimes may retain the serialized body. Both the
- * current content-part feature and the legacy direct `input_image` feature remain recoverable.
- */
 export function isUnsupportedResponsesImageErrorPayload(
   payload: string | null, options: { includeAnthropicFeature?: boolean } = {},
 ): boolean {

@@ -9,10 +9,6 @@ import {
   buildPrIndex, classifyWorktree, mergedPrCoversHead, parseWorktreeStatus, selectPr,
 } from '../repo-worktrees.mjs';
 
-// Regression: a new worktree starts at a commit already in main. Git ancestry
-// cannot establish that its owning task is finished or that removal is safe.
-// The report must also retain OPEN PR and unreadable-status evidence. Unit tier;
-// classifyWorktree is the same production entry used by the CLI, without I/O.
 const cleanTask = {
   branch: 'feature/current-task',
   detached: false,
@@ -23,8 +19,6 @@ const cleanTask = {
   pr: null,
 };
 
-// Entry-point regression: Node resolves import.meta.url, but argv may retain a
-// directory symlink (including macOS /var temp paths). The CLI must actually run.
 test('the CLI works through a linked directory without requiring a repository for help', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-report-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -96,11 +90,6 @@ test('existing dirty and unpushed work remain visible', () => {
     assert.equal(classifyWorktree({ ...cleanTask, ...patch }), expected);
 });
 
-// Squash merges (development-workflow.md「合并方式」) leave branch commits out of base history,
-// so ancestry alone no longer shows that a branch landed. Production entries: selectPr and
-// classifyWorktree, the same functions the CLI combines. Gap: the earlier cases only cover
-// ancestry; a squashed dirty worktree read as 'dirty WIP', and a merged PR claimed a HEAD that
-// had moved past it ('PR merged' for unpushed work). Unit tier, no I/O.
 test('a squash-merged PR proves its covered HEAD landed, but never covers later local work', () => {
   const squashed = { ...cleanTask, inBase: false, pr: { state: 'MERGED' } };
   for (const [patch, expected] of [
@@ -122,15 +111,11 @@ test('PR selection keeps open work first, then trusts the exact final commit ove
   const pick = (rows, at = head) => selectPr({ branch: 'feature/x', head: at, index: buildPrIndex(rows) })?.number;
   assert.equal(pick([oldMerged, exact]), 20);
   assert.equal(pick([oldMerged, exact, open]), 40);
-  // A fork's branch name says nothing about the local branch; only its final commit can match.
   assert.equal(pick([fork]), undefined);
   assert.equal(pick([fork], 'c'.repeat(40)), 30);
   assert.equal(pick([oldMerged], 'e'.repeat(40)), 10);
 });
 
-// PR #13182 review: a matching target branch name does not prove the merge is in the report's
-// base. A PR merged on GitHub but not yet fetched (or --base pointing at a stale local branch)
-// must not read as pr-merged. mergedPrCoversHead is the CLI's decision; ancestry is injected.
 test('a merged PR covers HEAD only once its merge commit is in the selected base', () => {
   const head = 'a'.repeat(40);
   const older = 'b'.repeat(40);

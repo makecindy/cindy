@@ -1,5 +1,3 @@
-/** The execution host installs its title writer when maker IPC is ready. Channel and
- * storage modules can use it without loading the maker runtime during their own startup. */
 export interface CreatedTaskTitle {
   initialTitle: string;
   format?: (topic: string) => string;

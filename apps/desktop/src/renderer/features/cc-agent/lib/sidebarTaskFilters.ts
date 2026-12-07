@@ -1,4 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -19,7 +20,6 @@ import {
   type FilterVendor,
 } from '../hooks/helpers/sidebarFilterCore';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
-import { isAutomationSidebarSession } from './automationSidebarGrouping';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
@@ -28,12 +28,14 @@ import {
 } from './sidebarProjectVisibility';
 
 type TaskContentFilters = Pick<UseSidebarFilterReturn, 'lastActivity' | 'creators' | 'hideAutomations'> & {
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
 };
 
 export interface SidebarDisplayFilterRules {
   mode: TaskListMode;
   hideAutomations: boolean;
+  hideIm?: boolean;
   hideTaskCreated: boolean;
   creators: FilterCreators;
   projects: FilterProjects;
@@ -68,17 +70,17 @@ export function cutoffForLastActivity(
   return now - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
 }
 
-/** Both modes narrow individual tasks before grouping. Pinned rows use their own unfiltered catalogue. */
 export function filterSidebarTasks(
   sessions: Session[],
-  { hideAutomations, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
+  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
-  if (!hideAutomations && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
+  if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
-    (!hideAutomations || !isAutomationSidebarSession(session))
+    (!hideAutomations || !isAutomationHiddenSidebarSession(session))
+    && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !session.createdBySession)
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
     && matchesTaskCreators(session, creators, creatorIndex));
@@ -136,7 +138,6 @@ function isSessionHiddenWithPrepared(
     localPlatform,
   } = prepared;
 
-  // 置顶会话与未被隐藏的置顶项目在侧栏置顶区常驻，不受筛选/隐藏条件排除。
   if (session.pinnedAt != null) return false;
   const isRawDialogue = session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir;
   const rawProjectKey = isRawDialogue ? null : projectIdentityKeyForSession(session);
@@ -151,7 +152,6 @@ function isSessionHiddenWithPrepared(
     return false;
   }
 
-  // 从侧栏移除的项目下的任务按对话呈现（同 sidebarSessionsWithHiddenProjectsAsDialogues）。
   const normalized: Session = inHiddenProject
     ? {
         ...session,
@@ -165,7 +165,6 @@ function isSessionHiddenWithPrepared(
   const isDialogue = normalized.workspaceKind === 'dialogue' && !normalized.companion?.taskProjectDir;
   const dir = normalizeWorkingDir(sessionTaskProjectDirectory(normalized));
 
-  // 主力电脑已迁往其它设备的伙伴，其本机项目目录在侧栏隐藏（同 withoutTeammateProjectsElsewhere）。
   if (
     !isDialogue
     && dir != null
@@ -177,7 +176,8 @@ function isSessionHiddenWithPrepared(
     if (folder && demotedFolders.has(folder)) return true;
   }
 
-  if (rules.hideAutomations && isAutomationSidebarSession(normalized)) return true;
+  if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
+  if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
@@ -227,10 +227,6 @@ export function createSidebarVisibilityMatcher(
   return (session) => isSessionHiddenWithPrepared(session, prepared);
 }
 
-/**
- * 判断一条任务在当前左侧任务栏（任务列表 / 收件箱）的隐藏与筛选规则下是否不展示。
- * 与 CCAgentSidebarUpper.tsx 的内容过滤、置顶豁免、隐藏项目转对话与项目/Harness/伙伴筛选同口径。
- */
 export function isSessionHiddenBySidebarRules(
   session: Session,
   context: SidebarVisibilityContext,

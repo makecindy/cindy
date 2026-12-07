@@ -1,21 +1,16 @@
-/** Unit value: public App openMobileAgentNetMedia must yield a seekable player
- * URL before whole-file I/O, retain its owner fence after the metadata request
- * ends, and retire a late URL at logout. V2 preserves V1 progressive playback.
- * Existing remoteMedia tests mock this adapter; the native integration tests
- * exercise the SDK, not App cache/lifetime selection. Minimal inputs: a video,
- * a completed request's abort signal, and a held stream open crossing logout.
- * Playback cases belong here because this adapter needs distinct Expo disk/native
- * boundaries; merging into sharing/signature tests would replace their subject.
- * Disk/native OS boundaries are fakes; production route/reference/fences run.
- * Standalone runtime: 0.98 seconds on 2026-11-08.
- */
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { buildAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const fake = vi.hoisted(() => ({ open: vi.fn(), api: null as any, engine: { destroy: vi.fn(async () => {}) } }));
-vi.mock('expo-file-system', () => ({ Paths: { availableDiskSpace: 10 ** 12 },
+vi.mock('expo-file-system', () => ({ Paths: { availableDiskSpace: 10 ** 12, cache: 'file:///app/cache' },
   File: class { constructor() { throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST'); } },
-  Directory: class { constructor() { throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST'); } },
+  Directory: class {
+    uri: string;
+    constructor(parent: string | { uri: string }, name: string) {
+      if (name === 'agent-net-staging') throw new Error('VIDEO_MUST_NOT_DOWNLOAD_FIRST');
+      this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
+    }
+  },
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => '11111111-1111-4111-8111-111111111111' }));
 vi.mock('@cindy/agent-net/portable', async original => ({ ...await original<typeof import('@cindy/agent-net/portable')>(), openNativeMediaStream: fake.open }));
@@ -34,7 +29,6 @@ vi.mock('@/device-link/agentNetRuntime', () => ({ isMobileAgentNetActive: () => 
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaSource: () => null, mobileAgentNetSharingMediaTarget: () => null }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: {} }));
 vi.mock('@/session/remoteMediaDiskCache', () => ({ createRemoteMediaDiskCache: () => ({ lookup: async () => null, protect: () => () => {} }) }));
-vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ createExpoRemoteMediaDiskCacheIO: () => ({}) }));
 vi.mock('@/device-link/peerFileRegistry', () => ({ PEER_FILE_DISK_RESERVE_BYTES: 1 }));
 import { openMobileAgentNetMedia } from '@/device-link/agentNetMedia';
 const networkId = 'private:11111111-1111-4111-8111-111111111111';

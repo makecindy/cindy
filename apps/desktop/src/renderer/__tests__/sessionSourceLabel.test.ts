@@ -1,19 +1,8 @@
-/**
- * sessionSourceLabel — vitest unit tests
- *
- * 覆盖 buildSessionSourceLabelMap 的分支:独立对话不标 / ProjectNode 命中 /
- * workingDir basename 回退(POSIX + Windows 分隔符)/ 拿不到来源时不注入。
- * 该 helper 由 DateGroupedSessionsSection 与 PinnedSection 共用,提取自两处
- * 原本逐字节重复的 useMemo(PR #533 follow-up)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
 import { projectIdentityKeyForSession, type ProjectNode } from '@/features/cc-agent/lib/projectGrouping';
 import type { Session } from '@/lib/ccAgent.types';
-
-/* ---------------- helpers ---------------- */
 
 let seq = 0;
 function s(partial: Partial<Session>): Session {
@@ -50,7 +39,6 @@ function s(partial: Partial<Session>): Session {
   };
 }
 
-/** 用一个已知 session 反推它的 projectKey,构造一个能命中的 ProjectNode。 */
 function projectNodeFor(session: Session, displayName: string): ProjectNode {
   const projectKey = projectIdentityKeyForSession(session);
   if (!projectKey) throw new Error('test session has no project key');
@@ -68,8 +56,6 @@ function projectNodeFor(session: Session, displayName: string): ProjectNode {
     latestActivityAt: session.updatedAt,
   };
 }
-
-/* ============================== tests ============================== */
 
 describe('buildSessionSourceLabelMap', () => {
   it('labels pinned Cindy Make tasks with their feature name rather than a worktree id', () => {

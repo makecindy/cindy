@@ -8,10 +8,8 @@ import { Tip } from '@/components/ui/tooltip';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { useUpdateBannerDismiss } from '@/hooks/useUpdateBannerDismiss';
 
-/** 关闭只在本次运行内隐藏；转译运行是需要用户换装才能解决的状态，下次启动仍提醒。 */
 let dismissedThisRun = false;
 
-/** 官网下载页的「全部版本」区：浏览器本身是 Intel 版时，页首推荐可能仍是 Intel 包。 */
 export function resolveNativeBuildDownloadUrl(websiteUrl: string): string | null {
   try {
     const url = new URL('/download', websiteUrl);
@@ -27,7 +25,6 @@ interface NativeBuildBannerProps {
   isCollapsed: boolean;
 }
 
-/** Apple 芯片 Mac 上运行 Intel 包时提示换装原生版本。 */
 export function NativeBuildBanner({ isCollapsed }: NativeBuildBannerProps) {
   const { t } = useTranslation();
   const { status: updateStatus } = useUpdateStatus();
@@ -43,7 +40,6 @@ export function NativeBuildBanner({ isCollapsed }: NativeBuildBannerProps) {
         if (!cancelled) setTranslated(value === true);
       })
       .catch(() => {
-        // 判定失败时不打扰用户。
       });
     return () => {
       cancelled = true;
@@ -71,7 +67,6 @@ export function NativeBuildBanner({ isCollapsed }: NativeBuildBannerProps) {
       )}
       role="status"
     >
-      {/* 与 UpdateBanner 同款右上角关闭；只留一个主按钮，任何语言都不会把按钮挤出卡片。 */}
       <Tip text={t('sidebar.nativeBuild.dismiss')} side="left">
         <button
           type="button"

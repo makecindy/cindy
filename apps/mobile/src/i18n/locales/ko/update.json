@@ -4,9 +4,12 @@
   "openInstallFailedTitle": "설치 링크를 열 수 없습니다",
   "openInstallFailedBody": "설치 주소를 직접 복사해 Safari에서 여세요.",
   "bundleAvailableBody": "새 버전이 있습니다. 전체 패키지를 다운로드하고 설치해 업데이트하세요.",
+  "testFlightAvailableBody": "새 TestFlight 빌드({{version}})가 있습니다. TestFlight에서 업데이트해 주세요.",
   "releaseNotes": "\n업데이트 내용:\n{{notes}}",
   "forcedTitle": "업데이트 필요",
   "goUpdate": "업데이트",
+  "openTestFlight": "TestFlight 열기",
+  "openAppStore": "App Store 열기",
   "newVersionTitle": "새 버전 있음",
   "later": "나중에",
   "upToDateTitle": "최신 상태입니다",
@@ -36,5 +39,17 @@
     "cancel": "업데이트 취소",
     "browser": "브라우저에서 다운로드",
     "browserFailed": "다운로드 링크를 열 수 없습니다. 나중에 다시 시도하세요."
+  },
+  "notice": {
+    "updatedTitle": "새 버전으로 업데이트됨",
+    "changelogTitle": "업데이트 내역",
+    "gotIt": "확인",
+    "expand": "펼치기",
+    "collapse": "접기",
+    "loading": "업데이트 내역 불러오는 중…",
+    "empty": "업데이트 내역이 아직 없습니다",
+    "loadFailedTitle": "업데이트 내역을 불러올 수 없습니다",
+    "loadFailedBody": "네트워크 연결을 확인한 후 다시 시도해 주세요.",
+    "retry": "다시 시도"
   }
 }

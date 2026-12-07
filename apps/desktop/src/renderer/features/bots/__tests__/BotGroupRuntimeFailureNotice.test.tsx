@@ -20,7 +20,7 @@ describe('group failure notice', () => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
     expect(container.textContent).toContain('未能在等待期限内开始处理');
     expect(container.textContent).toContain('本次请求已结束');
-    expect(container.textContent).toContain('伙伴的主人');
+    expect(container.textContent).toContain('伙伴的所属成员');
     expect(container.textContent).toContain('网络是否连接');
     expect(container.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
   });
@@ -37,7 +37,6 @@ describe('group failure notice', () => {
     expect(screen.getByText(/当前模型不支持图片/).textContent).toContain('请切换到支持图片的模型。');
     expect(screen.getByText(/当前模型不支持图片/).textContent).not.toContain('视觉桥');
   });
-  // #6835: unit render entry must show the limit and recovery, not an unavailable notice.
   it.each([
     ['REMOTE_DEVICE_LIMIT', '设备'],
     ['REMOTE_TOTAL_LIMIT', '任务总数'],
@@ -80,7 +79,6 @@ describe('group failure notice', () => {
   });
 });
 
-// Unit: operation failures must be visible without claiming the whole reply failed.
 describe('group operation capability notice', () => {
   it.each([
     ['GROUP_AUTHORIZATION_REQUIRED', '群内授权已失效'],

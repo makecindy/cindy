@@ -1,33 +1,8 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
-/**
- * SwipeableSessionRow —— 首页会话行的 iOS 式滑动操作包装。
- *
- * 交互契约(2026-07-07 与产品确认):
- *  - 右滑露出「置顶/取消置顶」和「已读」,全滑(达到任务行宽的 55%)松手标为已读;
- *  - 左滑露出「选项」+「归档」,全滑=归档(归档按钮越过阈值时扩展盖满,预告松手即触发);
- *  - 删除不做滑动直达,只在「选项」菜单里(带系统 Alert 确认),由页面层承接;
- *  - 同一时间只允许一行滑开:互斥由页面级 SwipeRowRegistry 驱动(开新关旧、滚动关行)。
- *
- * 视觉对齐新 iOS(26)的滑动操作形态(2026-07-07 产品反馈迭代两轮):
- * 按钮是**悬浮的圆形图标钮**(radius.pill,从圆起步),随露出进度淡入 + 缩放弹入;
- * 继续拖动时主按钮从圆**拉长成胶囊**(宽度跟手、圆角恒为半高,贴到次按钮旁边不留空),图标钉在行边缘一侧跟手,
- * 全滑阈值后主按钮拉伸盖满整个露出区,并在图标旁淡入动作文字(2026-11-20 用户要求:
- * 两个方向拉长后的胶囊都要有文字,右滑「标为已读」,左滑「归档 / 取消归档 / 完成」)。
- * 非全高色块、非方角浮块。
- *
- * 实现要点(RNGH 经典 Swipeable 的测量机制决定的结构约束):
- *  - 面板 snap 宽度由 render*Actions 返回内容的布局宽度决定(库用 marker 元素测量),
- *    因此外层「壳」必须定宽;会随拖动伸缩的按钮全部 position:'absolute',不参与测量;
- *  - friction / overshootFriction 保持默认 1:面板 1:1 跟手,overshoot 不衰减,
- *    全滑阈值才够得着(overshootFriction>1 时 translation 被压缩,永远到不了阈值);
- *  - 全滑判定在 onSwipeableWillOpen 同步读取松手位移;不在手指按住时移除行,
- *    避免拆手势树。读取失败时才回退到 Animated listener 的最近值。
- */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, View, type GestureResponderEvent, type ViewInstance } from 'react-native';
+import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
-import { recordInboxOrigin, type InboxClearOrigin } from '@/session/inboxClearCelebration';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
@@ -36,38 +11,24 @@ import { Check, CircleDashed, Archive, ArchiveRestore, Ellipsis, Clock, Pin, Pin
 import { useTranslation } from 'react-i18next';
 import { pinToggleAction, statusToggleAction, type SessionOptionsContext, type SwipeRowRegistry } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
-import { useDisclosurePrepare } from '@/session/listDisclosureTransition';
+import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosureTransition';
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { usePaneEdgeInset } from './SessionPaneDivider';
 
-/** 圆形按钮直径(静置态是正圆,拖长后变胶囊;78 高的行内上下各留 11)。 */
 const BUTTON_SIZE = 56;
-/** 按钮与行边缘 / 屏幕边缘 / 相邻按钮的间距(iOS 26 的悬浮圆钮留白比色块时代更宽)。 */
 const BUTTON_GAP = spacing.md;
-/** 两侧面板都放两个按钮:gap + 圆 + gap + 圆 + gap。 */
 const LEFT_PANEL_WIDTH = BUTTON_GAP * 3 + BUTTON_SIZE * 2;
 const RIGHT_PANEL_WIDTH = BUTTON_GAP * 3 + BUTTON_SIZE * 2;
-/** 「归档」按钮越过全滑阈值时扩展盖满右侧面板的过渡时长。 */
 const ARM_ANIMATION_MS = 150;
 const ICON_SIZE = iconSize.swipeAction;
-/** 拉长成胶囊后的文字与图标的间距:文字伸进图标格这么多(图标格 56、图标 23,两侧各空 16.5)。 */
 const LABEL_ICON_OVERLAP = spacing.sm;
-/**
- * 胶囊文字的定宽:刚越过全滑阈值时胶囊里图标格以外的宽度(再留一段内边距)。文字随图标格一起
- * 平移(native driver 只能驱动 transform / opacity,不能跟着胶囊改宽度),所以按阈值时的宽度定死,
- * 保证文字一出现就整段落在胶囊内;放不下的长文案省略。
- */
 function actionLabelWidth(rowWidth: number): number {
   return Math.max(
     0,
     fullSwipeDistance(rowWidth) - BUTTON_GAP * 2 - BUTTON_SIZE + LABEL_ICON_OVERLAP - spacing.lg,
   );
 }
-/**
- * 文字必须装得进当前胶囊。armedProgress 会用 150ms 淡出，快速回拖时不能单靠它；
- * 用原生动画图里的实际延伸量同步限制透明度，也覆盖尚未拉长到位的淡入阶段。
- */
 function actionLabelOpacity(
   extension: Animated.AnimatedAddition,
   armedProgress: Animated.Value,
@@ -84,11 +45,6 @@ type SwipeTranslation = Parameters<NonNullable<React.ComponentProps<typeof Swipe
 type ReadableSwipeTranslation = SwipeTranslation & { __getValue?(): unknown };
 type ClassicSwipeDirection = 'left' | 'right';
 
-/**
- * 页面级滑动控制 bundle:registry + 四个动作回调打包成一个稳定引用(useMemo),
- * 供 ProjectRow / AutomationGroupChildren 等嵌套渲染路径向下透传——不提供时对应
- * 行退化为不可滑动(选择态或不需要手势的调用点保持原行为)。
- */
 export interface SessionSwipeControls {
   registry: SwipeRowRegistry;
   onTogglePin(session: RemoteSession): void;
@@ -96,30 +52,20 @@ export interface SessionSwipeControls {
   onArchive(session: RemoteSession): void;
   onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
-  /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
 }
 
 export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
-  /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
   pinnedSection?: boolean;
-  /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
+  hideRightActions?: boolean;
   session: RemoteSession;
   registry: SwipeRowRegistry;
-  /**
-   * 回调统一带 session 入参:页面层可以传稳定引用(useCallback / setState),
-   * renderItem 里不必为每行现造闭包(否则 memo 的浅比较永远失败,review P2)。
-   */
-  /** 右滑置顶按钮:置顶或取消置顶(实现方负责先关行再发 RPC 的时序)。 */
   onTogglePin(session: RemoteSession): void;
   onMarkRead(session: RemoteSession): void;
-  /** 左滑「归档」按钮 / 左滑全滑(不关行:乐观更新立即把行移出列表,失败由页面层回滚收口)。 */
   onArchive(session: RemoteSession): void;
-  /** 左滑「选项」按钮:先关行,再由页面层弹出操作菜单。 */
   onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
-  /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
   testID?: string;
   children: ReactNode;
@@ -136,36 +82,48 @@ function SwipeableSessionRowInner({
   onComplete,
   inboxMode = false,
   pinnedSection = false,
+  hideRightActions = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  // Inbox: archive becomes a one-tap Done (button and full swipe alike).
-  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
-  // The same task may appear in its project and in the fixed inbox at once.
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
   const pinnedAt = session.pinnedAt;
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { rowWidth, fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
+  const holdDisclosure = useDisclosureHold();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
-  const rowContainerRef = useRef<ViewInstance>(null);
-  const rowOriginRef = useRef<InboxClearOrigin | null>(null);
-  // Leave the pane edge's drag band to resizing (see usePaneEdgeInset).
   const edgeInset = usePaneEdgeInset();
   const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
-  // 经典 Swipeable 在调用 WillOpen 前会把松手位移写入 transX 的 JS Animated 图。
-  // 保留该节点可同步读取真正的松手位置;listener 最近值只作 RN 内部读值不可用时的兜底。
   const translationRef = useRef<ReadableSwipeTranslation | null>(null);
   const latestTranslationRef = useRef(0);
   const armedRef = useRef(false);
   const armedProgress = useRef(new Animated.Value(0)).current;
+  const disclosureReleaseRef = useRef<(() => void) | null>(null);
+  const dragActiveRef = useRef(false);
   const previousRowKeyRef = useRef(rowKey);
+  const previousStatusRef = useRef(session.status);
+  const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
+
+  const acquireDisclosureHold = useCallback(() => {
+    if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
+    disclosureReleaseRef.current = holdDisclosure(true);
+  }, [hideRightActions, holdDisclosure]);
+
+  const releaseDisclosureHold = useCallback(() => {
+    dragActiveRef.current = false;
+    const release = disclosureReleaseRef.current;
+    if (!release) return;
+    disclosureReleaseRef.current = null;
+    release();
+  }, []);
 
   const stopActionAnimation = useCallback(() => {
     armedRef.current = false;
@@ -173,57 +131,69 @@ function SwipeableSessionRowInner({
     armedProgress.setValue(0);
   }, [armedProgress]);
 
-  // Project child windowing reuses a small pool of native swipe rows. When a
-  // slot starts representing another session, clear the previous gesture
-  // position immediately so an open/partially-open row cannot follow the slot
-  // onto the new session. The registry cleanup below separately retires the
-  // previous session id.
+  useEffect(() => {
+    const previousStatus = previousStatusRef.current;
+    previousStatusRef.current = session.status;
+    if (previousRowKeyRef.current === rowKey && previousStatus !== 'archived' && session.status === 'archived') {
+      registry.captureSessionRowClose(session.id, rowKey)?.();
+    }
+  }, [registry, rowKey, session.id, session.status]);
+
   useEffect(() => {
     if (previousRowKeyRef.current === rowKey) return;
+    releaseDisclosureHold();
     methodsRef.current?.reset();
     translationRef.current = null;
     latestTranslationRef.current = 0;
     stopActionAnimation();
     setMountedActionRowKey(null);
     previousRowKeyRef.current = rowKey;
-  }, [rowKey, stopActionAnimation]);
+  }, [releaseDisclosureHold, rowKey, stopActionAnimation]);
 
-  // 行卸载(归档/删除后随数据消失、列表虚拟化回收)时注销;registry 内部只清
-  // 「当前记录仍是自己」的条目,不会误伤已经接管的新行。
+  useEffect(() => {
+    if (!previousHideRightActionsRef.current && hideRightActions) {
+      releaseDisclosureHold();
+      methodsRef.current?.close();
+    }
+    previousHideRightActionsRef.current = hideRightActions;
+  }, [hideRightActions, releaseDisclosureHold]);
+
   useEffect(() => () => {
+    releaseDisclosureHold();
     armedProgress.stopAnimation();
     registry.onRowClose(rowKey);
-  }, [armedProgress, registry, rowKey]);
+  }, [armedProgress, registry, releaseDisclosureHold, rowKey]);
 
   const close = useCallback(() => {
+    releaseDisclosureHold();
     methodsRef.current?.close();
-  }, []);
+  }, [releaseDisclosureHold]);
 
   const handleOpenStartDrag = useCallback(() => {
+    if (!methodsRef.current) return;
+    dragActiveRef.current = true;
     stopActionAnimation();
-    if (completeAction) {
-      rowContainerRef.current?.measureInWindow?.((x, y, width, height) => {
-        if (width > 0 && height > 0) {
-          rowOriginRef.current = { x: x + width / 2, y: y + height / 2 };
-        }
-      });
-    }
-    // The fixed shells are measured on the initial row mount. Only the one active
-    // row pays for both action trees, which also keeps direction reversal during
-    // the same gesture from revealing an empty panel.
     setMountedActionRowKey(rowKey);
-    registry.onRowOpen(rowKey, close);
-  }, [completeAction, registry, rowKey, close, stopActionAnimation]);
+    registry.onRowOpen(rowKey, close, session.id);
+  }, [close, registry, rowKey, session.id, stopActionAnimation]);
+
+  const handleWillClose = useCallback(() => {
+    releaseDisclosureHold();
+  }, [releaseDisclosureHold]);
 
   const handleClose = useCallback(() => {
     latestTranslationRef.current = 0;
+    releaseDisclosureHold();
     stopActionAnimation();
     setMountedActionRowKey(null);
     registry.onRowClose(rowKey);
-  }, [registry, rowKey, stopActionAnimation]);
+  }, [registry, releaseDisclosureHold, rowKey, stopActionAnimation]);
 
   const handleTranslationValue = useCallback((value: number) => {
     latestTranslationRef.current = value;
+    if (!hideRightActions && -value > RIGHT_PANEL_WIDTH + 4) {
+      acquireDisclosureHold();
+    }
     const nextArmed = Math.abs(value) >= fullSwipeThreshold;
     if (nextArmed === armedRef.current) return;
     armedRef.current = nextArmed;
@@ -232,36 +202,33 @@ function SwipeableSessionRowInner({
       toValue: nextArmed ? 1 : 0,
       useNativeDriver: true,
     }).start();
-  }, [armedProgress, fullSwipeThreshold]);
+  }, [acquireDisclosureHold, armedProgress, fullSwipeThreshold, hideRightActions]);
 
   const readReleaseTranslation = useCallback((): number => {
     try {
       const value = translationRef.current?.__getValue?.();
       if (typeof value === 'number' && Number.isFinite(value)) return value;
     } catch {
-      // Native Animated implementations may decline synchronous reads. The listener value
-      // remains a conservative fallback: missing a borderline full swipe is safer than
-      // archiving after the user crossed the threshold and then deliberately dragged back.
     }
     return latestTranslationRef.current;
   }, []);
 
-  // 经典 Swipeable 的 direction 表示露出的 action 面板:left = 右滑露出左面板,
-  // right = 左滑露出右面板。
   const handleWillOpen = useCallback((direction: ClassicSwipeDirection) => {
-    const releaseTranslation = readReleaseTranslation();
-    if (direction === 'left') {
-      if (releaseTranslation < fullSwipeThreshold) return;
-      // 已读后收起滑动操作。
-      close();
-      onMarkRead(session);
-      return;
+    try {
+      const releaseTranslation = readReleaseTranslation();
+      if (direction === 'left') {
+        if (releaseTranslation < fullSwipeThreshold) return;
+        close();
+        onMarkRead(session);
+        return;
+      }
+      if (hideRightActions) return;
+      if (-releaseTranslation < fullSwipeThreshold) return;
+      onArchive(session);
+    } finally {
+      releaseDisclosureHold();
     }
-    if (-releaseTranslation < fullSwipeThreshold) return;
-    if (completeAction) recordInboxOrigin(rowOriginRef.current);
-    // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
-    onArchive(session);
-  }, [completeAction, fullSwipeThreshold, close, onMarkRead, onArchive, readReleaseTranslation, session]);
+  }, [fullSwipeThreshold, hideRightActions, close, onMarkRead, onArchive, readReleaseTranslation, releaseDisclosureHold, session]);
 
   const handleReadPress = useCallback(() => {
     close();
@@ -273,7 +240,7 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
@@ -284,18 +251,9 @@ function SwipeableSessionRowInner({
     else onShowOptions(session);
   }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
-  const handleArchivePress = useCallback((event?: GestureResponderEvent) => {
-    if (completeAction) {
-      const pageX = event?.nativeEvent?.pageX;
-      const pageY = event?.nativeEvent?.pageY;
-      recordInboxOrigin(
-        typeof pageX === 'number' && typeof pageY === 'number' && Number.isFinite(pageX) && Number.isFinite(pageY)
-          ? { x: pageX, y: pageY }
-          : rowOriginRef.current,
-      );
-    }
+  const handleArchivePress = useCallback(() => {
     onArchive(session);
-  }, [completeAction, onArchive, session]);
+  }, [onArchive, session]);
 
   const pinned = !!pinnedAt;
   const pinLabel = pinToggleAction(pinnedAt).label;
@@ -387,18 +345,19 @@ function SwipeableSessionRowInner({
       childrenContainerStyle={{ backgroundColor: colors.surface }}
       containerStyle={{ backgroundColor: colors.surface }}
       onSwipeableClose={handleClose}
+      onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
+      onSwipeableWillClose={handleWillClose}
       onSwipeableWillOpen={handleWillOpen}
       renderLeftActions={renderLeftActions}
-      renderRightActions={renderRightActions}
+      renderRightActions={hideRightActions ? undefined : renderRightActions}
       testID={testID}
     >
-      <View ref={rowContainerRef} collapsable={false} onLayout={onRowLayout}>{children}</View>
+      <View onLayout={onRowLayout}>{children}</View>
     </Swipeable>
   );
 }
 
-/** 右滑双按钮:置顶可点按,已读在全滑阈值后展开。 */
 function LeftActionsContent({
   armedProgress,
   readLabel,
@@ -425,7 +384,6 @@ function LeftActionsContent({
   rowWidth: number;
 }) {
   const { colors } = useTheme();
-  // 置顶 / 归档会让行移位:按下即提前挂上列表过渡,松手时直接执行。
   const prepareDisclosure = useDisclosurePrepare();
   const PinIcon = pinned ? PinOff : Pin;
   const revealed = translation;
@@ -463,8 +421,6 @@ function LeftActionsContent({
     inputRange: [readStretchStart, Math.max(readStretchStart + 1, rowWidth)],
     outputRange: [0, Math.max(0, rowWidth - readStretchStart)],
   });
-  // 拉过面板宽度后跟着「置顶」一起外扩(pinExtension),补满两者之间的空白(2026-11-20 用户要求:
-  // 中间态不留空);armed 时再盖过「置顶」铺满整个露出区。
   const readExtension = Animated.add(
     pinExtension,
     Animated.multiply(Animated.subtract(availableReadExtension, pinExtension), armedProgress),
@@ -504,7 +460,6 @@ function LeftActionsContent({
           ]}
         />
         <Animated.View style={[styles.actionPressableFrame, { transform: [{ translateX: readExtension }] }]}>
-          {/* 文字只在越过全滑阈值(松手即生效)时出现,跟着图标格平移;中间态的胶囊只有图标。 */}
           <Animated.View
             pointerEvents="none"
             style={[styles.leadingActionLabelWrap, { opacity: actionLabelOpacity(readExtension, armedProgress, labelWidth), width: labelWidth }]}
@@ -528,11 +483,6 @@ function LeftActionsContent({
   );
 }
 
-/**
- * 左滑露出的「选项 + 归档」浮块:定宽壳决定 snap 位;两块绝对定位锚右缘。
- * overshoot 时「选项」跟着行边缘外扩;越过全滑阈值后「归档」用 transform
- * 拉伸盖满露出区。所有跟手属性均可由 RN Animated native driver 执行。
- */
 function RightActionsContent({
   armedProgress,
   archiveLabel,
@@ -551,7 +501,7 @@ function RightActionsContent({
   archiveLabel: string;
   archived: boolean;
   complete?: boolean;
-  onArchive(event?: GestureResponderEvent): void;
+  onArchive(): void;
   onOptions(): void;
   secondaryLabel: string;
   snoozeAction: boolean;
@@ -564,7 +514,6 @@ function RightActionsContent({
 }) {
   const { colors } = useTheme();
   const SecondaryIcon = snoozeAction ? Clock : Ellipsis;
-  // 置顶 / 归档会让行移位:按下即提前挂上列表过渡,松手时直接执行。
   const prepareDisclosure = useDisclosurePrepare();
   const { t } = useTranslation();
   const StatusIcon = complete ? Check : archived ? ArchiveRestore : Archive;
@@ -603,8 +552,6 @@ function RightActionsContent({
     inputRange: [archiveStretchStart, Math.max(archiveStretchStart + 1, rowWidth)],
     outputRange: [0, Math.max(0, rowWidth - archiveStretchStart)],
   });
-  // 拉过面板宽度后跟着「选项」一起外扩(optionsExtension),补满两者之间的空白(2026-11-20 用户要求:
-  // 中间态不留空);armed 时再盖过「选项」铺满整个露出区。
   const archiveExtension = Animated.add(
     optionsExtension,
     Animated.multiply(Animated.subtract(availableArchiveExtension, optionsExtension), armedProgress),
@@ -645,7 +592,6 @@ function RightActionsContent({
           ]}
         />
         <Animated.View style={[styles.actionPressableFrame, { transform: [{ translateX: negativeArchiveExtension }] }]}>
-          {/* 文字只在越过全滑阈值(松手即生效)时出现,跟着图标格平移;中间态的胶囊只有图标。 */}
           <Animated.View
             pointerEvents="none"
             style={[styles.trailingActionLabelWrap, { opacity: actionLabelOpacity(archiveExtension, armedProgress, labelWidth), width: labelWidth }]}
@@ -688,8 +634,6 @@ type SwipeStyles = ReturnType<typeof makeStyles>;
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pinShell: {
-    // 定宽壳:库按内容布局宽度测 snap 位,壳宽即打开吸附宽度;伸缩按钮不参与测量。
-    // overshoot 时按钮要伸出壳外(裁剪交给库的整行 wrapper),Android 需显式 visible。
     overflow: 'visible',
     width: LEFT_PANEL_WIDTH,
   },
@@ -770,7 +714,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   actionPressable: {
     flex: 1,
   },
-  // 胶囊文字:贴着图标格一侧,向胶囊另一端延伸(定宽见 actionLabelWidth)。
   leadingActionLabelWrap: {
     bottom: 0,
     justifyContent: 'center',

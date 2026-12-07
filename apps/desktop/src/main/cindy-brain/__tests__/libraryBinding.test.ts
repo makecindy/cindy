@@ -1,14 +1,12 @@
-/**
- * libraryBinding 单测:绑定/撤销/漂移三分支(disk-missing / binding-moved)、
- * 候选位置校验(受管根排斥/UNC 拒/云盘警告/可写探针)、损坏文件回落默认。
- * 注入 deps + os.tmpdir,零 Electron。identity 用例带平台能力探针。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, validateLibraryCandidateLocation, type LibraryBindingDeps } from '../libraryBinding.js';
+import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, toLibraryValidationMessage, validateLibraryCandidateLocation, type LibraryBindingDeps } from '../libraryBinding.js';
+import { libraryOrphanStateFile, readEffectiveLibraryOrphaned } from '../libraryVault.js';
+import { createMainI18n } from '../../i18n.js';
+import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 
 const GHOST_ID = 'mivo-canvas';
 
@@ -205,9 +203,6 @@ describe('LibraryBindingStore', () => {
     expect(await fs.promises.readFile(path.join(candidate, 'hello', 'keep.txt'), 'utf8')).toBe('original');
   });
 
-  // Windows CI can round distinct native inode values to the same Number.
-  // Model an observable identity change for these recovery unit tests while
-  // retaining real files, the production recovery entry, and restoration/retry.
   async function mockChangedDirectoryIdentity(root: string, recordedInode: number) {
     const realRoot = await fs.promises.realpath(root);
     const lstat = fs.promises.lstat.bind(fs.promises);
@@ -392,15 +387,417 @@ describe('LibraryBindingStore', () => {
     expect(await relocateLibraryMetaOwner(path.join(defaultRootBase, 'missing'), 'hello', '_ns__acme__hello')).toBe(false);
   });
 
-  it('clears the uninstall marker when asked, including on a repeat after the owner already moved', async () => {
+  it('carries a generation-file orphan state across owner moves without reviving it on a round trip', async () => {
     const root = path.join(defaultRootBase, 'hello');
-    const file = path.join(root, '.cindy-library', 'meta.json');
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 2, name: 'old' } }));
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 7, name: 'old',
+    }));
+
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 7, name: 'old' },
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 }))
+      .toEqual({ at: 7, name: 'old' });
+
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: 'hello', createdAt: 1, orphaned: { at: 7, name: 'old' },
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: 'hello', createdAt: 1 }))
+      .toEqual({ at: 7, name: 'old' });
+
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(false);
+  });
+
+  it('clearOrphaned on relocate writes a cleared target generation and leaves meta.json legacy bytes alone', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 7, name: 'old',
+    }));
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { clearOrphaned: true })).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1,
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 })).toBeUndefined();
+    expect(JSON.parse(await fs.promises.readFile(libraryOrphanStateFile(dir, '_ns__acme__hello', 1), 'utf8')))
+      .toMatchObject({ state: 'cleared', ghostId: '_ns__acme__hello', metaCreatedAt: 1 });
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { clearOrphaned: true })).toBe(false);
+  });
+
+  it('clears a generation-file orphan when the owner is already the target and leaves meta.json bytes alone', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 });
+    await fs.promises.writeFile(file, metaBytes);
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 2, name: 'old',
+    }));
+    const options = { clearOrphaned: true };
+    expect(await relocateLibraryMetaOwner(root, 'hello', 'hello', () => {}, options)).toBe(true);
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: 'hello', createdAt: 1 })).toBeUndefined();
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(await relocateLibraryMetaOwner(root, 'hello', 'hello', () => {}, options)).toBe(false);
+  });
+
+  it('clears a legacy meta.orphaned by masking it with a cleared generation state', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const legacyBytes = JSON.stringify({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 2, name: 'old' },
+    });
+    await fs.promises.writeFile(file, legacyBytes);
     const options = { clearOrphaned: true };
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, options)).toBe(true);
-    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({ version: 1, ghostId: '_ns__acme__hello', createdAt: 1 });
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(legacyBytes);
+    expect(await readEffectiveLibraryOrphaned(dir, {
+      ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 2, name: 'old' },
+    })).toBeUndefined();
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, options)).toBe(false);
+  });
+
+  it('prefers the current generation state over legacy (even malformed) fields and keeps round trips stable', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({
+      version: 1, ghostId: 'hello', createdAt: 1, orphaned: 'malformed-legacy',
+    }));
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
+    }));
+
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 3, name: 'current' },
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 }))
+      .toEqual({ at: 3, name: 'current' });
+
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(true);
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', '_ns__acme__hello', () => {}, { clearOrphaned: true })).toBe(true);
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(true);
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: 'hello', createdAt: 1 })).toBeUndefined();
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: 'hello', createdAt: 1,
+    });
+
+    expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(false);
+  });
+
+  it.each(['state', 'meta'] as const)('preserves the new generation when the library is replaced while preparing %s', async (phase) => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
+    const oldStateFile = libraryOrphanStateFile(dir, 'hello', 1);
+    await fs.promises.writeFile(oldStateFile, JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 6, name: 'old',
+    }));
+    const newStateFile = libraryOrphanStateFile(dir, 'hello', 999);
+    const newStateBytes = JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 999, state: 'orphaned', at: 7, name: 'new',
+    });
+    const newMetaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 999 });
+    const oldDir = path.join(tmp, 'old-library-meta');
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+    const publicationFile = phase === 'meta' ? file : targetState;
+    let swapped = false;
+    const realOpen = fs.promises.open;
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target: fs.PathLike, flags: string | number, mode?: number) => {
+      if (!swapped && String(target).startsWith(publicationFile + '.') && String(target).endsWith('.tmp')) {
+        swapped = true;
+        await fs.promises.rename(dir, oldDir);
+        await fs.promises.mkdir(dir);
+        await fs.promises.writeFile(file, newMetaBytes);
+        await fs.promises.writeFile(newStateFile, newStateBytes);
+      }
+      return realOpen(target, flags, mode);
+    }) as typeof fs.promises.open);
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello'))
+        .rejects.toMatchObject({ code: 'LIBRARY_META_CHANGED' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(swapped).toBe(true);
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(newMetaBytes);
+    expect(await fs.promises.readFile(newStateFile, 'utf8')).toBe(newStateBytes);
+    expect((await fs.promises.readdir(dir)).sort()).toEqual(['meta.json', path.basename(newStateFile)].sort());
+    await expect(fs.promises.readFile(path.join(oldDir, path.basename(oldStateFile)), 'utf8')).resolves.toContain('old');
+  });
+
+  it('aborts a clear on an already-moved owner when admission is revoked right after reading state', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 });
+    await fs.promises.writeFile(file, metaBytes);
+    const stateFile = libraryOrphanStateFile(dir, 'hello', 1);
+    const stateBytes = JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
+    });
+    await fs.promises.writeFile(stateFile, stateBytes);
+
+    let checks = 0;
+    await expect(relocateLibraryMetaOwner(root, 'hello', 'hello', () => {
+      checks += 1;
+      if (checks === 2) throw new Error('REVOKED_AFTER_READ');
+    }, { clearOrphaned: true })).rejects.toThrow('REVOKED_AFTER_READ');
+    expect(checks).toBe(2);
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(await fs.promises.readFile(stateFile, 'utf8')).toBe(stateBytes);
+    expect(fs.existsSync(path.join(dir, 'tmp')) ? fs.readdirSync(path.join(dir, 'tmp')) : []).toEqual([]);
+  });
+
+  it('aborts before publishing the target state when admission is revoked during the state write', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 });
+    await fs.promises.writeFile(file, metaBytes);
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    await fs.promises.writeFile(sourceState, JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
+    }));
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+
+    let revoked = false;
+    const realOpen = fs.promises.open;
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target: fs.PathLike, flags: string | number, mode?: number) => {
+      if (!revoked && String(target).endsWith('.tmp') && String(target).includes('cindy-library')) revoked = true;
+      return realOpen(target, flags, mode);
+    }) as typeof fs.promises.open);
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {
+        if (revoked) throw new Error('REVOKED_DURING_STATE_WRITE');
+      })).rejects.toThrow('REVOKED_DURING_STATE_WRITE');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(revoked).toBe(true);
+    expect(fs.existsSync(targetState)).toBe(false);
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(JSON.parse(await fs.promises.readFile(sourceState, 'utf8'))).toMatchObject({ state: 'orphaned' });
+    expect(fs.existsSync(path.join(dir, 'tmp')) ? fs.readdirSync(path.join(dir, 'tmp')) : []).toEqual([]);
+  });
+
+  it('revoking after the target state is legally published only blocks the later meta commit', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
+    }));
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+
+    let published = false;
+    const realRename = fs.promises.rename;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation((async (from: fs.PathLike, to: fs.PathLike) => {
+      await realRename(from, to);
+      if (String(to) === targetState) published = true;
+    }) as typeof fs.promises.rename);
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {
+        if (published) throw new Error('REVOKED_AFTER_STATE_PUBLISH');
+      })).rejects.toThrow('REVOKED_AFTER_STATE_PUBLISH');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(published).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(targetState, 'utf8'))).toMatchObject({ state: 'orphaned', name: 'current' });
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({ ghostId: 'hello' });
+    expect(fs.existsSync(path.join(dir, 'tmp')) ? fs.readdirSync(path.join(dir, 'tmp')) : []).toEqual([]);
+
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({
+      ghostId: '_ns__acme__hello', orphaned: { at: 3, name: 'current' },
+    });
+  });
+
+  it('keeps the source library and writes no cleared target when the migration state read fails with EIO', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 });
+    await fs.promises.writeFile(file, metaBytes);
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    const sourceStateBytes = JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
+    });
+    await fs.promises.writeFile(sourceState, sourceStateBytes);
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+
+    let failed = false;
+    const realOpen = fs.promises.open;
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target: fs.PathLike, flags: string | number, mode?: number) => {
+      if (!failed && String(target) === sourceState) {
+        failed = true;
+        throw Object.assign(new Error('injected read failure'), { code: 'EIO' });
+      }
+      return realOpen(target, flags, mode);
+    }) as typeof fs.promises.open);
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).rejects.toMatchObject({ code: 'EIO' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failed).toBe(true);
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(await fs.promises.readFile(sourceState, 'utf8')).toBe(sourceStateBytes);
+    expect(fs.existsSync(targetState)).toBe(false);
+
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({
+      ghostId: '_ns__acme__hello', orphaned: { at: 3, name: 'current' },
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 }))
+      .toEqual({ at: 3, name: 'current' });
+  });
+
+  it('rejects malformed or wrong-generation existing state instead of treating it as cleared', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 });
+    await fs.promises.writeFile(file, metaBytes);
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+
+    await fs.promises.writeFile(sourceState, '{not json');
+    await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello'))
+      .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+    await fs.promises.writeFile(sourceState, JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 999, state: 'cleared', at: 4,
+    }));
+    await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello'))
+      .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(fs.existsSync(targetState)).toBe(false);
+  });
+
+  it('carries a known cleared generation across a migration without reviving legacy orphaned', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({
+      version: 1, ghostId: 'hello', createdAt: 1, orphaned: { at: 2, name: 'legacy' },
+    }));
+    await fs.promises.writeFile(libraryOrphanStateFile(dir, 'hello', 1), JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'cleared', at: 3,
+    }));
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1,
+    });
+    expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 })).toBeUndefined();
+    expect(JSON.parse(await fs.promises.readFile(
+      libraryOrphanStateFile(dir, '_ns__acme__hello', 1), 'utf8',
+    ))).toMatchObject({ state: 'cleared' });
+  });
+
+  it('rejects a symlinked generation state when O_NOFOLLOW is unavailable and keeps the source', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({
+      version: 1, ghostId: 'hello', createdAt: 1, orphaned: { at: 2, name: 'legacy' },
+    });
+    await fs.promises.writeFile(file, metaBytes);
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+    const outside = path.join(tmp, 'outside-cleared.json');
+    if (process.platform === 'win32') {
+      await fs.promises.mkdir(outside);
+      await fs.promises.symlink(outside, sourceState, 'junction');
+    } else {
+      await fs.promises.writeFile(outside, JSON.stringify({
+        version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'cleared', at: 3,
+      }));
+      await fs.promises.symlink(outside, sourceState, 'file');
+    }
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
+        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      expect(openSpy.mock.calls.some(([target]) => target === sourceState)).toBe(false);
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(fs.existsSync(targetState)).toBe(false);
+
+    await fs.promises.rm(sourceState);
+    await fs.promises.writeFile(sourceState, JSON.stringify({
+      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 5, name: 'current',
+    }));
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null })).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({
+      ghostId: '_ns__acme__hello', orphaned: { at: 5, name: 'current' },
+    });
+  });
+
+  it('does not treat a dangling symlinked generation state as missing when O_NOFOLLOW is unavailable', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const metaBytes = JSON.stringify({
+      version: 1, ghostId: 'hello', createdAt: 1, orphaned: { at: 2, name: 'legacy' },
+    });
+    await fs.promises.writeFile(file, metaBytes);
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
+    await fs.promises.symlink(path.join(tmp, 'absent-target.json'), sourceState, 'junction');
+
+    await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
+      .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+    expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
+    expect(fs.existsSync(targetState)).toBe(false);
+  });
+
+  it('skips the state read for a no-op and for an explicit migration clear', async () => {
+    const root = path.join(defaultRootBase, 'hello');
+    const dir = path.join(root, '.cindy-library');
+    const file = path.join(dir, 'meta.json');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
+    const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
+    await fs.promises.writeFile(sourceState, '{not json');
+
+    expect(await relocateLibraryMetaOwner(root, 'hello', 'hello')).toBe(false);
+    expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { clearOrphaned: true })).toBe(true);
+    expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
+      version: 1, ghostId: '_ns__acme__hello', createdAt: 1,
+    });
+    expect(JSON.parse(await fs.promises.readFile(
+      libraryOrphanStateFile(dir, '_ns__acme__hello', 1), 'utf8',
+    ))).toMatchObject({ state: 'cleared' });
   });
 
   it('无 binding → 默认根;绑定后解析到 <candidate>/<ghostId>', async () => {
@@ -421,11 +818,8 @@ describe('LibraryBindingStore', () => {
     const after = await store.resolveLibraryRoot(GHOST_ID);
     expect(after.kind).toBe('custom');
     if (after.kind === 'custom' && after.root !== null) {
-      // 解析结果基于 realpath(CI Windows 的 tmpdir 带 8.3 短名,如 RUNNER~1,
-      // realpath 归一成长名)——按跨平台路径宪法用 realpath 构造期望值比对。
       expect(after.root).toBe(path.join(await fs.promises.realpath(candidate), GHOST_ID));
     }
-    // binding 文件持久化(新实例可读)。
     const fresh = new LibraryBindingStore(deps);
     const reread = await fresh.resolveLibraryRoot(GHOST_ID);
     expect(reread.kind).toBe('custom');
@@ -547,8 +941,6 @@ describe('LibraryBindingStore', () => {
       expect(missing.drift).toBe('disk-missing');
     }
 
-    // 原地重建:路径字符串相同,靠 identity 检出(Windows ino=0 时退化为放行,
-    // 已知平台限制,见模块头注释)。
     await fs.promises.mkdir(candidate, { recursive: true });
     const rebuilt = await store.resolveLibraryRoot(GHOST_ID);
     expect(rebuilt.kind).toBe('custom');
@@ -583,6 +975,7 @@ describe('validateLibraryCandidateLocation', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.promises.rm(tmp, { recursive: true, force: true });
   });
 
@@ -605,8 +998,6 @@ describe('validateLibraryCandidateLocation', () => {
     expect(inside.ok).toBe(false);
     if (!inside.ok) expect(inside.errorCode).toBe('PATH_INVALID');
 
-    // UNC 在 POSIX 上先被「非绝对路径」拦下(宿主 path.isAbsolute 平台语义),
-    // 只有 win32 走得到「网络位置」分支——两平台都必须是拒绝,话术按平台断言。
     const unc = await validateLibraryCandidateLocation({
       candidate: '\\\\server\\share',
       ghostId: GHOST_ID,
@@ -640,5 +1031,129 @@ describe('validateLibraryCandidateLocation', () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.errorCode).toBe('DISK_FULL');
+  });
+
+  it('探针文件 stat 返回 ino=0n → PATH_INVALID（提示换到本机硬盘）且关闭并删除探针', async () => {
+    const targetDir = path.join(tmp, 'zero-ino-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    let statOptions: unknown;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        const realStat = fh.stat.bind(fh);
+        vi.spyOn(fh, 'stat').mockImplementation((async (opts?: fs.StatOptions) => {
+          events.push('stat');
+          statOptions = opts;
+          if (opts?.bigint) {
+            const st = await realStat({ bigint: true });
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
+          }
+          return realStat(opts);
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res).toEqual({
+      ok: false,
+      errorCode: 'PATH_INVALID',
+      reason: 'NO_FILE_IDENTITY',
+      message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
+    });
+    const i18n = createMainI18n(() => ['en']);
+    expect(toLibraryValidationMessage(res as Exclude<typeof res, { ok: true }>, (key) => i18n.t(key, 'en'))).toBe(
+      'This disk does not provide file IDs, so the library cannot be read or written reliably here. Choose a location on a local drive (NTFS / APFS).',
+    );
+    expect(statOptions).toEqual({ bigint: true });
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
+  });
+
+  it('探针文件 stat 失败 → LIBRARY_UNAVAILABLE 且关闭并清理探针', async () => {
+    const targetDir = path.join(tmp, 'stat-fail-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        vi.spyOn(fh, 'stat').mockImplementation((async () => {
+          events.push('stat');
+          throw Object.assign(new Error('probe stat EIO'), { code: 'EIO' });
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.errorCode).toBe('LIBRARY_UNAVAILABLE');
+      expect(res.message).toContain('probe stat EIO');
+    }
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
+  });
+
+  it('换盘提示在每种界面语言都有译文；没有 reason 的失败沿用原 message', () => {
+    const i18n = createMainI18n(() => ['en']);
+    const key = 'settings.ghosts.library.noFileIdentity';
+    const zhCN = i18n.t(key, 'zh-CN');
+    expect(zhCN).toBe('该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）');
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = toLibraryValidationMessage(
+        { message: '中文兜底', reason: 'NO_FILE_IDENTITY' },
+        (k) => i18n.t(k, locale),
+      );
+      expect(text, locale).not.toBe(key);
+      expect(text, locale).toContain('NTFS / APFS');
+      if (!locale.startsWith('zh')) expect(text, locale).not.toBe(zhCN);
+    }
+    expect(toLibraryValidationMessage({ message: '目录必须是绝对路径' }, (k) => i18n.t(k, 'en'))).toBe('目录必须是绝对路径');
   });
 });

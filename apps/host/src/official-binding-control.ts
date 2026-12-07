@@ -82,7 +82,7 @@ export function createOfficialBindingControl(
         try {
           assertCurrent();
           if (isListening()) reconcile(snapshot());
-        } catch { /* The owner boundary owns shutdown. */ }
+        } catch { }
       });
     },
   };

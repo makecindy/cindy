@@ -20,7 +20,8 @@ const sessionViewSource = readFileSync(
 
 describe('NewMakerDraftRoute local first-message send', () => {
   const localFence = source.indexOf(
-    '本机首条消息在草稿路由发出,不把发送绑在 SessionView hydrate 上。',
+    'if (!sendWorkingDir) {',
+    source.indexOf('const handOffDraftToSession = () => {'),
   );
 
   it('sends the local first message from the draft route before navigating', () => {
@@ -49,11 +50,15 @@ describe('NewMakerDraftRoute local first-message send', () => {
 
   it('does not register a memory-only pending payload for ordinary local text', () => {
     const localSend = source.indexOf('const sendPromise = makerChatStore.sendMessage(', localFence);
+    const slashHandoff = source.indexOf('if (needsSlashHandoff) {', localFence);
+    const pendingBeforeSend = source.indexOf('setPending(newSession.id', localFence);
     const pendingAfterSend = source.indexOf('setPending(newSession.id', localSend);
     expect(source).toContain('setPending(remoteSessionId, {');
-    expect(pendingSource).toContain(
-      '本机新建的普通文本不走这里:草稿路由 createSession 后直接 sendMessage',
-    );
+    expect(slashHandoff).toBeGreaterThan(localFence);
+    expect(pendingBeforeSend).toBeGreaterThan(slashHandoff);
+    expect(pendingBeforeSend).toBeLessThan(localSend);
+    expect(pendingSource).toContain('export function setPending(');
+    expect(pendingSource).toContain('export function consumePending(');
     expect(pendingAfterSend).toBe(-1);
   });
 
@@ -97,25 +102,36 @@ describe('NewMakerDraftRoute local first-message send', () => {
   });
 
   it('hands slash-looking first messages to SessionView instead of copying desktop dispatch', () => {
-    const slashMatch = source.indexOf('const slashMatch = message.match(', localFence);
-    const leading = source.indexOf('leadingSlashInvocation(message)', slashMatch);
-    const pendingHandoff = source.indexOf('setPending(newSession.id, {', slashMatch);
+    const classification = source.lastIndexOf('const needsSlashHandoff = ', localFence);
+    const optimisticBranch = source.indexOf('&& !needsSlashHandoff) {', classification);
+    const optimisticPreview = source.indexOf('sessionsStore.setCreationPreview(', optimisticBranch);
+    const handoffBranch = source.indexOf('if (needsSlashHandoff) {', localFence);
+    const handoffEnd = source.indexOf('\n            }', handoffBranch);
+    const pendingHandoff = source.indexOf('setPending(newSession.id, {', handoffBranch);
+    const navigate = source.indexOf('navigateToSession();', pendingHandoff);
     const sendPromise = source.indexOf(
       'const sendPromise = makerChatStore.sendMessage(',
       localFence,
     );
-    const reviewStart = source.indexOf('window.electronAPI.maker.startReview({', localFence);
+    const reviewStart = source.indexOf('window.electronAPI.maker.startReview({', classification);
 
-    expect(slashMatch).toBeGreaterThan(localFence);
-    expect(leading).toBeGreaterThan(slashMatch);
-    expect(leading).toBeLessThan(pendingHandoff);
-    expect(pendingHandoff).toBeGreaterThan(slashMatch);
-    expect(pendingHandoff).toBeLessThan(sendPromise);
+    expect(classification).toBeGreaterThan(-1);
+    expect(optimisticBranch).toBeGreaterThan(classification);
+    expect(optimisticPreview).toBeGreaterThan(optimisticBranch);
+    expect(optimisticPreview).toBeLessThan(localFence);
+    expect(handoffBranch).toBeGreaterThan(localFence);
+    expect(pendingHandoff).toBeGreaterThan(handoffBranch);
+    expect(navigate).toBeGreaterThan(pendingHandoff);
+    expect(navigate).toBeLessThan(handoffEnd);
+    expect(handoffEnd).toBeLessThan(sendPromise);
     expect(reviewStart).toBe(-1);
-    expect(source.slice(slashMatch, pendingHandoff)).toContain("capabilityAgentKind === 'pi'");
+    const classificationSource = source.slice(classification, optimisticBranch);
+    expect(classificationSource).toContain('.test(message)');
+    expect(classificationSource).toContain("capabilityAgentKind === 'pi' && !!leadingSlashInvocation(message)");
+    expect(sessionViewSource).toContain('const pendingConsumedRef = useRef(false);');
+    expect(sessionViewSource).toContain('if (pendingConsumedRef.current) return;');
     expect(sessionViewSource).toContain('const pending = consumePending(sessionId);');
     expect(sessionViewSource).toContain('maybeDispatchDesktopSlashCommand');
     expect(sessionViewSource).toContain('leadingSlashInvocation(message)');
-    expect(sessionViewSource).toContain('本机与远程的普通文本已在草稿路由发出');
   });
 });

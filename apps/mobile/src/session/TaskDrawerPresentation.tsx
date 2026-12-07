@@ -2,6 +2,7 @@ import { cloneElement, createContext, useCallback, useContext, useId, useLayoutE
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useSharedValue } from 'react-native-reanimated';
 import { NavigationActionContext } from '@/utils/NavigationActionContext';
+import { HomePresentationFocus } from './HomePresentationFocus';
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
 import { NativeTaskDrawerHost, NativeHistorySlot } from './NativeResidentHistory';
 import { useSessionPaneLayout } from './ResidentHomeList';
@@ -23,13 +24,10 @@ const Context = createContext<{
   motion: SessionListDrawerMotion;
   publish(entry: Entry): void;
   release(owner: string): void;
-  /** True means the root retained the exit and dispatched the destination now. */
   navigate(action: () => void): boolean;
   isExiting(): boolean;
 } | null>(null);
 
-/** Own the floating window and its animation above native routes. Switching a
- * conversation cannot unmount an exiting Modal, gesture tree or shared value. */
 export function TaskDrawerPresentationProvider({ children }: { children: ReactNode }) {
   const progress = useSharedValue(0), dragX = useSharedValue(0);
   const tracking = useSharedValue(false), settling = useSharedValue(false);
@@ -57,14 +55,12 @@ export function TaskDrawerPresentationProvider({ children }: { children: ReactNo
     setEntry(null);
   }, []);
   const navigate = useCallback((action: () => void) => {
-    if (exit.current) return true; // First intention owns the entire exit.
+    if (exit.current) return true;
     const source = current.current;
     if (!source || source.element.props.persistent || !source.element.props.open) return false;
     exit.current = source;
     pending.current = { ...source, element: cloneElement(source.element, { open: false }) };
     setExiting(true);
-    // Navigation and the visual close are independent. No timer, completion
-    // callback or unmount commit gates the destination anymore.
     action();
     return true;
   }, []);
@@ -92,7 +88,9 @@ export function TaskDrawerPresentationProvider({ children }: { children: ReactNo
       <NavigationRouteContext.Provider value={entry.route}>
         <NavigationActionContext.Provider value={entry.action}>
           <SessionDrawerNavigationContext.Provider value={entry.handleHref}>
-            <MessageHistoryOverlay enabled={false}>{surface}</MessageHistoryOverlay>
+            <HomePresentationFocus active>
+              <MessageHistoryOverlay enabled={false}>{surface}</MessageHistoryOverlay>
+            </HomePresentationFocus>
           </SessionDrawerNavigationContext.Provider>
         </NavigationActionContext.Provider>
       </NavigationRouteContext.Provider>
@@ -102,7 +100,6 @@ export function TaskDrawerPresentationProvider({ children }: { children: ReactNo
 
 export function useTaskDrawerPresentation() { return useContext(Context); }
 
-/** Publish the focused route's controls; the root keeps the actual surface. */
 export function TaskDrawerPresentation({ element }: { element: ReactElement<SurfaceProps> }) {
   const context = useTaskDrawerPresentation();
   const owner = useId();

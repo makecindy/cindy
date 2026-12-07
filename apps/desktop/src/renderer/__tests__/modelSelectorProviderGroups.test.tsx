@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * modelSelectorProviderGroups.test.tsx
- * ---------------------------------------------------------------------------
- * 验证模型选择器按供应商分组渲染:
- *   1. 两个供应商分别显示自己的分组标题
- *   2. 每个模型出现在正确的供应商下
- *   3. flat 模式(不传 onProviderChange)不显示供应商标题
- *   4. 分割线只出现在组间,不出现在第一组之前
- *   5. 长供应商名称不撑破弹层(truncate)
- */
-
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +9,6 @@ import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -153,8 +141,9 @@ vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   evictDeviceCapabilities: vi.fn(),
+  getCachedCapabilities: () => null,
   prefetchDeviceCapabilities: vi.fn(async () => {}),
-  useAgentCapabilities: () => ({ capabilities: null, loading: false, error: null }),
+  useAgentCapabilities: (_agent: string, deviceId?: string) => ({ capabilities: deviceId === 'fixture-host' ? { models: [] } : null, loading: false, error: null }),
 }));
 
 vi.mock('@/hooks/useApiKey', () => ({
@@ -242,7 +231,9 @@ vi.mock('@/hooks/useProviders', () => ({
 
 vi.mock('@/hooks/useDeviceProviders', () => ({
   evictDeviceProviders: vi.fn(),
+  getCachedDeviceProviders: () => null,
   prefetchDeviceProviders: vi.fn(async () => {}),
+  subscribeDeviceProviders: () => () => {},
   useDeviceProviders: () => ({
     providers: [],
     loading: false,
@@ -251,11 +242,17 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   }),
 }));
 
-// selectVisibleModels 只喂 trigger 的 currentModel(分组列表另有来源),既有用例一律按
-// 空清单跑 —— trigger 显示占位符。pill 形态的用例需要一个**真实模型名 + 档位**才能验,
-// 故走 hoisted ref 逐用例开洞,默认值不动,既有用例行为逐字节不变。
+const remoteCatalogs = vi.hoisted(() => new Map<string, { providers: unknown[]; loading: boolean; error: null }>());
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: (keys: readonly string[]) => new Map(keys.flatMap((key) => {
+    const catalog = remoteCatalogs.get(key);
+    return catalog ? [[key, catalog] as const] : [];
+  })),
+}));
+
 const visibleModelsRef = vi.hoisted(() => ({ models: [] as unknown[] }));
-vi.mock('@/lib/providerModels', () => ({
+vi.mock('@/lib/providerModels', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/providerModels')>(),
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
   isLocalOnlyProviderForAgent: () => false,
   filterChatBridgedCodexProviders: (providers: unknown[]) => providers,
@@ -283,6 +280,7 @@ import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/Model
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
 
 beforeEach(() => {
+  remoteCatalogs.clear();
   requestProviderModelsAutoRefresh.mockClear();
   floatingUiMocks.autoUpdate.mockClear();
   floatingUiMocks.flip.mockClear();
@@ -306,7 +304,6 @@ beforeEach(() => {
 function renderSelector(props: Partial<React.ComponentProps<typeof ModelSelector>> = {}) {
   return render(
     React.createElement(ModelSelector, { purpose: 'chat',
-      // Compatibility renderer for capabilities-only remote hosts.
       unifiedPanel: false,
       modelId: 'claude-opus-4-8',
       effort: 'high',
@@ -326,8 +323,6 @@ async function openDropdown(): Promise<void> {
   });
 }
 
-// #9840: a native compaction can keep the switch request pending. Exercise the
-// real model row and picker lifetime, including a rejected switch after it closed.
 it('closes the picker while an in-flight model switch waits for compaction', async () => {
   let finishSwitch!: (applied: boolean) => void;
   const pending = new Promise<boolean>((resolve) => { finishSwitch = resolve; });
@@ -379,8 +374,6 @@ it('closes the picker while an in-flight model switch waits for compaction', asy
   expect(screen.getByRole('listbox')).toBeTruthy();
 });
 
-// Unit: the terminal recovery dialog uses this same picker rather than a
-// second route editor. An open request must expose actual selectable models.
 it('opens the real model picker from a recovery request and waits while disabled', async () => {
   const props = { remoteAgent: undefined, unifiedPanel: false, modelId: 'claude-opus-4-8', effort: 'high', vendorKey: 'cc' as const,
     onModelChange: vi.fn(), onEffortChange: vi.fn(), onProviderChange: vi.fn() };
@@ -424,8 +417,6 @@ describe('model selector display identity during switches', () => {
   };
   const trigger = () => screen.getByRole('button');
 
-  // PR #10560, unit: the composer fixture mocks this picker. Exercise its real trigger and
-  // popup with an emptied source and a disabled current model; other models stay on the owner.
   it('keeps only the existing task model on a followed source in the real picker', async () => {
     const source = { ...provider, connected: false, models: { codex: [{ id: 'gpt-6', name: 'Saved GPT', disabled: true }] } };
     const owner = { ...provider, id: 'openai-sub-1a2b3c4d', name: 'Split account', models: { codex: [
@@ -478,10 +469,6 @@ describe('model selector display identity during switches', () => {
     expect(trigger().title).not.toContain(props.modelId);
   });
 
-  // #14535, unit: the real trigger must consume the host's deferred route binding.
-  // Existing intent tests don't cover an accepted route coexisting with a stale
-  // runtime mutation, or ACP's lack of a built-in current selection.
-  // Minimal input: a staged route for Terra and a stale GPT-6 runtime mutation.
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
       { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
@@ -583,7 +570,6 @@ describe('model selector display identity during switches', () => {
     rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} switching sourceDisconnected />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).not.toContain(props.modelId);
-    // A failed switch/refresh must not leave the wire ID behind once in-flight ends.
     rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} sourceDisconnected />);
     expect(trigger().textContent).toContain('GPT-6');
     expect(trigger().textContent).toContain('已断开');
@@ -702,8 +688,6 @@ type FloatingOptions = {
 };
 
 function floatingOptionsForReference(reference: HTMLElement): FloatingOptions {
-  // React/Floating UI 可能因并发重渲染产生多次调用；按「当前连接锚点 + open」取值，
-  // 守护实际生效的浮层，而不是把调用顺序误当成契约。
   const options = floatingUiMocks.useFloating.mock.calls
     .map(([call]) => call as FloatingOptions)
     .findLast((call) => call.open && call.elements?.reference === reference);
@@ -715,7 +699,6 @@ function floatingOptionsForReference(reference: HTMLElement): FloatingOptions {
 function sizeOptionsForFloatingPanel(): {
   apply: (args: { elements: { floating: HTMLElement }; availableHeight: number }) => void;
 } {
-  // size middleware 的行为由其稳定参数和 apply 回调表达；匹配参数可避开其它渲染留下的调用。
   const options = floatingUiMocks.size.mock.calls
     .map(
       ([call]) =>
@@ -741,16 +724,12 @@ function sizeOptionsForFloatingPanel(): {
 
 async function openModelOptionsPanel(row: HTMLElement): Promise<void> {
   await act(async () => {
-    // ArrowLeft 是模型行公开支持的配置入口；调用前由用例等待 MorphPopover 的 settle 焦点，
-    // 避免把异步焦点交接顺序误当成浮层锚点契约。
     fireEvent.keyDown(row, { key: 'ArrowLeft' });
   });
 }
 
 async function waitForSearchInputFocus(): Promise<HTMLElement> {
   const searchInput = screen.getByRole('textbox');
-  // MorphPopover settle 后才把焦点交给搜索框；先等这个最终状态，避免后续 ArrowLeft
-  // reveal 与尚未完成的焦点交接竞态。
   await waitFor(() => expect(document.activeElement).toBe(searchInput));
   return searchInput;
 }
@@ -911,8 +890,6 @@ describe('ModelSelector provider groups', () => {
     expect(positioner?.style.position).toBe('fixed');
     expect(positioner?.style.left).toBe('120px');
     expect(positioner?.style.top).toBe('24px');
-    // Electron app-region 依赖布局矩形，定位层不能通过 translate 重新定位；这里只守护
-    // no-translate 行为，不锁定 jsdom 对空 transform 的具体序列化。
     expect(positioner?.style.transform ?? '').not.toMatch(/translate/);
     expect(
       (positioner?.style as CSSStyleDeclaration & { WebkitAppRegion: string }).WebkitAppRegion,
@@ -931,7 +908,6 @@ describe('ModelSelector provider groups', () => {
     expect(floatingOptions.elements.reference).toBe(row);
     const floatingElement = document.createElement('div');
     const cleanup = floatingOptions.whileElementsMounted(row, floatingElement, vi.fn());
-    // autoUpdate 必须绑定当前行与浮层元素；按参数匹配，避免其它重渲染的调用顺序影响断言。
     const autoUpdateCall = floatingUiMocks.autoUpdate.mock.calls.findLast(
       (call: unknown[]) => call[0] === row && call[1] === floatingElement,
     );
@@ -943,8 +919,6 @@ describe('ModelSelector provider groups', () => {
     ]);
     cleanup();
 
-    // middleware 参数保留左侧贴边、碰撞留白和可用高度回归；按参数匹配而非取最后调用，
-    // 避免 React 并发重渲染改变 mock 调用顺序。
     const offsetOptions = floatingUiMocks.offset.mock.calls
       .map(([call]) => call)
       .findLast(
@@ -1005,8 +979,6 @@ describe('ModelSelector provider groups', () => {
     expect(document.activeElement).toBe(lastPanelOption);
 
     fireEvent.keyDown(row, { key: 'Escape' });
-    // Escape 关闭的是行级浮层，一级模型列表仍保持打开；等待两个最终 DOM 状态而非依赖
-    // keydown 后 React 同步 flush 的具体顺序。
     await waitFor(() => {
       expect(screen.queryByTestId('model-options-floating-panel')).toBeNull();
       expect(screen.getByRole('listbox', { name: '模型列表' })).toBeTruthy();
@@ -1030,8 +1002,6 @@ describe('ModelSelector provider groups', () => {
     await act(async () => {
       fireEvent.change(searchInput, { target: { value: 'qwen' } });
     });
-    // 搜索过滤会卸载旧行，行级浮层必须随之关闭，不能继续引用 detached DOM；这是行为契约，
-    // 不依赖 useFloating 的渲染/调用次数。
     await waitFor(() => {
       expect(originalRow.isConnected).toBe(false);
       expect(screen.queryByTestId('model-options-floating-panel')).toBeNull();
@@ -1040,7 +1010,6 @@ describe('ModelSelector provider groups', () => {
     await act(async () => {
       fireEvent.change(searchInput, { target: { value: '' } });
     });
-    // 清空搜索会重新挂载新行，但旧 editing 状态不能让浮层自动复活或把新行误标 active。
     await waitFor(() => {
       const restoredRow = within(modelList).getByRole('option', { name: /Opus 4\.8/ });
       expect(restoredRow).not.toBe(originalRow);
@@ -1125,7 +1094,6 @@ describe('ModelSelector provider groups', () => {
 
     fireEvent.click(fallbackRow);
     expect(onProviderChange).toHaveBeenCalledWith('xd', modelId, 'high');
-    // This is a new account selection, not a click on the currently selected row.
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
   });
 
@@ -1222,18 +1190,9 @@ describe('ModelSelector provider groups', () => {
   });
 });
 
-/**
- * composer pill 的引擎表达(model-selector-unified §1.1,Chris 2026-08-12 裁决 / bug7)。
- *
- * 旧形态把 harness 名字写成文本前缀:「Codex · GPT-5.6-Luna · 最高」—— 三段并列,
- * 用户第一眼读到的是 harness 而不是模型。新形态只在 composer 生效:模型名在前,
- * 引擎小标与深度档字挨在一起收尾;其余 7 个入口(scheduler / IM / Hook / Subagent /
- * Worker / GhostErrand / 设置)不传 engineMarkVendor,展示逐像素不变。
- */
 describe('ModelSelector composer pill 引擎小标', () => {
   const triggerOf = (): HTMLElement => screen.getByRole('button', { name: /Select model/ });
 
-  /** 让 trigger 拿到真实的模型名与档位(默认 harness 恒是占位符,见 visibleModelsRef)。 */
   const withRealModel = (): void => {
     visibleModelsRef.models = [
       {
@@ -1253,7 +1212,6 @@ describe('ModelSelector composer pill 引擎小标', () => {
     });
     const trigger = triggerOf();
     expect(trigger.querySelector('[data-composer-engine-mark="codex"]')).toBeTruthy();
-    // 名字文本不再出现在 pill 上(但仍留在 title / aria-label 里,读屏与 hover 不丢信息)。
     expect(trigger.textContent).not.toContain('Codex');
     expect(trigger.getAttribute('title')).toContain('Codex');
     expect(trigger.getAttribute('aria-label')).toContain('Codex');
@@ -1269,7 +1227,6 @@ describe('ModelSelector composer pill 引擎小标', () => {
     const mark = trigger.querySelector('[data-composer-engine-mark="codex"]') as HTMLElement;
     const modelName = within(trigger).getByText('Opus 4.8');
     const effort = within(trigger).getByText('最高');
-    // Node.DOCUMENT_POSITION_FOLLOWING = 4
     expect(modelName.compareDocumentPosition(mark) & 4).toBeTruthy();
     expect(mark.compareDocumentPosition(effort) & 4).toBeTruthy();
   });
@@ -1294,9 +1251,6 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(trigger.textContent).toContain('Codex');
   });
 
-  // 2026-11-27 回归：草稿指向被合并进供应商路由的分享/远端成员、但 draft.modelGroup 为空时，
-  // 按钮与选择器必须与发送期的 implicitSourceRouteSelection 一致，不能先提示「Agent 在分享上运行」
-  // 发出后又被智能路由切到本地来源；用户隐藏该路由后恢复按原分享来源展示。
   it('shows routeDecides on trigger when draft holds a shared member of an active source route without explicit active group', () => {
     const shareDeviceId = 'share:yan-1';
     const makeConfig = (hidden = false) => ({
@@ -1349,8 +1303,6 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(triggerOf().getAttribute('title')).not.toContain('modelGroups.picker.routeDecides');
   });
 
-  // 2026-11-27 回归：草稿处于未隐藏的供应商路由下时，即使当前记着的单个成员被标记 sourceDisconnected，
-  // 发送时仍由路由切到其他可用成员，按钮不应误报整条「已断开」错误态。
   it('suppresses false disconnected badge on trigger when draft is covered by an active source route', () => {
     const config = {
       sourceRoutes: [{
@@ -1393,8 +1345,6 @@ describe('ModelSelector composer pill 引擎小标', () => {
   });
 });
 
-// Unit / engineering conventions §7: the actual picker must keep its row
-// positions if local priorities arrive while it is open. Two models suffice.
 it('applies late Auto priorities on the next opening without moving visible rows', async () => {
   const models = [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }]
     .map((model) => ({ ...model, efforts: [], defaultEffort: null }));
@@ -1433,12 +1383,6 @@ it('applies late Auto priorities on the next opening without moving visible rows
   expect(rowLabels()).toEqual(['Model B', 'Model A']);
 });
 
-/**
- * 用户建的路由：保存下来的选择显示路由名与推理强度，不被预览命中的插件引擎盖掉。
- * 回归(2026-11-29)：设置里选「大神」后，路由此刻挑中插件引擎里的模型，按钮被引擎那一支盖成
- * 「Gemini 4 Neon · 高」，看起来像选的是具体模型。
- * unit：真实 ModelSelector 入口，按钮文字是用户直接看到的结果。
- */
 describe('saved user routes', () => {
   const routeConfig: ModelGroupsConfig = {
     routes: [{
@@ -1469,24 +1413,19 @@ describe('saved user routes', () => {
     expect(trigger.textContent).not.toContain('gemini-4-neon');
   });
 
-  // model-groups.md §推理强度：按钮显示所有启用来源共同的档位。旧用例只覆盖路由本身设档；
-  // 最小回归输入是路由未设档、两个来源都设 low。unit：从真实 ModelSelector 读取按钮。
-  it('shows the sources’ common effort on a saved route without a route default', () => {
+  it.each([[undefined, 'low'], ['max', 'max']] as const)('shows the configured or legacy route default (%s)', (effort, expected) => {
     const route = routeConfig.routes[0];
     renderSelector({
       modelGroups: {
-        config: { routes: [{ ...route, effort: undefined, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
+        config: { routes: [{ ...route, effort, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
         active: { type: 'route', id: route.id },
         onSelect: vi.fn(),
       },
     });
     const trigger = screen.getByRole('button', { name: /大神/ });
-    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe(expected);
   });
 
-  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时调的是这个任务的推理强度，按钮跟着写它，路由本身不动。
-  // 2026-11-30 入口从面板底栏的拉杆挪到胶囊右侧的强度按钮（底栏不再放拉杆）。
-  // 最小失败输入：输入框形态（useMorphPopover + showEffortShortcut）选中「大神」，点强度按钮后 ArrowRight。
   it('lets a route draft set its own effort from the effort button and shows it on the button', async () => {
     const onChange = vi.fn();
     const routeDraft = (value: string | null, shortcut: boolean) => renderSelector({
@@ -1496,7 +1435,6 @@ describe('saved user routes', () => {
       modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value, onChange } },
     });
     const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
-    // 不拆出强度按钮的入口：强度写在胶囊里，记下路由自己的写法。
     const plain = routeDraft(null, false);
     const routeLabel = effortOf();
     plain.unmount();
@@ -1509,7 +1447,6 @@ describe('saved user routes', () => {
       expect(found).toBeTruthy();
       return found as HTMLElement;
     });
-    // 路由只有强度，没有速度档。
     expect(document.querySelector('[data-effort-quick-menu] [role="radio"]')).toBeNull();
     await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
     expect(onChange).toHaveBeenLastCalledWith('xhigh');
@@ -1519,8 +1456,300 @@ describe('saved user routes', () => {
     expect(effortOf()).not.toBe(routeLabel);
   });
 
-  // 2026-12-02 用户裁决：自定义智能路由托管态（含内置模型与插件引擎）收起态显示 `路由名 (极简模型短名)`，
-  // 拆出仅含思考强度的快捷按钮，调整思考强度直接走会话/插件引擎回调且带作用域提示；展开后选中路由行尾同样带统一强度按钮。
+  it('shows concrete default medium for unset custom route drafts, clears task override on return to route default, and clamps routeDefault badge on settled models', async () => {
+    const onChange = vi.fn();
+    const onManage = vi.fn();
+    const unsetRouteConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: undefined }],
+    };
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        onManage,
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('medium');
+    expect(effortBtn.textContent).not.toContain('newChat.modelSelector.effortLabel');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-menu]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    const settingsLink = document.querySelector('[data-effort-quick-action]') as HTMLElement;
+    expect(settingsLink).toBeTruthy();
+    await act(async () => fireEvent.click(settingsLink));
+    expect(onManage).toHaveBeenCalledExactlyOnceWith('dashen');
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+    draftView.unmount();
+
+    onChange.mockClear();
+    const overrideView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: unsetRouteConfig,
+        active: { type: 'route', id: 'dashen' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'high', onChange },
+      },
+    });
+    const overrideBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(overrideBtn));
+    const overrideSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(overrideSlider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overrideView.unmount();
+
+    const xhighConfig: ModelGroupsConfig = {
+      routes: [{ ...routeConfig.routes[0]!, effort: 'xhigh' }],
+    };
+    const selection = { type: 'route' as const, id: 'dashen' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: xhighConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '大神', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    const settledBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    await act(async () => fireEvent.click(settledBtn));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
+  it('shows the configured route effort in a draft, supports task overrides and uses the matched source on a settled task', async () => {
+    const onChange = vi.fn();
+    const mixedConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'expert',
+          name: '专家',
+          strategy: 'order',
+          effort: 'xhigh',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'low' },
+          ],
+        },
+      ],
+    };
+
+    const draftView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: null, onChange },
+      },
+    });
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn.textContent).toContain('xhigh');
+    await act(async () => fireEvent.click(effortBtn));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(document.querySelector('[data-effort-quick-value="xhigh"]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    expect(onChange).not.toHaveBeenCalled();
+    await act(async () => fireEvent.keyDown(slider, { key: 'Enter' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onChange).toHaveBeenLastCalledWith('high');
+    draftView.unmount();
+
+    onChange.mockClear();
+    const overriddenView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      modelGroups: {
+        config: mixedConfig,
+        active: { type: 'route', id: 'expert' },
+        onSelect: vi.fn(),
+        taskEffort: { value: 'medium', onChange },
+      },
+    });
+    const overrideBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(overrideBtn.textContent).toContain('medium');
+    await act(async () => fireEvent.click(overrideBtn));
+    const resetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.click(resetBtn));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    overriddenView.unmount();
+
+    const onResetDeferredEffort = vi.fn();
+    const pendingSelection = { type: 'route' as const, id: 'expert' };
+    const pendingMixedView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mixedConfig,
+        active: pendingSelection,
+        managedMeta: {
+          selection: pendingSelection,
+          routeName: '专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'high',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const pendingResetBtn = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-reset]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(pendingResetBtn.textContent).toContain('modelGroups.picker.restoreCustomEffort');
+    await act(async () => fireEvent.click(pendingResetBtn));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    pendingMixedView.unmount();
+
+    onResetDeferredEffort.mockClear();
+    const onUniformEffortChange = vi.fn();
+    const uniformPendingConfig: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'uniform-expert',
+          name: '统一专家',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+          ],
+        },
+      ],
+    };
+    const uniformSelection = { type: 'route' as const, id: 'uniform-expert' };
+    const pendingUniformView = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'low',
+      onEffortChange: onUniformEffortChange,
+      modelGroups: {
+        config: uniformPendingConfig,
+        active: uniformSelection,
+        managedMeta: {
+          selection: uniformSelection,
+          routeName: '统一专家',
+          autoSwitch: true,
+          pendingSwitch: true,
+          deferredEffort: 'medium',
+        },
+        onSelect: vi.fn(),
+        onResetDeferredEffort,
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const uniformSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(uniformSlider, { key: 'ArrowRight' }));
+    expect(onResetDeferredEffort).toHaveBeenCalledTimes(1);
+    expect(onUniformEffortChange).not.toHaveBeenCalled();
+    pendingUniformView.unmount();
+
+    const mergedSettledConfig: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order', sources: [{ providerId: 'anthropic' }] }],
+      routes: [
+        {
+          id: 'expert-merged',
+          name: '专家',
+          strategy: 'order',
+          effort: 'low',
+          candidates: [
+            {
+              agentKind: 'cc',
+              providerId: 'other-anthropic',
+              model: 'claude-opus-4-8',
+              effort: 'high',
+              merged: { id: 'auto:anthropic', model: 'opus' },
+            },
+          ],
+        },
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus 4.8',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+          ],
+        },
+      ],
+    };
+    const selection = { type: 'route' as const, id: 'expert-merged' };
+    renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      effort: 'high',
+      onEffortChange: vi.fn(),
+      modelGroups: {
+        config: mergedSettledConfig,
+        active: selection,
+        managedMeta: { selection, routeName: '专家', autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    });
+    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    await waitFor(() => {
+      const menu = document.querySelector('[data-effort-quick-menu]');
+      expect(menu?.textContent).toContain('最高');
+      expect(menu?.textContent).toContain('modelGroups.picker.routeDefault');
+    });
+  });
+
   it('shows compact model name in parens and unified effort controls for settled custom managed routes (builtin and plugin engine)', async () => {
     const onEffortChange = vi.fn();
     const onPluginEffort = vi.fn();
@@ -1554,14 +1783,12 @@ describe('saved user routes', () => {
     expect(document.querySelector('[data-effort-quick-hint]')?.textContent).toBeTruthy();
     await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
     expect(onEffortChange).toHaveBeenCalledWith('high');
-    // 打开主面板：选中的自定义路由行尾同样带统一快捷按钮。
     await act(async () => fireEvent.click(builtinTrigger));
     await waitFor(() => {
       expect(document.querySelector('[data-model-group="route:dashen"] [data-model-group-row-effort]')).toBeTruthy();
     });
     builtinView.unmount();
 
-    // 插件引擎托管态（如 Antigravity Gemini 4 Neon）：同样显示 (Gemini 4 Neon) 并通过 onSelectEffort 调强度。
     const agyEngine = {
       key: 'antigravity:agy',
       ghostId: 'antigravity',
@@ -1612,4 +1839,1002 @@ describe('saved user routes', () => {
     await act(async () => fireEvent.keyDown(pluginSlider, { key: 'ArrowRight' }));
     expect(onPluginEffort).toHaveBeenCalledWith('high');
   });
+
+  it.each([false, true])('uses the pending route catalog (remote=%s) and preserves explicit draft plugin effort', async (remoteMember) => {
+    const codexProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: {} },
+      models: {
+        codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }],
+      },
+    } as unknown as ProviderView;
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      remoteInvocationEnabled: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-opus-5', name: 'Claude Opus 5', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = remoteMember ? [codexProvider] : [codexProvider, anthropicProvider];
+    const memberLocation = remoteMember ? { agentDeviceId: 'route-member-device' } : {};
+    if (remoteMember) remoteCatalogs.set('route-member-device', { providers: [anthropicProvider], loading: false, error: null });
+    const onEffortChange = vi.fn(async () => true);
+    const selection = { type: 'route' as const, id: 'src:anthropic-opus' };
+    const cfg = {
+      sourceRoutes: [{
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [{ providerId: 'anthropic', ...memberLocation }],
+      }],
+      routes: [{
+        id: selection.id,
+        name: 'Claude Opus 5',
+        strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5', ...memberLocation }],
+      }],
+    };
+    const pendingView = renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      vendorKey: 'codex',
+      unifiedAgents: ['claude-code', 'codex'],
+      effort: 'low',
+      onEffortChange,
+      actualRoute: true,
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      sessionEngineFilter: {
+        currentAgent: 'codex',
+        onCrossEngineSelect: vi.fn(),
+      },
+      modelGroups: {
+        config: cfg,
+        active: selection,
+        managedMeta: {
+          selection,
+          routeName: 'Anthropic',
+          parentId: 'auto:anthropic',
+          parentName: 'Anthropic',
+          isSourceRoute: true,
+          autoSwitch: true,
+          pendingSwitch: true,
+          ...(remoteMember ? {} : { deferredEffort: 'high' }),
+        },
+        onSelect: vi.fn(),
+        onPickMerged: vi.fn(),
+      },
+    });
+    const pendingTrigger = screen.getByRole('button', { name: /Claude Opus 5/ });
+    expect(pendingTrigger.querySelector('[data-route-source-mark]')).toBeTruthy();
+    if (remoteMember) {
+      const remoteEffortButton = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(remoteEffortButton).toBeTruthy();
+      await act(async () => fireEvent.click(remoteEffortButton!));
+      const remoteSlider = await screen.findByRole('slider');
+      expect(remoteSlider.getAttribute('aria-valuenow')).toBe('1');
+      await act(async () => fireEvent.keyDown(remoteSlider, { key: 'ArrowRight' }));
+      expect(onEffortChange).toHaveBeenCalledWith('high');
+      return;
+    }
+    await act(async () => {
+      fireEvent.click(pendingTrigger);
+    });
+    const opusRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:anthropic::claude-opus-5"]');
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(opusRow.getAttribute('aria-selected')).toBe('true');
+    expect(opusRow.querySelector('[data-route-source-mark]')).toBeTruthy();
+    expect(document.querySelector('[data-picker-sub-tab="sroute:auto:anthropic"] [data-route-source-mark]')).toBeTruthy();
+    const rowQuickBtn = opusRow.querySelector<HTMLElement>('[data-row-quick-config]');
+    expect(rowQuickBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(rowQuickBtn!);
+    });
+    const rowSlider = await waitFor(() => {
+      const sliders = document.querySelectorAll<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      const slider = sliders[sliders.length - 1];
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    expect(rowSlider.getAttribute('aria-valuenow')).toBe('2');
+    await act(async () => {
+      fireEvent.keyDown(rowSlider, { key: 'ArrowRight' });
+    });
+    expect(onEffortChange).toHaveBeenCalledWith('max', expect.anything());
+    pendingView.unmount();
+
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const onAttach = vi.fn();
+    const onPluginSelect = vi.fn();
+    const draftRouteSelection = { type: 'route' as const, id: 'src:agy-neon' };
+    renderSelector({
+      modelId: 'gpt-6',
+      currentProviderId: 'openai',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onPluginSelect,
+      },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{
+            id: 'auto:antigravity',
+            name: 'Antigravity',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: agyEngine.providerId }],
+          }],
+          routes: [{
+            id: draftRouteSelection.id,
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: { id: 'auto:antigravity', name: 'Antigravity' },
+            candidates: [{ agentKind: 'acp', providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+          }],
+        },
+        active: draftRouteSelection,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const effortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(effortBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(effortBtn!);
+    });
+    const triggerSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => {
+      fireEvent.keyDown(triggerSlider, { key: 'ArrowRight' });
+    });
+    expect(onPluginSelect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttach).toHaveBeenCalledWith(draftRouteSelection, 'high');
+  });
+
+  it('rejects a poisoned built-in merged route when adjusting draft plugin engine effort from the trigger shortcut', async () => {
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-fable-5-2', name: 'Claude Fable 5.2', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = [anthropicProvider];
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+        { id: 'gemini-4-direct', displayName: 'Gemini 4 Direct', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const poisonedAnthropic = { type: 'route' as const, id: 'src:anthropic-fable' };
+    const agyRoute = { type: 'route' as const, id: 'src:agy-neon' };
+    const cfg = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: 'anthropic' }],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: agyEngine.providerId }],
+        },
+      ],
+      routes: [
+        {
+          id: poisonedAnthropic.id,
+          name: 'Claude Fable 5.2',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-fable-5-2' }],
+        },
+        {
+          id: agyRoute.id,
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp' as const, providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+        },
+      ],
+    };
+
+    const onAttachMerged = vi.fn();
+    const onSelectMerged = vi.fn();
+    const mergedView = renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onSelectMerged,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachMerged,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const mergedEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(mergedEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(mergedEffortBtn!));
+    const mergedSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(mergedSlider, { key: 'ArrowRight' }));
+    expect(onSelectMerged).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttachMerged).toHaveBeenCalledWith(agyRoute, 'high');
+    expect(onAttachMerged).not.toHaveBeenCalledWith(poisonedAnthropic, expect.anything());
+    mergedView.unmount();
+
+    const onAttachDirect = vi.fn();
+    const onSelectDirect = vi.fn();
+    renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      unifiedPanel: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-direct', effort: 'medium' },
+        onSelect: onSelectDirect,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachDirect,
+      },
+    });
+    const directTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]');
+    expect(directTrigger).toBeTruthy();
+    expect(directTrigger!.querySelector('[data-route-source-mark]')).toBeNull();
+    await act(async () => fireEvent.click(directTrigger!));
+    const directRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${agyEngine.providerId}#gemini-4-direct"]`);
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(directRow.getAttribute('aria-selected')).toBe('true');
+    await act(async () => fireEvent.click(directTrigger!));
+
+    const directEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(directEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(directEffortBtn!));
+    const directSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(directSlider, { key: 'ArrowRight' }));
+    expect(onSelectDirect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-direct',
+      effort: 'high',
+    });
+    expect(onAttachDirect).not.toHaveBeenCalled();
+  });
+
+  it('routes merged plugin engine effort adjustments through onSelectEffort without detaching the merged route, and detaches only from a concrete member row', async () => {
+    const agyLocal = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agySeoul = {
+      ...agyLocal,
+      deviceId: 'dev-seoul',
+      deviceName: '首尔桌面',
+    };
+    const mergedPluginConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'dev-seoul' },
+          { providerId: 'acp-plugin:antigravity:agy' },
+        ],
+      }],
+      routes: [{
+        id: 'src:antigravity|gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'dev-seoul' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+        ],
+      }],
+    };
+    const onSelect = vi.fn();
+    const onSelectEffort = vi.fn();
+    const onAttach = vi.fn();
+
+    const view = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      modelGroups: {
+        config: mergedPluginConfig,
+        active: { type: 'route', id: 'src:antigravity|gemini-4-neon' },
+        onSelect: vi.fn(),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agySeoul],
+        active: { providerId: 'acp-plugin:antigravity:agy', deviceId: 'dev-seoul', modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect,
+        onSelectEffort,
+      },
+    });
+
+    const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(effortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(effortBtn));
+    const quickSlider = await waitFor(() => {
+      const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(quickSlider, { key: 'ArrowRight' }));
+    expect(onSelectEffort).toHaveBeenCalledExactlyOnceWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    view.unmount();
+
+    onSelectEffort.mockClear();
+    onAttach.mockClear();
+    const onTaskEffort = vi.fn();
+    render(
+      <ModelSelectorContent
+        purpose="chat"
+        modelId="claude-opus-4-8"
+        currentProviderId="anthropic"
+        vendorKey="cc"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={undefined}
+        onUnifiedSelect={vi.fn()}
+        modelGroups={{
+          config: mergedPluginConfig,
+          active: { type: 'route', id: 'src:antigravity|gemini-4-neon' },
+          onSelect: vi.fn(),
+          onAttach,
+          taskEffort: { value: null, onChange: onTaskEffort },
+        }}
+        pluginEngines={{
+          engines: [agyLocal, agySeoul],
+          active: { providerId: 'acp-plugin:antigravity:agy', deviceId: 'dev-seoul', modelId: 'gemini-4-neon', effort: 'medium' },
+          onSelect,
+          onSelectEffort,
+        }}
+      />,
+    );
+    const mergedRow = await waitFor(() => {
+      const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+      expect(section).toBeTruthy();
+      const options = within(section!).getAllByRole('option');
+      const found = options.find((el) => el.textContent?.includes('Gemini 4 Neon'));
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    const mergedCustomize = mergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+    expect(mergedCustomize).toBeTruthy();
+    await act(async () => fireEvent.click(mergedCustomize!));
+    const mergedSlider = await waitFor(() => {
+      const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+      expect(sliders.length).toBeGreaterThan(0);
+      return sliders[sliders.length - 1]!;
+    });
+    await act(async () => fireEvent.keyDown(mergedSlider, { key: 'ArrowRight' }));
+    expect(onSelectEffort).toHaveBeenCalledWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onTaskEffort).toHaveBeenCalledExactlyOnceWith('high');
+    expect(onAttach).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    onSelectEffort.mockClear();
+    onAttach.mockClear();
+    const memberTab = document.querySelector<HTMLElement>('[data-rail-item="plugin-engine:dev-seoul:acp-plugin:antigravity:agy"]');
+    expect(memberTab).toBeTruthy();
+    await act(async () => fireEvent.click(memberTab!));
+    const concreteCustomize = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-plugin-engines-section] [role="option"] [data-row-quick-config], [data-plugin-engines-section] [role="option"] [data-row-customize]');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    await act(async () => fireEvent.click(concreteCustomize));
+    const concreteSlider = await waitFor(() => {
+      const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+      expect(sliders.length).toBeGreaterThan(0);
+      return sliders[sliders.length - 1]!;
+    });
+    await act(async () => fireEvent.keyDown(concreteSlider, { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenCalledWith({
+      providerId: 'acp-plugin:antigravity:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onSelectEffort).not.toHaveBeenCalled();
+  });
+
+  it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
+    const ownerId = 'owner-dual-window-acp-capsule-pin';
+    const providerId = 'acp-plugin:antigravity:agy';
+    const modelId = 'gemini-4-neon';
+    const routeId = 'src:antigravity|gemini-4-neon';
+    const agyA = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId,
+      deviceId: 'computer-a',
+      deviceName: 'Computer A',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: modelId, displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agyB = {
+      ...agyA,
+      deviceId: 'computer-b',
+      deviceName: 'Computer B',
+    };
+    const mergedPluginConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId, agentDeviceId: 'computer-a' },
+          { providerId, agentDeviceId: 'computer-b' },
+        ],
+      }],
+      routes: [{
+        id: routeId,
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId, model: modelId, agentDeviceId: 'computer-a' },
+          { agentKind: 'acp', providerId, model: modelId, agentDeviceId: 'computer-b' },
+        ],
+      }],
+    };
+
+    const loadDraftWindow = async () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    const win1 = await loadDraftWindow();
+    const win2 = await loadDraftWindow();
+    try {
+      window.localStorage.clear();
+      win1.__resetForTest();
+      win1.setNewMakerDraftOwner(ownerId);
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+
+      win2.__resetForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      win2.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+        modelGroup: null,
+        sourcePinned: true,
+      });
+
+      expect(win1.getDraft().modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(win1.getDraft().pluginEngineSourcePinned).toBe(false);
+
+      const onAttachStale = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onSelectEffortStale = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        return win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+      });
+
+      const staleView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachStale,
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortStale,
+        },
+      });
+
+      const staleEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(staleEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(staleEffortBtn!));
+      const staleSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(staleSlider, { key: 'ArrowRight' }));
+
+      expect(onSelectEffortStale).toHaveBeenCalledExactlyOnceWith({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(onSelectEffortStale.mock.results[0]?.value).toBe(false);
+      expect(onAttachStale).not.toHaveBeenCalled();
+      staleView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterStale = win2.getDraft();
+      expect(persistedAfterStale.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterStale.modelGroup).toBeNull();
+      expect(persistedAfterStale.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterStale)).toBe(true);
+
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachAfterWriteRace = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onTaskEffortAfterWriteRace = vi.fn();
+      const onSelectEffortAfterWriteRace = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        const applied = win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+        win2.__reloadForTest();
+        win2.setNewMakerDraftOwner(ownerId);
+        win2.patchDraft({
+          pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+          modelGroup: null,
+          sourcePinned: true,
+        });
+        return applied;
+      });
+      const interleaveView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachAfterWriteRace,
+          taskEffort: { value: null, onChange: onTaskEffortAfterWriteRace },
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortAfterWriteRace,
+        },
+      });
+      const interleaveEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(interleaveEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(interleaveEffortBtn!));
+      const interleaveSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(interleaveSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortAfterWriteRace.mock.results[0]?.value).toBe(true);
+      expect(onAttachAfterWriteRace).not.toHaveBeenCalled();
+      interleaveView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterInterleave = win2.getDraft();
+      expect(persistedAfterInterleave.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterInterleave.modelGroup).toBeNull();
+      expect(persistedAfterInterleave.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterInterleave)).toBe(true);
+
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachSynced = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onTaskEffortSynced = vi.fn();
+      const onSelectEffortSynced = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        return win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+      });
+      const syncedView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachSynced,
+          taskEffort: { value: null, onChange: onTaskEffortSynced },
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortSynced,
+        },
+      });
+      const syncedEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(syncedEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(syncedEffortBtn!));
+      const syncedSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(syncedSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortSynced.mock.results[0]?.value).toBe(true);
+      expect(onAttachSynced).not.toHaveBeenCalled();
+      expect(onTaskEffortSynced).toHaveBeenCalledExactlyOnceWith('high');
+      syncedView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterSynced = win2.getDraft();
+      expect(persistedAfterSynced.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(persistedAfterSynced.modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(persistedAfterSynced.pluginEngineSourcePinned).toBe(false);
+      expect(win2.isDraftSourcePinned(persistedAfterSynced)).toBe(false);
+
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachPanelInterleave = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onTaskEffortPanelInterleave = vi.fn();
+      const onSelectEffortPanelInterleave = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        const applied = win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+        win2.__reloadForTest();
+        win2.setNewMakerDraftOwner(ownerId);
+        win2.patchDraft({
+          pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+          modelGroup: null,
+          sourcePinned: true,
+        });
+        return applied;
+      });
+      const panelInterleaveView = render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="claude-opus-4-8"
+          currentProviderId="anthropic"
+          vendorKey="cc"
+          effort="high"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={undefined}
+          onUnifiedSelect={vi.fn()}
+          modelGroups={{
+            config: mergedPluginConfig,
+            active: { type: 'route', id: routeId },
+            onSelect: vi.fn(),
+            onAttach: onAttachPanelInterleave,
+            taskEffort: { value: null, onChange: onTaskEffortPanelInterleave },
+          }}
+          pluginEngines={{
+            engines: [agyA, agyB],
+            active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+            onSelect: vi.fn(),
+            onSelectEffort: onSelectEffortPanelInterleave,
+          }}
+        />,
+      );
+      const panelMergedRow = await waitFor(() => {
+        const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+        expect(section).toBeTruthy();
+        const found = within(section!).getAllByRole('option').find((el) => el.textContent?.includes('Gemini 4 Neon'));
+        expect(found).toBeTruthy();
+        return found as HTMLElement;
+      });
+      const panelCustomize = panelMergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(panelCustomize).toBeTruthy();
+      await act(async () => fireEvent.click(panelCustomize!));
+      const panelSlider = await waitFor(() => {
+        const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+        expect(sliders.length).toBeGreaterThan(0);
+        return sliders[sliders.length - 1]!;
+      });
+      await act(async () => fireEvent.keyDown(panelSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortPanelInterleave).toHaveBeenCalledExactlyOnceWith({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(onSelectEffortPanelInterleave.mock.results[0]?.value).toBe(true);
+      expect(onAttachPanelInterleave).not.toHaveBeenCalled();
+      panelInterleaveView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterPanelInterleave = win2.getDraft();
+      expect(persistedAfterPanelInterleave.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterPanelInterleave.modelGroup).toBeNull();
+      expect(persistedAfterPanelInterleave.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterPanelInterleave)).toBe(true);
+
+      const onAttachSwitchToRoute = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onSelectEffortSwitchToRoute = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        win1.patchDraft({
+          pluginEngine: {
+            providerId: selection.providerId,
+            ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+            modelId: selection.modelId,
+            ...(selection.effort ? { effort: selection.effort } : {}),
+          },
+        });
+        return true;
+      });
+      const switchView = render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="claude-opus-4-8"
+          currentProviderId="anthropic"
+          vendorKey="cc"
+          effort="high"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={undefined}
+          onUnifiedSelect={vi.fn()}
+          modelGroups={{
+            config: mergedPluginConfig,
+            active: null,
+            memberPinned: true,
+            onSelect: vi.fn(),
+            onAttach: onAttachSwitchToRoute,
+          }}
+          pluginEngines={{
+            engines: [agyA, agyB],
+            active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+            onSelect: vi.fn(),
+            onSelectEffort: onSelectEffortSwitchToRoute,
+          }}
+        />,
+      );
+      const switchModelGroupsTab = document.querySelector<HTMLElement>('[data-rail-item="model-groups"]');
+      expect(switchModelGroupsTab).toBeTruthy();
+      await act(async () => fireEvent.click(switchModelGroupsTab!));
+      const switchSubTab = document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]');
+      expect(switchSubTab).toBeTruthy();
+      await act(async () => fireEvent.click(switchSubTab!));
+      const switchMergedRow = await waitFor(() => {
+        const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+        expect(section).toBeTruthy();
+        const found = within(section!).getAllByRole('option').find((el) => el.textContent?.includes('Gemini 4 Neon'));
+        expect(found).toBeTruthy();
+        return found as HTMLElement;
+      });
+      const switchCustomize = switchMergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(switchCustomize).toBeTruthy();
+      await act(async () => fireEvent.click(switchCustomize!));
+      const switchSlider = await waitFor(() => {
+        const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+        expect(sliders.length).toBeGreaterThan(0);
+        return sliders[sliders.length - 1]!;
+      });
+      await act(async () => fireEvent.keyDown(switchSlider, { key: 'ArrowRight' }));
+      expect(onAttachSwitchToRoute).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: routeId }, 'high');
+      switchView.unmount();
+    } finally {
+      win1.__resetForTest();
+      win2.__resetForTest();
+      window.localStorage.clear();
+    }
+  });
+});
+
+it('picks a standalone Claude Max source in the teammate field separately from its pool and aggregate', async () => {
+  const max = 'anthropic-sub-12345678';
+  const alias = 'anthropic-sub-87654321';
+  const model = 'claude-sonnet';
+  const source = (id: string, name: string) => ({
+    id, name, source: 'builtin', agents: ['claude-code'], auth: { method: 'oauth' }, connected: true,
+    routing: { 'claude-code': {} }, models: { 'claude-code': [{ id: model, name: 'Claude Sonnet', efforts: [] }] },
+  });
+  providersRef.providers = [
+    source('anthropic', 'Team'), { ...source(alias, 'Claude Max'), subscriptionPoolAlias: true, subscriptionPoolTarget: 'anthropic' },
+    { ...source(max, 'Claude Max'), subscriptionAccountKeys: ['fixture-max'] },
+  ];
+  const config: ModelGroupsConfig = {
+    sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order',
+      sources: [{ providerId: 'anthropic' }, { providerId: max }, { providerId: 'acp-plugin:test:antigravity', sameModelsOnly: true }] }],
+    routes: [{ id: 'src:sonnet', name: 'Claude Sonnet', strategy: 'order', parent: { id: 'auto:anthropic', name: 'Anthropic' },
+      candidates: [{ providerId: 'anthropic', agentKind: 'cc', model }, { providerId: max, agentKind: 'cc', model }] }],
+  };
+  const { BotModelChainEditor } = await import('../features/bots/BotModelChainEditor');
+  const catalogs = await import('@/hooks/useDeviceProviders');
+  const locations = await import('@/hooks/useModelRouteDevices');
+  const devices = vi.spyOn(locations, 'useModelRouteDevices').mockReturnValue({ leadAgentDeviceId: null, devices: undefined });
+  const catalog = vi.spyOn(catalogs, 'useDeviceProviders').mockReturnValue({
+    providers: providersRef.providers as ProviderView[], loading: false, error: null, unsupported: false,
+  });
+  try {
+    const select = vi.fn();
+    const initial = { harness: 'claude' as const, providerId: 'anthropic', model, effort: '', fastMode: false };
+    const editor = (value: typeof initial[]) => <BotModelChainEditor deviceId="fixture-host" value={value}
+      hostModelGroups={config} onChange={select} />;
+    const view = render(editor([initial]));
+    await openDropdown();
+    const row = (providerId: string) => document.querySelector<HTMLElement>(`[data-unified-anchor="model::${providerId}::${model}"]`);
+    const rail = (key: string) => document.querySelector<HTMLElement>(`[data-rail-item="${key}"]`);
+    expect(rail('provider:anthropic')).toBeTruthy();
+    expect(rail('model-groups')).toBeTruthy();
+    expect(rail('provider:' + alias)).toBeNull();
+    await act(async () => fireEvent.click(rail('provider:' + max)!));
+    expect(row(alias)).toBeNull();
+    expect(row(max)).toBeTruthy();
+    await act(async () => fireEvent.click(row(max)!));
+    expect(select).toHaveBeenCalledWith([{ ...initial, providerId: max }]);
+    view.unmount();
+    render(editor(select.mock.lastCall![0]));
+    expect(screen.getByRole('button', { name: /Select model/ }).querySelector('[data-route-source-mark]')).toBeNull();
+  } finally {
+    catalog.mockRestore();
+    devices.mockRestore();
+  }
 });

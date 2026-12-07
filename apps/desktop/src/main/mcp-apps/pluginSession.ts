@@ -13,7 +13,6 @@ function sessionPageError(code: string): never {
   throw Object.assign(new Error(code), { code });
 }
 
-/** Source identity comes from the registered, approved installation, never from a page request. */
 export function requirePluginSessionView(instanceId: string, viewId: string, sourceKey?: string) {
   const manager = getGhostManager();
   const ghost = manager.findInstalledInstance(instanceId)
@@ -59,13 +58,16 @@ export async function bindPluginSessionPage(sessionId: string, options: {
   const { entry, view } = requirePluginSessionView(row.instance, binding.viewId, binding.sourceKey);
   let title = row.title;
   let status = row.status;
-  const assertCurrent = () => {
+  const assertBindingCurrent = () => {
     assertOwner();
     if (status === 'deleted') return sessionPageError('MCP_APP_SESSION_UNAVAILABLE');
     if (readPluginHostUi(row.instance) !== entry) {
       requirePluginSessionView(row.instance, binding.viewId, binding.sourceKey);
       return sessionPageError('MCP_APP_SERVER_CHANGED');
     }
+  };
+  const assertCurrent = () => {
+    assertBindingCurrent();
     entry.config.plugin!.assertCurrent();
   };
   return {
@@ -78,6 +80,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
     serverRevision: options.revision(entry.config),
     resourceUri: view.resourceUri,
     assertCurrent,
+    assertBindingCurrent,
     async assertOperation() {
       assertCurrent();
       const latest = await read();
@@ -102,8 +105,7 @@ export async function bindPluginSessionPage(sessionId: string, options: {
         if (patch.status === 'deleted' || patch.status === 'active' || patch.status === 'archived') status = patch.status;
         if (typeof patch.title === 'string') title = patch.title;
         if (status !== 'deleted' && ('title' in patch || 'status' in patch)) {
-          // A lifecycle update can retire the View before delivery.
-          try { changed(); } catch { /* The standard View lifecycle releases it. */ }
+          try { changed(); } catch { }
         }
       });
     },

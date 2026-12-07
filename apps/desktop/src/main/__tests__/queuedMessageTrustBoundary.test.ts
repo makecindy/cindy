@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { sanitizeSessionRefDevices } from '../../shared/agentInputQueue.js';
 
-// Execute the production validator without booting register.ts's Electron host.
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.Latest, true);
 let validator = '';
@@ -24,6 +24,7 @@ describe('queued IPC host policy boundary', () => {
     const validate = runInNewContext(compiled, {
       isDeviceLinkInvoke: () => remote,
       requireSessionRefs: () => undefined,
+      sanitizeSessionRefDevices,
       requireTrustedReferenceContexts: () => undefined,
       throwIpcError: (_code: string, message: string) => { throw new Error(message); },
     });

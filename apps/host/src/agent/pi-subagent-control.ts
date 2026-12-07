@@ -10,7 +10,6 @@ type HostControlPorts = Omit<PiSubagentControlPorts, 'captureWriteAuthority'> & 
   boundaryPending(): boolean;
 };
 
-/** Host ownership admission for both detached mailbox writes and live exact stop. */
 export function createHostPiSubagentControl(ports: HostControlPorts) {
   const captureWriteAuthority = () => {
     const owner = ports.currentOwner();

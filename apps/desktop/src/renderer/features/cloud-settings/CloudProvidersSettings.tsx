@@ -18,6 +18,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,6 +34,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isProviderLogoKind } from '@cindy/model-providers/branding';
+import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderListEntry } from '@/components/settings/ProviderListEntry';
@@ -41,7 +44,7 @@ import { AddProviderWizard, type WizardEntry } from '@/components/settings/AddPr
 import { ProviderAccountUsageModule } from '@/components/settings/ProviderAccountUsageModule';
 import { ProviderConnectionDialog } from '@/components/settings/ProviderConnectionDialog';
 import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
-import { providerWeeklyQuotaSource } from '@/components/new-chat/useProviderWeeklyQuota';
+import { providerUsageReaderSource } from '@/components/new-chat/useProviderWeeklyQuota';
 import { CodexResetCredits } from '@/components/status/CodexResetCredits';
 import { SettingsTextInput } from '@/components/settings/SettingsTextInput';
 import { buildUnionRows, UnifiedModelList } from '@/components/settings/UnifiedModelList';
@@ -117,7 +120,6 @@ function providerHasModels(provider: ProviderView): boolean {
   );
 }
 
-/** Same rail rule as the local page: removed and never-connected built-ins stay out. */
 export function cloudRailProviders(providers: readonly ProviderView[]): ProviderView[] {
   return providers.filter((p) => {
     if (p.removed) return false;
@@ -142,10 +144,14 @@ export function cloudRailProviders(providers: readonly ProviderView[]): Provider
 }
 
 function providerIcon(p: ProviderView, size: number): ReactNode {
-  return hasProviderLogo(p.id, p.routing) ? (
-    <ProviderLogoMark providerId={p.id} routing={p.routing} size={size} />
-  ) : (
-    <span className="text-15 font-medium leading-none">{providerMonogram(p.name)}</span>
+  return (
+    <CustomProviderIcon svg={p.customIcon} size={size}>
+      {isProviderLogoKind(p.logoKind) || hasProviderLogo(p.id, p.routing) ? (
+        <ProviderLogoMark providerId={p.id} routing={p.routing} logoKind={p.logoKind} size={size} />
+      ) : (
+        <span className="text-15 font-medium leading-none">{providerMonogram(p.name)}</span>
+      )}
+    </CustomProviderIcon>
   );
 }
 
@@ -173,13 +179,8 @@ function isManagedLocalProvider(id: string): boolean {
   return id === MANAGED_OLLAMA_PROVIDER_ID || id === MANAGED_LLAMACPP_PROVIDER_ID;
 }
 
-/** Native sign-ins the add flow always offers, so an unconnected one needs no row of its own. */
 const ADD_FLOW_BUILTINS = ['openai', 'anthropic', 'xai'];
 
-/**
- * The rail without unconnected built-ins that "Add provider" can still reach. The others
- * (xd, a kept disconnected connection) are not offered there, so they keep their row.
- */
 export function cloudConnectedRail(rail: readonly ProviderView[]): ProviderView[] {
   return rail.filter(
     (p) =>
@@ -192,7 +193,6 @@ export function cloudConnectedRail(rail: readonly ProviderView[]): ProviderView[
   );
 }
 
-/** The local rule for built-in connections that can be removed from the list. */
 function supportsConnectionManagement(p: ProviderView): boolean {
   return (
     p.source === 'builtin' &&
@@ -203,7 +203,6 @@ function supportsConnectionManagement(p: ProviderView): boolean {
   );
 }
 
-/** The subscription badge with the plan name, as the local header shows it. */
 function CloudSubscriptionTag({
   provider,
   deviceId,
@@ -228,18 +227,11 @@ function CloudSubscriptionTag({
   );
 }
 
-/**
- * The cloud instance's model providers, composed from the local page's components. The
- * catalog and model management go over the instance's private settings channel; logins,
- * keys and new connections stay on the CIS management tickets. An older runtime, or a
- * viewer who does not own the instance, keeps the ticket-only list.
- */
 export function CloudProvidersSettings({
   management = true,
   ...props
 }: CloudAuthorizationProps & {
   deviceId: string;
-  /** Sharing, joining by link, CLI suggestions and model visibility, as on the local page. */
   management?: boolean;
 }) {
   const catalog = useCloudProviderCatalog({
@@ -284,7 +276,6 @@ function CloudProviderCatalogPage({
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
   const [shares, setShares] = useState<ReceivedSnapshot>({ received: [], loaded: false });
   const shareSupported = catalog.supportedOps.includes('share');
-  // Shares as the instance sees them; trust and leaving run on the instance too.
   const loadShares = useCallback(() => {
     if (!shareSupported) return;
     void catalog
@@ -300,8 +291,6 @@ function CloudProviderCatalogPage({
     () => ({
       received: shares,
       command: (async (command: { action: string }) => {
-        // The share's quota and usage as the instance (the member) reads them. Instances that
-        // do not list `insights` do not run it; this computer's own reading stays the fallback.
         if (command.action === 'insights' && !catalog.shareActions.includes('insights'))
           return window.electronAPI.providerShare.command(
             command as Parameters<typeof window.electronAPI.providerShare.command>[0],
@@ -326,7 +315,6 @@ function CloudProviderCatalogPage({
   const selectedShare = shares.received.find((share) => share.shareId === selectedShareId) ?? null;
   const [detections, setDetections] = useState<LocalCliDetection[]>([]);
   const scanSupported = management && catalog.supportedOps.includes('cli-scan');
-  // The instance's own CLIs, scanned once like the local page; suggestions are optional.
   useEffect(() => {
     if (!scanSupported) return;
     let cancelled = false;
@@ -361,7 +349,6 @@ function CloudProviderCatalogPage({
       ),
     [catalog.providers, rail],
   );
-  // Same rule as the local page: installed, in the catalog, not connected and not in the rail.
   const suggestions = detections
     .filter((d) => d.installed && !railIds.has(d.providerId))
     .map((d) => ({ detection: d, provider: catalog.providers.find((p) => p.id === d.providerId) }))
@@ -409,7 +396,6 @@ function CloudProviderCatalogPage({
       (resolve) =>
         void auth.run(item, action, values, { confirmed, settled: (phase) => resolve(phase) }),
     ).then((phase) => {
-      // The instance changed the catalog through its own handlers; reread it.
       void catalog.load();
       return phase;
     });
@@ -432,8 +418,6 @@ function CloudProviderCatalogPage({
     | { mode: 'create'; draft?: DetectedProviderDraft }
     | { mode: 'edit'; config: CustomProviderConfig }
   >(null);
-  // A runtime with the setup ticket always gets the local wizard: a click before its ticket
-  // list is read waits for it instead of opening the older runtimes' dialog.
   const openingAdd = useRef(false);
   const openAdd = async (providerId: string | null) => {
     if (openingAdd.current) return;
@@ -456,7 +440,6 @@ function CloudProviderCatalogPage({
   const editProvider = async (p: ProviderView) => {
     if (!setup) return;
     try {
-      // The full view (endpoints included) comes from the instance; keys stay there.
       const view = await setup.readProvider(p.id);
       if (!view) throw new Error('NOT_FOUND');
       setDialog({ mode: 'edit', config: providerViewToCustomProviderConfig(view) });
@@ -465,7 +448,6 @@ function CloudProviderCatalogPage({
     }
   };
 
-  // Cindy AI credential state and actions of the instance, as the local header reads them.
   const [xdStatus, setXdStatus] = useState<ModelAccessStatus | null>(null);
   const [xdBusy, setXdBusy] = useState<string | null>(null);
   const xdSupported = catalog.supportedOps.includes('xd');
@@ -514,7 +496,6 @@ function CloudProviderCatalogPage({
     }
   };
 
-  // Organization connections: the instance's enterprise configuration state and refresh.
   const [byokState, setByokState] = useState<'ready' | 'pending' | 'unavailable' | null>(null);
   const [byokBusy, setByokBusy] = useState(false);
   const byokSupported = catalog.supportedOps.includes('byok');
@@ -523,10 +504,6 @@ function CloudProviderCatalogPage({
     (status as ByokStatus | null)?.providers?.find((item) => item.providerId === id)?.state ??
     'unavailable';
   useEffect(() => setByokState(null), [byokSupported, managedId, deviceId]);
-  // Read while the page is shown in a window in front of the user, one call at a time: the
-  // next read is scheduled when the previous one settles. A pending configuration is read
-  // every 5 s like the local page; a settled one only every 15 s (§8.7). Coming back reads at
-  // once.
   const byokPolling = byokSupported && !!managedId && online && props.active && foreground;
   useEffect(() => {
     if (!byokPolling || !managedId) return;
@@ -609,7 +586,6 @@ function CloudProviderCatalogPage({
       !managed &&
       !(p.auth.method === 'oauth' && (!!p.auth.oauth || !!p.auth.native));
     const customOAuth = p.source === 'user' && !managed && !customApiKey;
-    // The instance's own Claude Code / Codex / Grok sign-in, as the local headers offer it.
     const native = p.source === 'builtin' && ['anthropic', 'openai', 'xai'].includes(p.id);
     const signIn = (method?: 'browser' | 'device') => {
       if (!setup) {
@@ -697,7 +673,7 @@ function CloudProviderCatalogPage({
         : p.id === 'xd'
           ? null
           : p.connected && !reconnectRequired
-            ? // Like the local custom header: only a key-based endpoint offers disconnect.
+            ?
               customApiKey && (!disconnect || p.auth.method !== 'apiKey')
               ? null
               : disconnect
@@ -746,7 +722,6 @@ function CloudProviderCatalogPage({
     const builtinRemovable =
       p.source === 'builtin' && p.id !== 'xd' && !managed && supportsConnectionManagement(p);
     const removeProvider = async () => {
-      // Same confirmation and feedback as the local page; deleting is never one click.
       const ollama = p.id === MANAGED_OLLAMA_PROVIDER_ID;
       const ok = await confirm({
         title: t(
@@ -762,7 +737,6 @@ function CloudProviderCatalogPage({
       });
       if (!ok) return;
       if (remove || (setup && p.source === 'user')) {
-        // A custom connection and its keys are deleted on the instance.
         const deleted = remove
           ? (await runAction(item!, remove)) === 'succeeded'
           : await setup!.deleteCustomProvider(p.id).then(
@@ -774,7 +748,6 @@ function CloudProviderCatalogPage({
         if (!remove) void catalog.load();
         return;
       }
-      // A built-in connection is hidden only after its login is gone.
       if (
         p.connected &&
         disconnect &&
@@ -801,7 +774,6 @@ function CloudProviderCatalogPage({
       [t(`settings.providers.openai.accountSource.${source}`), identity]
         .filter(Boolean)
         .join(' · ');
-    // The local headers' subtitles, by provider kind.
     const subtitle =
       p.id === 'xd'
         ? t('settings.providers.xd.simpleSubtitle')
@@ -946,7 +918,6 @@ function CloudProviderCatalogPage({
                     {t('settings.providers.builtinApiKey.replaceKey')}
                   </DropdownMenuItem>
                 )}
-                {/* Cindy AI credentials, as on the local page (the key itself stays on the instance). */}
                 {xdServerManaged && (
                   <DropdownMenuItem disabled={!online} onClick={() => void xdAction('retry')}>
                     <RefreshCw size={14} className="mr-2.5 text-[var(--text-tertiary)]" />
@@ -1066,14 +1037,12 @@ function CloudProviderCatalogPage({
   };
 
   return (
-    // The real model list, panel and price dialog read and write the instance through this.
     <ModelSettingsSourceContext.Provider value={catalog.source}>
       <ProviderShareSourceContext.Provider value={shareSupported ? shareSource : null}>
         <section
           className="flex h-full min-h-0 flex-col gap-[14px]"
           aria-label={t('settings.providers.title')}
         >
-          {/* The local page's header. Joining by link is an account action, as there. */}
           <div className="shrink-0">
             <SettingsPageHeader
               title={t('settings.providers.title')}
@@ -1086,8 +1055,6 @@ function CloudProviderCatalogPage({
               {t(`cloudSettings.${auth.failure}`)}
             </p>
           )}
-          {/* The provider list or its sign-ins could not be read: the client's one notice for a
-              model list it cannot update. While reading, nothing. */}
           {(catalog.status === 'unavailable' || auth.readFailure) && (
             <LocalModelCatalogNotice
               failure={{ reason: 'catalog-unavailable' }}
@@ -1142,7 +1109,6 @@ function CloudProviderCatalogPage({
                     className="flex flex-col gap-0.5"
                     rowClassName="provider-settings-sortable-row"
                   />
-                  {/* Only the instance's own list; never this computer's shares in its place. */}
                   {shareSupported && (
                     <ProviderShareReceivedRailGroup
                       selectedShareId={selectedShare?.shareId ?? null}
@@ -1151,16 +1117,20 @@ function CloudProviderCatalogPage({
                   )}
                   {suggestions.length > 0 && (
                     <>
-                      {/* Not uppercased like the local label: this one carries the product name. */}
                       <span
                         className="px-2.5 pb-1 pt-3 text-11 font-medium"
                         style={{ color: 'var(--text-tertiary)', letterSpacing: '0.5px' }}
                       >
-                        {t('cloudSettings.cliDetect.groupLabel')}
+                        {t(
+                          isCloudDeviceId(deviceId)
+                            ? 'cloudSettings.cliDetect.groupLabel'
+                            : 'cloudSettings.cliDetect.groupLabelDevice',
+                        )}
                       </span>
                       {suggestions.map((s) => (
                         <SuggestionRow
                           key={s.detection.cli}
+                          onCloud={isCloudDeviceId(deviceId)}
                           detection={s.detection}
                           provider={s.provider}
                           disabled={!online}
@@ -1178,13 +1148,15 @@ function CloudProviderCatalogPage({
                   <Button
                     variant="secondary"
                     size="lg"
+                    compact
                     type="button"
                     disabled={!online}
                     onClick={() => void openAdd(null)}
-                    className="w-full"
+                    title={t('settings.providers.addProvider')}
+                    className="w-full min-w-0"
                   >
                     <Plus size={15} />
-                    {t('settings.providers.addProvider')}
+                    <span className="min-w-0 truncate">{t('settings.providers.addProvider')}</span>
                   </Button>
                 </div>
               </div>
@@ -1306,7 +1278,6 @@ function CloudProviderCatalogPage({
               </div>
             </div>
           )}
-          {/* The local wizard and connection form, writing the instance. */}
           {setup && (
             <ProviderSetupSourceContext.Provider value={setup}>
               {wizard && (
@@ -1375,7 +1346,6 @@ function CloudProviderCatalogPage({
   );
 }
 
-/** The local built-in API key editor: the key is typed here and stored on the instance. */
 function KeyForm({
   disabled,
   onCancel,
@@ -1422,14 +1392,14 @@ function KeyForm({
   );
 }
 
-/** The detection row: the instance's CLI is installed and its provider is not connected. The local
- * page's copy says "this computer", which here would mean the wrong one. */
 function SuggestionRow({
+  onCloud,
   detection,
   provider,
   disabled,
   onClick,
 }: {
+  onCloud: boolean;
   detection: LocalCliDetection;
   provider: ProviderView;
   disabled: boolean;
@@ -1444,8 +1414,8 @@ function SuggestionRow({
       disabled={disabled}
       title={t(
         detection.loggedIn
-          ? 'cloudSettings.cliDetect.hintLoggedIn'
-          : 'cloudSettings.cliDetect.hintInstalled',
+          ? onCloud ? 'cloudSettings.cliDetect.hintLoggedIn' : 'cloudSettings.cliDetect.hintLoggedInDevice'
+          : onCloud ? 'cloudSettings.cliDetect.hintInstalled' : 'cloudSettings.cliDetect.hintInstalledDevice',
         { cli: cliName },
       )}
       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
@@ -1593,7 +1563,6 @@ function RailRow({
   );
 }
 
-/** The local remote-access row, writing the instance's setting. The instance always accepts remote control. */
 function CloudRemoteAccessRow({
   provider,
   disabled,
@@ -1664,7 +1633,6 @@ function CloudRemoteAccessRow({
   );
 }
 
-/** The instance's Codex rate limits, read like the local panel's (no push updates). */
 function useCloudCodexRateLimits(
   send: (request: CloudProviderWrite) => Promise<CloudProviderSettingsWriteReceipt>,
   providerId: string,
@@ -1691,7 +1659,6 @@ function useCloudCodexRateLimits(
   return { snapshot: enabled ? snapshot : null, refresh };
 }
 
-/** The local header's usage module: subscription quota (with Codex resets) or account balance. */
 function CloudProviderQuota({
   provider,
   deviceId,
@@ -1706,7 +1673,7 @@ function CloudProviderQuota({
   const resetEnabled =
     !!account &&
     catalog.supportedOps.includes('codex-limits') &&
-    providerWeeklyQuotaSource({ ...provider, suspended: false }) === 'codex';
+    providerUsageReaderSource({ ...provider, suspended: false }) === 'codex';
   const limits = useCloudCodexRateLimits(catalog.send, provider.id, resetEnabled);
   const manualReset = useCodexRateLimitReset(
     limits.snapshot,

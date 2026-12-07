@@ -14,6 +14,10 @@ export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
 }
 
+export function isRemoteTaskRunning(phase: RemoteSessionActivityPhase | undefined, starting: boolean): boolean {
+  return phase === 'running' || (!phase && starting);
+}
+
 export function remoteSidebarPriorityRank(
   session: Session,
   phase: RemoteSessionActivityPhase | undefined,
@@ -22,14 +26,12 @@ export function remoteSidebarPriorityRank(
 ) {
   const rowKey = sessionRowKey(session);
   return liveTaskPriorityRank({
-    // Preserve a new send before its first host push; terminal evidence still ends the old turn.
-    running: phase === 'running' || (!phase && starting.has(session.id)),
+    running: isRemoteTaskRunning(phase, starting.has(session.id)),
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
     unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
 }
 
-/** Click capture and list sorting must see the same local and remote activity. */
 export function sidebarPriorityContext(
   ctx: MainListPriorityContext,
   sessions: Iterable<Session>,

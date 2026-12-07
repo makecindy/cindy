@@ -1,8 +1,3 @@
-/** Local real-Chromium RTC smoke (no account, desktop capture, or public network).
- * node --import tsx apps/mobile/scripts/remote-desktop-network-smoke.mjs [chromium-executable]
- * Uses the installed Playwright browser; does not download one or alter app state.
- * This exercises the production WebView script, not WKWebView or cross-NAT/TURN.
- */
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -121,7 +116,6 @@ try {
               after + batch.length === window.candidates.length,
           };
         }, message);
-        // Force a lost signaling reply; replay must retain the same candidate cursor.
         if (!dropped) {
           dropped = true;
           return;
@@ -163,8 +157,6 @@ try {
     null,
     { timeout: 25_000 },
   );
-  // Peer-reflexive discovery can connect from just one side's candidates before
-  // the lost reply is replayed. Independently require that signaling also heals.
   await viewer.waitForFunction(() => window.receivedIceReply, null, {
     timeout: 10_000,
   });

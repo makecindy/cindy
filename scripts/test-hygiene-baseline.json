@@ -389,7 +389,7 @@
       "sourceReads": 1
     },
     "apps/desktop/src/main/maker-host/__tests__/codexAuthInvalidation.test.ts": {
-      "nonBigintInode": 31
+      "nonBigintInode": 27
     },
     "apps/desktop/src/main/maker-host/__tests__/codexAuthIsolatedSandbox.test.ts": {
       "nonBigintInode": 3
@@ -572,12 +572,6 @@
       "shortRealWaits": 4
     },
     "apps/desktop/src/main/remote-desktop/__tests__/viewerDisplaySupport.test.ts": {
-      "resetModules": 1
-    },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxy.test.ts": {
-      "resetModules": 2
-    },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxyPrefsLog.test.ts": {
       "resetModules": 1
     },
     "apps/desktop/src/main/remote-ssh/__tests__/agentProxyTunnel.test.ts": {

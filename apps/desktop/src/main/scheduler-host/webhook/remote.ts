@@ -1,9 +1,5 @@
 import type { GithubUserGrant } from '../../git-context/githubAppAuthorization.js';
 import { followedGithubPrs, GITHUB_WATCH_SCHEDULE, matchingGithubPrs, type GithubAppStatus, type GithubPrRefresh } from './github';
-/**
- * 自动化任务 Webhook 的服务器通道：地址和密钥走 webhook-server，事件经 Desktop 主动拨出的
- * 长连接送达，本机不开端口。合同见 cindy-server 仓 docs/webhook-server.md。
- */
 import { connectionBackoffDelayMs } from '@cindy/im/connection-retry';
 import {
   isManagedWebhookSource,
@@ -21,11 +17,9 @@ const CLOSE_TOKEN_EXPIRED = 4401;
 const CLOSE_ACCOUNT_SUSPENDED = 4403;
 const CLOSE_REPLACED = 4409;
 
-/** 服务器偶发错误或账号被封停，都不值得频繁重试。 */
 const RECONCILE_RETRY_MS = 60_000;
-// The existing server pings every 30s. A quiet repository is healthy; a silent socket is not.
+const RECONCILE_RETRY_MAX_MS = 15 * 60_000;
 const SOCKET_HEALTH_MS = 70_000;
-/** Coalesce repeated webhook-server overflow batches into at most one full PR sweep per window. */
 const GITHUB_OVERFLOW_COOLDOWN_MS = 5 * 60_000;
 
 export interface RemoteEndpointView {
@@ -33,9 +27,7 @@ export interface RemoteEndpointView {
   url: string;
   scheduleId: string;
   events: string[];
-  /** 服务器上保存的发送方格式；存储损坏时为 null。 */
   format: WebhookFormat | null;
-  /** 签名地址是否有和当前格式匹配的密钥。 */
   hasSecret: boolean;
   status: 'active' | 'suspended';
   lastReceivedAt: string | null;
@@ -43,7 +35,6 @@ export interface RemoteEndpointView {
   deviceName?: string | null;
 }
 
-/** 本机希望服务器上的地址是什么样。format 为 null 表示本机认不出发送方，保留服务器上的格式。 */
 interface WantedEndpoint {
   identity: string;
   events: readonly string[];
@@ -62,10 +53,8 @@ export interface RemoteWebhookBatch {
 
 export type RemoteEndpointProblem = 'limit' | 'failed' | 'unsupported' | 'released';
 
-/** 账号今天的 Webhook 接收次数已用完。 */
 export interface RemoteWebhookQuota {
   limit: number;
-  /** 恢复时刻（毫秒）。 */
   resetAt: number;
 }
 
@@ -75,23 +64,17 @@ export interface ScheduleWebhookRemoteDeps {
   onGithubBatch?(batch: RemoteWebhookBatch, isCurrent: () => boolean): Promise<void>;
   onGithubPrs?(urls: string[], isCurrent: () => boolean, refresh: GithubPrRefresh): Promise<void>;
   githubPrHeads?(urls: readonly string[]): Promise<Readonly<Record<string, string>>>;
-  /** 空字符串表示当前环境没有部署 webhook-server。 */
   baseUrl(): string;
   getAccessToken(): Promise<string | null>;
   refreshAccessToken(): Promise<boolean>;
   fetch: typeof fetch;
   socketOptions(url: string): Promise<Pick<ClientOptions, 'agent'>>;
-  /** 落盘后才 resolve：resolve 后才 ack，服务器据此删除暂存。 */
   onBatch(batch: RemoteWebhookBatch): Promise<void>;
-  /** 地址或连接状态变化，让界面重新读取。 */
   onChanged?(): void;
-  /** 每个恢复时刻只通知一次；重连时服务器重发不会重复触发。 */
   onQuotaExhausted?(quota: RemoteWebhookQuota): void;
   logger: { warn?: (message: string, meta?: Record<string, unknown>) => void };
   deviceName?(): string;
-  /** Discard queued events after release or a local trigger identity change. */
   onInvalidated?(scheduleId: string): Promise<void>;
-  /** Owner-scoped local trigger identities; never URLs or secrets. */
   identityStore?: {
     load(): Record<string, string>;
     save(identities: Record<string, string>): void;
@@ -110,7 +93,6 @@ class RemoteRequestError extends Error {
 const sameEvents = (a: readonly string[], b: readonly string[]): boolean =>
   [...a].sort().join('\n') === [...b].sort().join('\n');
 
-/** 两边都按同一份校验规整后再比较，键的顺序不影响结果。 */
 const sameFormat = (a: unknown, b: WebhookFormat): boolean =>
   JSON.stringify(parseWebhookFormat(a)) === JSON.stringify(parseWebhookFormat(b));
 
@@ -214,6 +196,7 @@ export class ScheduleWebhookRemote {
   private refreshedAfterRejection = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconcileFailures = 0;
   private identities: Map<string, string>;
 
   constructor(private readonly deps: ScheduleWebhookRemoteDeps) {
@@ -229,7 +212,6 @@ export class ScheduleWebhookRemote {
     this.identities = next;
   }
 
-  /** 同步“哪些任务需要接收”。登录后调用；未登录时调用也安全。 */
   sync(schedules: readonly Schedule[]): Promise<void> {
     const githubPrs = followedGithubPrs(schedules);
     const githubAutomations = new Map(schedules.filter(schedule => schedule.status === 'active'
@@ -238,7 +220,6 @@ export class ScheduleWebhookRemote {
     const wanted = new Map<string, WantedEndpoint>();
     for (const schedule of schedules) {
       const trigger = schedule.webhookTrigger;
-      // Managed sources (GitHub App, plugin events) have no per-task server address.
       if (isManagedWebhookSource(trigger?.source)) continue;
       if (trigger) wanted.set(schedule.id, {
         identity: trigger.endpointId,
@@ -265,11 +246,11 @@ export class ScheduleWebhookRemote {
     ) {
       return this.work;
     }
+    if (this.running && this.backingOff()) return this.work;
     this.running = true;
     return this.enqueueReconcile();
   }
 
-  /** 退出登录或换账号：断开连接、丢弃账号相关的缓存，任务配置不动。 */
   pause(): void {
     this.closeGithubConnect?.();
     this.closeGithubConnect = undefined;
@@ -358,8 +339,6 @@ export class ScheduleWebhookRemote {
     if (!this.deps.baseUrl() || !(await this.deps.getAccessToken())) return { available: false };
     if (generation !== this.generation) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
     return this.enqueue(async () => {
-      // Complete the explicit installation flow when its UI returns. Background
-      // refreshes must not consume this invalidation before installation finishes.
       const installation = this.githubInstallPending;
       this.githubInstallPending = false;
       if (installation) this.githubSynced = '';
@@ -370,10 +349,7 @@ export class ScheduleWebhookRemote {
         if (generation !== this.generation) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
         if (this.githubError) throw this.githubError;
         if (this.running && !this.loaded) throw new Error('GITHUB_CONNECTION_UNAVAILABLE');
-        // A successful read can still precede the user's GitHub grant. Keep the
-        // explicit recheck until the requested repositories are accessible.
         if (installation && this.github.unavailable?.length) this.githubInstallPending = true;
-        // Capture this refresh's result before the next queued refresh resets loaded.
         return this.github;
       } catch (error) {
         if (installation && generation === this.generation) this.githubInstallPending = true;
@@ -405,7 +381,6 @@ export class ScheduleWebhookRemote {
           if (!grant) throw new Error('GITHUB_USER_AUTHORIZATION_MISSING');
           await this.deps.onGithubAuthorized!(grant);
         }
-        // OAuth completes before the browser proceeds to repository installation.
         this.githubInstallPending = true;
         this.githubSynced = '';
         void this.refresh().catch(() => undefined);
@@ -430,7 +405,6 @@ export class ScheduleWebhookRemote {
     this.updateConnection();
   }
 
-  /** Returns a grant, `{recovery}` (rotated but unverified; caller must keep it), or null when expired. */
   async refreshGithubAuthorization(credential: { refreshToken: string } | { recovery: string }): Promise<GithubUserGrant | { recovery: string } | null> {
     try { return await this.request('POST', '/github/user-token/refresh', credential); }
     catch (error) {
@@ -467,8 +441,6 @@ export class ScheduleWebhookRemote {
         return source?.preset === 'github-app' ? source.repositories.map(repo => repo.toLowerCase()) : [];
       }))].sort() : [];
     const repositories = [...new Set([...prs.map(pr => pr.repository), ...repositorySubscriptions])];
-    // Capability negotiation keeps old servers working. Above the precise-list
-    // bound retain repository delivery, rather than silently omitting follows.
     const subscription = { repositories, ...(state.prSubscriptions && prs.length <= 1_000 ? { pullRequests: prs } : {}),
       ...(state.automationSubscriptions ? { repositorySubscriptions } : {}) };
     const key = JSON.stringify([state.login, state.endpointId, subscription]);
@@ -476,8 +448,6 @@ export class ScheduleWebhookRemote {
       this.github = await this.request<GithubAppStatus>('PUT', '/github/repositories', subscription);
       this.githubSynced = JSON.stringify([this.github.login, this.github.endpointId, subscription]);
     }
-    // Recovery uses the GitHub lane. A slow GitHub read cannot block ordinary
-    // Webhook admission, configuration refreshes or event-triggered script tasks.
     if (!this.githubRecoveryQueued && this.connected && this.coveredGithubPrs().some(url => !this.githubVerified.has(url.toLowerCase()))) {
       this.githubRecoveryQueued = true;
       const generation = this.generation;
@@ -508,11 +478,10 @@ export class ScheduleWebhookRemote {
   }
 
   private refreshGithubHealth(): void {
-    if (!this.running || !this.github.login || this.githubHealthQueued || Date.now() - this.githubCheckedAt < 60_000) return;
+    if (!this.running || !this.github.login || this.githubHealthQueued || this.backingOff()
+      || Date.now() - this.githubCheckedAt < 60_000) return;
     const generation = this.generation;
     this.githubHealthQueued = true;
-    // Reuse server pings: one cached status read per minute, without re-registering
-    // subscriptions or calling GitHub. A stale response cannot suppress fallback.
     void this.enqueueReconcile().catch(() => undefined).finally(() => {
       if (generation === this.generation) this.githubHealthQueued = false;
     });
@@ -557,8 +526,8 @@ export class ScheduleWebhookRemote {
     });
   }
 
-  /** 打开详情、回到窗口或服务器通知时读取最新状态；不增加常驻轮询。 */
-  async refresh(): Promise<void> {
+  async refresh(options: { passive?: boolean } = {}): Promise<void> {
+    if (options.passive && this.backingOff()) return;
     await this.enqueue(async () => {
       this.loaded = false;
       this.localSyncKey = '';
@@ -566,19 +535,16 @@ export class ScheduleWebhookRemote {
     });
   }
 
-  /** 服务器不发恢复通知，到了恢复时刻自然失效。 */
   quota(now = Date.now()): RemoteWebhookQuota | null {
     return this.exhausted && this.exhausted.resetAt > now ? this.exhausted : null;
   }
 
-  /** 保存密钥。密钥由本机生成或用户从发送方粘贴，服务器不回显。 */
   async setSecret(scheduleId: string, secret: string): Promise<void> {
     const view = await this.currentView(scheduleId);
     this.views.set(scheduleId, await this.request<RemoteEndpointView>('PUT', `/endpoints/${view.id}/secret`, { secret }));
     this.deps.onChanged?.();
   }
 
-  /** 换一个新地址，旧地址立即失效；配置、密钥和暂存事件都保留。 */
   async rotateUrl(scheduleId: string): Promise<{ url: string }> {
     const view = await this.currentView(scheduleId);
     const rotated = await this.request<RemoteEndpointView>('POST', `/endpoints/${view.id}/rotate`);
@@ -587,12 +553,10 @@ export class ScheduleWebhookRemote {
     return { url: rotated.url };
   }
 
-  /** 先把最新配置同步到服务器，避免在旧格式上设置密钥。 */
   private async currentView(scheduleId: string): Promise<RemoteEndpointView> {
     this.pendingReconciles += 1;
     const view = await this.enqueue(async () => {
       await this.reconcile();
-      // Capture inside the serialized lane before a queued refresh() resets loaded=false.
       return this.view(scheduleId);
     }).finally(() => {
       this.pendingReconciles = Math.max(0, this.pendingReconciles - 1);
@@ -639,8 +603,6 @@ export class ScheduleWebhookRemote {
 
   private async reconcile(): Promise<void> {
     const generation = this.generation;
-    // Capture an immutable snapshot before any network await so concurrent sync() mutations
-    // during an in-flight request can never be stamped as synced before their own reconcile runs.
     const wantedSnapshot = new Map(this.wanted);
     const githubPrsSnapshot = [...this.githubPrs];
     const githubAutomationsSnapshot = new Map(this.githubAutomations);
@@ -653,7 +615,6 @@ export class ScheduleWebhookRemote {
       if (!this.running || !this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
       if (!this.loaded) {
         const { endpoints } = await this.request<{ endpoints: RemoteEndpointView[] }>('GET', '/endpoints');
-        // 老服务没有释放记录接口，沿用原有接收能力。
         const result = await this.request<{ released: { scheduleId: string; releaseId: string }[] }>('GET', '/endpoints/released')
           .catch((error: unknown) => {
             if (error instanceof RemoteRequestError && error.status === 404) return { released: [] };
@@ -681,16 +642,12 @@ export class ScheduleWebhookRemote {
         if (previousIdentity !== undefined && previousIdentity !== wanted.identity) {
           await this.deps.onInvalidated?.(scheduleId);
           if (generation !== this.generation) return;
-          // Disable/re-enable changes the local identity even when deletion could
-          // not reach the server. Revoke first; never update an old URL/key in place.
           if (view) {
             await this.request('DELETE', `/endpoints/${view.id}`);
             this.views.delete(scheduleId);
             view = undefined;
           }
         }
-        // Persist before creation: a lost PUT response must not lose the identity
-        // of an endpoint that the server may already have created.
         this.rememberIdentity(scheduleId, wanted.identity);
         if (view && sameEvents(view.events, wanted.events) && (wanted.format === null || sameFormat(view.format, wanted.format))
           && (view.scheduleName === undefined || view.scheduleName === wanted.scheduleName)
@@ -718,6 +675,11 @@ export class ScheduleWebhookRemote {
       }
       if (generation !== this.generation) return;
       this.suspended = false;
+      this.reconcileFailures = 0;
+      if (!this.githubError && this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
       const latestKey = computeLocalSyncKey(this.githubPrs, this.githubAutomations, this.wanted);
       this.localSyncKey = this.loaded && !this.githubError && latestKey === snapshotSyncKey
         ? snapshotSyncKey
@@ -727,7 +689,8 @@ export class ScheduleWebhookRemote {
       this.loaded = false;
       this.localSyncKey = '';
       if (error instanceof RemoteRequestError && error.code === 'WEBHOOK_ACCOUNT_SUSPENDED') this.suspended = true;
-      this.deps.logger.warn?.('[schedule-webhook] sync failed', { error: String(error) });
+      this.reconcileFailures += 1;
+      this.deps.logger.warn?.('[schedule-webhook] sync failed', { error: String(error), failures: this.reconcileFailures });
       this.scheduleRetry();
     }
     this.deps.onChanged?.();
@@ -735,7 +698,6 @@ export class ScheduleWebhookRemote {
   }
 
   private async upsert(scheduleId: string, { events, format, scheduleName, deviceName }: WantedEndpoint): Promise<void> {
-    // 本机认不出发送方时沿用服务器上的格式；新建时没有可沿用的，只能报错。
     const effective = format ?? this.views.get(scheduleId)?.format ?? null;
     if (!effective) {
       this.problems.set(scheduleId, 'unsupported');
@@ -752,10 +714,8 @@ export class ScheduleWebhookRemote {
       this.problems.delete(scheduleId);
     } catch (error) {
       if (!(error instanceof RemoteRequestError) || error.status >= 500 || error.status === 403) throw error;
-      // 这一个任务的问题，不挡住其他任务。
       this.problems.set(scheduleId, error.code === 'WEBHOOK_ENDPOINT_LIMIT' ? 'limit'
         : error.code === 'WEBHOOK_ENDPOINT_RELEASED' ? 'released'
-          // 400／422 是服务器不认这份端点定义，实际只有格式版本不一致这一种；重试不会变。
           : error.status === 400 || error.status === 422 ? 'unsupported' : 'failed');
     }
   }
@@ -794,14 +754,20 @@ export class ScheduleWebhookRemote {
 
   private scheduleRetry(): void {
     if (this.retryTimer) return;
+    const delayMs = this.reconcileFailures > 0
+      ? connectionBackoffDelayMs(this.reconcileFailures - 1, { baseMs: RECONCILE_RETRY_MS, maxMs: RECONCILE_RETRY_MAX_MS })
+      : RECONCILE_RETRY_MS;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.enqueueReconcile().catch(() => undefined);
-    }, RECONCILE_RETRY_MS);
+    }, delayMs);
     this.retryTimer.unref?.();
   }
 
-  /** 只有需要接收事件时才保持连接。 */
+  private backingOff(): boolean {
+    return this.reconcileFailures > 0 && this.retryTimer !== null;
+  }
+
   private updateConnection(): void {
     if (this.running && (this.wanted.size > 0 || (this.github.login && (this.githubPrs.length > 0 || this.githubAutomations.size > 0))) && !this.suspended && !this.replaced) void this.connect();
     else this.closeSocket();
@@ -872,7 +838,6 @@ export class ScheduleWebhookRemote {
     }
     if (code === CLOSE_REPLACED) return;
     if (rejected || code === CLOSE_TOKEN_EXPIRED) {
-      // 连续被拒绝时只强制刷新一次，避免坏凭证形成刷新风暴。
       if (rejected && this.refreshedAfterRejection) {
         this.scheduleReconnect();
         return;
@@ -927,8 +892,6 @@ export class ScheduleWebhookRemote {
     if (!batch) return;
     const { batchId, ...delivery } = batch;
     let canAcknowledge = () => this.socket === socket && this.running;
-    // Persist task doorbells on the ordinary admission lane. Only PR lookups
-    // join the GitHub lane, so a slow PR cannot delay an unrelated App task.
     const receive = this.enqueue(async () => {
       if (this.socket !== socket || !this.running) return;
       if (delivery.scheduleId !== GITHUB_WATCH_SCHEDULE) { await this.deps.onBatch(delivery); return; }
@@ -942,7 +905,6 @@ export class ScheduleWebhookRemote {
       const covered = this.coveredGithubPrs();
       const heads = await this.deps.githubPrHeads?.(covered) ?? {};
       if (!isCurrent()) return;
-      // Unknown/evicted heads are re-read once, never every PR in the repository.
       const unknown = covered.filter(url => !heads[url] && delivery.events.some(event => ['check_run', 'check_suite', 'status', 'workflow_run'].includes(event.event) && event.number === undefined
         && event.repository?.toLowerCase() === url.split('/').slice(3, 5).join('/').toLowerCase()));
       const eventUrls = [...new Set([...matchingGithubPrs(covered, delivery.events, heads), ...unknown])];
@@ -965,8 +927,6 @@ export class ScheduleWebhookRemote {
           if (!isCurrent()) return;
           const now = Date.now();
           const queuedElapsed = this.lastGithubOverflowAt > 0 ? now - this.lastGithubOverflowAt : Number.POSITIVE_INFINITY;
-          // If another queued overflow sweep just completed while this batch waited in the
-          // GitHub lane, coalesce into one trailing sweep and only refresh explicit event targets now.
           const coalesceQueuedOverflow = recover && delivery.omitted > 0 && !this.githubBatchFailed
             && queuedElapsed >= 0 && queuedElapsed < GITHUB_OVERFLOW_COOLDOWN_MS;
           const runRecover = recover && !coalesceQueuedOverflow;
@@ -1006,7 +966,6 @@ export class ScheduleWebhookRemote {
       },
       (error) => {
         if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) this.githubBatchFailed = true;
-        // 不 ack：服务器保留这批事件，之后重发。
         this.deps.logger.warn?.('[schedule-webhook] batch not stored', { error: String(error) });
       },
     );
@@ -1017,8 +976,6 @@ export class ScheduleWebhookRemote {
     if (this.exhausted?.resetAt === resetAt) return;
     this.exhausted = { limit, resetAt };
     this.deps.onChanged?.();
-    // The generic allowance is still visible to ordinary Webhook tasks. A
-    // GitHub-only device must not show an unrelated "notifications stopped" alert.
     if (this.wanted.size || !this.github.dailyQuotaExempt) this.deps.onQuotaExhausted?.(this.exhausted);
   }
 
@@ -1036,9 +993,6 @@ export class ScheduleWebhookRemote {
     const login = this.github.login;
     const endpointId = this.github.endpointId;
     if (!login || !endpointId) return;
-    // Bind only to the account/connection boundary here, not to the earlier `githubSynced` snapshot:
-    // adding or removing a followed PR before the cooldown expires must not drop an already-ACKed
-    // overflow sweep for the remaining PRs.
     const sameConnection = () => this.running && this.socket === socket && generation === this.generation
       && this.github.login === login && this.github.endpointId === endpointId;
     this.githubOverflowTimer = setTimeout(() => {
@@ -1058,8 +1012,6 @@ export class ScheduleWebhookRemote {
           this.githubBatchFailed = false;
           this.lastGithubOverflowAt = Date.now();
         } else if (sameConnection()) {
-          // Subscription changed while this sweep was in flight on the same account/connection;
-          // re-run once under the updated subscription instead of dropping the owed sweep.
           this.scheduleGithubOverflowSweep(socket, 0);
         }
       }).catch((error) => {
@@ -1077,6 +1029,7 @@ export class ScheduleWebhookRemote {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.reconnectTimer = null;
     this.retryTimer = null;
+    this.reconcileFailures = 0;
     this.clearGithubOverflowState();
     this.attempt = 0;
     this.refreshedAfterRejection = false;

@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { withRemotePluginTaskCreation } from '../../maker-ipc/remotePluginTaskReturn.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Run the actual Desktop callback without importing unrelated Electron services.
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
 const start = source.indexOf('      sendToSession: async ({');
 const callback = source.slice(start, source.indexOf('      botMessaging:', start));
@@ -16,15 +16,24 @@ function fixture() {
   const capture = vi.fn(async (_caller: string) => { void _caller; return record; });
   const send = vi.fn(async (_params: unknown) => { void _params; return { ok: true, wakeKind: 'created', targetSessionId: 'new-task' }; });
   const report = vi.fn();
+  const noteRemote = vi.fn(async (_child: string) => {});
+  const captureRemote = vi.fn((_caller: string) => noteRemote);
   const dependencies = {
     tryGetOrcaCollabService: () => ({ sendToSession: send }),
     captureBotCreatedTaskResponsibility: capture,
     reportGroupTaskCreated: report,
     normalizeAutoTitle,
+    getDeviceId: () => 'local',
+    checkWorktreeBaseRefArg: () => ({ ok: true }),
+    randomUUID: () => 'child',
+    captureRemotePluginTaskOpener: captureRemote,
+    withRemotePluginTaskCreation,
+    remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
+    movedTaskRejection: () => null,
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
-    (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string }) => Promise<Record<string, unknown>>;
-  return { call, record, capture, send, report };
+    (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;
+  return { call, record, capture, send, report, captureRemote, noteRemote };
 }
 
 it('records only a successful fresh creation, using the original caller and the returned ID', async () => {
@@ -37,6 +46,14 @@ it('records only a successful fresh creation, using the original caller and the 
   expect(f.capture).toHaveBeenCalledWith('canonical-bot');
   expect(f.record).toHaveBeenCalledWith('new-task');
   expect(f.send).toHaveBeenCalledOnce();
+});
+
+it('binds the actual device-mode creation to the opening turn and the returned qualified task', async () => {
+  const f = fixture();
+  const result = await f.call({ dispatcherSessionId: 'opener', device: 'peer', message: 'Fixture' });
+  expect(result).toMatchObject({ ok: true, targetSessionId: 'peer::child' });
+  expect(f.captureRemote).toHaveBeenCalledExactlyOnceWith('opener');
+  expect(f.noteRemote).toHaveBeenCalledExactlyOnceWith(result.targetSessionId);
 });
 
 it('does not turn a message to an existing task into responsibility', async () => {
@@ -66,7 +83,8 @@ it('records no relationship when creation fails', async () => {
 it.each(['ordinary-caller', 'remote-target', 'worker-target', 'owner-switch', 'verified-remote'])('records only a verified ordinary creation after %s', async reason => {
   const captureSource = readFileSync(new URL('../../maker-ipc/botTaskCreation.ts', import.meta.url), 'utf8');
   const begin = captureSource.indexOf('export async function captureBotCreatedTaskResponsibility');
-  const chunk = captureSource.slice(begin).replace('export ', '');
+  const end = captureSource.indexOf('export async function recordBotCollabLeadResponsibility', begin);
+  const chunk = captureSource.slice(begin, end).replace('export ', '');
   const js = ts.transpileModule(`${chunk}; return captureBotCreatedTaskResponsibility;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let owner = 'owner-one';
   const save = vi.fn(async () => {});

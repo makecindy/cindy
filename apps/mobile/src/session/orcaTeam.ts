@@ -1,14 +1,3 @@
-/**
- * 手机端 Orca 协同编排:入口可用性、团队状态订阅与写操作。
- *
- * Lead / Worker / team 的真身都在被控端 main,手机只是镜像 + 编排入口(与桌面 device-link
- * 控制端同一组 channel,见 mobileMakerTransport 的 `orca` 组)。几条不变量:
- *  - 入口判定 fail-closed:被控端不声明 `supportsOrcaWorkerPermissionMode`、或协同插件查询
- *    CHANNEL_NOT_ALLOWED,一律按「设备版本过旧」置灰,不放行到 enable-orca 才撞错。
- *  - 写操作不自动重试;enable-orca 隧道超时不是权威失败 —— 先回查被控端 Worker 列表再定性
- *    (与桌面 remoteCollabHandoff 同口径),查不到才按失败处理。
- *  - 团队列表以被控端为准:`maker:orca:worker-changed` 推送或写操作完成后整表重拉。
- */
 import {
   createWorkerLabel,
   parseOrcaTeamWorkers,
@@ -18,7 +7,11 @@ import {
   type OrcaWorkerAgentKind,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
-import { formatRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import {
+  formatRemoteError,
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute } from '@cindy/model-providers';
 import {
   chatEligibleSourcesForModel,
@@ -35,39 +28,35 @@ import type {
   MobileOrcaEnableOptions,
 } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import { isInFlightDeviceLinkError, type OrcaExecutionDeviceView } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
 export type { OrcaTeamWorker, OrcaCollaborationSettings, OrcaWorkerAgentKind, OrcaWorkerPermissionMode };
 export type OrcaWorkerFormAgentKind = OrcaWorkerAgentKind | 'acp';
 
-/** 创建 Worker 表单(开启协同与追加 Worker 共用)。 */
 export interface OrcaWorkerFormValue {
   role: string;
-  /** 手动选择或恢复的完整路线；仅供控制端表单使用，不进入创建协议。 */
   modelSelectionExplicit?: boolean;
-  modelGroup?: { id: string; name: string };
+  modelGroup?: { id: string; name: string; effort?: string };
   agent: OrcaWorkerFormAgentKind;
-  /** null = 跟随被控端默认(该 Agent 上次新建任务的选择,回落 Lead 模型)。 */
   model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
   permissionMode: OrcaWorkerPermissionMode;
   followPermissionDefault?: boolean;
   initialTask: string;
-  /** 缺省为 Lead 所在电脑；指定后模型与目录都属于该运行设备。 */
   executionDeviceId?: string;
   remoteDirMode?: 'dialogue' | 'path';
   remoteDir?: string;
-  /**
-   * Worker 的 Agent 所在电脑(远程供应商)：string = 另一台电脑或分享，模型与来源属于那台的目录；
-   * null = 任务所在电脑；缺省 = 被控电脑不支持选择，不发送，Worker 跟 Lead。
-   */
   agentDeviceId?: string | null;
 }
 
-/** Worker 的 Agent 在另一台电脑或分享上运行：模型与来源属于那台的目录，不按被控电脑的目录收敛 / 收窄。 */
-export function orcaWorkerAgentElsewhere(form: Pick<OrcaWorkerFormValue, 'agentDeviceId'>): boolean {
-  return typeof form.agentDeviceId === 'string';
+export function orcaWorkerAgentElsewhere(
+  form: Pick<OrcaWorkerFormValue, 'agentDeviceId' | 'executionDeviceId'>,
+  leadAgentDeviceId?: string | null,
+): boolean {
+  const deviceId = form.agentDeviceId === undefined && !form.executionDeviceId
+    ? leadAgentDeviceId : form.agentDeviceId;
+  return typeof deviceId === 'string';
 }
 
 export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceView[] {
@@ -95,7 +84,6 @@ export function orcaAgentKindForSession(session: Pick<RemoteSession, 'agentKind'
   return session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'claude-code';
 }
 
-/** 由记忆构造表单:角色回到 developer,初始任务不记忆(与桌面一致)。 */
 export function orcaWorkerFormFromPrefs(
   prefs: OrcaWorkerCreationPrefs,
   agent: OrcaWorkerAgentKind,
@@ -110,15 +98,6 @@ export function orcaWorkerFormFromPrefs(
   };
 }
 
-/**
- * 按被控端能力收敛模型选择(对齐桌面「加载能力后把选择收敛到可用模型和 effort」):
- * 模型不在该电脑的可用列表 → 回落「默认」(null,交给被控端解析);effort 不在档位表 →
- * 该模型默认档;模型不支持 Fast → 关 Fast。能力未知(null)时保持原样。
- *
- * 显式选了来源时只做可用性检查,不按拍平能力改 effort / Fast:同 id 模型在不同来源的档位与
- * Fast 支持可能不同,拍平条目会把来源 A 的合法选择改成来源 B 的默认。这两项在提交前按
- * 该来源自己的条目对账(narrowOrcaWorkerProvider)。
- */
 export function convergeOrcaWorkerModel(
   model: OrcaWorkerFormValue['model'],
   capabilities: Pick<MobileAgentCapabilities, 'availableModels' | 'hasFastMode'> | null,
@@ -137,28 +116,18 @@ export function convergeOrcaWorkerModel(
   };
 }
 
-/**
- * 提交前收窄显式来源(对齐桌面 CreateWorkerPopover 的 narrowProviderSource):用户在选择器里
- * 指定的来源已不再可路由该模型(断开 / 停用 / 下架)时清掉来源,交给被控端默认路由,而不是
- * 带着失效来源被 PROVIDER_ROUTE_UNAVAILABLE 拒绝。
- *
- * 然后按「实际会路由到的来源」的模型条目对账 effort / Fast(被控端按实际来源复核这两项):
- * 显式来源有效时用它;未指定来源时用该模型的默认来源(effectiveSourceIdForModel,与桌面
- * routeEffortMetaFor 同口径),不按拍平能力里恰好排在前面的来源。来源目录未就绪(null)时原样提交。
- */
 export function narrowOrcaWorkerProvider(
   form: OrcaWorkerFormValue,
   providers: readonly ProviderView[] | null,
+  leadAgentDeviceId?: string | null,
 ): OrcaWorkerFormValue {
   const model = form.model;
-  // 插件引擎 Worker 不走内置供应商目录收窄；另一台电脑(远程供应商)的选择来自那台的目录，已在选择器里收窄过。
-  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form)) return form;
+  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form, leadAgentDeviceId)) return form;
   const views = [...providers];
   const providerId = model.providerId
     && chatEligibleSourcesForModel(views, model.id, form.agent).some((candidate) => candidate.id === model.providerId)
     ? model.providerId
     : null;
-  // 独立记忆不能把失效来源悄悄换成另一套凭证；保留原选择由宿主明确拒绝。
   if (form.modelSelectionExplicit && model.providerId && providerId !== model.providerId) return form;
   const narrowed = providerId === model.providerId ? form : { ...form, model: { ...model, providerId } };
   const sourceId = providerId ?? effectiveSourceIdForModel(views, null, model.id, form.agent);
@@ -166,9 +135,6 @@ export function narrowOrcaWorkerProvider(
   const entry = provider ? getModel(provider, model.id, form.agent) : undefined;
   if (!entry) return narrowed;
   const efforts: readonly string[] = entry.efforts ?? [];
-  // 该来源没有推理强度档位 → 不发送 effort(被控端对空档位表的显式 effort 报 INVALID_PARAMS),
-  // 与桌面「条目无档 → 省略」同口径。
-  // 老被控端的条目可能没有 efforts 字段:未知时保持原选择,交给被控端裁决。
   const effort = entry.efforts === undefined
     ? model.effort
     : efforts.length === 0
@@ -182,11 +148,6 @@ export function narrowOrcaWorkerProvider(
     : { ...narrowed, model: { ...model, providerId, effort, fast } };
 }
 
-/**
- * Worker 可选的来源目录(对齐桌面 CreateWorkerPopover 的 excludeSubscriptionDirect /
- * excludeChatBridgedCodex):SSH 远端 Lead 的 Worker 在远端运行,只能在本机桥接的来源
- * (订阅直连模型、chat 桥接 / 本地 OAuth 供应商)会被被控端拒绝,选择器里不列出。
- */
 export function orcaWorkerProvidersForLead(
   providers: readonly ProviderView[],
   sshRemote: boolean,
@@ -203,26 +164,23 @@ export function orcaWorkerProvidersForLead(
   });
 }
 
-/** 表单 → 被控端 enable-orca / worker:create 的共同字段。 */
 function formWireFields(form: OrcaWorkerFormValue) {
   if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
     throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
   }
-  const model = form.model;
+  const model = form.modelGroup?.effort && !form.executionDeviceId ? null : form.model;
   return {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
-    ...(model?.effort ? { effort: model.effort } : {}),
-    // 选了具体模型就显式发送 Fast(含 false):省略会让被控端沿用 Lead / 默认的 Fast,与表单相反。
-    // 「默认」模型(null)才省略,交给被控端一并解析。模型不支持 Fast 时被控端按 false 落。
+    ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
     ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
+    ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
     } : {}),
-    // Worker 的 Agent 所在电脑：只在被控电脑支持时由表单带上(缺省不发，旧被控端会静默丢掉)。
     ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
   };
 }
@@ -242,8 +200,6 @@ export function buildOrcaEnableOptions(
   };
 }
 
-// ─── 错误文案 ────────────────────────────────────────────────────────────────
-
 const ORCA_ERROR_CODES = [
   'PLUGIN_ENGINE_CANNOT_LEAD',
   'WORKER_LIMIT_HARD_EXCEEDED',
@@ -254,6 +210,8 @@ const ORCA_ERROR_CODES = [
   'PRECONDITION_FAILED',
   'WORKER_CREATION_IN_PROGRESS',
   'WORKER_NOT_FOUND',
+  'DUPLICATE_LABEL',
+  'WORKER_STATE_CHANGED',
   'ORCA_CREATE_UNCONFIRMED',
   'ORCA_ACTION_UNCONFIRMED',
 ] as const;
@@ -266,9 +224,31 @@ export function isOrcaDuplicateLabelError(error: unknown): boolean {
   return formatRemoteError(error).includes('DUPLICATE_LABEL');
 }
 
-/** 超时不是权威失败:主机可能仍在执行,结果以回查到的状态为准。 */
 export function isOrcaAmbiguousTimeout(error: unknown): boolean {
   return isAmbiguousTimeout(error);
+}
+
+const UNCONFIRMED_DISPATCH_ERROR_MARKERS = [
+  'ORCA_ACTION_UNCONFIRMED',
+  'DELIVERY_UNKNOWN',
+  'REMOTE_RESULT_UNKNOWN',
+  'PEER_RESET',
+  'BACKPRESSURE',
+  'NETWORK_ERROR',
+  'DEVICE_LINK_NOT_CONNECTED',
+  'NOT_CONNECTED',
+  'LINK_NOT_OPEN',
+  'DEVICE_OFFLINE',
+  'DEVICE_UNRESPONSIVE',
+  'NETWORK_UNAVAILABLE',
+  'Network request failed',
+] as const;
+
+export function isOrcaDispatchOutcomeUnconfirmed(error: unknown): boolean {
+  if (isInFlightDeviceLinkError(error) || isAmbiguousTimeout(error)) return true;
+  if (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error)) return true;
+  const text = formatRemoteError(error);
+  return UNCONFIRMED_DISPATCH_ERROR_MARKERS.some((marker) => text.includes(marker));
 }
 
 function isAmbiguousTimeout(error: unknown): boolean {
@@ -276,24 +256,18 @@ function isAmbiguousTimeout(error: unknown): boolean {
   return text.includes('INVOKE_TIMEOUT') || text.includes('REQUEST_TIMEOUT') || text.includes('DEVICE_LINK_TIMEOUT');
 }
 
-/**
- * 协同写操作失败 → 界面语言文案(已知错误码精确映射,其余走通用远程错误)。
- * fallbackKey 是未知错误时的动作前缀(如「开启协同失败。」);外层文案已说明动作时传 null。
- */
 export function describeOrcaError(error: unknown, fallbackKey: string | null): string {
   if (isOrcaUnsupportedError(error)) return i18n.t('session.collab.errors.unsupported');
   const text = formatRemoteError(error);
-  // 运行 Worker 的 Agent 的那台电脑 / 分享不可用：与任务里远程 Agent 出错同一套文案。
   if (text.includes('REMOTE_AGENT_DEVICE_UNREACHABLE')) return i18n.t('session.remoteError.REMOTE_AGENT_UNAVAILABLE');
   const shareCode = /REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE)/.exec(text)?.[0];
   if (shareCode) return i18n.t(`session.remoteError.${shareCode}`);
+  if (text.includes('DEVICE_LINK_ACCESS_REVOKED')) return i18n.t('session.screen.accessRevoked');
   const code = ORCA_ERROR_CODES.find((candidate) => text.includes(candidate));
   if (code) return i18n.t(`session.collab.errors.${code}`);
   const generic = humanizeRemoteError(error);
   return fallbackKey ? `${i18n.t(fallbackKey)}${generic ? ` ${generic}` : ''}` : generic;
 }
-
-// ─── 入口可用性 ──────────────────────────────────────────────────────────────
 
 export type OrcaCollabEntryStatus =
   | 'ineligible'
@@ -303,7 +277,6 @@ export type OrcaCollabEntryStatus =
   | 'unsupported'
   | 'unavailable';
 
-/** 能否挂协同入口(与桌面 resolveCollabEntryPolicy 同口径):Worker 子任务不能嵌套协同。 */
 export function isOrcaCollabEligible(
   session: Pick<RemoteSession, 'orcaRole' | 'orcaRemoteLead' | 'workspaceKind' | 'workingDir'> | null,
 ): boolean {
@@ -312,10 +285,6 @@ export function isOrcaCollabEligible(
   return session.workspaceKind === 'project' && !!session.workingDir?.trim();
 }
 
-/**
- * 读被控端的协同入口状态:能力声明 + 协同插件开关。已经是 Lead 的任务不再查插件开关
- * (团队已存在,管理操作由被控端逐次授权)。
- */
 export async function readOrcaCollabEntryStatus(
   maker: MobileMakerTransport,
   session: Pick<RemoteSession, 'orcaRole' | 'orcaRemoteLead' | 'workspaceKind' | 'workingDir' | 'remoteHostId'>,
@@ -356,32 +325,18 @@ export function orcaCollabEntryHint(status: OrcaCollabEntryStatus): string | nul
   }
 }
 
-// ─── 写操作 ──────────────────────────────────────────────────────────────────
-
 const TIMEOUT_RECOVERY_ATTEMPTS = 4;
 const TIMEOUT_RECOVERY_DELAY_MS = 3000;
-/** 回查的总时限:探针自身可能各走满隧道超时,只限次数不限时会把恢复窗口拖到分钟级。 */
 const TIMEOUT_RECOVERY_DEADLINE_MS = 30_000;
-/** 连续撞已占用 label 的上限(每次都是一次远端往返;正常一两次就能找到空位)。 */
 const MAX_LABEL_ATTEMPTS = 20;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/**
- * 开启协同。mutation 前重读能力(弹窗展示时的快照可能已随重连降级);隧道超时后回查
- * 被控端 Worker 列表 —— 非空即团队已提交,按成功返回;查不到才把原始超时抛出。
- */
-/**
- * 创建 Worker 前重读被控端能力:老被控端会忽略 workerPermissionMode、按它自己的默认权限
- * 建 Worker(可能是完全访问),与用户在手机上选的不符 —— 一律 fail-closed。
- */
 async function assertWorkerPermissionSupported(
   maker: MobileMakerTransport,
   agent: OrcaWorkerFormAgentKind,
   placement: { executionDeviceId?: string; agentDeviceId?: string | null; modelGroup?: OrcaWorkerFormValue['modelGroup'] | string },
 ): Promise<void> {
-  // 权限协议位属于 Lead 宿主。插件引擎 / 远端 Worker / 远程供应商 Worker 的 Agent 可以不在本机内置列表，
-  // 因此用 Lead 已注册的 Agent 查询宿主能力，不要求 Lead 也安装该 Worker Agent。
   const probeAgent = agent === 'acp' || placement.modelGroup || placement.executionDeviceId || typeof placement.agentDeviceId === 'string'
     ? (await maker.listAvailableAgents())[0]
     : agent;
@@ -394,13 +349,11 @@ async function assertWorkerPermissionSupported(
   if (placement.modelGroup && capabilities?.supportsOrcaWorkerModelGroup !== true) {
     throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Worker model groups');
   }
-  // 旧被控端会静默丢掉 agentDeviceId，把 Worker 建在别处：表单展示后被控端降级时同样 fail-closed。
   if (placement.agentDeviceId !== undefined && capabilities?.supportsOrcaWorkerAgentDevice !== true) {
     throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support choosing the Worker agent location');
   }
 }
 
-/** 隧道超时后按被控端 Worker 列表回查;predicate 命中即说明写操作已提交。 */
 async function probeCommittedWorker(
   maker: MobileMakerTransport,
   leadSessionId: string,
@@ -430,9 +383,6 @@ export async function enableOrcaTeam(
     const result = await maker.orca.enable(leadSessionId, options);
     return { workerSessionId: typeof result?.workerSessionId === 'string' ? result.workerSessionId : null };
   } catch (error) {
-    // 隧道超时不代表被控端没执行;ALREADY_EXISTS 说明已有团队(另一端刚开启 / 管线重跑),
-    // 但团队先于首个 Worker 落库,并发开启时首个 Worker 仍可能失败。两种都以被控端的
-    // Worker 列表为准:有 Worker 才算开启成功,查不到按原错误处理。
     const alreadyExists = formatRemoteError(error).includes('ALREADY_EXISTS');
     if (!alreadyExists && !isAmbiguousTimeout(error)) throw error;
     const committed = await probeCommittedWorker(maker, leadSessionId, () => true);
@@ -441,11 +391,6 @@ export async function enableOrcaTeam(
   }
 }
 
-/**
- * 追加 Worker:label 按现有团队派生,撞 DUPLICATE_LABEL(并发创建 / 已归档 Worker 占用)时跳过该 label 继续派生。
- * 隧道超时不是权威失败:按本次请求的确切 label 回查被控端,查到即成功;查不到抛
- * ORCA_CREATE_UNCONFIRMED,提示用户先看 Worker 列表,不让「超时→重试」建出第二个。
- */
 export async function createOrcaWorker(
   maker: MobileMakerTransport,
   leadSessionId: string,
@@ -476,8 +421,6 @@ export async function createOrcaWorker(
       throw new Error('[ORCA_CREATE_UNCONFIRMED] worker creation timed out and could not be confirmed');
     }
   };
-  // 与桌面 useOrcaWorkerSelection 同口径:已归档 Worker 不在列表里,但 label 在团队生命周期内
-  // 永久占用;被拒的 label 记下来继续派生下一个,不重复撞同一个。
   const allocated = existingWorkers
     .map((worker) => worker.label)
     .filter((label): label is string => !!label);
@@ -493,11 +436,6 @@ export async function createOrcaWorker(
   throw new Error('[DUPLICATE_LABEL] no unique worker label available');
 }
 
-/**
- * 归档 Worker(协同面板长按与 Worker 自身菜单共用)。隧道超时不是权威失败:只读回查一次
- * 团队,Worker 已不在列表里即归档已生效,按成功返回;仍在或回查失败时抛
- * ORCA_ACTION_UNCONFIRMED(提示以列表为准),由调用方回滚乐观状态。
- */
 export async function archiveOrcaWorker(
   maker: MobileMakerTransport,
   leadSessionId: string,
@@ -515,7 +453,202 @@ export async function archiveOrcaWorker(
   }
 }
 
-/** 新建页协同草稿所属目标(设备 + 工作区):目标变了草稿作废。 */
+export async function idleOrcaWorker(
+  maker: MobileMakerTransport,
+  leadSessionId: string,
+  workerId: string,
+): Promise<void> {
+  try {
+    await maker.orca.idleWorker(leadSessionId, workerId);
+  } catch (error) {
+    if (formatRemoteError(error).includes('ALREADY_IDLE')) return;
+    if (!isAmbiguousTimeout(error)) throw error;
+    const isIdle = await maker.orca.listWorkers(leadSessionId)
+      .then((raw) => parseOrcaTeamWorkers(raw).some((worker) => worker.workerId === workerId && worker.status === 'idle'))
+      .catch(() => false);
+    if (isIdle) return;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker idle timed out and could not be confirmed');
+  }
+}
+
+export function buildOrcaWorkerUpdatePatch(
+  baseline: { role: string; label: string },
+  draft: { role: string; label: string },
+): { role?: string; label?: string } | null {
+  const nextRole = draft.role.trim();
+  const nextLabel = draft.label.trim().toLowerCase();
+  const baseRole = baseline.role.trim();
+  const baseLabel = baseline.label.trim().toLowerCase();
+  const patch: { role?: string; label?: string } = {};
+  if (nextRole && nextRole !== baseRole) patch.role = nextRole;
+  if (nextLabel && nextLabel !== baseLabel) patch.label = nextLabel;
+  return patch.role !== undefined || patch.label !== undefined ? patch : null;
+}
+
+export async function updateOrcaWorker(
+  maker: MobileMakerTransport,
+  input: { leadSessionId: string; workerId: string; role?: string; label?: string },
+): Promise<void> {
+  try {
+    await maker.orca.updateWorker(input);
+  } catch (error) {
+    if (!isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker update timed out and could not be confirmed');
+  }
+}
+
+const DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS = 1_000;
+const DISPATCH_SNAPSHOT_MIN_RETAINED_SPAN_MS = 100;
+const DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS = 60_000;
+
+export function resolveOrcaDispatchSnapshotBeforeMs(params: {
+  messages?: readonly { role: string; createdAt?: string | null }[];
+  session?: Pick<RemoteSession, 'userSendAt' | 'lastActivityAt' | 'updatedAt' | 'createdAt' | '_count'> | null;
+  hasOlderMessages?: boolean;
+  usedSnapshotMs?: ReadonlySet<number>;
+  nowMs?: number;
+  recentLimit?: number;
+  salt?: number;
+}): number {
+  const nowMs = Math.max(0, Math.floor(params.nowMs ?? Date.now()));
+  const recentLimit = Math.max(1, params.recentLimit ?? 8);
+  const parseMs = (value?: string | null): number | null => {
+    if (!value) return null;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : null;
+  };
+
+  const historyTimestamps: number[] = [];
+  for (const msg of params.messages ?? []) {
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+    const ms = parseMs(msg.createdAt);
+    if (ms !== null) historyTimestamps.push(ms);
+  }
+  historyTimestamps.sort((a, b) => a - b);
+
+  let baseMs: number | null = null;
+  let windowStartIndex = 0;
+  const hasLoadedRecentWindow = historyTimestamps.length > 0;
+  if (hasLoadedRecentWindow) {
+    windowStartIndex = Math.max(0, historyTimestamps.length - recentLimit);
+    baseMs = historyTimestamps[windowStartIndex];
+  } else if (params.session) {
+    baseMs = parseMs(params.session.userSendAt)
+      ?? parseMs(params.session.lastActivityAt)
+      ?? parseMs(params.session.updatedAt)
+      ?? parseMs(params.session.createdAt);
+  }
+
+  const hasUnloadedOlder = params.hasOlderMessages === true
+    || (typeof params.session?._count?.messages === 'number'
+      && params.session._count.messages > (params.messages?.length ?? 0));
+
+  const maxAllowedMs = Math.max(0, nowMs - 1);
+  let upperBound = Math.max(
+    0,
+    Math.floor(baseMs !== null ? Math.min(baseMs, maxAllowedMs) : maxAllowedMs),
+  );
+  const compactLowerBound = Math.max(0, upperBound - DISPATCH_SNAPSHOT_COMPACT_WINDOW_MS + 1);
+  let lowerBound: number;
+  if (hasLoadedRecentWindow && (windowStartIndex > 0 || hasUnloadedOlder)) {
+    const scanStartIndex = windowStartIndex > 0 ? windowStartIndex : 1;
+    let selectedRange: { lo: number; hi: number } | null = null;
+    let widestRange: { lo: number; hi: number; span: number } | null = null;
+    for (let i = scanStartIndex; i < historyTimestamps.length; i += 1) {
+      const hi = Math.max(0, Math.floor(Math.min(historyTimestamps[i], maxAllowedMs)));
+      const prev = historyTimestamps[i - 1];
+      const lo = prev < hi ? prev + 1 : hi;
+      const gapSpan = hi - lo + 1;
+      if (gapSpan >= DISPATCH_SNAPSHOT_MIN_STRICT_SPAN_MS) {
+        selectedRange = { lo, hi };
+        break;
+      }
+      if (!widestRange || gapSpan > widestRange.span) {
+        widestRange = { lo, hi, span: gapSpan };
+      }
+    }
+    if (selectedRange) {
+      lowerBound = selectedRange.lo;
+      upperBound = selectedRange.hi;
+    } else if (widestRange && widestRange.span >= DISPATCH_SNAPSHOT_MIN_RETAINED_SPAN_MS) {
+      lowerBound = widestRange.lo;
+      upperBound = widestRange.hi;
+    } else {
+      lowerBound = compactLowerBound;
+    }
+  } else {
+    lowerBound = compactLowerBound;
+  }
+  const span = upperBound - lowerBound + 1;
+
+  let candidate = upperBound;
+  if (span > 1) {
+    const salt = Number.isFinite(params.salt) ? Math.floor(params.salt as number) : 0;
+    const mixed = Math.imul((nowMs & 0xffffffff) ^ (salt & 0xffffffff), 2654435761) >>> 0;
+    candidate = upperBound - (mixed % span);
+  }
+
+  const used = params.usedSnapshotMs;
+  if (used && used.has(candidate)) {
+    let found = false;
+    if (span > 1) {
+      for (let step = 1; step < span; step += 1) {
+        const next = lowerBound + ((candidate - lowerBound - step + span) % span);
+        if (!used.has(next)) {
+          candidate = next;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) {
+      candidate = lowerBound;
+      while (candidate > 0 && used.has(candidate)) candidate -= 1;
+      while (used.has(candidate)) candidate += 1;
+    }
+  }
+  return candidate;
+}
+
+export async function dispatchOrcaWorkerTask(
+  maker: MobileMakerTransport,
+  leadSessionId: string,
+  workerSessionId: string,
+  task: string,
+  snapshotBeforeMs: number,
+): Promise<void> {
+  const trimmed = task.trim();
+  if (!trimmed) throw new Error('[INVALID_PARAMS] task required');
+  if (!Number.isFinite(snapshotBeforeMs) || snapshotBeforeMs < 0) {
+    throw new Error('[INVALID_PARAMS] snapshotBeforeMs must be a non-negative number');
+  }
+  try {
+    await maker.orca.dispatchUiAssignment(leadSessionId, workerSessionId, trimmed, snapshotBeforeMs, false);
+  } catch (error) {
+    if (!isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker dispatch timed out and could not be confirmed');
+  }
+}
+
+export interface OrcaTeamBarSummary {
+  total: number;
+  running: number;
+  errorCount: number;
+  remoteCount: number;
+}
+
+export function summarizeOrcaTeamBar(workers: readonly OrcaTeamWorker[]): OrcaTeamBarSummary {
+  let running = 0;
+  let errorCount = 0;
+  let remoteCount = 0;
+  for (const worker of workers) {
+    if (worker.status === 'running') running += 1;
+    if (worker.status === 'error') errorCount += 1;
+    if (worker.executionDevice) remoteCount += 1;
+  }
+  return { total: workers.length, running, errorCount, remoteCount };
+}
+
 export function orcaCollabDraftTargetKey(
   deviceId: string | null | undefined,
   workspaceKind: string | null | undefined,
@@ -524,9 +657,6 @@ export function orcaCollabDraftTargetKey(
   return [deviceId ?? '', workspaceKind ?? '', workingDir ?? ''].join('\u0000');
 }
 
-// ─── 新建任务开启协同失败的跨页提示 ──────────────────────────────────────────
-// 新建页在后台管线里开启协同;失败时任务照单任务继续,提示要在跳转后的会话页出现。
-// 会话页通常在失败发生前就已挂载,所以既要能在挂载时取走,也要能在失败时推给已挂载的页面。
 const orcaStartFailures = new Map<string, string>();
 const orcaStartFailureListeners = new Set<(sessionId: string) => void>();
 

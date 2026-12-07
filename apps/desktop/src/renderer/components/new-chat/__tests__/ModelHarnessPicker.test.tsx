@@ -5,6 +5,13 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import dictionary from '../../../i18n/locales/zh-CN/common.json';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineSessionCreateFields,
+  resolveActivePluginEngine,
+  resolveHostRoutedPluginHarnessModelId,
+  type PluginEngineChoice,
+} from '@/lib/pluginEngineSelection';
 import { ModelHarnessPicker } from '../ModelHarnessPicker';
 import { ModelConfigFlyout } from '../ModelConfigFlyout';
 
@@ -51,8 +58,6 @@ function entry(kind: 'gateway' | 'chat-only' = 'gateway') {
 }
 
 describe('model harness choices', () => {
-  // #4477 unit: the remote model row previously skipped native metadata entirely.
-  // The target's 100K preview must win over the local preferences and static catalog.
   it.each([true, false])('shows remote native metadata without a controller/catalog fallback (available=%s)', async available => {
     setDataOwnerGeneration('test-owner');
     onTestFinished(() => {
@@ -114,7 +119,6 @@ describe('model harness choices', () => {
     expect(
       container.querySelector('[data-engine-capsule]')?.getAttribute('data-engine-capsule'),
     ).toBe('pi');
-    // Cindy AI serves Messages, Responses and Gemini itself: no engine is compatibility mode.
     expect(screen.getByRole('button', { name: 'Pi · Google Gemini · 推荐' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Codex · Responses' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Claude Code · Messages' })).toBeTruthy();
@@ -224,5 +228,196 @@ describe('model harness choices', () => {
       expect((button as HTMLButtonElement).disabled).toBe(true);
     }
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
+    const onChange = vi.fn();
+    const onSelectPlugin = vi.fn();
+    const grokEngine = {
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [{ id: 'default' as const, displayName: 'Default' }],
+      defaultPermissionMode: 'default' as const,
+      hostModelRouting: { protocols: ['openai-responses' as const] },
+    };
+    render(
+      <ModelHarnessPicker
+        entry={entry()}
+        value="pi"
+        onChange={onChange}
+        pluginHarnesses={[{
+          engine: grokEngine,
+          active: false,
+          onSelect: onSelectPlugin,
+        }]}
+      />,
+    );
+    const grokBtn = screen.getByRole('button', { name: 'Grok' });
+    fireEvent.click(grokBtn);
+    expect(onSelectPlugin).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+
+    const active = resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'grok-4.6',
+      effort: 'high',
+      permissionMode: 'default',
+    });
+    expect(active).not.toBeNull();
+    expect(pluginEngineSessionCreateFields(active!)).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      model: 'grok-4.6',
+      effort: 'high',
+    });
+    expect(resolveActivePluginEngine([grokEngine], {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xai',
+      modelId: 'default',
+    })).toBeNull();
+
+    const responsesCaps = { codex: { outboundApi: 'openai-responses', nativeApi: 'openai-responses' } };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'openai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'openai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xd', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'my-openrouter', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([grokEngine]);
+
+    const takenOutAccountView = {
+      ...grokEngine,
+      key: '_root__grok-acp:grok~abcd1234',
+      providerId: 'acp-plugin:_root__grok-acp:grok~abcd1234',
+      accountProviderOf: '_root__grok-acp:grok',
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine, takenOutAccountView],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
+
+    const anthropicHarness = {
+      ...grokEngine,
+      key: '_root__claude-acp:claude',
+      providerId: 'acp-plugin:_root__claude-acp:claude',
+      hostModelRouting: { protocols: ['anthropic-messages' as const] },
+    };
+    const chatHarness = {
+      ...grokEngine,
+      key: '_root__chat-acp:chat',
+      providerId: 'acp-plugin:_root__chat-acp:chat',
+      hostModelRouting: { protocols: ['openai-chat' as const] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [anthropicHarness, chatHarness],
+        {
+          providerId: 'my-chat-relay',
+          capabilities: {
+            pi: { outboundApi: 'openai-completions', nativeApi: 'anthropic-messages' },
+          },
+        },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([chatHarness]);
+
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'xai', capabilities: responsesCaps },
+        'remote-device-1',
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [{ ...grokEngine, deviceId: 'remote-device-1' }],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([]);
+
+    const xaiOnlyHarness = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['openai-responses' as const], providers: ['xai'] },
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai-api', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: null } },
+      ),
+    ).toEqual([]);
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [xaiOnlyHarness],
+        { providerId: 'xai~acc2', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([xaiOnlyHarness]);
+
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'codex-account-2', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: 'codex' } },
+      ),
+    ).toEqual([]);
+
+    const multiRuntimeEntry = {
+      modelId: 'gpt-x',
+      capabilities: {
+        codex: { outboundApi: 'openai-responses', wireModelId: 'gpt-x' },
+        'claude-code': { outboundApi: 'anthropic-messages', wireModelId: 'chatgpt/gpt-x' },
+      },
+    };
+    const messagesOnlyHarness: PluginEngineChoice = {
+      ...grokEngine,
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+    };
+    expect(
+      resolveHostRoutedPluginHarnessModelId(messagesOnlyHarness, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('chatgpt/gpt-x');
+    expect(
+      resolveHostRoutedPluginHarnessModelId(grokEngine, multiRuntimeEntry, 'codex', 'gpt-x'),
+    ).toBe('gpt-x');
   });
 });

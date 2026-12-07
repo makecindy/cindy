@@ -269,8 +269,8 @@
       "subscribeAssistantReply": "Kann die Antworten der KI lesen und umschreiben",
       "subscribeAssistantReplyDetail": "Verarbeitet jede fertige KI-Antwort: Kann den Text überarbeiten oder umschreiben (ersetzt ihn direkt, ohne das Original zu behalten) oder die Antwortblase durch eine eigene gerenderte Karte ersetzen (in diesem Fall bleibt der Originaltext erhalten und lässt sich durch einmaliges Tippen anzeigen).",
       "card": "Stellt Nachrichtenkarten dar",
-      "cardExternalLink": "Karten können externe Links enthalten, die nach Bestätigung deinen Browser öffnen",
-      "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks erscheint ein Bestätigungsdialog. Die URL öffnet sich erst nach deiner Zustimmung im Systembrowser. Nur http/https-Adressen sind erlaubt.",
+      "cardExternalLink": "Externe Links in Karten öffnen sich beim Anklicken direkt im Browser",
+      "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks wird die URL direkt im Systembrowser geöffnet. Nur http/https-Adressen sind erlaubt.",
       "notify": "Kann Systemhinweise anzeigen (dezentes Banner am oberen Bildschirmrand)",
       "notifyDetail": "Der Hinweistext stammt von diesem Plugin und ist mit dessen Namen gekennzeichnet. Hinweise werden automatisch ausgeblendet und blockieren nie deine Arbeit.",
       "badge": "Kann am Eintrag „Plugins“ eine Ungelesen-Markierung anzeigen",
@@ -395,6 +395,13 @@
     "failed": "Interaktive Seiten konnten nicht aktiviert werden. Prüfe die Verbindung und die Plugin-Version und versuche es erneut."
   },
   "openLinkHost": "{{host}} öffnen",
+  "structuredStatusRunning": "Läuft",
+  "structuredStatusQueued": "In Warteschlange",
+  "structuredStatusSuccess": "Erfolgreich",
+  "structuredStatusFailure": "Fehlgeschlagen",
+  "structuredStatusWaiting": "Wartet",
+  "structuredStatusCancelled": "Abgebrochen",
+  "structuredStatusSkipped": "Übersprungen",
   "prStatus": {
     "checksFailed": "Fehlgeschlagen",
     "checksPending": "Ausstehend",
@@ -423,6 +430,18 @@
   "market": {
     "title": "Plugin-Marktplatz",
     "installDestination": "Installieren auf: {{device}}",
+    "categories": {
+      "label": "Plugins nach Kategorie filtern",
+      "all": "Alle Kategorien",
+      "productivity": "Produktivität",
+      "communication": "Kommunikation",
+      "creative": "Kreativität",
+      "knowledge": "Suche & Wissen",
+      "development": "Entwicklung",
+      "assistant": "KI-Assistenten",
+      "lifestyle": "Freizeit",
+      "other": "Sonstige"
+    },
     "filterLabel": "Plugins nach Quelle filtern",
     "filter": {
       "all": "Alle",

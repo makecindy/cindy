@@ -1,8 +1,5 @@
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
-/** Shared flat menus for message file references. HTML exposes page/source actions;
- * other files retain file operations. Local reveal and remote download occupy
- * the same slot. Path resolution stays lazy until an action is selected. */
 
 import { lazy, Suspense, useRef, useState, type ReactElement } from 'react';
 import {
@@ -23,10 +20,10 @@ import { formatFileLocation, type FileLocation } from '@/lib/fileLocation';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
   openDirInSidebarFileBrowser,
@@ -45,7 +42,6 @@ import { openHtmlFileByPreference } from './messageLinkActions';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { isSeparateLinkActivation, linkMenuPosition } from './linkInteraction';
 
-// Load source preview only when requested; TextLightbox itself renders Markdown links.
 const SourcePreview = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
 );
@@ -60,8 +56,6 @@ export interface UseFileChipContextMenu {
   menu: ReactElement;
 }
 
-/** sidebarOpenSessionId overrides the browser target, never the file origin.
- * onViewSource reuses a caller's preview; other HTML references use TextLightbox. */
 export function useFileChipContextMenu({
   fileName,
   getAbsPath,
@@ -71,28 +65,25 @@ export function useFileChipContextMenu({
   onViewSource,
   location,
 }: {
-  /** Menu eligibility only; remote opening also checks the resolved path. */
   fileName: string;
   getAbsPath: () => Promise<string> | string;
   canOpenInBrowser?: boolean;
   sidebarFileBrowserKind?: 'file' | 'directory';
   sidebarOpenSessionId?: string;
   onViewSource?: () => void | Promise<void>;
-  /** Only supplied by resolved Markdown references; existing path-copy stays absolute. */
   location?: FileLocation;
 }): UseFileChipContextMenu {
   const { t } = useTranslation();
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const [sourcePath, setSourcePath] = useState<string | null>(null);
-  // 远程会话(device-link / SSH):文件字节在远端机器,「复制文件 / 定位」改走
-  // 取回缓存副本;「复制路径」保留远端原始路径;HTML 使用远程预览服务。
-  // 聊天流外 context 是 local 默认值。
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
-  const sidebarFileTargetSessionId = useSidebarTargetSessionId(sessionFileCtx.sessionId);
+  const sidebarFileTargetSessionId = useSidebarTargetSessionId(
+    sessionFileCtx.disableFileSidebar ? undefined : sessionFileCtx.sessionId,
+  );
   const sidebarBrowserTargetSessionId = useSidebarTargetSessionId(
-    sidebarOpenSessionId ?? sessionFileCtx.sessionId,
+    sessionFileCtx.disableFileSidebar ? undefined : sidebarOpenSessionId ?? sessionFileCtx.sessionId,
   );
   const copyLocation =
     location && sidebarFileBrowserKind === 'file'
@@ -137,7 +128,6 @@ export function useFileChipContextMenu({
     setMenuPos(null);
     const abs = await getAbsPath();
     if (remoteOrigin) {
-      // 远端路径本机不存在:文件 / 文件夹下载到系统下载文件夹后再定位。
       await downloadRemoteChatEntry(remoteOrigin, sessionFileCtx.workingDir, abs);
       return;
     }
@@ -189,8 +179,6 @@ export function useFileChipContextMenu({
         await openFileInSidebarFileBrowser(sessionId, rel);
         return;
       }
-      // 远程来源的绝对路径位于远端机器，不能按“本机外部拖入”读取；本地来源则
-      // 复用文件浏览器的外部文件拖入语义，以只读方式预览 workdir 外文件。
       if (remoteOrigin) {
         toast.error(t('chat.markdownRenderer.openInSidebarFileBrowserOutsideWorkdir'));
         return;
@@ -261,20 +249,7 @@ export function useFileChipContextMenu({
           if (!open) setMenuPos(null);
         }}
       >
-        <DropdownMenuTrigger asChild>
-          <span
-            aria-hidden
-            data-fixed-menu-anchor
-            style={{
-              position: 'fixed',
-              left: menuPos?.x ?? 0,
-              top: menuPos?.y ?? 0,
-              width: 0,
-              height: 0,
-              pointerEvents: 'none',
-            }}
-          />
-        </DropdownMenuTrigger>
+        <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
         <DropdownMenuContent
           align="start"
           sideOffset={2}

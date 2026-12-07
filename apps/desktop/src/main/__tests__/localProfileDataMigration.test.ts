@@ -61,8 +61,6 @@ afterEach(async () => {
 });
 
 describe('adoptLocalProfileDatabase', () => {
-  // #12399: the DB alone could be adopted while the three runtime keys stayed local.
-  // Unit tier, isolated SQLite snapshot and synthetic ciphertext, no OS keychain.
   it.each(['link', 'exclusive-copy'])('adopts proven runtime keys and recovers source and staging faults (%s)', async (publication) => {
     const { root, deps } = await fixture();
     if (publication === 'exclusive-copy') {
@@ -93,8 +91,6 @@ describe('adoptLocalProfileDatabase', () => {
     await fs.writeFile(key('local-v1', 'orphan', 'pi'), 'fixture-orphan');
     expect(reserveLocalProfileDataOwnerDetailed('owner-a', root, 'cindy', true).status).toBe('claimed');
     expect(recoverPendingLocalProfileDataOwner('owner-a', root, 'cindy')).toBe('finalized');
-    // Force the source-read fallback for Pi and the frozen-digest fallback for rekeyed.
-    // Keep its ciphertext write unavailable for the entire first login.
     let sourceFaults = 0;
     let stagingFaults = 0;
     const open = syncFs.openSync;
@@ -173,17 +169,18 @@ describe('adoptLocalProfileDatabase', () => {
     const source = path.join(root, 'cindy-local-v1.db');
     const target = path.join(root, 'cindy-owner-a.db');
     await fs.writeFile(source, 'local-db');
-    const writeFile = originalFs.writeFileSync;
-    const failReceipt = vi.spyOn(originalFs, 'writeFileSync').mockImplementation((...args) => {
-      if (String(args[0]).includes('.model-visibility-adoption.v1.json')) {
+    const open = originalFs.openSync;
+    const failReceipt = vi.spyOn(originalFs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (String(file).startsWith(`${target}.model-visibility-adoption.v1.json.`)) {
         throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
       }
-      return writeFile.apply(originalFs, args);
+      return open(file, flags, mode);
     });
-    expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('failed');
-    await expect(fs.access(target)).rejects.toThrow();
-    expect(await fs.readFile(source, 'utf8')).toBe('local-db');
-    failReceipt.mockRestore();
+    try {
+      expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('failed');
+      await expect(fs.access(target)).rejects.toThrow();
+      expect(await fs.readFile(source, 'utf8')).toBe('local-db');
+    } finally { failReceipt.mockRestore(); }
     expect((await adoptLocalProfileDatabase('owner-a', deps)).status).toBe('adopted');
     expect(readModelVisibilityAdoption(target)).toBe('adopted');
   });
@@ -259,7 +256,6 @@ describe('adoptLocalProfileDatabase', () => {
       await fs.writeFile(source, 'local-db');
       await createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.copyNoReplace(source, target);
       const originalReceipt = await fs.readFile(receipt, 'utf8');
-      // Reproduce a crash after the durable published marker but before cleanup.
       await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'interrupted', phase: 'published' }));
       if (state === 'replaced') {
         await fs.rename(target, `${target}.retained-original`);
@@ -1061,8 +1057,6 @@ describe('adoptLocalProfileDatabase', () => {
       phase: 'copying',
     });
 
-    // The lock holder must still be able to publish its replacement marker;
-    // passive inspection must not recreate the canonical path first.
     const writerTemp = `${pending}.writer.tmp`;
     await fs.writeFile(
       writerTemp,
@@ -1207,8 +1201,6 @@ describe('adoptLocalProfileDatabase', () => {
       fs: {
         ...deps.fs,
         link: async (source, destination) => {
-          // Model another initializer winning the target race after the
-          // adoption preflight but before publication.
           await fs.writeFile(destination, 'cloud-db');
           return fs.link(source, destination);
         },
@@ -1248,8 +1240,6 @@ describe('adoptLocalProfileDatabase', () => {
 
     const adoption = adoptLocalProfileDatabase('owner-a', racingDeps);
     await backupStartedPromise;
-    // A separate initializer can create the cloud target after the adoption
-    // preflight; the atomic target claim must preserve that database.
     await fs.writeFile(target, 'cloud-db');
     releaseBackup();
 
@@ -1468,8 +1458,6 @@ describe('adoptLocalProfileDatabase', () => {
       adoptLocalProfileDatabase('owner-a', {
         ...deps,
         acquireSourcePublicationBarrier: async () => ({
-          // Entry and post-backup checks pass. Losing the helper before the
-          // final post-publication check must retract our target.
           isHeld: () => ++heldChecks <= 2,
           release,
         }),

@@ -6,8 +6,8 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -20,27 +20,16 @@ import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { activateInlineLinkFromKeyboard, linkMenuPosition } from './linkInteraction';
 
-/**
- * UserAttachmentChip — 用户消息下方的文件附件 chip(与正文里的 `@file` 引用
- * chip 是两种呈现;此前只有 onClick,右键无反应,与 UserFileChip 交互不一致,
- * Issue #1811 讨论中实捉)。左键保持既有行为:安全降级附件走另存流程,其余
- * 文本预览 / 交系统默认应用。右键:
- *   - 普通附件 → 共享文件 chip 菜单(复制 / 路径 / 定位等,与 UserFileChip 同款);
- *   - 安全降级附件 → 仅「另存为…」单项。受控 `.bin` 副本的路径不该经「复制
- *     文件路径 / 打开所在目录」外泄,打开类动作更会绕过降级本身。
- */
 export function UserAttachmentChip({
   file,
   onOpenTextPreview,
 }: {
   file: { name: string; path: string };
-  /** 文本预览分支的回调:父组件记录 chip 元素(关闭预览后焦点复位)并开 lightbox。 */
   onOpenTextPreview: (chip: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   const sessionFileCtx = useChatSessionFile();
   const downloadOnly = isSafetyDowngradedAttachment(file);
-  // Rules-of-hooks:两个菜单 hook/状态都无条件建,按 downloadOnly 选用其一。
   const ctxMenu = useFileChipContextMenu({
     fileName: file.name,
     getAbsPath: () => file.path,
@@ -56,20 +45,7 @@ export function UserAttachmentChip({
         if (!open) setSaveMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: saveMenuPos?.x ?? 0,
-            top: saveMenuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={saveMenuPos?.x ?? 0} y={saveMenuPos?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

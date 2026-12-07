@@ -102,6 +102,7 @@
     "linkNotOpen": "A conexão de controle com o computador foi desconectada e está sendo restabelecida.",
     "accountChanged": "A conta ou o espaço de trabalho do Codex mudou. Atualize a cota e confirme novamente.",
     "offerExpired": "A oferta de redefinição do Codex expirou. Atualize a cota e confirme novamente.",
+    "taskBusyArchiveBlocked": "Esta tarefa ainda está em execução ou tem trabalho em segundo plano. Pare-a antes de arquivar.",
     "preconditionFailed": "As condições da operação mudaram. Atualize e confirme novamente.",
     "transient": "A rede ou o computador remoto está temporariamente indisponível. Sincronize novamente mais tarde.",
     "callFailed": "A chamada remota não foi concluída. Tente novamente em instantes.",

@@ -1,19 +1,4 @@
-/**
- * Host MCP tool-result backfill helpers for ACP and cross-harness engines.
- *
- * External agent harnesses can omit `content`/`rawOutput` on `tool_call_update`
- * (e.g. Antigravity CLI `agy acp` on short MCP outputs) OR wrap/truncate large
- * MCP responses into non-JSON prose / file-spillover notices (e.g. Antigravity's
- * truncation preview, Claude Code's `<persisted-output>`, Codex's token
- * truncation), destroying Host-injected presentation tokens (`xdt_card_id`,
- * `xdt_anchor_card_id`, `xdt_card_turn_end`, `xdt_media_produced`, etc.).
- *
- * This module is the single source of truth shared by `codexHttpBridge` (recording
- * Host MCP `tools/call` receipts), `AcpUpdateTranslator` (local ACP recovery),
- * `startRemote` (device-hosted ACP recovery), and `hostMcpPresentationStore`
- * (cross-engine recovery for Codex / Claude Code / Pi).
- */
-
+import { isProcessMediaUrl, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import { projectToolResultPresentation } from '@cindy/maker-shared/tool-result-compaction';
 import type { AgentEvent } from '../../types/events.js';
 import type {
@@ -26,6 +11,9 @@ export const ACP_MCP_RECEIPT_MAX_TEXT_CHARS = 200_000;
 const DEFAULT_MAX_RECEIPTS = 64;
 const DEFAULT_RECEIPT_TTL_MS = 5 * 60 * 1000;
 const MAX_TRACKED_REMOTE_TOOLS = 512;
+const MAX_RECEIPT_PROCESS_MEDIA_ITEMS = 8;
+const MAX_RECEIPT_PROCESS_MEDIA_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_BUCKET_MEDIA_BYTES = 16 * 1024 * 1024;
 
 const HOST_PRESENTATION_CARD_ID_KEYS = ['xdt_card_id', 'xdt_anchor_card_id'] as const;
 const HOST_PRESENTATION_BOOLEAN_KEYS = [
@@ -62,6 +50,7 @@ export interface RecordedMcpToolResult {
   input?: unknown;
   fullText: string;
   isError: boolean;
+  processMedia?: NativeToolMedia[];
 }
 
 export interface McpToolResultBucket {
@@ -75,6 +64,7 @@ export interface CreateMcpToolResultBucketOptions {
   maxEntries?: number;
   ttlMs?: number;
   maxTextChars?: number;
+  maxTotalMediaBytes?: number;
   now?: () => number;
   exactInputOnly?: boolean;
 }
@@ -98,11 +88,6 @@ function parsePresentationJsonEnvelope(
   }
 }
 
-/**
- * Extracts Host presentation tokens (card pairing, turn-end placement, media
- * references, and suppression flags) from a structured JSON tool result.
- * Returns `null` when `text` is not a valid JSON object or carries no tokens.
- */
 export function extractHostPresentationTokens(text: string): Record<string, unknown> | null {
   if (typeof text !== 'string' || !HOST_PRESENTATION_TOKEN_RE.test(text)) return null;
   const parsed = parsePresentationJsonEnvelope(text);
@@ -132,20 +117,10 @@ export function extractHostPresentationTokens(text: string): Record<string, unkn
   return Object.keys(tokens).length > 0 ? tokens : null;
 }
 
-/** Fast check for whether a tool result JSON carries Host presentation tokens. */
 export function hasHostPresentationTokens(text: string): boolean {
   return extractHostPresentationTokens(text) !== null;
 }
 
-/**
- * Returns `true` when `candidateText` preserves every Host presentation token
- * carried by `authoritativeText` (or when `authoritativeText` carries none).
- *
- * Engine-agnostic: catches Antigravity truncation notices, Claude Code
- * `<persisted-output>` wrappers, Codex token truncations, and any future
- * harness that mangles JSON or drops presentation fields without hardcoding
- * engine-specific wording.
- */
 export function preservesHostPresentationTokens(
   candidateText: string,
   authoritativeText: string,
@@ -169,17 +144,6 @@ export function preservesHostPresentationTokens(
   return true;
 }
 
-/**
- * Decides whether a Host MCP receipt should replace the engine's reported
- * `tool_result` text:
- * - Interrupted calls preserve the interruption; failed calls only backfill
- *   when the engine omitted the error text and the Host also reports an error.
- * - Empty successful engine outputs backfill from the Host receipt.
- * - Non-empty outputs that broke JSON or dropped Host presentation tokens
- *   recover from the authoritative Host receipt.
- * - Intact non-empty outputs (including native JSON carrying its own tokens or
- *   plain responses with no presentation tokens) pass through unchanged.
- */
 export function shouldUseHostMcpReceipt(
   engineText: string,
   receipt: McpToolResultReceipt,
@@ -191,10 +155,17 @@ export function shouldUseHostMcpReceipt(
   return !preservesHostPresentationTokens(engineText, receipt.fullText);
 }
 
-/**
- * Clips tool output to `maxChars` without destroying JSON or dropping Host
- * presentation tokens when the payload exceeds the receipt buffer limit.
- */
+export function shouldAttachHostMcpProcessMedia(
+  existingMediaCount: number,
+  receipt: McpToolResultReceipt,
+  status: 'done' | 'failed' | 'interrupted' = 'done',
+): boolean {
+  if (existingMediaCount > 0 || !receipt.processMedia?.length) return false;
+  if (status === 'interrupted') return false;
+  if (status === 'failed') return receipt.isError;
+  return true;
+}
+
 export function clipMcpToolResultText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const tokens = extractHostPresentationTokens(text);
@@ -208,7 +179,6 @@ export function clipMcpToolResultText(text: string, maxChars: number): string {
       delete compacted[key];
       return false;
     };
-    // Priority: booleans & card IDs first, then single media URLs, then arrays.
     for (const key of HOST_PRESENTATION_BOOLEAN_KEYS) {
       if (key in tokens) trySet(key, tokens[key]);
     }
@@ -253,15 +223,6 @@ export function clipMcpToolResultText(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n…`;
 }
 
-/**
- * Parses an ACP tool display/wire name into `{ serverName, toolName }`.
- *
- * Supports:
- * - `mcp__<server>__<tool>` (Cindy / Claude / normalized Antigravity MCP format)
- * - `mcp:<server>:<tool>`
- * - `mcp_<sanitizedServer>_<tool>` when `serverNames` is provided (un-normalized ACP agents)
- * - `<sanitizedServer>___<tool>` when `serverNames` is provided
- */
 export function parseAcpMcpToolName(
   rawName: string,
   serverNames?: readonly string[],
@@ -311,8 +272,6 @@ export function parseAcpMcpToolName(
     }
   }
 
-  // Match only a mounted server. Long names truncated with a hash cannot be
-  // recovered from the wire name and are intentionally not supported here.
   for (const server of sortedServers) {
     const prefix = `${server.replace(/[^A-Za-z0-9_-]/g, '_')}___`;
     if (rawName.startsWith(prefix) && rawName.length > prefix.length) {
@@ -344,14 +303,6 @@ function canonicalizeValue(value: unknown, seen: WeakSet<object>): unknown {
   }
 }
 
-/**
- * Produces a stable JSON key for matching an ACP `tool_use` input against the
- * HTTP MCP `tools/call` arguments.
- *
- * Strips Antigravity's injected top-level `toolSummary` field (which `agy-mcp.js`
- * strips from ACP `rawInput` while `agy` still sends it over HTTP MCP) and
- * normalizes `undefined`/`null` to `{}`.
- */
 export function canonicalizeMcpToolInput(value: unknown): string {
   let root: unknown = value;
   if (root === undefined || root === null) {
@@ -371,11 +322,6 @@ function canonicalizeJson(value: unknown): string {
   }
 }
 
-/**
- * Extracts a secondary routing key for gateway tools (`ghost_call`, `call_tool`,
- * `run_tool`, `describe_tool`, `ghost_info`, `ghost_manual`) so minor argument
- * normalization drift still matches safely without cross-matching different targets.
- */
 function secondaryTargetKey(toolName: string, input: unknown): string | null {
   if (!isPlainRecord(input)) return null;
   if (toolName === 'ghost_call') {
@@ -400,6 +346,39 @@ function secondaryTargetKey(toolName: string, input: unknown): string | null {
   return null;
 }
 
+export function isPortableAcpToolMedia(item: unknown): item is NativeToolMedia {
+  if (!isPlainRecord(item) || (item.kind !== 'image' && item.kind !== 'video') || item.path != null) return false;
+  if (item.data != null && typeof item.data !== 'string') return false;
+  if (item.url != null) {
+    return typeof item.url === 'string' && (
+      isProcessMediaUrl(item.url) || /^data:(?:image|video)\/[a-zA-Z0-9.+-]+;base64,/.test(item.url)
+    );
+  }
+  return typeof item.data === 'string' && item.data.length > 0;
+}
+
+function measureNativeToolMediaBytes(item: NativeToolMedia): number {
+  return (item.data?.length ?? 0) + (item.url?.length ?? 0);
+}
+
+function clipReceiptProcessMedia(
+  items: readonly NativeToolMedia[] | undefined,
+  maxBytes: number,
+): { processMedia?: NativeToolMedia[]; mediaBytes: number } {
+  if (!Array.isArray(items) || items.length === 0 || maxBytes <= 0) return { mediaBytes: 0 };
+  const kept: NativeToolMedia[] = [];
+  let mediaBytes = 0;
+  for (const item of items) {
+    if (kept.length >= MAX_RECEIPT_PROCESS_MEDIA_ITEMS) break;
+    if (!isPortableAcpToolMedia(item)) continue;
+    const size = measureNativeToolMediaBytes(item);
+    if (size === 0 || mediaBytes + size > maxBytes) continue;
+    kept.push(item);
+    mediaBytes += size;
+  }
+  return kept.length > 0 ? { processMedia: kept, mediaBytes } : { mediaBytes: 0 };
+}
+
 interface StoredReceipt {
   serverName: string;
   toolName: string;
@@ -407,47 +386,73 @@ interface StoredReceipt {
   targetKey: string | null;
   fullText: string;
   isError: boolean;
+  processMedia?: NativeToolMedia[];
+  mediaBytes: number;
   recordedAt: number;
 }
 
-/**
- * Bounded, session-scoped FIFO store for Host MCP `tools/call` outputs.
- *
- * Entries expire lazily on `record` / `take` (no timers) and are discarded when
- * the owning ACP session closes.
- */
 export function createMcpToolResultBucket(
   opts: CreateMcpToolResultBucketOptions = {},
 ): McpToolResultBucket {
   const maxEntries = opts.maxEntries ?? DEFAULT_MAX_RECEIPTS;
   const ttlMs = opts.ttlMs ?? DEFAULT_RECEIPT_TTL_MS;
   const maxTextChars = opts.maxTextChars ?? ACP_MCP_RECEIPT_MAX_TEXT_CHARS;
+  const maxTotalMediaBytes = opts.maxTotalMediaBytes ?? DEFAULT_MAX_BUCKET_MEDIA_BYTES;
   const now = opts.now ?? Date.now;
   const inputKeyFor = opts.exactInputOnly
     ? (input: unknown) => canonicalizeJson(input ?? {})
     : canonicalizeMcpToolInput;
   const entries: StoredReceipt[] = [];
+  let totalMediaBytes = 0;
 
   const prune = (ts: number): void => {
     while (entries.length > 0 && ts - entries[0]!.recordedAt > ttlMs) {
-      entries.shift();
+      const expired = entries.shift()!;
+      totalMediaBytes -= expired.mediaBytes;
     }
   };
 
   const consumeAt = (index: number): McpToolResultReceipt => {
     const [hit] = entries.splice(index, 1);
-    return { fullText: hit!.fullText, isError: hit!.isError };
+    totalMediaBytes -= hit!.mediaBytes;
+    return {
+      fullText: hit!.fullText,
+      isError: hit!.isError,
+      ...(hit!.processMedia?.length ? { processMedia: hit!.processMedia } : {}),
+    };
   };
 
   return {
     record(entry: RecordedMcpToolResult): void {
       if (!entry.serverName || !entry.toolName) return;
-      if (entry.fullText.length === 0 && !entry.isError) return;
+      const { processMedia, mediaBytes } = clipReceiptProcessMedia(
+        entry.processMedia,
+        Math.min(MAX_RECEIPT_PROCESS_MEDIA_BYTES, maxTotalMediaBytes),
+      );
+      if (entry.fullText.length === 0 && !entry.isError && !processMedia?.length) return;
       const inputKey = inputKeyFor(entry.input);
       if (!inputKey) return;
       const ts = now();
       prune(ts);
-      while (entries.length >= maxEntries) entries.shift();
+      while (entries.length >= maxEntries) {
+        const evicted = entries.shift()!;
+        totalMediaBytes -= evicted.mediaBytes;
+      }
+      if (mediaBytes > 0) {
+        for (let i = 0; i < entries.length && totalMediaBytes + mediaBytes > maxTotalMediaBytes; ) {
+          const existing = entries[i]!;
+          if (existing.mediaBytes > 0) {
+            totalMediaBytes -= existing.mediaBytes;
+            existing.processMedia = undefined;
+            existing.mediaBytes = 0;
+            if (existing.fullText.length === 0 && !existing.isError) {
+              entries.splice(i, 1);
+              continue;
+            }
+          }
+          i += 1;
+        }
+      }
       entries.push({
         serverName: entry.serverName,
         toolName: entry.toolName,
@@ -455,8 +460,11 @@ export function createMcpToolResultBucket(
         targetKey: opts.exactInputOnly ? null : secondaryTargetKey(entry.toolName, entry.input),
         fullText: clipMcpToolResultText(entry.fullText, maxTextChars),
         isError: entry.isError,
+        ...(processMedia ? { processMedia } : {}),
+        mediaBytes,
         recordedAt: ts,
       });
+      totalMediaBytes += mediaBytes;
     },
     take(query: McpToolResultQuery): McpToolResultReceipt | null {
       const ts = now();
@@ -464,7 +472,6 @@ export function createMcpToolResultBucket(
       if (entries.length === 0) return null;
       const inputKey = inputKeyFor(query.input);
       if (!inputKey) return null;
-      // 1. Exact match on (serverName, toolName, canonical input), oldest first.
       const exactIdx = entries.findIndex(
         (entry) =>
           entry.serverName === query.serverName &&
@@ -474,7 +481,6 @@ export function createMcpToolResultBucket(
       if (exactIdx >= 0) return consumeAt(exactIdx);
       if (opts.exactInputOnly || query.requireExactInput) return null;
 
-      // 2. Gateway target-identity fallback (same ghost_id+tool or inner tool name).
       const targetKey = secondaryTargetKey(query.toolName, query.input);
       if (targetKey !== null) {
         const targetIdx = entries.findIndex(
@@ -487,8 +493,6 @@ export function createMcpToolResultBucket(
         return null;
       }
 
-      // 3. Unambiguous same-tool fallback for non-gateway tools when only one receipt
-      // for (serverName, toolName) is pending.
       let candidateIdx = -1;
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!;
@@ -500,6 +504,7 @@ export function createMcpToolResultBucket(
     },
     clear(): void {
       entries.length = 0;
+      totalMediaBytes = 0;
     },
     size(): number {
       prune(now());
@@ -508,11 +513,6 @@ export function createMcpToolResultBucket(
   };
 }
 
-/**
- * Stateful `AgentEvent` mapper used on the controller side of a device-hosted ACP
- * session: remembers open `tool_use` inputs and backfills empty `tool_result_full`
- * payloads from the task owner's Host MCP receipt bucket.
- */
 export function createAcpMcpResultBackfiller(opts: {
   takeMcpToolResult: TakeMcpToolResult;
   serverNames?: readonly string[];
@@ -549,7 +549,6 @@ export function createAcpMcpResultBackfiller(opts: {
       const transcript = data.subagentTranscript.map(entry => {
         if (!isPlainRecord(entry) || entry.role !== 'tool' ||
             typeof entry.childId !== 'string' || typeof entry.toolCallId !== 'string') return entry;
-        // Each child translator owns its tool IDs; siblings and the parent can reuse them.
         const key = JSON.stringify([entry.childId, entry.toolCallId]);
         if (entry.toolPhase === 'start' && typeof entry.toolInputJson === 'string') {
           try {
@@ -584,18 +583,25 @@ export function createAcpMcpResultBackfiller(opts: {
     }
 
     if (event.type === 'tool_result_full') {
+      const { processMedia, ...resultData } = data;
+      const portableMedia = Array.isArray(processMedia) ? processMedia.filter(isPortableAcpToolMedia) : [];
+      const safeData = Array.isArray(processMedia) && portableMedia.length !== processMedia.length
+        ? { ...resultData, ...(portableMedia.length ? { processMedia: portableMedia } : {}) }
+        : data;
+      const safeEvent = safeData === data ? event : { ...event, data: safeData };
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
-      // Retire even a native-output or interrupted call's receipt.
       const receipt = take(JSON.stringify([toolUseId]), data.isError === true || Boolean(data.fullText));
-      if (
-        !receipt ||
-        typeof data.fullText !== 'string' ||
-        !shouldUseHostMcpReceipt(data.fullText, receipt, data.isError === true ? 'failed' : 'done')
-      ) {
-        return event;
+      if (!receipt || typeof data.fullText !== 'string') {
+        return safeEvent;
       }
-      const nextIsError = data.isError === true || receipt.isError;
-      if (receipt.isError && data.isError !== true) {
+      const status = data.isError === true ? 'failed' : 'done';
+      const useText = shouldUseHostMcpReceipt(data.fullText, receipt, status);
+      const attachMedia = shouldAttachHostMcpProcessMedia(portableMedia.length, receipt, status);
+      if (!useText && !attachMedia) {
+        return safeEvent;
+      }
+      const nextIsError = useText ? (data.isError === true || receipt.isError) : data.isError === true;
+      if (useText && receipt.isError && data.isError !== true) {
         if (failedByBackfill.size >= MAX_TRACKED_REMOTE_TOOLS) {
           const oldest = failedByBackfill.values().next().value;
           if (oldest !== undefined) failedByBackfill.delete(oldest);
@@ -605,9 +611,14 @@ export function createAcpMcpResultBackfiller(opts: {
       return {
         ...event,
         data: {
-          ...data,
-          fullText: clipMcpToolResultText(receipt.fullText, maxTextChars),
-          isError: nextIsError,
+          ...safeData,
+          ...(useText
+            ? {
+                fullText: clipMcpToolResultText(receipt.fullText, maxTextChars),
+                isError: nextIsError,
+              }
+            : {}),
+          ...(attachMedia ? { processMedia: receipt.processMedia } : {}),
         },
       };
     }

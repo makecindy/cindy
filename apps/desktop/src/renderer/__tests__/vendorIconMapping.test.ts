@@ -1,9 +1,3 @@
-/**
- * agentKindToVendor 回归 —— 2026-07-30 实测 bug:Dialogues 会话行的 vendor 图标
- * 只写了 `=== 'codex' ? 'codex' : 'cc'`,PI 会话被吞成 Claude 像素脸。
- * 该映射现收敛到 VendorIcon.agentKindToVendor,这里锁死三种 agentKind 的取值
- * 与 null/别名回落,防止再回退成二元三元。
- */
 import { describe, expect, it } from 'vitest';
 
 import { agentKindToVendor } from '@/components/sidebar/VendorIcon';

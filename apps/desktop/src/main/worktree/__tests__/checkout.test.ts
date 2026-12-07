@@ -1,10 +1,3 @@
-/** Test value: large repositories must not fail branch status reads on a 5s timeout or stream
- * tens of thousands of dirty files on every read.
- * Existing checkout.git-integration.test.ts runs small real-Git repos only and never exercises
- * scan timeout propagation, bounded fingerprint fallback, or concurrent status coalescing.
- * Minimal inputs: mocked gitExec with real disposable files in os.tmpdir().
- * Tier: unit (no Git subprocesses or Electron); measured standalone: 65ms; imports createCheckoutService once.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,7 +146,6 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
 
   const streamSpy = vi.spyOn(fs, 'createReadStream');
 
-  // Within limits: content-hashed, so rewriting identical bytes with a newer mtime preserves fingerprint.
   const exact = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 3,
     fingerprintContentByteBudget: 1024,
@@ -167,7 +159,6 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
   const s2 = await exact.status(repo);
   expect(s2.fingerprint).toBe(s1.fingerprint);
 
-  // Over file-count limit: skips createReadStream completely and detects edits via lstat metadata.
   streamSpy.mockClear();
   const cappedByCount = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 2,
@@ -182,14 +173,12 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
   expect(streamSpy).not.toHaveBeenCalled();
   expect(m3.fingerprint).not.toBe(m1.fingerprint);
 
-  // Over byte budget for an oversized file: skips streaming the large file while hashing smaller ones.
   streamSpy.mockClear();
   const cappedByBytes = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 10,
     fingerprintContentByteBudget: 20,
   });
   await cappedByBytes.status(repo);
-  // f1.bin is 24 bytes (> 20 byte budget, skipped); f2.bin is 16 bytes (streamed, leaves 4 bytes); f3.bin is 16 bytes (> 4, skipped).
   expect(streamSpy).toHaveBeenCalledTimes(1);
   expect(streamSpy.mock.calls[0]?.[0]).toBe(path.join(repo, 'f2.bin'));
   expect(streamSpy.mock.calls[0]?.[1]).toEqual({ start: 0, end: 20 });
@@ -209,7 +198,6 @@ it('caps actual bytes read and falls back to fresh lstat when a file grows betwe
   const streamSpy = vi.spyOn(fs, 'createReadStream').mockImplementation((filePath, opts) => {
     if (!grewOnce && filePath === growing) {
       grewOnce = true;
-      // Simulate a writer expanding the file well past the 20-byte budget after lstat ran.
       fs.writeFileSync(growing, 'x'.repeat(4096));
     }
     const stream = realCreateReadStream(filePath, opts);
@@ -224,12 +212,10 @@ it('caps actual bytes read and falls back to fresh lstat when a file grows betwe
     fingerprintContentByteBudget: 20,
   });
   const s1 = await service.status(repo);
-  // Only growing.log was opened, read capped at budget + 1 (21 bytes), and small.txt skipped once budget hit 0.
   expect(streamSpy).toHaveBeenCalledTimes(1);
   expect(streamSpy.mock.calls[0]?.[0]).toBe(growing);
   expect(bytesActuallyRead).toBeLessThanOrEqual(21);
 
-  // Subsequent status hashes the now-4096-byte growing.log via lstat metadata (matching s1) and detects further growth.
   streamSpy.mockClear();
   const s2 = await service.status(repo);
   expect(streamSpy).toHaveBeenCalledTimes(1);
@@ -264,7 +250,6 @@ it('coalesces concurrent external status scans for the same repo and target with
   const second = service.status(repo);
   const targeted = service.status(repo, 'feature');
 
-  // Wait for both rev-parse prefixes to reach status().
   await vi.waitFor(() => expect(statusCalls).toBe(2));
   releaseStatus();
   const [r1, r2, r3] = await Promise.all([first, second, targeted]);
@@ -272,7 +257,62 @@ it('coalesces concurrent external status scans for the same repo and target with
   expect(r3.current).toBe('main');
   expect(statusCalls).toBe(2);
 
-  // Settled reads are never cached: a subsequent call runs fresh.
   await service.status(repo);
   expect(statusCalls).toBe(3);
+});
+
+it('populates linkedWorktrees with managed flag, dirtyFiles count, and external worktree sessions on menu status refresh', async () => {
+  const repo = makeRepoDir();
+  const managedWt = path.join(repo, '.cindy-worktrees', 'feat-pay');
+  const externalWt = path.join(root, `external-wt-${++seq}`);
+  fs.mkdirSync(managedWt, { recursive: true });
+  fs.mkdirSync(externalWt, { recursive: true });
+
+  const porcelainList = [
+    `worktree ${repo}\0HEAD aaaa\0branch refs/heads/main\0`,
+    `worktree ${managedWt}\0HEAD bbbb\0branch refs/heads/feat/pay\0`,
+    `worktree ${externalWt}\0HEAD cccc\0branch refs/heads/feat/ext\0`,
+    '',
+  ].join('\0');
+
+  mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string) => {
+    const gitDir = path.join(repo, '.git');
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
+    if (args[0] === 'status') {
+      if (cwd === managedWt) return { stdout: ' M pay.ts\0?? draft.ts\0', stderr: '' };
+      if (cwd === externalWt) return { stdout: '', stderr: '' };
+      return { stdout: '', stderr: '' };
+    }
+    return { stdout: '', stderr: '' };
+  });
+
+  const service = createCheckoutService(async () => [
+    { id: 's-ext', name: 'External task', running: true, workDir: externalWt },
+  ]);
+
+  const status = await service.status(repo);
+  expect(status.occupied).toEqual(['feat/pay', 'feat/ext']);
+  expect(status.linkedWorktrees).toEqual([
+    {
+      branch: 'feat/pay',
+      path: managedWt,
+      managed: true,
+      dirtyFiles: 2,
+      sessions: [],
+    },
+    {
+      branch: 'feat/ext',
+      path: externalWt,
+      managed: false,
+      dirtyFiles: 0,
+      sessions: [{ id: 's-ext', name: 'External task', running: true }],
+    },
+  ]);
+
+  const targeted = await service.status(repo, 'feat/pay');
+  expect(targeted.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
 });

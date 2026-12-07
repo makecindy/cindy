@@ -1,9 +1,3 @@
-/**
- * Unit security regression for PR #6551: exercise the actual preload bridge.
- * Existing Main tests cannot prove that an arbitrary renderer path is rejected.
- * Minimal input is a native File capability or a fabricated path-only object;
- * Electron's native resolver is injected, with no filesystem or process I/O.
- */
 import { expect, it, vi } from 'vitest';
 import { createChatFolderUpload, type ChatFolderUploadInput } from '../chatFolderUpload';
 

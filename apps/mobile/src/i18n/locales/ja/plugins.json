@@ -269,8 +269,8 @@
       "subscribeAssistantReply": "AI の返信を読み取り・書き換え可能",
       "subscribeAssistantReplyDetail": "AI の返信が完了するたびに処理します。本文を推敲・書き換えたり(直接置き換えられ、原文は残りません)、返信の吹き出しを独自に描画したカードに差し替えることがあります(カード差し替えの場合は原文が保持され、ワンタップで確認できます)。",
       "card": "メッセージカードを描画",
-      "cardExternalLink": "カード内で外部リンクを宣言でき、確認後にブラウザで開きます",
-      "cardExternalLinkDetail": "カード内のリンクをクリックすると確認ダイアログが表示され、承認後にシステムブラウザで開きます。http/https アドレスのみ許可されます。",
+      "cardExternalLink": "カード内の外部リンクを選ぶと、ブラウザで直接開きます",
+      "cardExternalLinkDetail": "カード内のリンクをクリックすると、URL をシステムブラウザで直接開きます。http/https アドレスのみ許可されます。",
       "notify": "システムのお知らせを表示可能(画面上部の軽いバナー)",
       "notifyDetail": "お知らせの内容はこのプラグインが提供し、お知らせにはその名前が表示されます。自動的に消え、操作を妨げることはありません。",
       "badge": "プラグイン入口に未読マークを点灯できます",
@@ -395,6 +395,13 @@
     "failed": "インタラクティブページを有効にできませんでした。接続とプラグインのバージョンを確認し、再試行してください。"
   },
   "openLinkHost": "{{host}} を開く",
+  "structuredStatusRunning": "実行中",
+  "structuredStatusQueued": "キュー待ち",
+  "structuredStatusSuccess": "成功",
+  "structuredStatusFailure": "失敗",
+  "structuredStatusWaiting": "待機中",
+  "structuredStatusCancelled": "キャンセル済み",
+  "structuredStatusSkipped": "スキップ済み",
   "prStatus": {
     "checksFailed": "失敗",
     "checksPending": "進行中",
@@ -423,6 +430,18 @@
   "market": {
     "title": "プラグインマーケット",
     "installDestination": "インストール先：{{device}}",
+    "categories": {
+      "label": "用途でプラグインを絞り込む",
+      "all": "すべてのカテゴリ",
+      "productivity": "仕事効率化",
+      "communication": "コミュニケーション",
+      "creative": "制作・デザイン",
+      "knowledge": "検索・知識",
+      "development": "開発ツール",
+      "assistant": "AI アシスタント",
+      "lifestyle": "暮らし・娯楽",
+      "other": "その他"
+    },
     "filterLabel": "提供元でプラグインを絞り込む",
     "filter": {
       "all": "すべて",

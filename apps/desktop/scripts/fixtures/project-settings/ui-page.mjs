@@ -14,6 +14,7 @@ export default {
     'create-device': { about: 'Device-row add action appears on hover/focus and opens the creation form', data: { create: true } },
     'create-legacy': { about: 'Version 6 still requires an existing directory and hides clone fields', data: { create: true, version: 6 } },
     'create-blank': { about: 'Repository creation is opt-in and returning to blank cannot send a hidden clone URL', data: { create: true } },
+    'create-conflict': { about: 'Offer the existing folder and the target’s next free folder', data: { create: true, version: 8 } },
     'create-auto': { about: 'Create by name without choosing a directory', data: { create: true } },
     'create-repository': {
       about: 'Paste a GitLab URL as the name and clone into the automatically allocated directory',
@@ -103,27 +104,21 @@ export default {
       .waitFor();
   },
   async check(page, ui) {
-    // Real header and dialog, with a local specimen row. Existing dialog cases
-    // cannot verify hover/focus visibility. ProjectsSection unit tests cover
-    // local/remote target routing separately from this browser layout check.
     if (ui.case === 'intro' || ui.case === 'intro-once') {
       const intro = page.locator('[data-feature-intro]');
       const name = page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true });
       const add = page.getByRole('button', { name: await ui.t('ccAgent.sidebar.newProject'), exact: true });
-      // The device row reveals its add action on hover.
       const device = page.getByRole('button', { expanded: true });
       await device.hover();
       await add.click();
       await page.getByText(await ui.t('featureIntro.project.lead'), { exact: true }).waitFor();
       const overflow = await intro.locator('.first-run-cover').evaluate((cover) => cover.scrollHeight - cover.clientHeight);
       if (overflow > 0) throw new Error(`The introduction must fit without scrolling (${overflow}px over)`);
-      // One dialog at a time: the form waits for the introduction instead of opening under it.
       if (await name.count()) throw new Error('The form opened together with the introduction');
       if (ui.case === 'intro') return;
       await page.getByRole('button', { name: await ui.t('featureIntro.project.start'), exact: true }).click();
       await intro.waitFor({ state: 'detached' });
       await name.waitFor();
-      // Shown once: opening the form again on this computer goes straight to it.
       await page.getByRole('button', { name: await ui.t('projectSettings.cancel'), exact: true }).last().click();
       await name.waitFor({ state: 'detached' });
       await device.hover();
@@ -145,6 +140,15 @@ export default {
       await add.click();
       await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).waitFor();
       await ui.capture('device-create');
+      return;
+    }
+    if (ui.case === 'create-conflict') {
+      await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).fill('Demo');
+      await page.getByRole('button', { name: await ui.t('projectSettings.createAction'), exact: true }).click();
+      await page.getByText('/Projects/Demo-3', { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('projectSettings.useExistingFolder'), exact: true }).waitFor();
+      if (await page.evaluate(() => window.projectSettingsWrites.length)) throw Error('Created before user chose');
+      await ui.capture('choose-folder');
       return;
     }
     if (['create-auto', 'create-repository', 'create-blank'].includes(ui.case)) {
@@ -200,8 +204,6 @@ export default {
       return;
     }
     if (ui.case === 'create-primary') {
-      // UI regression: choosing a folder with an empty name must visibly fill it;
-      // the existing creation scenario previously checked only the submitted path.
       const nameInput = page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true });
       for (const path of ['/Projects/First', '/Projects/Second']) {
         await page.evaluate((path) => {
@@ -214,7 +216,6 @@ export default {
       }
       await page.getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true }).waitFor();
       await ui.capture('folder-name');
-      // Clearing a name returns to automatic naming on the next folder choice.
       await nameInput.fill(' ');
       await page.getByText(await ui.t('projectSettings.mainDirectory'), { exact: true }).waitFor();
       await page
@@ -442,7 +443,6 @@ export default {
         name: await ui.t('projectSettings.title'),
         exact: true,
       });
-      // The title bar is draggable in Electron; its project button must opt out.
       if (
         (await trigger.evaluate((el) => el.style.getPropertyValue('-webkit-app-region'))) !==
         'no-drag'
@@ -631,7 +631,6 @@ export default {
         await page.locator('img[src^="data:image/"]').first().waitFor();
         await (await button('save')).click();
         const writes = await page.evaluate(() => window.projectSettingsWrites);
-        // Returning to the unchanged automatic default saves only the name, no icon override.
         if (
           writes.length !== 1 ||
           writes[0]?.value.name !== 'Cindy Project' ||

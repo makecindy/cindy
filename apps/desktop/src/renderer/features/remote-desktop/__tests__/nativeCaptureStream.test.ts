@@ -45,8 +45,6 @@ function stubBase64Support(native: boolean) {
   Object.defineProperty(RuntimeBytes, 'fromBase64', { value: native ? fromBase64 : undefined });
   vi.stubGlobal('Uint8Array', RuntimeBytes);
 }
-// Unit: the capture stream must deliver JPEG bytes above 0x7f unchanged on
-// both runtimes. The scheduling tests use ASCII frames and ignore Blob contents.
 it.each([true, false])('preserves JPEG bytes with native base64 support = %s', async (native) => {
   setup();
   const encoded = '/9j/2Q==';
@@ -54,7 +52,11 @@ it.each([true, false])('preserves JPEG bytes with native base64 support = %s', a
   stubBase64Support(native);
   vi.stubGlobal('Blob', NodeBlob);
   const legacy = vi.spyOn(globalThis, 'atob');
-  const owner = await nativeCaptureStream(async () => encoded, () => true, vi.fn());
+  const owner = await nativeCaptureStream(
+    async () => encoded,
+    () => true,
+    vi.fn(),
+  );
   owner.stop();
   expect(legacy).toHaveBeenCalledTimes(native ? 0 : 1);
   const [blob] = vi.mocked(createImageBitmap).mock.calls[0];
@@ -136,15 +138,19 @@ it('clears the independent cursor when falling back to frames with a baked point
   expect(cursor).toHaveBeenLastCalledWith(null);
   owner.stop();
 });
-it('reports still after a quiet second and moving again on a large change', async () => {
-  const h = setup();
-  let pixels = new Uint8ClampedArray(64 * 36 * 4);
-  h.canvas.getContext = () =>
-    ({
-      drawImage: h.drawImage,
-      clearRect: vi.fn(),
-      getImageData: () => ({ data: pixels }),
-    }) as never;
+it('distinguishes caret and scrolling in JPEGs without native dirty regions', async () => {
+  setup();
+  let pixels = new Uint8ClampedArray(200 * 125 * 4);
+  const copyTo = vi.fn(async (target: Uint8ClampedArray) => target.set(pixels));
+  vi.stubGlobal(
+    'ImageDecoder',
+    class {
+      async decode() {
+        return { image: { codedWidth: 200, codedHeight: 125, copyTo, close() {} } };
+      }
+      close() {}
+    },
+  );
   const onMotion = vi.fn();
   const owner = await nativeCaptureStream(
     async () => 'anBlZw==',
@@ -158,14 +164,99 @@ it('reports still after a quiet second and moving again on a large change', asyn
   expect(onMotion).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(300);
   expect(onMotion).toHaveBeenLastCalledWith(false);
-  // A single pixel (caret, pulsing button) is not motion.
   pixels = pixels.slice();
   pixels.set([255, 255, 255, 255], 400);
   await vi.advanceTimersByTimeAsync(200);
   expect(onMotion).toHaveBeenCalledTimes(1);
-  pixels = new Uint8ClampedArray(64 * 36 * 4).fill(200);
-  await vi.advanceTimersByTimeAsync(100);
+  pixels = new Uint8ClampedArray(pixels.length).fill(200);
+  await vi.advanceTimersByTimeAsync(200);
   expect(onMotion).toHaveBeenLastCalledWith(true);
+  expect(copyTo.mock.calls.length).toBeLessThan(15);
+  owner.stop();
+});
+
+it('skips unchanged pictures, uses the reported change share and re-requests a cleared picture', async () => {
+  const h = setup();
+  const getImageData = vi.fn();
+  h.canvas.getContext = () =>
+    ({ drawImage: h.drawImage, clearRect: vi.fn(), getImageData }) as never;
+  const pointer = { visible: true } as never;
+  let next: unknown = { jpeg: 'anBlZw==', cursor: null, change: 1 };
+  const read = vi.fn(async (_keyframe: boolean) => next as never);
+  const cursor = vi.fn();
+  const onMotion = vi.fn();
+  const owner = await nativeCaptureStream(read, () => true, vi.fn(), cursor, 30, onMotion);
+  expect(read).toHaveBeenLastCalledWith(true);
+  expect(createImageBitmap).toHaveBeenCalledTimes(1);
+  next = { unchanged: true, cursor: pointer };
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(read).toHaveBeenLastCalledWith(false);
+  expect(createImageBitmap).toHaveBeenCalledTimes(1);
+  expect(cursor).toHaveBeenLastCalledWith(pointer);
+  expect(onMotion).toHaveBeenLastCalledWith(false);
+  expect(getImageData).not.toHaveBeenCalled();
+  next = { jpeg: 'anBlZw==', cursor: null, change: 0.001 };
+  await vi.advanceTimersByTimeAsync(34);
+  expect(onMotion).toHaveBeenCalledTimes(1);
+  next = { jpeg: 'anBlZw==', cursor: null, change: 0.3 };
+  await vi.advanceTimersByTimeAsync(34);
+  expect(onMotion).toHaveBeenLastCalledWith(true);
+  expect(getImageData).not.toHaveBeenCalled();
+  next = { unchanged: true, cursor: null };
+  owner.clear();
+  const drawn = h.drawImage.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(34);
+  expect(read).toHaveBeenLastCalledWith(true);
+  expect(h.drawImage).toHaveBeenCalledTimes(drawn);
+  owner.stop();
+});
+
+it('only repaints a still canvas on transport feedback and requires a real first picture', async () => {
+  const h = setup();
+  const same = { unchanged: true, cursor: null } as const;
+  await expect(
+    nativeCaptureStream(
+      async () => same,
+      () => true,
+      vi.fn(),
+    ),
+  ).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+  const stream = await nativeCaptureStream(
+    async (keyframe) => (keyframe ? 'anBlZw==' : same),
+    () => true,
+    vi.fn(),
+    undefined,
+    30,
+  );
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(h.drawImage).toHaveBeenCalledTimes(1);
+  stream.refresh();
+  expect(h.drawImage).toHaveBeenCalledTimes(2);
+  stream.setPaused(true);
+  stream.refresh();
+  expect(h.drawImage).toHaveBeenCalledTimes(2);
+  expect(createImageBitmap).toHaveBeenCalledTimes(1);
+  stream.stop();
+});
+
+it('stops reading while paused and asks for a full picture when unpaused', async () => {
+  const h = setup();
+  const read = vi.fn(async (_keyframe: boolean) => 'anBlZw==');
+  const failed = vi.fn();
+  const owner = await nativeCaptureStream(read, () => true, failed, undefined, 30);
+  await vi.advanceTimersByTimeAsync(100);
+  owner.setPaused(true);
+  const reads = read.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(read).toHaveBeenCalledTimes(reads);
+  expect(failed).not.toHaveBeenCalled();
+  expect(h.track.stop).not.toHaveBeenCalled();
+  owner.setPaused(false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(read).toHaveBeenLastCalledWith(true);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(read.mock.calls.length).toBeGreaterThan(reads + 2);
+  expect(failed).not.toHaveBeenCalled();
   owner.stop();
 });
 it('resumes after a display swap by dropping the old frame but keeping the stream and picture', async () => {
@@ -188,7 +279,6 @@ it('resumes after a display swap by dropping the old frame but keeping the strea
   expect(owner.resume()).toBe(true);
   finish(h.bitmap);
   await vi.advanceTimersByTimeAsync(0);
-  // Only the initial frame was drawn; the stale one is dropped, not cleared.
   expect(h.drawImage).toHaveBeenCalledOnce();
   expect(clearRect).not.toHaveBeenCalled();
   expect(h.track.stop).not.toHaveBeenCalled();
@@ -207,7 +297,6 @@ it('keeps a held stream through a display change slower than the no-frame limit'
   );
   owner.hold();
   frames = false;
-  // Creating a virtual display can take up to 8 seconds.
   await vi.advanceTimersByTimeAsync(8000);
   expect(failed).not.toHaveBeenCalled();
   expect(h.track.stop).not.toHaveBeenCalled();

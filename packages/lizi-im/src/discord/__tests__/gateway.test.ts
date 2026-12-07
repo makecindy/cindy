@@ -64,7 +64,6 @@ const discordMock = vi.hoisted(() => {
 });
 
 vi.mock('discord.js', async () => {
-  // Match Desktop's resolved undici v8 import before discord.js loads its nested v6.
   const { createRequire } = await import('node:module');
   const desktopRequire = createRequire(new URL('../../../../../apps/desktop/package.json', import.meta.url));
   desktopRequire('undici');
@@ -169,10 +168,6 @@ beforeEach(() => {
   discordMock.MockDiscordClient.instances.length = 0;
 });
 
-// Test value: createDiscordGateway -> real Client.rest -> real SDK multipart builder.
-// undici #5520: prior gateway mocks never exercised native FormData crossing v6/v8.
-// Minimal input: one in-memory file; unit tier, no socket/credentials/production encoder copy.
-// Standalone wall time: 0.6s locally (25 tests, including existing gateway guards).
 describe('discord gateway SDK integration', () => {
   async function withClient(run: (
     client: InstanceType<typeof actualDiscord.Client>,
@@ -181,7 +176,6 @@ describe('discord gateway SDK integration', () => {
     vi.spyOn(Socket.prototype, 'connect').mockImplementation(() => {
       throw new Error('Network is forbidden in the offline REST regression');
     });
-    // REST snapshots this function in its constructor. Install before the real Client.
     const request = vi.spyOn(DefaultRestOptions, 'makeRequest').mockImplementation(async () => {
       throw new Error('Offline recorder was not configured');
     });
@@ -202,9 +196,6 @@ describe('discord gateway SDK integration', () => {
     }
   }
 
-  // #14047 review: the CONNECT fixture exercises only in-process shards.
-  // Use the real SDK login with a worker strategy and a socket factory. It
-  // must reject the configuration before making a REST or socket request.
   it('rejects a worker strategy when the Host provides a Gateway socket factory', async () => {
     const createWebSocket = vi.fn<NonNullable<DiscordGatewayOptions['createWebSocket']>>();
     await withClient(async (client, request) => {
@@ -639,4 +630,146 @@ describe('discord gateway guild messages', () => {
     expect(onDmMessage).toHaveBeenCalledTimes(1);
     await gateway.destroy();
   });
+});
+
+it('does not dial a destroyed SDK shard from scheduled recovery', async () => {
+  const { DefaultWebSocketManagerOptions, WebSocketShard, WebSocketShardDestroyRecovery } =
+    await import('@discordjs/ws');
+  const { createRequire, syncBuiltinESMExports } = await import('node:module');
+  const timers: typeof import('node:timers/promises') = createRequire(import.meta.url)('node:timers/promises');
+  const originalDelay = timers.setTimeout;
+  const releaseBackoff = Promise.withResolvers<void>();
+  const delay = vi.spyOn(timers, 'setTimeout').mockImplementation((ms, value, options) =>
+    ms === 500 ? releaseBackoff.promise.then(() => value) : originalDelay(ms, value, options));
+  syncBuiltinESMExports();
+  try {
+    const socket = {
+      readyState: 3,
+      onerror: null as ((event: { error: Error }) => void) | null,
+    };
+    const createWebSocket = vi.fn(() => socket as unknown as import('ws').WebSocket);
+    const shard = new WebSocketShard({
+      options: {
+        ...DefaultWebSocketManagerOptions,
+        token: 'synthetic-gateway-token',
+        intents: 0,
+        createWebSocket,
+        shardCount: 1,
+        gatewayInformation: {
+          url: 'wss://discord-fixture.invalid',
+          shards: 1,
+          session_start_limit: { total: 1, remaining: 1, reset_after: 0, max_concurrency: 1 },
+        },
+      },
+      retrieveSessionInfo: () => null,
+      updateSessionInfo: () => undefined,
+      waitForIdentify: async () => {},
+    }, 0);
+    const handshakeError = new Error('synthetic proxy rejection');
+    const login = expect(shard.connect()).rejects.toBe(handshakeError);
+    await Promise.resolve();
+    expect(createWebSocket).toHaveBeenCalledTimes(1);
+    socket.onerror?.({ error: handshakeError });
+    const recovering = shard.destroy({ recover: WebSocketShardDestroyRecovery.Resume });
+    await login;
+    await shard.destroy();
+    expect(delay).toHaveBeenCalledWith(500);
+    releaseBackoff.resolve();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(createWebSocket).toHaveBeenCalledTimes(1);
+    } finally {
+      await shard.destroy();
+      await recovering;
+    }
+  } finally {
+    releaseBackoff.resolve();
+    delay.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
+
+it.each(['CJS', 'ESM'] as const)('cancels a pending public SDK connect in %s', async entry => {
+  const { createRequire } = await import('node:module');
+  const sdk: typeof import('@discordjs/ws') = entry === 'CJS'
+    ? createRequire(import.meta.url)('@discordjs/ws')
+    : await import('@discordjs/ws');
+  const { WebSocketShard, DefaultWebSocketManagerOptions } = sdk;
+  const readStarted = Promise.withResolvers<void>();
+  const previousSession = Promise.withResolvers<null>();
+  const opened = Promise.withResolvers<void>();
+  const identified = Promise.withResolvers<void>();
+  const socket = {
+    readyState: 1,
+    onopen: null as (() => void) | null,
+    onclose: null as (() => void) | null,
+    onmessage: null as ((event: { data: string }) => void) | null,
+    close() { this.onclose?.(); },
+    send(data: string) {
+      if (JSON.parse(data).op === 2) identified.resolve();
+    },
+  };
+  const createWebSocket = vi.fn(() => {
+    opened.resolve();
+    return socket as unknown as import('ws').WebSocket;
+  });
+  const retrieveSessionInfo = vi.fn<() => Promise<null> | null>()
+    .mockImplementationOnce(() => {
+      readStarted.resolve();
+      return previousSession.promise;
+    })
+    .mockReturnValue(null);
+  const shard = new WebSocketShard({
+    options: {
+      ...DefaultWebSocketManagerOptions,
+      token: 'synthetic-gateway-token',
+      intents: 0,
+      createWebSocket,
+      shardCount: 1,
+      gatewayInformation: {
+        url: 'wss://discord-fixture.invalid',
+        shards: 1,
+        session_start_limit: { total: 1, remaining: 1, reset_after: 0, max_concurrency: 1 },
+      },
+    },
+    retrieveSessionInfo,
+    updateSessionInfo: () => undefined,
+    waitForIdentify: async () => {},
+  }, 0);
+  const listeners = () => [shard.listenerCount('ready'), shard.listenerCount('resumed')];
+  const baseline = listeners();
+  const nextTurn = () => new Promise<'pending'>(resolve => setImmediate(() => resolve('pending')));
+  try {
+    const first = shard.connect().then(() => 'ready', (error: unknown) => error);
+    await readStarted.promise;
+    await shard.destroy();
+    const result = await Promise.race([first, nextTurn()]);
+    if (result === 'pending') {
+      previousSession.resolve(null);
+      await nextTurn();
+    }
+    expect({ result, listeners: listeners(), sockets: createWebSocket.mock.calls.length }).toEqual({
+      result: expect.objectContaining({ name: 'AbortError', code: 'ABORT_ERR' }),
+      listeners: baseline,
+      sockets: 0,
+    });
+
+    const next = shard.connect();
+    await opened.promise;
+    previousSession.resolve(null);
+    await nextTurn();
+    expect(createWebSocket).toHaveBeenCalledTimes(1);
+    socket.onopen?.();
+    socket.onmessage?.({ data: JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }) });
+    await identified.promise;
+    socket.onmessage?.({ data: JSON.stringify({
+      op: 0, t: 'READY', s: 1, d: { session_id: 'fixture-session', resume_gateway_url: 'wss://discord-fixture.invalid' },
+    }) });
+    await next;
+    expect(listeners()).toEqual(baseline);
+  } finally {
+    previousSession.resolve(null);
+    await shard.destroy();
+  }
 });

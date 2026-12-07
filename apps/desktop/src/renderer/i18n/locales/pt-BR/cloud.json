@@ -92,9 +92,12 @@
     "authDisconnected": "Não conectado",
     "cliDetect": {
       "groupLabel": "CLIs no Cloud Cindy",
+      "groupLabelDevice": "CLIs neste computador",
       "action": "Usar essa conta",
       "hintLoggedIn": "{{cli}} tem login ativo no Cloud Cindy. Você pode se conectar com essa conta",
-      "hintInstalled": "{{cli}} está instalado no Cloud Cindy"
+      "hintInstalled": "{{cli}} está instalado no Cloud Cindy",
+      "hintLoggedInDevice": "{{cli}} tem login ativo neste computador. Você pode se conectar com essa conta",
+      "hintInstalledDevice": "{{cli}} está instalado neste computador"
     },
     "mcpCredentials": "Autenticação",
     "mcpCredentialsAfterSave": "Após salvar, adicione as credenciais em Autenticação.",
@@ -222,7 +225,8 @@
       "offeredScheduledOnly": "Atual: {{version}}. A atualização será feita automaticamente durante o horário de atualização.",
       "badgeScheduled": "Agendada",
       "sleepAfterUpdate": "Pode ser suspenso após a atualização",
-      "wakeAfterUpdate": "Pode ser despertado após a atualização"
+      "wakeAfterUpdate": "Pode ser despertado após a atualização",
+      "retiredBadge": "Não é mais emitido"
     },
     "onboarding": {
       "subtitle": "Obtenha e gerencie seu Cloud Cindy",

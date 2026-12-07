@@ -9,11 +9,15 @@ const missingHandlerReads = new Set([
   'maker:git-safety:get', 'model-groups:get',
 ]);
 
-// `maker:model-context-limit:get` 在 `registerMakerIpcsAfterSplash` 才注册：
-// 只记远端 `REMOTE_INVOKE_ALLOWLIST` 明确拒绝，不记冷启动期间的 `NOT_FOUND` 缺 handler。
 const optionalReads = new Set([
   ...missingHandlerReads,
   'maker:model-context-limit:get',
+  'git-context:get-for-session',
+  'git-context:pr-refs:list',
+  'git-context:pr-status',
+  'git-context:mr-status',
+  'maker:session-background-activity',
+  'maker:session-background-tasks:list',
 ]);
 
 interface PeerReads {
@@ -87,7 +91,6 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     return peer;
   }
 
-  // Presence can arrive before the first read or openLink call.
   observe();
 
   return {

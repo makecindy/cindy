@@ -7,7 +7,7 @@ export default {
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
-    'antigravity-quota': { about: 'Antigravity engine shows one rail quota bar, inline Gemini vs Claude & GPT header summary, per-model L2 pool quota, and grouped details tooltip alongside a single-group plugin engine' },
+    'antigravity-quota': { about: 'Antigravity engine shows one calm rail quota bar (no red dot), single focused pool in header, calm neutral exhausted sub-lines on limited rows, and single-pool tooltip alongside a single-group plugin engine' },
     'draft-selected': { about: 'An engine model is the draft choice: its row carries the selected fill, no built-in model row is selected' },
     'effort-config': { about: 'A plugin engine model with reasoning levels: level at the row end and its configuration flyout with the level slider' },
     'agent-modes': { about: 'Permission menu of an engine whose agent publishes its own modes: the agent modes in its order, then Full access', viewport: { width: 560, height: 640 } },
@@ -19,7 +19,6 @@ export default {
   },
   async check(page, ui) {
     if (ui.case === 'quick-draft' || ui.case === 'quick-task') {
-      // 插件引擎(Antigravity)的强度不在面板底栏调:草稿从行尾强度标点开拉杆,任务从胶囊右侧的强度按钮调。
       const menu = page.locator('[data-effort-quick-menu]');
       const high = await ui.t('effortLevels.high');
       const xhigh = await ui.t('effortLevels.xhigh');
@@ -69,29 +68,34 @@ export default {
       const agyQuota = page.locator('[data-plugin-engine-quota="acp-plugin:_root__cindy-antigravity-acp:agy"]');
       await agyQuota.waitFor();
       const groupParts = agyQuota.locator('[data-plugin-engine-quota-group]');
-      if ((await groupParts.count()) !== 2) {
-        throw new Error(`expected 2 Antigravity quota groups in header, found ${await groupParts.count()}`);
+      if ((await groupParts.count()) !== 1) {
+        throw new Error(`expected 1 focused Antigravity quota pool in header, found ${await groupParts.count()}`);
       }
       const agyTab = page.getByRole('button', { name: 'Antigravity', exact: true });
       const railBars = agyTab.locator('[data-weekly-remaining]');
       if ((await railBars.count()) !== 1) {
         throw new Error(`expected 1 single rail quota bar for Antigravity, found ${await railBars.count()}`);
       }
-      await page.locator('[data-plugin-model-quota="label:gemini models"]').first().waitFor();
-      await page.locator('[data-plugin-model-quota="label:claude and gpt models"]').first().waitFor();
+      if ((await agyTab.locator('[data-quota-warning="limited"]').count()) !== 0) {
+        throw new Error('Antigravity rail tab should not show a red exhausted warning dot');
+      }
       await ui.capture('antigravity-all');
       await agyTab.click();
       if ((await agyTab.getAttribute('aria-pressed')) !== 'true') {
         throw new Error('Antigravity rail tab did not activate');
       }
+      await page.locator('[data-plugin-model-exhausted]').first().waitFor();
       await ui.capture('antigravity-tab');
       await agyQuota.click();
-      await page.getByRole('tooltip').filter({ hasText: 'Gemini Models' }).waitFor();
+      const tooltip = page.getByRole('tooltip').filter({ hasText: 'Gemini' });
+      await tooltip.waitFor();
+      if ((await tooltip.textContent())?.includes('Claude')) {
+        throw new Error('Gemini focused tooltip must not show unrelated Claude & GPT pool');
+      }
       await ui.capture('antigravity-details');
       return;
     }
     if (ui.case === 'agent-modes') {
-      // 2026-11-19:Agent 公布了自己的模式时，权限菜单列出这些模式并在末尾保留「全部允许」。
       await page.getByRole('button').first().click();
       const labels = ['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions'];
       for (const id of labels) await page.getByText(await ui.t(`newChat.permissionSelector.modes.acp.${id}.label`), { exact: true }).last().waitFor();
@@ -127,7 +131,6 @@ export default {
     const group = page.getByRole('group', { name: await ui.t('newChat.pluginEngines.group') });
     await group.waitFor();
     if (ui.case === 'effort-config') {
-      // 2026-11-19:插件引擎模型的思考深度与内置模型同一位置、同一配置浮层。
       const row = page.locator('[data-plugin-engine-model="acp-plugin:opencode-plugin:opencode#oc-large"]').first();
       await row.scrollIntoViewIfNeeded();
       if ((await row.locator('[data-plugin-engine-effort]').getAttribute('data-plugin-engine-effort')) !== 'max') {
@@ -146,7 +149,6 @@ export default {
     }
     await group.scrollIntoViewIfNeeded();
     await ui.capture('engines');
-    // 每个引擎在左侧栏单独一格(插件图标)：停在供应商格时也能直达，只列这个引擎。
     const tab = page.getByRole('button', { name: 'DeepSeek Harness', exact: true });
     if ((await tab.locator('img').count()) !== 1) throw new Error('engine rail tab does not show the plugin icon');
     await tab.click();

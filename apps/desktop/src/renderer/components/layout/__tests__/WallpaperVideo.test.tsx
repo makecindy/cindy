@@ -16,8 +16,6 @@ vi.mock('@/lib/wallpaper', () => ({ isSceneWallpaper: (id: string) => id.startsW
 
 describe('dynamic wallpaper lifecycle', () => {
   it('keeps visibility on the frame over an opaque theme backing without an independent veil', () => {
-    // The import tracks CSS dependencies for Vitest related; unit mode stubs CSS
-    // modules, so read the source explicitly. Pixel/HDR acceptance stays separate.
     const css = parse(readFileSync(resolve(__dirname, '../../../styles/globals.css'), 'utf8'));
     const declarations = (selector: string) => {
       const values: Record<string, string> = {};
@@ -104,8 +102,6 @@ describe('dynamic wallpaper lifecycle', () => {
     unmount();
     expect(document.documentElement.dataset.wallpaperMotion).toBeUndefined();
   });
-  // Regression: a viewport-sized playing video lets Chromium hold a display
-  // wake lock. The macOS media layer needs a hidden decoder and a visible frame.
   it('keeps the macOS decoder out of layout and paints its frames onto the wallpaper', () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, platform: 'darwin' });
     const drawImage = vi.fn();
@@ -206,8 +202,6 @@ describe('dynamic wallpaper lifecycle', () => {
     );
     expect(document.querySelector('video')).toBe(video);
     expect(video.getAttribute('src')).not.toBeNull();
-    // DOM removal precedes passive decoder cleanup. Flush the exit timer and
-    // React effects together instead of racing waitFor's DOM-only observation.
     await act(async () => {
       vi.advanceTimersByTime(200);
     });
@@ -373,8 +367,6 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(document.querySelector('video')).toBe(video);
     expect(ensureVideo).not.toHaveBeenCalled();
   });
-  // #10690: a native loop's short waiting must not remove the marker that
-  // keeps production composer backgrounds transparent (unit tier).
   it.each(['cindy-window', 'custom'] as const)(
     'keeps the %s canvas and composer mode through short loop waits',
     (wallpaperId) => {
@@ -494,8 +486,6 @@ describe('dynamic wallpaper lifecycle', () => {
     act(() => vi.advanceTimersByTime(10_000));
     expect(video.load).toHaveBeenCalledTimes(loads);
   });
-  // #8597: the opaque video backing must not hide the still after a decoder
-  // interruption. Exercise the production component's media events (unit tier).
   it.each(['waiting', 'emptied', 'stalled'])(
     'reveals the still on %s and cancels recovery when playback returns',
     (event) => {
@@ -540,7 +530,6 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.load).toHaveBeenCalledTimes(2);
     expect(video.parentElement!.style.opacity).toBe('0');
     unmount();
-    // Unmount releases once, but must cancel every pending recovery callback.
     const calls = vi.mocked(video.load).mock.calls.length;
     act(() => vi.advanceTimersByTime(15_000));
     expect(video.load).toHaveBeenCalledTimes(calls);
@@ -563,8 +552,6 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.load).not.toHaveBeenCalled();
     expect(video.play).not.toHaveBeenCalled();
   });
-  // Regression (GLOBAL-YA75-YENM / GLOBAL-JD9E-3YD5): macOS canvas frame pump
-  // must stay disarmed in static/hidden states and skip duplicate presentedFrames.
   it('disarms requestVideoFrameCallback when static or hidden and skips duplicate presentedFrames', async () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, platform: 'darwin' });
     const drawImage = vi.fn();
@@ -593,13 +580,11 @@ describe('dynamic wallpaper lifecycle', () => {
         videoHeight: { configurable: true, value: 1080 },
       });
 
-      // Static custom video paints once on loadeddata and never arms rVFC.
       expect(requestFrame).not.toHaveBeenCalled();
       fireEvent.loadedData(video);
       expect(drawImage).toHaveBeenCalledTimes(1);
       expect(requestFrame).not.toHaveBeenCalled();
 
-      // Switching to dynamic arms rVFC and deduplicates identical presentedFrames.
       rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
       expect(requestFrame).toHaveBeenCalledTimes(1);
       const cb = requestFrame.mock.calls[0]![0];
@@ -610,7 +595,6 @@ describe('dynamic wallpaper lifecycle', () => {
       cb(48, { presentedFrames: 11 } as VideoFrameCallbackMetadata);
       expect(drawImage).toHaveBeenCalledTimes(3);
 
-      // Hiding the window immediately cancels the armed rVFC pump.
       await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
       expect(cancelFrame).toHaveBeenCalledWith(nextId);
       const callsBeforeHide = requestFrame.mock.calls.length;
@@ -618,7 +602,6 @@ describe('dynamic wallpaper lifecycle', () => {
       expect(drawImage).toHaveBeenCalledTimes(3);
       expect(requestFrame).toHaveBeenCalledTimes(callsBeforeHide);
 
-      // Showing the window re-arms rVFC.
       await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
       expect(requestFrame).toHaveBeenCalledTimes(callsBeforeHide + 1);
       unmount();

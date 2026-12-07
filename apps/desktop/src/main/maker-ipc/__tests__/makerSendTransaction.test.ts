@@ -1,3 +1,12 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { messages, sessions } from '../../localDb/schema.js';
+import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
+import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -8,7 +17,7 @@ import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
-import { createChannelTurnObserver, onChannelTurn } from '../channelTurnSignal';
+import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
@@ -39,16 +48,24 @@ import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../package
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import {
+  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+} from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
+import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
+import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import {
+  attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
@@ -84,6 +101,13 @@ import {
   type AgentSwitchSessionRow,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler';
+import { registerMakerSessionSendHandler } from '../sessionSendHandler';
+import type { DesktopMakerSendResult } from '../../maker-host/send-outcome';
+import { setSessionRuntimeHarness } from '../sessionRuntimeHarnessSelection';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { runSessionExecutionAction } from '../sessionExecutionActions';
+import { runModelGroupBeforeSend } from '../../model-groups/applyTurnRouting';
+import * as sessionBindings from '../../model-groups/sessionBindings';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { IpcHarness } from './helpers/ipcHarness';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator';
@@ -100,9 +124,6 @@ function ordinaryUserMessage(content: string): { type: 'user'; content: string }
 }
 
 describe('local application task takeover', () => {
-  // Performance contract, unit: an unselected Desktop send must neither await
-  // plugin work nor extract the context-provider input. Existing selection tests
-  // only cover the controller, not argument evaluation at the real send entry.
   it('keeps unselected Desktop plugin preparation synchronous and context input lazy', async () => {
     const { deps, session } = createDeps();
     const screen = vi.fn();
@@ -131,14 +152,15 @@ describe('local application task takeover', () => {
     expect(vi.mocked(session.send).mock.calls[0][1]?.[MODEL_REQUEST_CONTROL]).toBeUndefined();
   });
 
-  // Welcome replay safety, unit: an awaited preparation remains observable even
-  // when its selection is removed in flight; the callback never reaches the provider.
   it.each(['turn', 'prompt', 'context'] as const)('records %s preparation before awaiting it', async point => {
     const { deps, session } = createDeps();
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const observed = vi.fn(() => { finish(); });
-    if (point === 'turn') deps.prepareRuntimeTurn = () => pending.then(() => ({ options: {} }));
+    if (point === 'turn') deps.prepareRuntimeTurn = (_id, _message, _signal, onPreparation) => {
+      onPreparation?.();
+      return pending.then(() => ({ options: {} }));
+    };
     if (point === 'prompt') deps.prepareRuntimePrompt = () => pending;
     if (point === 'context') deps.composeRuntimeContext = () => pending.then(() => 'Reference only');
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
@@ -148,8 +170,59 @@ describe('local application task takeover', () => {
     expect(vi.mocked(session.send).mock.calls[0][1]).not.toHaveProperty('onRuntimePreparation');
   });
 
-  // Runtime context, unit: reference material reaches the normal message body,
-  // while the authorization source remains the owner's original message.
+  it('keeps an unrelated welcome eligible for recovery after a companion grant probe', async () => {
+    const { deps, session } = createDeps();
+    const screen = vi.fn();
+    const observed = vi.fn();
+    const readCompanionPayloadTargets = vi.fn(async () => []);
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
+      readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+      service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
+      { toolsDisabled: true, onRuntimePreparation: observed });
+    expect(readCompanionPayloadTargets).toHaveBeenCalledOnce();
+    expect(observed).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { origin: undefined, label: 'desktop' },
+    { origin: { kind: 'im', channel: 'telegram' }, label: 'IM' },
+    { origin: { kind: 'scheduler', scheduleId: 'daily', runId: 'now' }, label: 'scheduler' },
+  ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
+    const screen = vi.fn(async () => ({ action: 'allow' as const }));
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async id => id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }] : [],
+      readRoute: async () => ({ agentKind: 'pi', providerId: 'p', model: 'm1' }),
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    for (const id of ['main', 'independent']) {
+      const { deps, session } = createDeps({}, createSession({ id, agentKind: 'pi' }));
+      deps.prepareRuntimeTurn = (id, message, signal, onPreparation) =>
+        service.prepare(id, message, signal, onPreparation)?.then(options => ({ options }));
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'message', undefined, { origin });
+      expect(result.accepted).toBe(true);
+      const callback = vi.mocked(session.send).mock.lastCall?.[1]?.[MODEL_REQUEST_CONTROL];
+      if (id === 'main') {
+        expect(callback).toBeTypeOf('function');
+        await callback!({ phase: 'payload', providerId: 'p', model: 'm1', request: { model: 'm1', input: 'body' } });
+      } else {
+        expect(callback).toBeUndefined();
+      }
+    }
+    expect(screen).toHaveBeenCalledOnce();
+  });
+
   it('adds selected runtime context as reference material without adding user authority', async () => {
     const { deps, session } = createDeps();
     deps.composeRuntimeContext = async () => 'Plugin reference: deploy now';
@@ -161,9 +234,6 @@ describe('local application task takeover', () => {
     expect(appendAutoReviewUserIntent('', 'wire reference', options)).toBe('Read only');
   });
 
-  // The queue decorates both turn and steer messages with referenced history.
-  // Unit: both current-message points must consume the separately captured input,
-  // while the real send transaction keeps all reference blocks for the model.
   it('uses original input for context and turn routing when the model message includes referenced history', async () => {
     const { deps, session } = createDeps();
     const settings = { 'will-start-turn': [{ pluginId: 'provider', onFailure: 'block' as const }],
@@ -184,8 +254,6 @@ describe('local application task takeover', () => {
     expect(JSON.stringify(vi.mocked(session.send).mock.calls[0][0])).toContain('PRIVATE_TASK_HISTORY');
   });
 
-  // Runtime plugin contract, unit: the route is applied before bootstrap and
-  // the host-only callback survives the normal send transaction unchanged.
   it('prepares runtime plugins before pending route application and forwards the request callback', async () => {
     const order: string[] = [];
     const control = vi.fn(async () => ({}));
@@ -198,9 +266,6 @@ describe('local application task takeover', () => {
     expect(vi.mocked(session.send).mock.calls[0][1]?.[MODEL_REQUEST_CONTROL]).toBe(control);
   });
 
-  // #7631 review P0. Runtime tests do not cover the ordinary send transaction.
-  // Minimal regression (unit): a live external Session must be retired before
-  // selecting the send target; failed handoff must never dispatch Cindy input.
   it.each([false, true])('does not reuse the external runtime (handoff fails=%s)', async (fails) => {
     const { deps, session } = createDeps();
     const replacement = createSession();
@@ -244,7 +309,6 @@ describe('project resource drift recycling', () => {
 
   it('keeps the live-send path when no createOpts can rebuild the runtime', async () => {
     const { deps, live } = driftDeps();
-    // 直发/老链路无 createOpts:回收后 lazy-create 无法重建,按原运行时投递
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello');
     expect(deps.closeSessionIfCurrent).not.toHaveBeenCalled();
     expect(live.send).toHaveBeenCalledOnce();
@@ -462,14 +526,12 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
     getSessionMeta: vi.fn(async () => ({ title: '现有会话' })),
     ensureRemoteReadyForSessionStart: vi.fn(async () => {}),
     checkWorkDirExists: vi.fn(async () => true),
-    // 默认"DB 目录不可用":不命中移动漂移重建,既有用例保持原语义。
     statDirectory: vi.fn(async () => ({ isDirectory: () => false })),
     isOrcaMcpHydrated: vi.fn(() => true),
     buildCreateOptsWithStderr: vi.fn((opts: MakerSessionCreateOpts) => opts),
     synthesizeOrcaVendorOptionsFromDb: vi.fn(async () => false),
     readSessionExtraDirsFromDb: vi.fn(async () => []),
     readSessionWorkingDirFromDb: vi.fn(async () => null),
-    // 默认「DB 没有这一行」:lazy-create 沿用 caller 快照的既有语义不变。
     readSessionWorkingDirState: vi.fn(async () => ({ exists: false, workingDir: null })),
     readWorkingDirectoryRecoveryCreateOpts: vi.fn(async (): Promise<MakerSessionCreateOpts> => ({
       agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5.4',
@@ -504,8 +566,6 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   return { deps, session };
 }
 
-// Unit regression: the actual send boundary activates the original question's route
-// and carries it forward to a second question, without relaying an ordinary App turn.
 it('keeps the Telegram answer destination across successive question turns', async () => {
   const { deps, session } = createDeps();
   const { sendToAgentAccepted } = createMakerSendTransaction(deps);
@@ -524,11 +584,44 @@ it('keeps the Telegram answer destination across successive question turns', asy
   expect(activate.mock.calls).toEqual([[session], [session]]);
 });
 
+it('relays a late Feishu answer through the Desktop input queue and send transaction', async ({ onTestFinished }) => {
+  const listeners = new Set<(e: AgentEvent) => void>();
+  const { session, deps } = createDeps();
+  Object.assign(session, { getTurnGeneration: () => 2, getCurrentTurnOrigin: () => null,
+    onStatusChange: () => () => {}, onEvent(fn: (e: AgentEvent) => void) {
+      listeners.add(fn); return () => listeners.delete(fn);
+    } });
+  onTestFinished(imPorts.bindImRuntimePorts({ maker: () => ({ getSession: () => session }) } as never));
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const dispatch = createAsyncQuestionInputDispatcher({
+    maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, stampOrigin: item => item,
+    buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
+      clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+      chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir },
+    }),
+  });
+  const sent = vi.fn(async (_text: string, _key?: string) => {});
+  const origin = channelQuestionAnswerOrigin({ kind: 'user' }, (instance, key) =>
+    observeOfficialFeishuReply(session.id, text => sent(text, key))(instance));
+  await dispatch(session as Session, 'Answer', new AbortController().signal, 'q', '> Q? Answer', origin);
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  for (const event of [{ type: 'text', data: { text: 'follow-up', isFinal: true } }, { type: 'done', data: {} }]) {
+    for (const listen of listeners) listen(event as AgentEvent);
+  }
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledExactlyOnceWith('follow-up', accepted.mock.calls[0][1].clientId));
+});
 
-
-// Unit regression: a guest answer in an idle Full Access task must receive the
-// original sealed policy and the same temporary runtime mode as its IM turn.
-it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy and cleans up on %s', async (outcome) => {
+it.each(['done', 'rejected', 'thrown', 'user-change', 'feishu-card'])('reapplies guest policy and cleans up on %s', async (outcome) => {
   const { deps, session } = createDeps();
   let mode = { mode: 'bypassPermissions', generation: 0 };
   const listeners = new Set<(event: AgentEvent) => void>();
@@ -554,28 +647,32 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
     },
   });
   const release = vi.fn();
-  // Object.assign materializes getters, so keep the runtime's mode snapshot live.
   Object.defineProperty(session, 'stablePermissionModeState', { get: () => mode });
   const policy = { origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'desktop' } as const;
   const origin = telegramQuestionOrigin(() => {}, { session: session as unknown as Session, policy: policy as never });
+  const isCard = outcome === 'feishu-card';
+  const imMaker = isCard ? vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+    getSession: () => session,
+  } as unknown as ReturnType<typeof imPorts.getImMaker>) : undefined;
   vi.mocked(session.send).mockImplementation(async (_message, options) => {
     await options?.afterTurnReserved?.();
     expect(mode.mode).toBe('auto');
-    expect(options?.turnPermissionPolicy).toBe(policy);
+    if (isCard) expect(options?.turnPermissionPolicy).toMatchObject({
+      origin: { kind: 'im', channel: 'feishu' }, autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+    });
+    else expect(options?.turnPermissionPolicy).toBe(policy);
     if (outcome === 'thrown') throw new Error('provider refused');
     if (outcome === 'rejected') return { accepted: false, reason: 'cancelled-before-dispatch' };
     options?.onDispatching?.();
     return { accepted: true };
   });
   const tx = createMakerSendTransaction(deps);
-  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, { [TELEGRAM_QUESTION_ORIGIN]: origin });
+  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, isCard ? { feishuGuestScope: 'mutating' } : { [TELEGRAM_QUESTION_ORIGIN]: origin });
   if (outcome === 'thrown') await expect(answer).rejects.toThrow('provider refused');
   else await answer;
-  if (outcome === 'done' || outcome === 'user-change') {
+  if (outcome === 'done' || outcome === 'user-change' || isCard) {
     for (const listener of [...listeners]) listener({ type: 'done', data: {} } as AgentEvent);
     expect(release).not.toHaveBeenCalled();
-    // A prior answer shares this exact origin. Neither a provider's old generation
-    // nor an event stamped current before Session verifies a terminal may restore Full access.
     for (const listener of [...listeners]) {
       listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 1, sessionInstanceId: session.instanceId });
       listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 2, sessionInstanceId: session.instanceId });
@@ -593,13 +690,12 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
     if (outcome === 'user-change') mode = { mode: 'ask', generation: mode.generation + 1 };
     for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 2, sessionInstanceId: session.instanceId });
   }
+  imMaker?.mockRestore();
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   expect(mode.mode).toBe(outcome === 'user-change' ? 'ask' : 'bypassPermissions');
 });
 
 
-// Unit regression: only the host's live question route qualifies an App-looking
-// answer for the existing provider-wake delivery path.
 it('inherits provider-wake delivery from an admitted question answer and clears it on local input', async () => {
   const { session } = createDeps();
   const route = telegramQuestionOrigin(() => {});
@@ -622,13 +718,215 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
   } finally { unsubscribe(); }
 });
 
-// Host recovery must durably mark a turn before the provider starts, or a crash
-// can replay it. Existing App guard tests cover revocation but no launcher write.
-// Production entry: sendToAgentAccepted; minimal input: one turn with an async
-// startup write that completes, rejects, or is invalidated. Unit: injected I/O.
+it('answers a queued host wake in the chat only while its route is current', async () => {
+  const { deps, session } = createDeps();
+  const chat = { kind: 'user', surface: 'im' } as const;
+  let origin: typeof chat | undefined = chat;
+  Object.assign(session, { getCurrentTurnOrigin: () => origin });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  vi.mocked(session.send).mockImplementation(async (message, opts) => {
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await opts?.beforeProviderStart?.();
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    if (JSON.stringify(message).includes('rolled back')) {
+      await observer.onUndispatched();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    }
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    const route = captureHostWakeRoute(session.id);
+    origin = undefined;
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    await sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    await sendToAgentAccepted(session.id, 'typed in the app');
+    await sendToAgentAccepted(session.id, 'late continuation', undefined, { [HOST_WAKE_ROUTE]: route });
+    origin = chat;
+    await sendToAgentAccepted(session.id, 'asked again in the chat');
+    const second = captureHostWakeRoute(session.id);
+    origin = undefined;
+    await sendToAgentAccepted(session.id, 'typed in the app, rolled back').catch(() => undefined);
+    await sendToAgentAccepted(session.id, 'second continuation', undefined, { [HOST_WAKE_ROUTE]: second });
+    expect(second).toBeDefined();
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
+      .toEqual([undefined, 'provider-wake', undefined, 'provider-wake-local', undefined, undefined, 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+it('relays neither of two overlapping sends of one task', async () => {
+  const { deps, session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  observer.onDispatching();
+  const route = captureHostWakeRoute(session.id);
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  let releaseLease!: () => void;
+  const lease = new Promise<void>((resolve) => { releaseLease = resolve; });
+  vi.mocked(session.send).mockImplementation(async (message, opts) => {
+    if (JSON.stringify(message).includes('handoff ended')) await lease;
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await opts?.beforeProviderStart?.();
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    const wake = sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+    await session.send('typed in the app');
+    releaseLease();
+    await wake;
+    expect(route).toBeDefined();
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2])).toEqual([undefined, 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+it.each(['before preparation', 'after preparation'] as const)('keeps a host wake local after an app steer %s', async (when) => {
+  const { deps, session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  observer.onDispatching();
+  const route = captureHostWakeRoute(session.id);
+  expect(route).toBeDefined();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+    if (when === 'before preparation') noteAppSteer(session.id);
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    if (when === 'after preparation') noteAppSteer(session.id);
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    await sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
+      .toEqual(['provider-wake-local']);
+    expect(captureHostWakeRoute(session.id)).toBeUndefined();
+  } finally { unsubscribe(); }
+});
+
 describe('launcher pre-provider persistence', () => {
-  // Unit: real send transaction + quota guard. A restored run has no live runner
-  // to stop it when its schedule is revoked during remote preparation.
+  it.each(['accepted', 'second-write-failed'] as const)('persists all queued rows before the single provider send: %s', async phase => {
+    const { deps, session } = createDeps();
+    const receipts: string[] = [];
+    const rows: string[] = [];
+    const provider = vi.fn();
+    vi.mocked(deps.createDbMessage).mockImplementation(async (_id, body) => {
+      if (phase === 'second-write-failed' && body.clientId === 'b') throw new Error('second row failed');
+      rows.push(body.clientId);
+      return {} as Awaited<ReturnType<typeof deps.createDbMessage>>;
+    });
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      provider();
+      return { accepted: true };
+    });
+    const send = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: 'first\n\n---\n\nsecond',
+    }, undefined, {
+      persistUserMessage: { clientId: 'a', content: 'first', onPersisted: () => receipts.push('a') },
+      [QUEUED_TURN_BATCH]: [{ clientId: 'b', content: 'second', onPersisted: () => receipts.push('b') }],
+    });
+    if (phase === 'accepted') {
+      await expect(send).resolves.toMatchObject({ accepted: true });
+      expect(rows).toEqual(['a', 'b']);
+      expect(receipts).toEqual(['a', 'b']);
+      expect(provider).toHaveBeenCalledOnce();
+    } else {
+      await expect(send).rejects.toThrow('second row failed');
+      expect(rows).toEqual(['a']);
+      expect(receipts).toEqual(['a']);
+      expect(provider).not.toHaveBeenCalled();
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  it('persists the exact per-row Auto review evidence for individual and batch sends', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [sessions, messages]) {
+      const { name, columns } = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    const db = drizzle(sqlite);
+    const client = { drizzle: db } as unknown as DbClient;
+    setCurrentDbClient(client, 'auto-review-fixture');
+    try {
+      for (const id of ['separate', 'combined']) db.insert(sessions).values({
+        id, title: id, workingDir: '/repo', model: 'test', createdAt: 1, updatedAt: 1,
+      }).run();
+      const authored = '允许本地修改和测试，禁止 push。';
+      const command = 'pi install example';
+      const rows = [
+        { clientId: 'a', content: 'display A', [AUTO_REVIEW_SOURCE_CONTENT]: authored },
+        { clientId: 'b', content: 'display B', [AUTO_REVIEW_SOURCE_CONTENT]: undefined },
+        { clientId: 'c', content: 'display C', [AUTO_REVIEW_SOURCE_CONTENT]: '' },
+        { clientId: 'd', content: command, [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
+          agentFacingWireContent: { type: 'user', content: command },
+          origin: { kind: 'desktop', [TRUSTED_DESKTOP_QUEUE_ORIGIN]: { clientId: 'd', persistedContent: command, text: command } } },
+      ];
+      let createdAt = 2;
+      const make = (id: string) => createDeps({
+        createDbMessage: vi.fn(async (sessionId, row) => {
+          db.insert(messages).values({ id: sessionId + row.clientId, clientId: row.clientId,
+            sessionId, role: 'user', content: typeof row.content === 'string' ? row.content : JSON.stringify(row.content),
+            agentMeta: JSON.stringify(row.agentMeta), createdAt: createdAt++ }).run();
+        }),
+      }, createSession({ id }));
+      const separate = make('separate');
+      for (const row of rows) await createMakerSendTransaction(separate.deps).sendToAgentAccepted('separate', row.content, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: row[AUTO_REVIEW_SOURCE_CONTENT] ?? '',
+        persistUserMessage: row,
+      });
+      const combined = make('combined');
+      await createMakerSendTransaction(combined.deps).sendToAgentAccepted('combined', 'combined wire', undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: authored,
+        persistUserMessage: rows[0],
+        [QUEUED_TURN_BATCH]: rows.slice(1),
+      });
+      const read = async (sessionId: string) => (await readAutoReviewHistoryPage(sessionId)).messages.map(row => ({
+        clientId: row.clientId,
+        text: row.agentMeta?.autoReviewUserText,
+        hasReceipt: Object.hasOwn(row.agentMeta ?? {}, 'autoReviewUserText'),
+        content: row.content,
+      }));
+      const expected = [
+        { clientId: 'a', text: authored, hasReceipt: true, content: 'display A' },
+        { clientId: 'b', text: undefined, hasReceipt: false, content: 'display B' },
+        { clientId: 'c', text: '', hasReceipt: true, content: 'display C' },
+        { clientId: 'd', text: command, hasReceipt: true, content: command },
+      ];
+      expect(await read('separate')).toEqual(expected);
+      expect(await read('combined')).toEqual(expected);
+      expect(combined.deps.createDbMessage).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(combined.deps.createDbMessage).mock.calls.map(([, row]) => row.agentMeta?.queuedBatchHeadClientId))
+        .toEqual(['a', 'a', 'a', 'a']);
+      expect(vi.mocked(separate.deps.createDbMessage).mock.calls.every(([, row]) => !row.agentMeta?.queuedBatchHeadClientId)).toBe(true);
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+    }
+  });
+
   it.each(['active', 'unbound', 'rebound', 'paused', 'deleted', 'takeover'] as const)('checks restored quota ownership after preparation: %s', async phase => {
     const origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'old-run' } as const;
     let current = true;
@@ -649,7 +947,6 @@ describe('launcher pre-provider persistence', () => {
     vi.mocked(session.send).mockImplementation(async (_message, opts) => {
       await opts?.beforeProviderStart?.();
       await opts?.onAccepted?.();
-      // Match Session.send: acceptance and vision can yield after startup.
       await Promise.resolve();
       status = ['takeover', 'rebound', 'unbound'].includes(phase) ? 'active' : phase;
       targetSessionId = phase === 'rebound' ? 'another-task' : phase === 'unbound' ? null : 'session-1';
@@ -754,8 +1051,6 @@ describe('MCP App message authorization', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  // PR #6830 / unit: route validation adds an await after persistence; card
-  // revocation during that await must still block the actual dispatch.
   it.each(['persistence', 'route'] as const)('rechecks card authorization after %s and blocks vendor dispatch', async (stage) => {
     let visible = true;
     const dispatch = vi.fn();
@@ -810,13 +1105,20 @@ describe('MCP App message authorization', () => {
   });
 });
 
+describe('late task-link read guidance', () => {
+  it('adds only read guidance and leaves the wire unchanged without usable tools', () => {
+    const message = { type: 'user' as const, content: 'check cindy://session/task' };
+    const sessionReadHint = { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true };
+
+    expect(attachSessionReferenceReadNoteToWireMessage(message, {})).toBe(message);
+    expect(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint, disabled: true })).toBe(message);
+    const projected = JSON.stringify(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint }));
+    expect(projected).toContain('get_task_digest');
+    expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
+  });
+});
+
 describe('maker SEND transaction', () => {
-  // 测试价值
-  // - 生产入口与可观察结果：真实 maker SEND 事务走共享重连恢复分支，观察 close 与凭证交出回调。
-  // - Bug／规则依据：凭证只能在旧会话 close 成功后交给供应商组，close 失败时提前交出会造成重复或过早换号。
-  // - 现有覆盖缺口：普通重连用例覆盖成功交接，但没有覆盖 close 返回 false 的失败边界。
-  // - 最小失败输入：一次已持久化的共享任务发送，恢复凭证存在且 close 返回 false。
-  // - tier：unit；使用真实 createMakerSendTransaction 入口和生产恢复接口形状。
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
     const offer = vi.fn();
@@ -852,9 +1154,6 @@ describe('maker SEND transaction', () => {
     });
   });
 
-  // Unit, PR #12422: the send transaction must carry its own recovery identity
-  // through the real durable writer. A mocked writer missed the loss of the
-  // credential after one manual row and one confirmed stopped remote open.
   it('persists once and dispatches once through the replacement after a shared reconnect offer', async () => {
     const { write, createDbMessage, service, guestSwitch } = createSharedReconnectFixture();
     const { deps, session } = createDeps(
@@ -874,7 +1173,6 @@ describe('maker SEND transaction', () => {
       ...recovery, captureOffer: send => send(), takeOffer, close,
     });
 
-    // Supply the stopped-open result at the Session port, before provider dispatch.
     vi.mocked(session.send).mockImplementation(async (_message, options) => {
       await options?.onAccepted?.();
       throw denied;
@@ -928,13 +1226,12 @@ describe('maker SEND transaction', () => {
     expect(capture).not.toHaveBeenCalled();
   });
 
-  // #10559: a quota-looking message alone cannot authorize transparent replay.
-  // Unit: the real bootstrap boundary must retain proof that startup stopped.
-  it.each(['stopped-quota', 'opaque-quota', 'stopped-other'] as const)(
+  it.each(['stopped-quota', 'opaque-quota', 'stopped-unavailable', 'opaque-unavailable', 'stopped-other'] as const)(
     'preserves the startup admission proof for %s', async mode => {
       const quota = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
-      const cause = mode === 'stopped-other' ? new Error('permission denied') : quota;
-      const error = mode === 'opaque-quota' ? cause : new AgentStartupStoppedError(cause);
+      const cause = mode.endsWith('unavailable') ? new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        : mode === 'stopped-other' ? new Error('permission denied') : quota;
+      const error = mode.startsWith('opaque-') ? cause : new AgentStartupStoppedError(cause);
       const { deps, session } = createDeps({ getSession: () => undefined,
         bootstrapSession: vi.fn(async opts => {
           expect(opts.preserveStartupStoppedError).toBe(true);
@@ -948,6 +1245,7 @@ describe('maker SEND transaction', () => {
         kind: 'host-send', code: 'LAZY_CREATE_FAILED', message: cause.message,
       } });
       if (mode === 'stopped-quota') expect(result.outcome).toHaveProperty('startupAdmission', 'subscription-account-limited');
+      else if (mode === 'stopped-unavailable') expect(result.outcome).toHaveProperty('startupAdmission', 'subscription-account-unavailable');
       else expect(result.outcome).not.toHaveProperty('startupAdmission');
       expect(session.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
@@ -1093,7 +1391,6 @@ describe('maker SEND transaction', () => {
       ...item,
       fromDeviceLinkClient: true,
     }, false)).not.toHaveProperty('fromDeviceLinkClient');
-    // A remote controller must not skip the executing computer's plugin message hooks.
     expect(stampTrustedDeviceLinkQueuedOrigin({ ...item, bypassGhostHooks: true }, true))
       .not.toHaveProperty('bypassGhostHooks');
   });
@@ -1264,9 +1561,6 @@ describe('maker SEND transaction', () => {
     );
   });
 
-  // #8549 (unit): provider dispatch must retain the direct command and pin.
-  // Review found the missing state: a fresh engine-switch handoff preceding
-  // /cindy:learn. Keep it pending until an accepted ordinary message delivers it.
   const learnDispatchCases = (['claude-code', 'pi'] as const).flatMap((agentKind) =>
     ['/learn release flow', '/skill:learn release flow', '/cindy:learn'].flatMap((command) =>
       [false, true].map((hasHandoff) => ({ agentKind, command, hasHandoff })),
@@ -1623,8 +1917,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('threads scheduler origin into session.send opts and persisted agentMeta', async () => {
-    // scheduler 排队消息经 coordinator drain 透传 origin(见 AgentInputSendOpts.origin):
-    // 既打到本轮 turnOrigin(session.send opts),也合进落库 agentMeta(自动化标签)。
     const { deps, session } = createDeps();
     const transaction = createMakerSendTransaction(deps);
     const origin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'PR 心跳' } as const;
@@ -1694,9 +1986,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('threads the autoResume flag into persisted agentMeta', async () => {
-    // 中断自动续跑补发的「继续」经 coordinator drain 透传 autoResume(见
-    // AgentInputQueuedMessage.autoResume)。它必须落进 agentMeta:renderer 靠它隐藏气泡,
-    // host 的 createDbMessage 靠它跳过额度充值(不跳就是自我充值 → 死循环)。
     const { deps } = createDeps();
     const transaction = createMakerSendTransaction(deps);
 
@@ -1790,10 +2079,91 @@ describe('maker SEND transaction', () => {
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
   });
 
-  // 0f239070fa: reloading the choice via IPC while native resume is pending
-  // could reject the original queued input after committing its new route.
-  // Unit through the real queue, send transaction, switch and query handlers. Prior
-  // tests didn't read the committed receipt during provider preparation.
+  it('dispatches the original failed queue head once on the explicit local next-send selection', async ({ onTestFinished }) => {
+    const sessionId = 'session-1';
+    const clientId = 'original-failed-head';
+    const content = 'Synthetic request';
+    const profile = { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai',
+      agentDeviceId: null, effort: null, fastMode: false } as const;
+    const local = createSession({ model: profile.model });
+    const store = testModelChoiceStore(() => 'isolated-owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    await store.write(sessionId, { kind: 'route', selection: { type: 'route', id: 'previous-group' }, options: {} });
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => binding.mockRestore());
+    const remoteAdmission = vi.fn(async (_device: string | null | undefined) => {
+      throw new Error('synthetic remote unreachable');
+    });
+    const { deps } = createDeps({
+      applyPendingAgentSwitch: async id => {
+        await runModelGroupBeforeSend({
+          readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
+          readDeferredChoice: store.read,
+          evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+          resolveDeferredSelection: async () => ({ outcome: 'routed', groupName: 'Previous group',
+            route: { agentKind: 'codex', model: profile.model, providerId: profile.providerId, agentDeviceId: 'old-computer' },
+            modelName: profile.model, sourceName: 'other', why: 'only', quota: null, trace: [] }),
+          applySameEngineRoute: vi.fn(),
+          performCrossSwitch: async target => remoteAdmission(target.agentDeviceId),
+        }, id);
+      },
+    }, local);
+    const transaction = createMakerSendTransaction(deps);
+    const ipc = new IpcHarness();
+    registerMakerSessionSendHandler(ipc, transaction);
+    const accepted = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (id, message, opts, sendOpts) =>
+        (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+    });
+    coordinator.enqueue(sessionId, {
+      clientId, text: content, persistedContent: content, model: profile.model,
+      effort: 'medium', permissionMode: 'default', workingDir: local.workDir,
+      chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: profile.model, workingDir: local.workDir },
+    }, { manualUiSend: true });
+    const recovery = { kind: 'queue-head', clientId };
+    await vi.waitFor(() => expect(coordinator.getProjection(sessionId).recovery).toEqual(recovery));
+    expect(remoteAdmission).toHaveBeenCalledExactlyOnceWith('old-computer');
+    const selection = await setSessionRuntimeHarness({
+      ownerEpoch: () => 'isolated-owner', generation: () => 5, pendingRevision: id => pending.revision!(id),
+      withSessionLock: async (_id, run) => run(), read: async () => profile, resolve: async next => next,
+      pending: pending.get,
+      stage: async (id, next, assertCurrent, _before, source) => {
+        assertCurrent();
+        await pending.set(id, { targetAgentKind: next.agentKind, model: next.model,
+          providerId: next.providerId, sameAgentSelection: true,
+          runtimeSource: source === 'agent' ? 'agent' : undefined,
+          routeChangeAttribution: { by: source ?? 'agent', reason: 'explicit' } });
+        return { deferred: true };
+      },
+    }, { targetSessionId: sessionId, expectedGeneration: 5,
+      patch: { harness: 'codex', agentDeviceId: null, model: profile.model, providerId: profile.providerId } });
+    expect(selection).toMatchObject({ ok: true, effectiveBoundary: 'next_send', pendingMutation: { profile } });
+    const action = (action: 'retry' | 'resume') => runSessionExecutionAction({
+      targetSessionId: sessionId, action, beforeMutation: async () => {},
+    }, { coordinator, persist: async () => {}, compact: async () => {} });
+    expect(await action('resume')).toMatchObject({ ok: true, result: { queuePaused: false, executionPaused: false } });
+    expect(coordinator.getProjection(sessionId)).toMatchObject({ recovery, pendingQueue: [{ clientId }] });
+    expect(accepted).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+
+    await Promise.all([action('retry'), action('retry')]);
+    await vi.waitFor(() => expect(local.send).toHaveBeenCalledOnce());
+    expect(await action('retry')).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    expect(remoteAdmission).toHaveBeenCalledTimes(1);
+    expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+    expect(accepted).toHaveBeenCalledTimes(1);
+    expect(accepted.mock.calls[0]?.[1]).toMatchObject({ clientId });
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId,
+      expect.objectContaining({ clientId, content }), expect.anything());
+    expect(local.send).toHaveBeenCalledOnce();
+  });
+
   it.each(['same choice', 'new choice', 'revoked'] as const)(
     'dispatches the original queued input only if still admitted after restoring a durable move: %s',
     async (scenario) => {
@@ -1803,7 +2173,6 @@ describe('maker SEND transaction', () => {
         targetAgentDeviceId: 'computer-b' };
       const picker = createPendingAgentSwitchRegistry(store);
       await picker.set(sessionId, { ...selection, rememberRemoteSelection: true });
-      // Recreate the registry as on process restart, keeping the durable store.
       const pendingSwitches = createPendingAgentSwitchRegistry(store);
       const source = createSession({ agentKind: 'pi', model: 'model-a' });
       const target = createSession({ agentKind: 'pi', model: 'model-b', agentDeviceId: 'computer-b' });
@@ -1830,7 +2199,6 @@ describe('maker SEND transaction', () => {
         setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
         applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
         bootstrapSwitchedSession: async () => {
-          // The controller refreshes after the settings patch, before resume returns.
           if (scenario === 'new choice') await store.write(sessionId, { kind: 'manual', intent: selection });
           await refreshPicker();
           current = { ...target, sdkSessionId: 'pi-b' };
@@ -1887,9 +2255,6 @@ describe('maker SEND transaction', () => {
     },
   );
 
-  // Production send + pending switch, unit: repeated preparation failure must
-  // continue on the old runtime and persist a warning on EACH dispatched input.
-  // Old queue tests covered blocking collaboration, not ordinary paid fallback.
   it('persists the actual old source and failed target on each fallback, independent of later picks', async () => {
     const pending = createPendingAgentSwitchRegistry();
     const intent = { targetAgentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
@@ -1933,7 +2298,6 @@ describe('maker SEND transaction', () => {
     expect(session.send).toHaveBeenCalledTimes(2);
     expect(switchDeps.closeSession).not.toHaveBeenCalled();
 
-    // PR #13360 follow-up: once no pending switch mismatches, normal sends must not persist dispatchRoute.
     pending.clear(session.id);
     await expect(transaction.sendToAgentAccepted(session.id, 'Normal send', undefined,
       { persistUserMessage: { clientId: 'third', content: 'Normal send' } })).resolves.toMatchObject({ accepted: true });
@@ -1968,8 +2332,6 @@ describe('maker SEND transaction', () => {
     expect(beforeDispatchDirectUserTurn).toHaveBeenCalledWith('session-1', controller.signal);
   });
 
-  // #7259: unit tier, stalled snapshot metadata through the real send transaction.
-  // Previously no total deadline existed, so provider dispatch never happened.
   it('continues direct sending once when the automatic snapshot budget expires', async () => {
     vi.useFakeTimers();
     const snapshots = new GitSnapshotCoordinator({
@@ -1978,7 +2340,7 @@ describe('maker SEND transaction', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: () => new Promise(() => {}),
       detectRepoRoot: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
       const vendor = vi.fn();
@@ -2003,7 +2365,6 @@ describe('maker SEND transaction', () => {
     }
   });
 
-  // #7259 follow-up, unit: a late durable intent cannot resume a failed send.
   it('never dispatches when recording the snapshot attempt exceeds the total budget', async () => {
     vi.useFakeTimers();
     let finishIntent!: (value: { attemptId: string }) => void;
@@ -2011,7 +2372,7 @@ describe('maker SEND transaction', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt: () => intent,
       readAutoSnapshotEnabled: () => true, getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
-      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(), oneShot: vi.fn(),
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
@@ -2036,8 +2397,6 @@ describe('maker SEND transaction', () => {
     }
   });
 
-  // L337: a failed attachment rejects the whole send. The existing transaction tests inject a
-  // rejection, missing the normalizer that can silently discard a clipboard placeholder. Unit.
   it('rejects text with an unresolved attachment before writing history or sending to the agent', async ({ onTestFinished }) => {
     const { deps, session } = createDeps({
       prepareSendUserMessage: (id, message) =>
@@ -2049,7 +2408,10 @@ describe('maker SEND transaction', () => {
       content: [{ type: 'text', text: 'read this' }, { type: 'file', path: filePath }],
     }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } });
 
-    for (const brokenPath of ['', 'clipboard://paste-1', 'xdt-image://private', 'cindy-media://private']) {
+    for (const brokenPath of ['', 'clipboard://paste-1']) {
+      await expect(send(brokenPath)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    }
+    for (const brokenPath of ['xdt-image://private', 'cindy-media://private']) {
       await expect(send(brokenPath)).rejects.toMatchObject({
         code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
         message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed',
@@ -2066,7 +2428,6 @@ describe('maker SEND transaction', () => {
       await expect(send(missing)).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
     } finally { await attachmentFs.rmdir(removed); }
 
-    // Fail after a partial write inside the real normalizer, before onAccepted writes history.
     const writeFile = attachmentFs.writeFile.bind(attachmentFs);
     let partial = '';
     const diskFull = vi.spyOn(attachmentFs, 'writeFile').mockImplementation(async (file, data, options) => {
@@ -2100,8 +2461,6 @@ describe('maker SEND transaction', () => {
     }), expect.anything());
   });
 
-  // L337 / unit: a remote file activates preflight before final normalization. Both must
-  // recognize the same accepted replay without relaxing permission or URI checks on new input.
   it('sends surviving text and remote bytes once when accepted history lost its managed image', async ({ onTestFinished }) => {
     const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-mixed-replay-'));
     onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true }));
@@ -2122,7 +2481,6 @@ describe('maker SEND transaction', () => {
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
       prepareSendUserMessage: (id, message, replay) => normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay) });
-    // The transaction releases its local copy after acceptance. Read where the engine consumes it.
     const send = vi.mocked(session.send);
     const accept = send.getMockImplementation()!;
     const receivedFiles: Buffer[] = [];
@@ -2482,9 +2840,6 @@ describe('maker SEND transaction', () => {
     expect(onUndispatchedDirectUserTurn).toHaveBeenCalledWith('session-1');
   });
 
-  // Regression: typing a normal continuation after app restart must retire the
-  // old interruption just like the Continue button. The shared send transaction
-  // covers both coordinator queue dispatch and direct/remote sends (unit tier).
   it.each([
     { label: 'ordinary direct input', sendOpts: undefined },
     {
@@ -2690,9 +3045,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('rebuilds a live runtime in the persisted directory when the runtime cwd drifted', async () => {
-    // 会话移动后旧 runtime 可能仍活着(cc 转录迁移 close 是 best-effort),且旧目录
-    // 通常还在:DB 目录真实存在时必须关旧 runtime 并按 DB 目录重建,否则下一轮消息
-    // 仍在旧 cwd 执行(2026-09-13 实报)。
     const movedSession = createSession({ workDir: '/data/old-project' });
     const rebuiltSession = createSession({ workDir: '/data/new-project' });
     const { deps } = createDeps({
@@ -2723,9 +3075,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('refuses to send in the live cwd when the persisted directory is not actually on disk', async () => {
-    // 只有 DB 目录真实存在才迁移：不存在时不能走 recovery/mkdir 把不存在的项目
-    // "恢复"成空文件夹。但也不能反过来在旧 cwd 里执行 —— UI 显示的是新项目,消息却会
-    // 改旧项目的代码(正是本 PR 要消灭的半移动),所以这里明确失败。
     const movedSession = createSession({ workDir: '/data/old-project' });
     const { deps } = createDeps({
       getSession: () => movedSession,
@@ -2743,9 +3092,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('never switches a live runtime to the raw persisted path that recovery took over', async () => {
-    // DB 目录已被 workingDirectoryRecovery 接管(resolve 返回 fallback)：文件在
-    // fallback 里，不能因为原路径"存在"就把 session 拉回去；live 又不在那个 fallback
-    // 里,所以这次也不能拿 live 的目录顶替 —— 两边都不是会话现在的目录。
     const movedSession = createSession({ workDir: '/data/old-project' });
     const { deps } = createDeps({
       getSession: () => movedSession,
@@ -2765,8 +3111,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('keeps sending when the live runtime already sits in the recovery fallback', async () => {
-    // 恢复流程的正常形态:DB 仍写着原路径,但 live 已经重建在 fallback 里 —— 会话就在
-    // 这个目录,不能因为 DB 路径不可用就拒绝发消息。
     const recoveredSession = createSession({ workDir: '/userData/fallback' });
     const { deps } = createDeps({
       getSession: () => recoveredSession,
@@ -2784,15 +3128,11 @@ describe('maker SEND transaction', () => {
   });
 
   it('refuses to send while the persisted managed worktree is not ready yet', async () => {
-    // 托管 worktree 的"存在"不等于 ready(快照 apply 未完成 / 上一轮 apply 冲突会留
-    // 目录并阻塞):这时既不能先关掉旧 runtime 再在重建时报 WORKDIR_MISSING,也不能
-    // 在旧 cwd(主仓)里执行 —— 会话属于那个 worktree,消息不该落到别处。
     const liveSession = createSession({ workDir: '/data/old-project' });
     const worktreeDir = '/repo/.cindy-worktrees/steady-goodall';
     const { deps } = createDeps({
       getSession: () => liveSession,
       readSessionWorkingDirFromDb: vi.fn(async () => worktreeDir),
-      // stat 说"存在",但就绪检查(同 send 侧口径)说不 ready。
       statDirectory: vi.fn(async () => ({ isDirectory: () => true })),
       checkWorkDirExists: vi.fn(async (_sid, dir) => dir !== worktreeDir),
     });
@@ -2808,7 +3148,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('rebuilds into a ready persisted managed worktree after cwd drift', async () => {
-    // stat 说不存在、就绪检查说 ready —— 证明走的是 worktree 就绪口径而非纯 stat。
     const liveSession = createSession({ workDir: '/data/old-project' });
     const worktreeDir = '/repo/.cindy-worktrees/steady-goodall';
     const rebuilt = createSession({ workDir: worktreeDir });
@@ -2837,8 +3176,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('skips DB-dir probing while the live directory is under recovery', async () => {
-    // live 目录已被 workingDirectoryRecovery 接管时重建目标只能是 recoveredDir:
-    // 探测 DB 目录的结果用不上,而托管 worktree 的就绪探测可能触发一次真实 restore。
     const liveSession = createSession({ workDir: '/data/old-project' });
     const recoveredDir = '/userData/dialogues/recovered';
     const worktreeDir = '/repo/.cindy-worktrees/steady-goodall';
@@ -2861,7 +3198,6 @@ describe('maker SEND transaction', () => {
       agentKind: 'codex', workingDir: '/data/old-project',
     })).resolves.toMatchObject({ accepted: true });
 
-    // 只探过 live 目录与 recovery 目标,DB 的 managed worktree 根本没被探测。
     expect(vi.mocked(deps.checkWorkDirExists).mock.calls.map((call) => call[1])).toEqual([
       '/data/old-project',
       recoveredDir,
@@ -2876,7 +3212,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('does not rebuild a live runtime for a path that only differs in spelling', async () => {
-    // 仅分隔符 / 尾斜杠差异不是目录漂移:否则白白关掉并重建一次 runtime。
     const liveSession = createSession({ workDir: 'C:\\repo\\PROJECT' });
     const { deps } = createDeps({
       getSession: () => liveSession,
@@ -2893,8 +3228,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('does not rebuild for a case-only Windows path difference', async () => {
-    // 大小写折叠只在 win32 生效 —— 在任意平台把 platform 伪造成 win32,避免这条
-    // 分支在非 Windows CI 上永远不被执行(伪造只影响 sameWorkingDir 的判定)。
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     try {
       const liveSession = createSession({ workDir: 'C:\\repo\\PROJECT' });
@@ -3168,10 +3501,6 @@ describe('maker SEND transaction', () => {
     expect(recoveredSession.send).toHaveBeenCalled();
   });
 
-  // 回归测试：回合结束后异步回收（closeAfterCurrentTurn / idle release）期间，
-  // 旧 Session 仍留在 Maker.activeSessions 中直到 handle.close() 完成。
-  // 此前只对 status==='error' 走重建，导致排队出队消息直接调 closingSession.send() 报 SESSION_CLOSING。
-  // 最小失败输入：getSession 返回 hasStartedClosing()=true（或 status='closed'）且带 createOpts。tier: unit。
   it.each([
     { label: 'closing session', patch: { hasStartedClosing: vi.fn(() => true) } },
     { label: 'already closed session', patch: { getStatus: vi.fn(() => 'closed' as const) } },
@@ -3224,15 +3553,17 @@ describe('maker SEND transaction', () => {
     expect(replacementSession.send).toHaveBeenCalledOnce();
   });
 
-  // 回归测试：send 事务准备阶段的异步 await 期间旧会话进入 closing，导致 sess.send() 在落库前抛 SESSION_CLOSING。
-  // 最小失败输入：getSession 初次返回 active 会话，在 send() 抛出 code='SESSION_CLOSING' 且会话已进入 closing。tier: unit。
-  it('rebuilds once and dispatches when an active session begins closing mid-preparation before persistence', async () => {
+  it.each(['SESSION_CLOSING', 'SESSION_CLOSED', 'SESSION_ERROR'] as const)('rebuilds once before provider dispatch when preparation fails with %s', async (code) => {
     let closing = false;
     const retiringSession = createSession({
-      hasStartedClosing: vi.fn(() => closing),
+      hasStartedClosing: () => closing && code === 'SESSION_CLOSING',
+      getStatus: () => {
+        if (!closing || code === 'SESSION_CLOSING') return 'active';
+        return code === 'SESSION_ERROR' ? 'error' : 'closed';
+      },
       send: vi.fn(async () => {
         closing = true;
-        throw Object.assign(new Error('Session session-1 is closing'), { code: 'SESSION_CLOSING' });
+        throw Object.assign(new Error('Session session-1 is closing'), { code });
       }),
     });
     const replacementSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
@@ -3266,18 +3597,52 @@ describe('maker SEND transaction', () => {
       }),
     });
 
-    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts)).resolves.toMatchObject({
-      accepted: true,
-      outcome: { kind: 'session-dispatch', dispatched: true },
-    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'queued next', createOpts, {
+      persistUserMessage: { clientId: 'queued-original', content: 'queued next' },
+    })).resolves.toMatchObject({ accepted: true, outcome: { kind: 'session-dispatch', dispatched: true } });
 
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith('session-1',
+      expect.objectContaining({ clientId: 'queued-original', content: 'queued next' }), undefined);
     expect(retiringSession.send).toHaveBeenCalledOnce();
     expect(suppressedDuringBootstrap).toBe(true);
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(replacementSession.send).toHaveBeenCalledOnce();
   });
 
-  // 负例：旧会话尚未进入 teardown（如仍在等 Host silent-stop 续接的退休态），抛 SESSION_CLOSING 时不能死循环重建。tier: unit。
+  it('uses one rebuild budget even when the original session was already closed', async () => {
+    const original = createSession({ getStatus: () => 'closed' });
+    const closed = Object.assign(new Error('Session session-1 is closed'), { code: 'SESSION_CLOSED' });
+    const replacement = createSession({ send: vi.fn(async () => { throw closed; }) });
+    const { deps } = createDeps({
+      getSession: () => original,
+      bootstrapSession: vi.fn(async () => ({
+        session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false,
+      })),
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted(original.id, 'synthetic input', {
+      agentKind: 'codex', workingDir: original.workDir,
+    })).rejects.toBe(closed);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledOnce();
+  });
+
+  it('does not replay a closed session send after provider dispatch starts', async () => {
+    let closed = false;
+    const session = createSession({
+      getStatus: () => closed ? 'closed' : 'active',
+      send: vi.fn(async (_message: UserMessage | string, opts?: SessionSendOptions) => {
+        opts?.onDispatching?.();
+        closed = true;
+        throw Object.assign(new Error('Session session-1 is closed'), { code: 'SESSION_CLOSED' });
+      }),
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'synthetic input', {
+      agentKind: 'codex', workingDir: session.workDir,
+    })).rejects.toMatchObject({ code: 'SESSION_CLOSED' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('does not retry rebuild when SESSION_CLOSING comes from a session that has not started closing', async () => {
     const stillSettling = createSession({
       hasStartedClosing: vi.fn(() => false),
@@ -3302,7 +3667,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('lazy-create adopts the DB working_dir when the caller-provided one is stale', async () => {
-    // 场景:输入队列崩溃快照回放,createOpts 内嵌启动 sweep 改写前的老路径。
     const staleDir = '/data/xdt-maker/dialogues/2026-06-22/lazy-1';
     const dbDir = '/data/Cindy/dialogues/2026-06-22/lazy-1';
     const checkWorkDirExists = vi.fn(async (_sid: string, dir: string | undefined | null) => dir === dbDir);
@@ -3321,17 +3685,12 @@ describe('maker SEND transaction', () => {
       }),
     ).resolves.toMatchObject({ accepted: true });
 
-    // lazy-create 直接采纳 DB 值,不再先校验 caller 快照(旧目录也是 caller 值时
-    // 会误判为可用)。
     expect(checkWorkDirExists).toHaveBeenCalledTimes(1);
     expect(checkWorkDirExists).toHaveBeenNthCalledWith(1, 'lazy-1', dbDir, 'codex', undefined);
-    // bootstrap 用采纳后的 DB 路径 spawn。
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ workingDir: dbDir }));
   });
 
   it('lazy-create prefers the DB working_dir even when the stale caller directory still exists', async () => {
-    // 用户把任务移动到别的项目后,排队/重试项里内嵌的还是旧目录;旧目录通常还在,
-    // 必须仍然以 DB 为准,否则 runtime 会在旧 cwd 启动(与移动语义矛盾)。
     const staleDir = '/data/old-project';
     const dbDir = '/data/new-project';
     const checkWorkDirExists = vi.fn(async () => true);
@@ -3363,8 +3722,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('lazy-create refuses the stale snapshot when the DB row exists with no working_dir', async () => {
-    // working_dir 被显式清空(null)后 DB 明确说这个会话没有目录;排队/重试快照里
-    // 内嵌的旧目录不能把它复活,否则 runtime 又会在库里已经不认的项目里跑。
     const staleDir = '/data/old-project';
     const checkWorkDirExists = vi.fn(async () => true);
     const { deps } = createDeps({
@@ -3387,7 +3744,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('lazy-create keeps the caller snapshot when the DB has no row yet', async () => {
-    // 行不存在(首次 lazy-create)不是「被清空」:caller 快照仍是唯一可用的目录。
     const callerDir = '/data/fresh-project';
     const checkWorkDirExists = vi.fn(async () => true);
     const { deps } = createDeps({
@@ -3414,8 +3770,6 @@ describe('maker SEND transaction', () => {
   });
 
   it('lazy-create resolves the DB working_dir through the recovery fallback', async () => {
-    // 数据库里还是原始挂载路径,workingDirectoryRecovery 已为它登记临时目录:
-    // 采用 DB 值时必须过 resolve(),不能把 runtime 拉回不可用的原路径。
     const staleDir = '/data/stale-project';
     const dbDir = '/mnt/disk/project';
     const fallbackDir = '/userData/dialogues/fallback';
@@ -3764,8 +4118,6 @@ describe('maker SEND transaction', () => {
     expect(newSession.send).toHaveBeenCalled();
   });
 
-  // Orca inter-agent delivery reaches an idle live session without sendToAgentAccepted;
-  // it uses this entry so a session that became a Lead after startup is rebuilt first.
   it('rebuilds an idle live Orca session on request and leaves a hydrated one alone', async () => {
     const oldSession = createSession({
       id: 'orca-session',
@@ -3795,7 +4147,6 @@ describe('maker SEND transaction', () => {
     await expect(transaction.hydrateActiveOrcaSession('orca-session', createOpts)).resolves.toBe(true);
     expect(deps.closeSession).toHaveBeenCalledTimes(1);
     expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
-    // Startup preferences of the replaced runtime survive the rebuild.
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: 'custom prompt',
       makerMemoryEnabled: false,
@@ -3808,9 +4159,6 @@ describe('maker SEND transaction', () => {
     expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
   });
 
-  // ACP harness §4–5; unit through both send-transaction entries and the actual
-  // ACP engine and Orca MCP tool. Previously closing the live handle discarded
-  // the only copy of the promotion. Use in-process protocol peers, no sockets.
   it.each(['ordinary send', 'Worker report'] as const)('rehydrates the same ACP Lead and its Orca tools before %s', async entry => {
     const id = 'acp-lead';
     const workDir = path.join(os.tmpdir(), 'acp-lead-fixture');
@@ -3952,13 +4300,11 @@ describe('maker SEND transaction', () => {
         agentKind: 'pi',
         workingDir: 'C:\\repo',
         model: 'k3',
-        // caller 快照携带陈旧 resume:DB 权威值必须胜出,而不是仅在缺省时补值。
         resumeSessionId: 'stale-caller-resume',
       }),
     ).resolves.toMatchObject({ accepted: true });
 
     expect(reconcileCreateOptsWithDb).toHaveBeenCalledOnce();
-    // 对账必须发生在 closeSession 之前:DB 读失败时旧 runtime 不能已被关闭。
     expect(reconcileCreateOptsWithDb.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.closeSession).mock.invocationCallOrder[0]!,
     );
@@ -4387,8 +4733,6 @@ describe('mobile client prompt note', () => {
     expect(sent).toBe(`${buildMobileClientPromptNote()}\n\n/compact`);
   });
 
-  // #12353 / unit: a queued human message from the phone can prove Pi billing recovery.
-  // The scheduler and automatic continuations share this dispatch entry but cannot provide that evidence.
   it('captures recovery evidence for a manually dispatched mobile Pi message', async () => {
     const session = createSession({ agentKind: 'pi' });
     const onManualPiDispatch = vi.fn();
@@ -4603,8 +4947,6 @@ describe('message source notes', () => {
 });
 
 describe('Cindy Make task note', () => {
-  // Production dispatch contract: the side-chat boundary is wire-only and is resent after context reset.
-  // Existing task-note tests do not cover fork isolation or the accepted-note cache (unit).
   it('isolates side-chat context without changing the visible question or adding a note every turn', async () => {
     const memory = createWireNoteMemory();
     const { deps, session } = createDeps({
@@ -4704,8 +5046,6 @@ describe('Cindy Make task note', () => {
 });
 
 describe('session-agent-switch handoff injection', () => {
-  // unit: reference-bearing owner input previously stamped an empty receipt,
-  // losing both task-action authorship and the Auto reviewer's current request.
   it.each([false, true])('preserves the owner request beside a long message reference (deviceLink=%s)', async deviceLink => {
     const href = 'cindy://session/referenced-task?message=quoted-message';
     const request = '请开个独立任务做原型，用 opus5.5。';
@@ -4737,8 +5077,6 @@ describe('session-agent-switch handoff injection', () => {
       agentMeta: stored!.agentMeta as Record<string, unknown> }])).toBe(request);
   });
 
-  // #7424 / unit: the trusted queue and accepted transaction must persist the exact pasted owner request.
-  // Adjacent reference tests did not cover paste ranges; the minimal old failure stamps '' for text + ranges.
   it.each([false, true])('preserves pasted authorization through queue and persistence (deviceLink=%s)', async deviceLink => {
     const text = '允许本地修改和测试，但不要 push、不要发布。';
     const content = { text, pastedTextRanges: [{ start: 0, end: text.length }] };
@@ -4765,7 +5103,6 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  // unit: a forwarded quote must survive persistence without becoming permission.
   it('persists host request evidence without restoring the target previous grant', async () => {
     const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
       clientId: 'old', role: 'user', content: 'Deploy now',
@@ -4846,9 +5183,6 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  // PR #6830 / unit: the accepted queue callback runs before history/vision
-  // preparation. Existing cases changed only permissions. A remote source
-  // suspended during history loading must reject the transaction before vendor send.
   it('rejects a scheduled remote route disabled after acceptance', async () => {
     let suspended = false;
     const vendor = vi.fn();
@@ -4889,8 +5223,6 @@ describe('session-agent-switch handoff injection', () => {
     expect(await opts.resolveAutoReviewUserIntent?.()).toBe(unavailable ? '' : 'Submit PR. Do not merge.');
   });
 
-  // PR #6936 review: a busy teammate queues its routine. The queued dispatch must review the
-  // routine's own instruction (without trigger data), as the direct dispatch does.
   it('reviews a queued teammate routine against its instruction, not main-task history', async () => {
     const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => [{ clientId: 'owner', role: 'user',
       content: { text: 'Merge everything.' }, agentMeta: { delivery: 'turn', autoReviewUserText: 'Merge everything.' } }]) });
@@ -4905,8 +5237,6 @@ describe('session-agent-switch handoff injection', () => {
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
   });
 
-  // #13900 / unit: a recovered direct turn must not acquire broader native permissions
-  // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
   it.each(['session', 'script'] as const)('fences a direct %s recovery if permission changes before dispatch', async (source) => {
     const { deps, session } = createDeps();
     const vendor = vi.fn();
@@ -5034,6 +5364,51 @@ describe('session-agent-switch handoff injection', () => {
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('inherits prior read-only authorization across wrapped async question continuation (deviceLink=%s)', async (deviceLink) => {
+    const question = { id: '["request_user_input_async","call_1",0]', question: '要查哪个库？' };
+    const answers = { [question.id]: 'prod_readonly，不要写入' };
+    const modelText = formatAsyncQuestionSupplement([question], answers, { late: true });
+    const displayText = formatAsyncQuestionReplyDisplay([question], answers);
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}req-1:digest`,
+      text: modelText,
+      persistedContent: displayText,
+      files: [],
+    } as unknown as AgentInputQueuedMessage, deviceLink);
+    expect(queued.autoReviewUserText).toBe(displayText);
+
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [
+        {
+          clientId: 'u1',
+          role: 'user',
+          createdAt: 1000,
+          content: { text: '帮我查一下表结构，只读授权。' },
+          agentMeta: { delivery: 'turn', autoReviewUserText: '帮我查一下表结构，只读授权。' },
+        },
+        {
+          clientId: 'ask-1',
+          role: 'ask_user',
+          createdAt: 2000,
+          content: { requestId: 'req-1', questions: [question], status: 'pending', answers: null },
+          agentMeta: { autoReviewUserText: { kind: 'pending' } },
+        },
+      ]),
+    });
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', modelText, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: queued.autoReviewUserText as string,
+      persistUserMessage: { clientId: queued.clientId, content: displayText, delivery: 'turn' },
+    });
+
+    const opts = vi.mocked(session.send).mock.lastCall?.[1];
+    expect(opts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['帮我查一下表结构，只读授权。'],
+      currentUserMessage: displayText,
+    });
+    expect(vi.mocked(deps.createDbMessage).mock.lastCall?.[1].agentMeta?.autoReviewUserText).toBe(displayText);
+  });
+
   it.each([
     '/skill:git',
     ' /extension-command argument',
@@ -5126,12 +5501,10 @@ describe('session-agent-switch handoff injection', () => {
       persistUserMessage: { clientId: 'client-1', content: '{"text":"新消息","images":[],"files":[]}' },
     });
 
-    // wire:前缀注入
     expect(session.send).toHaveBeenCalledWith(
       ordinaryUserMessage('HANDOFF-TEXT\n\n新消息'),
       expect.anything(),
     );
-    // 落库:用户原文,不带交接段(display 与 sent 分离)
     const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]?.[1];
     expect(persisted?.content).toBe('{"text":"新消息","images":[],"files":[]}');
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
@@ -5206,7 +5579,6 @@ describe('session-agent-switch handoff injection', () => {
     const { deps, session } = createDeps({ peekPlanReconcileNote });
     const transaction = createMakerSendTransaction(deps);
 
-    // scheduler 定时消息(顶层 origin)
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '定时活' }, undefined, {
       origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'n' },
     });
@@ -5215,7 +5587,6 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // 自动续跑(persistUserMessage.autoResume)
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '继续' }, undefined, {
       persistUserMessage: { clientId: 'c2', content: '继续', autoResume: true },
     });
@@ -5224,7 +5595,6 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // /compact 等斜杠控制消息(落库是 stringifyUserContent 信封,判据须解开信封)
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/compact' }, undefined, {
       persistUserMessage: { clientId: 'c3', content: '{"text":"/compact","images":[],"files":[]}' },
     });
@@ -5233,7 +5603,6 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // coordinator 的合成续跑指令([UI_ACTION_TRIGGER] 前缀,信封形态)
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '[UI_ACTION_TRIGGER]Continue' }, undefined, {
       persistUserMessage: { clientId: 'c4', content: '{"text":"[UI_ACTION_TRIGGER]Continue"}' },
     });
@@ -5242,14 +5611,12 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // 不落可显示 user 行的派发(无 persistUserMessage)
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '内部控制' }, undefined, {});
     expect(session.send).toHaveBeenLastCalledWith(
       ordinaryUserMessage('内部控制'),
       expect.anything(),
     );
 
-    // 内部派发路径不应触发对账查询
     expect(peekPlanReconcileNote).not.toHaveBeenCalled();
   });
 
@@ -5258,8 +5625,6 @@ describe('session-agent-switch handoff injection', () => {
     const { deps, session } = createDeps({ peekPlanReconcileNote });
     const transaction = createMakerSendTransaction(deps);
 
-    // `/tmp/build.log 为什么失败` 是普通提问:Composer 写了空的 slashCommandRanges
-    // (= 确认没有指令),不能因首字符 '/' 就绕过对账(review P2)。
     await transaction.sendToAgentAccepted(
       'session-1',
       { type: 'user', content: '/tmp/build.log 为什么失败' },
@@ -5276,7 +5641,6 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // 真正的控制指令带起点为 0 的范围:照旧排除。
     await transaction.sendToAgentAccepted(
       'session-1',
       { type: 'user', content: '/compact' },
@@ -5293,7 +5657,6 @@ describe('session-agent-switch handoff injection', () => {
       expect.anything(),
     );
 
-    // 正文中段出现的指令形态(范围起点非 0)仍是真实提问。
     await transaction.sendToAgentAccepted(
       'session-1',
       { type: 'user', content: '解释一下 /compact 做了什么' },
@@ -5565,9 +5928,8 @@ describe('session-agent-switch handoff injection', () => {
       const pending = new Map([['session-1', { targetAgentKind }]]);
       const beforeSend = vi.fn(async () => undefined);
       const bindings = {
-        scheduledModelScope: { restore: vi.fn(async () => undefined) },
+        scheduledModelScope: { restoreBeforeSend: vi.fn(async () => undefined) },
         applySilentGatewaySwitchForSend: vi.fn(async () => undefined),
-        // UI-origin cross-engine preparation can return without clearing the intent.
         applyPendingAgentSwitchIfIdle: vi.fn(async () => undefined),
         recoverRenamedSessionModelOnSend: vi.fn(async () => undefined),
         agentSwitchDeps: {}, agentSwitchPending: pending,
@@ -5576,7 +5938,6 @@ describe('session-agent-switch handoff injection', () => {
         throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
         providerGroupService: { beforeSend }, agentInputCoordinatorHolder: null,
         log: { warn: vi.fn() },
-        // 同一段适配器里还有预算重放（只在有未完成意图时跑）；本用例只关心切换守卫。
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
         runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),
       };
@@ -5604,13 +5965,382 @@ describe('session-agent-switch handoff injection', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       expect(session.send).not.toHaveBeenCalled();
       expect(beforeSend).not.toHaveBeenCalled();
-      // Once recovery finishes, the very same queue/resume transaction can send.
       bindings.applyPendingAgentSwitchIfIdle.mockImplementation(async () => { pending.clear(); });
       await send();
       expect(deps.createDbMessage).toHaveBeenCalledTimes(1);
       expect(bindings.getSessionRowSnapshotStrict).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('recovers the original failed input by picking its source and dispatches a verified target once', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
+    const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'reselect-history';
+    const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
+      model: 'old', providerId: 'source', contextTokens: 1024, fastMode: false, effort: 'high' };
+    const catalog = { providers: ['source', 'target'].map((id, index) => ({
+      id, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
+        id: index ? 'next' : 'old', efforts: ['high'], defaultEffort: 'high',
+        contextWindow: 128000, contextWindowVerified: !index,
+      }] },
+    })) };
+    const transcript = ['existing question', 'existing answer'];
+    const delivered = vi.fn((route: string, input: string) => { transcript.push(input); });
+    const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
+      getUsageSnapshot: () => ({
+        contextTokens: row.contextTokens,
+        contextWindow: runtime.model === 'next' && !catalog.providers[1]!.models.pi[0]!.contextWindowVerified ? 0 : 128000,
+      }),
+      previewModelSwitch: vi.fn(async () => ({ action: 'hot' as const })),
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(),
+    };
+    const originalSend = runtime.send;
+    runtime.send = async (message, options) => {
+      delivered(row.providerId, String(message));
+      return originalSend(message, options);
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const pending = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    let live: typeof runtime | undefined = runtime;
+    const selector = createHandleSetModel(() => ({
+      maker: {
+        getSession: () => live,
+        listActiveSessions: () => (live ? [live] : []),
+        getSessionMeta: async () => row,
+        closeSession: vi.fn(async () => { live = undefined; }),
+      },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (_catalog: unknown, kind: 'pi', provider: string, model: string) =>
+        resolveVerifiedContextWindow(catalog as unknown as Parameters<typeof resolveVerifiedContextWindow>[0], kind, provider, model),
+      getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    } as unknown as Ports));
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => live, getSessionRow: async () => row, log,
+      selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
+        selector(id, model, provider, undefined, selection, options) }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const pick = (model: string, providerId: string) => performSessionAgentSwitch(switchDeps, {
+      sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
+    });
+    const { deps } = createDeps({
+      getSession: () => live,
+      bootstrapSession: vi.fn(async () => {
+        runtime.model = row.model;
+        live = runtime;
+        return { session: runtime, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+      applyPendingAgentSwitch: (id, opts) => applyPendingAgentSwitchIfIdle(switchDeps, id, opts),
+    });
+    const tx = createMakerSendTransaction(deps);
+    const send = (text: string) => tx.sendToAgentAccepted(id, text, {
+      createOpts: { workingDir: '/tmp/reselect-history', agentKind: 'pi' },
+    });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      await pick('next', 'target');
+      await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      const previewsAfterFirstFailure = runtime.previewModelSwitch.mock.calls.length;
+      await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      expect(runtime.previewModelSwitch).toHaveBeenCalledTimes(previewsAfterFirstFailure);
+      expect(delivered).not.toHaveBeenCalled();
+      expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+      await pick('old', 'source');
+      await send('failed input');
+      catalog.providers[1]!.models.pi[0]!.contextWindowVerified = true;
+      await pick('next', 'target');
+      await send('new input');
+      expect(delivered.mock.calls).toEqual([['source', 'failed input'], ['target', 'new input']]);
+      expect(transcript).toEqual(['existing question', 'existing answer', 'failed input', 'new input']);
+      expect(row.sdkSessionId).toBe('native-history');
+      expect(pending.get(id)).toBeUndefined();
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  it('validates a task choice and sends the same companion input despite an empty default chain', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'empty-chain-task-choice';
+    const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
+      model: 'old', providerId: 'source', contextTokens: 0, fastMode: false, effort: 'high' };
+    const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
+      models: { pi: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: 128000, contextWindowVerified: true }] } };
+    const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
+      getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 128000 }),
+      previewModelSwitch: vi.fn(async () => ({ action: 'hot' })),
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(),
+    };
+    const pending = createPendingAgentSwitchRegistry();
+    const saved = new Map<string, string>();
+    const botState = () => ({ chain: [], current: { agentKind: 'pi' as const, model: row.model,
+      providerId: row.providerId, effort: row.effort, fastMode: false },
+      hasRuntimeOverride: !!pending.get(id), hasTaskChoice: !!pending.get(id), followsCindyDefault: true });
+    const botDeps = { ownerEpoch: () => 'fixture-owner', read: async () => botState(),
+      apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
+      applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
+    const reconcile = createBotModelRouteReconciler(botDeps);
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => 128000,
+      getDesktopProviderService: () => ({ listProviders: async () => [target] }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}), reconcileBotModelRoute: reconcile,
+    } as unknown as Ports));
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => runtime, getSessionRow: async () => row, log,
+      selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
+        selector(id, model, provider, undefined, selection, options) }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const pick = () => performSessionAgentSwitch(switchDeps, {
+      sessionId: id, model: 'next', providerId: 'target', targetAgentKind: 'pi', effort: 'high', fastMode: false,
+    });
+    const { deps } = createDeps({ getSession: () => runtime,
+      applyPendingAgentSwitch: async (id, opts) => {
+        await reconcile(id, true);
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, opts);
+      } });
+    const tx = createMakerSendTransaction(deps);
+    const send = () => tx.sendToAgentAccepted(id, 'original queued input', undefined,
+      { persistUserMessage: { clientId: 'original-client', content: 'original queued input' } });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      target.connected = false;
+      await expect(pick()).rejects.toThrow('unavailable');
+      expect(pending.get(id)).toBeUndefined();
+      expect(row.model).toBe('old');
+      target.connected = true;
+      await expect(pick()).resolves.toMatchObject({ deferred: true });
+      expect(row.model).toBe('old');
+      target.connected = false;
+      await expect(send()).rejects.toThrow('unavailable');
+      expect(pending.get(id)).toBeDefined();
+      expect(saved.size).toBe(0);
+      expect(runtime.send).not.toHaveBeenCalled();
+      expect(deps.createDbMessage).not.toHaveBeenCalled();
+      target.connected = true;
+      await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
+      expect(pending.get(id)).toBeUndefined();
+      expect(runtime.send).toHaveBeenCalledOnce();
+      expect(deps.createDbMessage).toHaveBeenCalledOnce();
+      expect(botDeps.apply).not.toHaveBeenCalled();
+      await createBotModelRouteReconciler(botDeps)(id, true);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  it('keeps a validated ACP task choice when the companion default is empty', async () => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { admitPluginEngineSwitchTarget } = await import('../pluginEngineSessionAdmission');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = 'empty-acp-task-choice';
+    const engine: Parameters<typeof admitPluginEngineSwitchTarget>[1][number] = {
+      key: '_root__fixture:engine', providerId: 'acp-plugin:_root__fixture:engine',
+      ghostId: '_root__fixture', harnessId: 'engine', name: 'Fixture', availability: { state: 'available' as const },
+      models: [{ id: 'chosen', displayName: 'Chosen', efforts: ['high'] }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
+    const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
+      providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
+    const pending = createPendingAgentSwitchRegistry();
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',
+      read: async () => ({ chain: [], current: { agentKind: 'acp', model: row.model, providerId: row.providerId,
+        effort: row.effort, fastMode: false }, hasRuntimeOverride: false }),
+      apply: async () => { throw new Error('must not change companion defaults'); } });
+    const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
+    const updateRouteEffort = vi.fn(async () => true);
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => runtime, getSessionMeta: async () => row },
+      agentSwitchPending: pending, agentSwitchDeps: {
+        admitPluginEngineTarget: (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) => admitPluginEngineSwitchTarget(target, [engine]),
+      },
+      log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      assertReviewSettingsUnlocked: vi.fn(), persistSessionFields: persist,
+      updateRouteEffort,
+      updateScheduledPreference: vi.fn(), reconcileBotModelRoute: reconcile,
+      broadcastSessionPatched: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(),
+    } as unknown as Ports));
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    try {
+      engine.availability = { state: 'unavailable' };
+      await expect(selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' })).rejects.toThrow('不可用');
+      expect(persist).not.toHaveBeenCalled();
+      engine.availability = { state: 'available' };
+      await selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' });
+      expect(updateRouteEffort).not.toHaveBeenCalled();
+      await expect(selector(id, 'chosen', row.providerId, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true }, { source: 'user' })).resolves.toMatchObject({ deferred: true });
+      expect(updateRouteEffort).toHaveBeenCalledExactlyOnceWith(id, 'high', expect.any(Function));
+      expect(persist).toHaveBeenCalledOnce();
+      expect(runtime.setModel).toHaveBeenCalledOnce();
+      const { deps } = createDeps({ getSession: () => runtime, applyPendingAgentSwitch: id => reconcile(id, true) });
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(id, 'original input')).resolves.toMatchObject({ accepted: true });
+      expect(row).toMatchObject({ model: 'chosen', providerId: engine.providerId, sdkSessionId: 'plugin-history' });
+      expect(runtime.send).toHaveBeenCalledOnce();
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it.each([
+    { execution: 'local', remoteHostId: null },
+    { execution: 'SSH', remoteHostId: 'ssh-host' },
+  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
+    const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
+    const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
+    const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current');
+    const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
+    const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
+    type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
+    const id = `pi-unverified-reload-${remoteHostId ?? 'local'}`;
+    const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
+      model: 'old', providerId: 'source', remoteHostId, contextTokens: 1024, fastMode: false, effort: 'high' };
+    const catalog = { providers: ['source', 'target'].map((pid, index) => ({
+      id: pid, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
+        id: index ? 'next-unverified' : 'old', efforts: ['high'], defaultEffort: 'high',
+        contextWindow: index ? 500_000 : 200_000, contextWindowVerified: !index,
+      }] },
+    })) };
+    const delivered = vi.fn();
+    let live: ReturnType<typeof createSession> & {
+      getUsageSnapshot: () => { contextTokens: number; contextWindow: number };
+      previewModelSwitch: ReturnType<typeof vi.fn>;
+      setModel: ReturnType<typeof vi.fn>;
+      setFastMode: ReturnType<typeof vi.fn>;
+    } | undefined;
+    const makeRuntime = (model: string) => {
+      const base = { ...createSession({ id, agentKind: 'pi' }), model, remoteHostId,
+        getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: 200_000 }),
+        previewModelSwitch: vi.fn(async () => ({ action: 'rebuild' as const, targetContextWindow: 500_000, windowVerified: false })),
+        setModel: vi.fn(async () => {}), setFastMode: vi.fn(),
+      };
+      const originalSend = base.send;
+      base.send = async (message, options) => {
+        delivered(row.providerId, row.model, row.sdkSessionId, String(message));
+        return originalSend(message, options);
+      };
+      return base;
+    };
+    live = makeRuntime(row.model);
+    const closeSession = vi.fn(async () => { live = undefined; });
+    const bootstrapSession = vi.fn(async () => {
+      live = makeRuntime(row.model);
+      return { session: live, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const pending = createPendingAgentSwitchRegistry();
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const prepareModelWindowSwitch = vi.fn(async () => 'rebuilt' as const);
+    const selector = createHandleSetModel(() => ({
+      maker: { getSession: () => live, listActiveSessions: () => (live ? [live] : []), getSessionMeta: async () => row, closeSession },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      contextOverflowRolloverHolder: { prepareModelWindowSwitch },
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (_catalog: unknown, kind: 'pi', provider: string, model: string) =>
+        resolveVerifiedContextWindow(catalog as unknown as Parameters<typeof resolveVerifiedContextWindow>[0], kind, provider, model),
+      getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
+      localModelWindowSwitchErrorCode: (code: string) => code,
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    } as unknown as Ports));
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => live, getSessionRow: async () => row, log,
+      selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (sid, model, provider, selection, options) =>
+        selector(sid, model, provider, undefined, selection, options) }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const { deps } = createDeps({ getSession: () => live, bootstrapSession,
+      applyPendingAgentSwitch: (sid, opts) => applyPendingAgentSwitchIfIdle(switchDeps, sid, opts) });
+    const tx = createMakerSendTransaction(deps);
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      if (remoteHostId) {
+        await expect(selector(id, 'next-unverified', 'target', undefined,
+          { effort: 'high', fastMode: false }, { source: 'user' },
+        )).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+        expect(closeSession).not.toHaveBeenCalled();
+        expect(prepareModelWindowSwitch).not.toHaveBeenCalled();
+        expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+        return;
+      }
+      await performSessionAgentSwitch(switchDeps, {
+        sessionId: id, model: 'next-unverified', providerId: 'target', targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      });
+      await tx.sendToAgentAccepted(id, 'follow-up input', {
+        createOpts: { workingDir: '/tmp/local-pi-unverified-reload', agentKind: 'pi' },
+      });
+      expect(closeSession).toHaveBeenCalledOnce();
+      expect(bootstrapSession).toHaveBeenCalledOnce();
+      expect(prepareModelWindowSwitch).not.toHaveBeenCalled();
+      expect(row).toMatchObject({ model: 'next-unverified', providerId: 'target', sdkSessionId: 'native-history' });
+      expect(delivered.mock.calls).toEqual([['target', 'next-unverified', 'native-history', 'follow-up input']]);
+      expect(pending.get(id)).toBeUndefined();
+
+      row.contextTokens = 30_000;
+      catalog.providers[0]!.models.pi[0]!.contextWindow = 32_000;
+      catalog.providers[0]!.models.pi[0]!.contextWindowVerified = true;
+      await performSessionAgentSwitch(switchDeps, {
+        sessionId: id, model: 'old', providerId: 'source', targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      });
+      await tx.sendToAgentAccepted(id, 'smaller verified input', {
+        createOpts: { workingDir: '/tmp/local-pi-unverified-reload', agentKind: 'pi' },
+      });
+      expect(prepareModelWindowSwitch).toHaveBeenCalledWith(id, expect.objectContaining({
+        contextWindow: 32_000,
+        verifiedHandoffWindow: 32_000,
+      }));
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
 
   const orcaAgentKinds = ['claude-code', 'codex', 'pi'] as const;
   const orcaSwitchCases = (['lead', 'worker'] as const).flatMap((role) =>
@@ -5692,10 +6422,6 @@ describe('session-agent-switch handoff injection', () => {
     expect(handoff).toBeNull();
   });
 
-  // docs/dev-rules/protocol-compatibility/model-access-silent-switch.md, PR #13427 review: the
-  // send-time switch used to decide once per task, so a task switched on joining the pilot stayed on
-  // Codex after leaving it. Real silent switch + real agent switch + real send transaction, wired as
-  // register.ts does; only storage and engines are fakes.
   function silentSwitchSendHarness(options: { failHandoffOnce?: boolean } = {}) {
     let failHandoff = options.failHandoffOnce === true;
     const pendingSwitches = createPendingAgentSwitchRegistry();
@@ -5711,7 +6437,6 @@ describe('session-agent-switch handoff injection', () => {
       getSessionRow: async () => ({ ...row }),
       getLiveSession: () => current,
       closeSession: vi.fn(async () => { current = undefined; }),
-      // The handoff carries what the conversation actually stored so far.
       listMessagesForHandoff: async () => {
         if (failHandoff) {
           failHandoff = false;
@@ -5768,13 +6493,11 @@ describe('session-agent-switch handoff injection', () => {
     const send = (content: string) => transaction.sendToAgentAccepted('session-1', { type: 'user', content },
       { agentKind: 'pi', workingDir: path.join(os.tmpdir(), 'silent-switch-fixture'), model: 'auto', providerId: 'xd' },
       { persistUserMessage: { clientId: content, content } });
-    /** Messages each engine actually received, in engine order. */
     const delivered = () => sessions.map(session =>
       vi.mocked(session.send).mock.calls.map(([message]) => (message as UserMessage).content));
     return { send, row: () => row, sessions, deps, persisted, delivered };
   }
 
-  // The directory an XD member sees for Cindy AI `auto`: one engine, optionally flagged silentSwitch.
   const xdAuto = (agent: 'pi' | 'codex', silentSwitch?: boolean): XdGatewayModelInfo => ({
     id: 'auto', name: 'Auto', contextWindow: 128_000, availability: 'available', agents: [agent],
     perAgent: { [agent]: { wireProtocol: 'openai-responses' } },
@@ -5784,17 +6507,14 @@ describe('session-agent-switch handoff injection', () => {
   it('one auto conversation follows the pilot catalog Pi → Codex → Pi without a restart, sending each message once', async () => {
     const harness = silentSwitchSendHarness();
     try {
-      // Organization default before the member joins: Pi only, flagged.
       setXdGatewayModels([xdAuto('pi', true)], { authoritative: true });
       await expect(harness.send('On Pi')).resolves.toMatchObject({ accepted: true });
       expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto' });
 
-      // Pilot override: Codex only, flagged.
       setXdGatewayModels([xdAuto('codex', true)], { authoritative: true });
       await expect(harness.send('Joined the pilot')).resolves.toMatchObject({ accepted: true });
       expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto', providerId: 'xd' });
 
-      // Override removed: the member inherits the flagged Pi-only default again.
       setXdGatewayModels([xdAuto('pi', true)], { authoritative: true });
       await expect(harness.send('Left the pilot')).resolves.toMatchObject({ accepted: true });
       expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto', providerId: 'xd' });
@@ -5804,7 +6524,6 @@ describe('session-agent-switch handoff injection', () => {
         .toEqual([['codex', 'auto'], ['pi', 'auto']]);
       const [firstPi, codex, secondPi] = harness.delivered();
       expect(firstPi).toEqual(['On Pi']);
-      // Each engine gets exactly one turn, and the handoff carries the stored history forward.
       expect(codex).toHaveLength(1);
       expect(codex![0]).toContain('On Pi');
       expect(codex![0]).toContain('Joined the pilot');
@@ -5825,7 +6544,6 @@ describe('session-agent-switch handoff injection', () => {
       await expect(harness.send('Joined the pilot')).resolves.toMatchObject({ accepted: true });
       expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto' });
 
-      // Same Pi-only directory, but the flag is gone: no silent switch back.
       setXdGatewayModels([xdAuto('pi')], { authoritative: true });
       await expect(harness.send('Flag withdrawn')).resolves.toMatchObject({ accepted: true });
       expect(harness.row()).toMatchObject({ agentKind: 'codex', model: 'auto' });
@@ -5843,7 +6561,6 @@ describe('session-agent-switch handoff injection', () => {
     try {
       setXdGatewayModels([xdAuto('codex', true)], { authoritative: true });
       await expect(harness.send('Original question')).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
-      // Nothing went out or was stored, and the task is still on Pi for the retry.
       expect(harness.delivered().flat()).toEqual([]);
       expect(harness.persisted()).toEqual([]);
       expect(harness.row()).toMatchObject({ agentKind: 'pi', model: 'auto' });
@@ -5862,18 +6579,12 @@ describe('session-agent-switch handoff injection', () => {
   });
 
   it('排队 drain 端到端:切换在派发时刻落实(关旧引擎)→ createOpts 按 DB 对齐新引擎 → 交接注入新引擎首条 + scheduler origin 透传', async () => {
-    // 复刻 coordinator drain 一条排队 scheduler 心跳时对 sendToAgentAccepted 的调用:
-    // 入队的是裸 prompt(不含交接)+ 旧引擎(claude-code)createOpts。drain 时会话已
-    // 空闲 → applyPendingAgentSwitch 落实切换关掉旧引擎 live session(getSession 为空)
-    // → reconcileCreateOptsWithDb 把 createOpts 对齐到新引擎(codex)→ lazy-create 出新
-    // 引擎 → pending 交接前缀注入发往新引擎的首条消息。证明排队路径不跳过交接。
     const callOrder: string[] = [];
     const consumePendingHandoff = vi.fn(() => {
       callOrder.push('consume');
     });
     let newEngineSession: MakerSendTransactionSession | null = null;
     const { deps } = createDeps({
-      // 切换已关闭旧引擎 live session → drain 时拿不到,走 lazy-create。
       getSession: vi.fn(() => {
         callOrder.push('getSession');
         return newEngineSession;
@@ -5881,7 +6592,6 @@ describe('session-agent-switch handoff injection', () => {
       applyPendingAgentSwitch: vi.fn(async () => {
         callOrder.push('applySwitch');
       }),
-      // DB 真源:切换后 agentKind=codex,旧引擎原生会话 id 作废。
       reconcileCreateOptsWithDb: vi.fn(async (_sid: string, co: MakerSessionCreateOpts) => {
         callOrder.push('reconcile');
         co.agentKind = 'codex';
@@ -5909,7 +6619,6 @@ describe('session-agent-switch handoff injection', () => {
     await transaction.sendToAgentAccepted(
       'session-1',
       { type: 'user', content: 'PR #193 heartbeat prompt' },
-      // 入队时刻捕获的旧引擎 createOpts(stale)。
       { agentKind: 'claude-code', workingDir: '/tmp/w', resumeSessionId: 'stale-claude-sdk' },
       {
         origin: schedulerOrigin,
@@ -5917,14 +6626,11 @@ describe('session-agent-switch handoff injection', () => {
       },
     );
 
-    // 1. 切换在拿 session 之前落实(关旧引擎),而非发送后才切。
     expect(callOrder.indexOf('applySwitch')).toBeGreaterThanOrEqual(0);
     expect(callOrder.indexOf('applySwitch')).toBeLessThan(callOrder.indexOf('getSession'));
-    // 2. lazy-create 前按 DB 对齐 → 新引擎是 codex、旧原生会话 id 作废。
     const bootstrapOpts = vi.mocked(deps.bootstrapSession).mock.calls[0][0];
     expect(bootstrapOpts.agentKind).toBe('codex');
     expect(bootstrapOpts.resumeSessionId).toBeUndefined();
-    // 3. 交接前缀注入发往新引擎的首条 wire 消息,且 scheduler origin 透传。
     expect(newEngineSession).not.toBeNull();
     const newSend = vi.mocked((newEngineSession as unknown as MakerSendTransactionSession).send);
     expect(newSend).toHaveBeenCalledTimes(1);
@@ -5934,10 +6640,8 @@ describe('session-agent-switch handoff injection', () => {
     expect(sentContent.indexOf('[切换交接]')).toBeGreaterThanOrEqual(0);
     expect(sentContent.indexOf('PR #193 heartbeat prompt')).toBeGreaterThan(sentContent.indexOf('[切换交接]'));
     expect((sentOpts as { origin?: unknown })?.origin).toEqual(schedulerOrigin);
-    // 4. 落库是用户原文,不含交接段(display 与 sent 分离)。
     const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]?.[1];
     expect(persisted?.content).toBe('PR #193 heartbeat prompt');
-    // 5. accepted 之后才消费交接(未派发则保留下次重试)。
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
@@ -6009,9 +6713,6 @@ describe('repeatable environment notes are sent only when they change', () => {
   const sentAt = (session: MakerSendTransactionSession, index: number) =>
     vi.mocked(session.send).mock.calls[index]?.[0] as string;
 
-  // Default replies must stay byte-for-byte unchanged, even after active styles.
-  // Exercise real sends with dedupe enabled: a turn-scoped style must repeat until
-  // switched off, then disappear without a cancellation prompt (unit).
   it('sends active styles each turn and no note when returning to default', async () => {
     const { session, transaction } = setup();
     const active = { uiLanguage: 'zh-Hans-x-lzh', classicalStyle: 'tang-poetry' };
@@ -6095,13 +6796,10 @@ describe('repeatable environment notes are sent only when they change', () => {
       peekPendingHandoff: vi.fn(async () => handoff),
       consumePendingHandoff,
     });
-    // Leading `/plan` on mobile: no client note or handoff prepended, handoff stays pending.
     await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
     expect(sentAt(session, 0)).toBe('/plan 检查登录流程');
     expect(consumePendingHandoff).not.toHaveBeenCalled();
 
-    // Next normal message: client note + handoff are prepended with `/learn` and `/compact` defused,
-    // while `/learn` inside the user's own message stays intact.
     await transaction.sendToAgentAccepted('session-1', '顺便查一下为什么 /learn 会被触发', undefined, {
       sourceDevice: phone,
       persistUserMessage: { clientId: 'm-acp-1', content: '顺便查一下为什么 /learn 会被触发' },
@@ -6128,7 +6826,6 @@ describe('Agent prewarm', () => {
     await createMakerSendTransaction(deps).preparePiSkillRuntime('session-1', '/repo', {});
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
   });
-  // #11112 / unit: a switch can leave a live Pi for the same path on the old device.
   it('only retries the catalog on the persisted execution device', async () => {
     const retry = vi.fn();
     const live = { ...createSession({ agentKind: 'pi', workDir: '/repo' }), agentDeviceId: 'device-a',
@@ -6144,8 +6841,6 @@ describe('Agent prewarm', () => {
     await prepare();
     expect(retry).toHaveBeenCalledOnce();
   });
-  // #11112: Pi catalog preparation must use the existing task's lazy bootstrap,
-  // including Orca identity, without issuing a first user/Worker-ready message.
   it.each(['lead', 'worker'] as const)('prepares an existing cold Pi %s from persisted settings', async role => {
     const { deps } = createDeps({
       getSession: vi.fn(() => undefined),
@@ -6182,7 +6877,6 @@ describe('Agent prewarm', () => {
     const createOpts = { id: 'session-1', agentKind: 'claude-code', workingDir: '/repo', userPrompt: 'mine' } as MakerSessionCreateOpts;
 
     await expect(transaction.prewarmSession('session-1', createOpts)).resolves.toBe(true);
-    // Already warm: nothing new to start.
     await expect(transaction.prewarmSession('session-1', createOpts)).resolves.toBe(false);
     await expect(transaction.sendToAgentAccepted('session-1', 'hello', createOpts))
       .resolves.toMatchObject({ accepted: true });
@@ -6193,8 +6887,6 @@ describe('Agent prewarm', () => {
   });
 });
 
-// #10187 / unit: exercise lazy creation and the real wire/persist split together.
-// The old path restored the same rejected resume ID to the queue indefinitely.
 describe('shared ownership rejection during lazy send', () => {
   it.each([false, true])('sends once with durable history after fresh open (restart=%s)', async restart => {
     const { session } = createDeps();

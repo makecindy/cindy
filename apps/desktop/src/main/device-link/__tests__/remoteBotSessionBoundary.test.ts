@@ -5,9 +5,6 @@ import {
 
 afterEach(() => setRemoteBotSessionLookup(null));
 
-// Unit, #9801: the existing history boundary accepted only sessions/hits,
-// rejecting both new successful source-query shapes. Repeated delivery must
-// still revoke a hidden profile/session and preserve pagination as one page.
 it('projects new directory and relationship results with fresh source visibility', async () => {
   let hidden = false;
   setRemoteBotSessionLookup(async (_id, kind) => hidden ? 'hidden' : kind === 'bot' ? 'visible' : 'background');
@@ -153,6 +150,33 @@ it('filters batch detail reads using the shared fresh visibility lookup', async 
   expect(batch).toHaveBeenCalledTimes(2);
 });
 
+it.each([false, true])('delivers only id and status for currently ordinary tasks (batch=%s)', async (useBatch) => {
+  let access: 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing' = 'ordinary';
+  const single = vi.fn(async () => access);
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, access])));
+  setRemoteBotSessionLookup(single, useBatch ? batch : null);
+  const status = { id: 's', status: 'awaiting' };
+  const row = {
+    ...status,
+    get messagePreview(): never { throw new Error('read message preview'); },
+    get createdBySession(): never { throw new Error('read task origin'); },
+  };
+  const project = () => projectRemoteSessionResult('local-db:sessions:get-many', { sessions: [row] });
+  expect(await project()).toEqual({ sessions: [status] });
+  for (const denied of ['visible', 'background', 'hidden', 'missing'] as const) {
+    access = denied;
+    expect(await project()).toEqual({ sessions: [] });
+  }
+  if (useBatch) {
+    expect(batch).toHaveBeenLastCalledWith(['s'], 'sidebar-status');
+    expect(single).not.toHaveBeenCalled();
+  } else {
+    expect(single).toHaveBeenLastCalledWith('s', 'sidebar-status');
+  }
+  setRemoteBotSessionLookup(null);
+  await expect(project()).rejects.toThrow('HOST_NOT_READY');
+});
+
 it('checks every target of a label batch and filters only task rows in label results', async () => {
   setRemoteBotSessionLookup(async (id) => (id === 'hidden' ? 'hidden' : 'ordinary'));
   await expect(
@@ -222,7 +246,6 @@ it('does not let another computer message a hidden teammate task through session
   await expect(assertRemoteBotInvocationAllowed(request('normal'), 'maker:session:handoff')).resolves.toBeUndefined();
 });
 
-// A cached search reply must respect a later hide just like a fresh query. Unit tier.
 it('rechecks companion search snippets on queued delivery without hiding ordinary tasks', async () => {
   let hidden = false;
   setRemoteBotSessionLookup(async id => id === 'task' ? 'ordinary' : hidden ? 'hidden' : 'background');
@@ -234,8 +257,6 @@ it('rechecks companion search snippets on queued delivery without hiding ordinar
   expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual({ results: [ordinary] });
 });
 
-// Remote topic channels carry a Bot and a root Session, not a top-level sessionId.
-// Verify both at dispatch/replay, and reject malformed input before lookup (unit).
 it.each(['list', 'ensure'])('checks private-topic %s ownership on every delivery', async (op) => {
   const channel = `local-db:bots:dm-thread:${op}`;
   const args = [{ botId: 'bot', rootSessionId: 'root', rootClientId: 'opening:1' }];

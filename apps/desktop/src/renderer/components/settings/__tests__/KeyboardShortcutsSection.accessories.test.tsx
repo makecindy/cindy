@@ -51,6 +51,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: () => ({}),
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: () => () => {},
 }));
 
@@ -171,8 +172,6 @@ describe('KeyboardShortcutsSection accessories', () => {
     expect(screen.getByRole('button', { name: GAMEPAD_OPEN.generic })).toBeTruthy();
   });
 
-  // Unit regression: opening a device from Accessories replaces two parent pages in one viewport.
-  // Visibility-only tests miss the return offsets after scrolling each page independently.
   it.each(['button', 'Escape'])('returns to the scrolled positions of Accessories and the shortcuts list using %s', (action) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
     const scrollRef = createRef<HTMLDivElement>();

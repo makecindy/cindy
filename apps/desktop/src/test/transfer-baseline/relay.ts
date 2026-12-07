@@ -1,11 +1,3 @@
-/**
- * Loopback self-hosted relay for the transfer baseline.
- *
- * Same bootstrap as `packages/device-link-relay/scripts/run-interop.ts`: initialize a
- * relay in a temporary directory, start it on 127.0.0.1 with an OS-assigned port and
- * admit every controller through the real join flow (join code → pair request →
- * owner approval → credential). Credentials stay in process memory and are never printed.
- */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -36,7 +28,6 @@ export interface BaselineRelayMember {
 
 export interface BaselineRelay {
   wsUrl: string;
-  /** deviceId → CindyRelay credential (memory only). */
   credentials: Map<string, string>;
   close(): Promise<void>;
 }

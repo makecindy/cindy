@@ -1,5 +1,3 @@
-// Integration tier: execute the production Windows move against fake credentials.
-// #9316 publishes symlinks and read-only Dev snapshots with a no-overwrite move.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,8 +15,6 @@ try {
   const target = path.join(root, 'auth.json');
   fs.writeFileSync(source, 'fake-local-token');
   fs.writeFileSync(target, 'fake-new-system-token');
-  // A known collision must not depend on a cold/available PowerShell process.
-  // CI #10413 returned EIO after shell startup hit 15s instead of EEXIST.
   const systemRoot = process.env.SystemRoot;
   try {
     process.env.SystemRoot = path.join(root, 'no-powershell');
@@ -37,8 +33,6 @@ try {
   assert.equal(fs.statSync(target).nlink, 1, 'publication must not create a hardlink');
   await assert.rejects(moveCodexAuthFile(source, target), { code: 'ENOENT' });
   assert.equal(fs.readFileSync(target, 'utf8'), 'fake-local-token');
-  // The early collision check is only an optimization: a concurrent winner
-  // after lstat must still survive the real atomic File.Move unchanged.
   fs.writeFileSync(source, 'fake-late-token');
   const lateTarget = path.join(root, 'late-auth.json');
   const lstat = fs.promises.lstat;

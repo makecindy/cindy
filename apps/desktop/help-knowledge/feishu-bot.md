@@ -1,25 +1,28 @@
 ---
 id: feishu-bot
 title: Setting up the Feishu / Lark bot
-summary: Connect your own Feishu or Lark bot (App ID / App Secret) under Settings > IM bots > Feishu / Lark to chat with Cindy or a buddy, get session DMs, and use it in group chats.
+summary: Connect your own Feishu or Lark bot under Settings > IM bots > Feishu / Lark to chat with Cindy or a buddy, get session DMs, and use it in group chats.
 tab: im-bot
 ---
-Cindy can take requests and send you DMs through a Feishu or Lark bot that you create yourself. (This is unrelated to signing into Cindy — Feishu is not a sign-in method.)
+Cindy can take requests and send you DMs through a Feishu or Lark bot that you authorize. (This is unrelated to signing into Cindy — Feishu is not a sign-in method.)
 
 **Setting up the bot:**
 
 - Open **Settings > IM bots** and click **Feishu / Lark**. Each chat app has its own page; **Back** returns to the list.
 - If the page offers both the Cindy official bot and your own bot, find **Your own bot** and click **Set up**.
 - Under **Service**, choose **Feishu** or **Lark**.
-- Don't have a bot yet? Click **Create on Feishu Open Platform ↗** (or **Lark Open Platform**) to create one, then come back with its credentials.
-- Paste the bot's **App ID** and **App Secret**, then click **Bind**.
+- Click **Authorize bot**. Cindy shows a QR code and a user code: scan it with Feishu or Lark, or click **Open authorization link** to continue on another device. The code expires after a few minutes — **Authorize again** starts a new one.
+- Confirm on the Feishu / Lark side. The platform creates the app for you, Cindy saves it on this computer and connects it — there is nothing to paste.
+- A bot created by scanning only subscribes to message events; add the card action event in the open platform to use card buttons.
+- On a cloud account the page asks for the bot's **App ID** and **App Secret** instead, because the cloud form has no access to this computer and cannot run the authorization flow.
 - The status badge shows **Needs configuration** → **Connecting…** → **Connected**. Other states: **Reconnecting…**, **Used by another device**, **Connection failed**.
 
 **Binding the bot to you:**
 
-- After it connects, send the bot any private message once. The first person to DM the bot becomes its **Owner**; until then the card shows "Waiting for first private-message bind".
-- DMs from anyone other than the owner are silently ignored.
-- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer.
+- The bot has one **Owner**, and only the Owner can trigger it — DMs from anyone else are silently ignored.
+- If you bound it by **scanning the authorization code**, the account that completed the authorization becomes the Owner right away, before any message is sent (if the platform does not report that account, the card keeps waiting as below).
+- If you entered the **App ID / App Secret** yourself (cloud accounts), send the bot any private message once — the first person to DM the bot becomes the **Owner**; until then the card shows "Waiting for first private-message bind".
+- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer. Binding the same bot again as a different account hands the Owner over to that account.
 
 **Who replies, project and model:**
 

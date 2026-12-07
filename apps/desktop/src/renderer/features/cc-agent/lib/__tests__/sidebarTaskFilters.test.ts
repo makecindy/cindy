@@ -1,29 +1,23 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：filterSidebarTasks、sidebarContentFilterCount 与 loadHideTaskCreated /
- *   persistHideTaskCreated，断言侧栏筛选隐藏哪些任务及生效维度计数。
- * - Bug／规则依据：修复「隐藏自动化任务」此前只判断 source === 'scheduler' 导致漏掉历史 `[Schedule] `
- *   前缀任务与伙伴例行任务（companion.role === 'routine'）的缺陷，并验证新增「隐藏由其他任务创建的任务」筛选。
- * - 现有覆盖缺口：sidebarTaskFilters.ts 此前无独立单测覆盖 legacy [Schedule] 与伙伴例行任务。
- * - 最小失败输入：包含普通任务、scheduler、legacy `[Schedule] `、伙伴例行（带/不带 routineId）、
- *   伙伴普通对话、createdBySession 任务和 orcaRemoteLead 任务的最小列表。
- * - tier：unit（纯内存，无 React/DOM）。
- */
-
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
+  loadGroupIm,
+  loadHideIm,
   loadHideTaskCreated,
   persistCreators,
+  persistGroupIm,
   persistHideAutomations,
+  persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
   persistProjects,
   persistVendor,
   sidebarContentFilterCount,
+  sidebarHideCount,
+  sidebarNarrowFilterCount,
   subscribeSidebarFilterChanges,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
@@ -163,22 +157,28 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    expect(sidebarContentFilterCount({
-      projects: 'all',
-      vendor: 'all',
-      lastActivity: 'all',
-      creators: 'all',
-      hideAutomations: false,
+    const hideOnly = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'none' as const,
+      hideAutomations: true,
       hideTaskCreated: true,
-    })).toBe(1);
+    };
+    expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
+
+    const combined = {
+      ...hideOnly,
+      projects: ['local:/repo'],
+      creators: ['cindy'],
+    };
+    expect(sidebarNarrowFilterCount(combined)).toBe(2);
+    expect(sidebarHideCount(combined)).toBe(2);
+    expect(sidebarContentFilterCount(combined)).toBe(4);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：subscribeSidebarFilterChanges + persist*；断言主窗常驻灵动岛同步可即时感知侧栏筛选变更。
-  // - 需求依据：侧栏筛选持久化在 localStorage（同窗写入不触发 storage 事件），需通过订阅通知常驻同步 hook。
-  // - 现有覆盖缺口：此前无筛选变更订阅机制与单测。
-  // - 最小失败输入：依次调用 persistHideAutomations / persistHideTaskCreated / persistCreators / persistProjects /
-  //   persistVendor / persistLastActivity 后取消订阅；tier=unit。
   it('notifies subscribers whenever content filter preferences are persisted', () => {
     const backing = new Map<string, string>();
     Object.defineProperty(globalThis, 'localStorage', {
@@ -206,11 +206,6 @@ describe('hideTaskCreated persistence and filter count', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：isSessionHiddenBySidebarRules / collectSidebarHiddenSessionIds，断言任务列表与收件箱两套模式下的隐藏集合。
-// - 需求依据：灵动岛与左侧栏采用同一套隐藏、筛选、置顶豁免、隐藏项目转对话与收件箱稍后处理口径。
-// - 现有覆盖缺口：sidebarTaskFilters.test.ts 此前只测 filterSidebarTasks，未覆盖项目/Harness/置顶豁免/隐藏项目与收件箱 snooze 组合。
-// - 最小失败输入：覆盖自动化、AI 创建、伙伴任务、置顶会话、置顶项目、已移除项目、Harness、活跃时间与稍后处理的最小会话集；tier=unit。
 describe('isSessionHiddenBySidebarRules', () => {
   const now = Date.parse('2026-11-30T12:00:00.000Z');
   const baseContext = (overrides: Partial<SidebarVisibilityContext> = {}): SidebarVisibilityContext => ({
@@ -281,7 +276,6 @@ describe('isSessionHiddenBySidebarRules', () => {
       makeSession({ id: 'old-task', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-20T11:00:00.000Z', userSendAt: '2026-11-20T11:00:00.000Z' }),
     ];
 
-    // Hidden project task is normalized as dialogue: visible when DIALOGUE_FILTER_KEY is selected.
     const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
       rules: {
         mode: 'tasks',
@@ -296,7 +290,6 @@ describe('isSessionHiddenBySidebarRules', () => {
     }));
     expect([...hidden].sort()).toEqual(['old-task', 'repo-a-codex', 'repo-b-cc']);
 
-    // Inbox mode hides snoozed non-pinned tasks, while tasks mode does not.
     const snoozed = makeSession({
       id: 'snoozed-task',
       snoozedUntil: '2026-11-30T18:00:00.000Z',
@@ -310,4 +303,104 @@ describe('isSessionHiddenBySidebarRules', () => {
       baseContext({ rules: { ...baseContext().rules, mode: 'inbox' } }),
     )).toBe(false);
   });
+
+  it('filters IM tasks across all origins with hideIm and persists hideIm per mode', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'desktop', source: 'desktop' }),
+      makeSession({ id: 'personal-feishu', source: 'feishu' }),
+      makeSession({ id: 'official-x', source: 'x' }),
+      makeSession({ id: 'official-slack', source: 'desktop', imChannel: 'slack' }),
+      makeSession({ id: 'plugin-wechat', source: 'plugin', imChannel: 'wechat' }),
+      makeSession({ id: 'plugin-plain', source: 'plugin' }),
+      makeSession({ id: 'bot-im', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }),
+      makeSession({ id: 'bot-group', source: 'bot', companion: { id: 'b1', role: 'group' } }),
+    ];
+
+    const kept = filterSidebarTasks(
+      tasks,
+      { hideAutomations: false, hideIm: true, hideTaskCreated: false, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['desktop', 'plugin-plain', 'bot-group']);
+
+    const pinnedIm = makeSession({ id: 'pinned-wechat', source: 'plugin', imChannel: 'wechat', pinnedAt: '2026-11-29T00:00:00.000Z' });
+    const ctx = {
+      rules: {
+        mode: 'tasks' as const,
+        hideAutomations: false,
+        hideIm: true,
+        hideTaskCreated: false,
+        creators: 'all' as const,
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+      },
+      hiddenProjectKeys: new Set<string>(),
+      pinnedProjectKeys: new Set<string>(),
+      taskCreatorIndex: emptyCreators,
+      localPlatform: 'darwin',
+    };
+    expect(isSessionHiddenBySidebarRules(tasks[4], ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pinnedIm, ctx)).toBe(false);
+    expect(sidebarHideCount({ creators: 'all', hideAutomations: false, hideIm: true, hideTaskCreated: false })).toBe(1);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    expect(loadGroupIm()).toBe(true);
+    persistGroupIm(false);
+    expect(loadGroupIm()).toBe(false);
+
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'tasks');
+    expect(loadHideIm('tasks')).toBe(true);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'inbox');
+    persistHideIm(false, 'tasks');
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(true);
+  });
+
+  it('keeps manual follow-up desktop tasks visible when hideAutomations is enabled while hiding scheduler tasks', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+    });
+    const remoteFollowUp = makeSession({
+      id: 'pr-1961',
+      title: '#1961 Remote PR follow-up',
+      source: 'desktop',
+      deviceLinkDeviceId: 'remote-mac',
+    });
+    const scheduled = makeSession({
+      id: 'sched-daily',
+      title: 'Daily digest',
+      source: 'scheduler',
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, remoteFollowUp, scheduled],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['pr-15717', 'pr-1961']);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const ctx = baseContext({
+        rules: { ...baseContext().rules, mode, hideAutomations: true },
+      });
+      expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(remoteFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(scheduled, ctx)).toBe(true);
+    }
+  });
+
 });

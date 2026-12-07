@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 preload 边界 `createRemoteReadBridge`（`openLink` / `closeLink` / `invoke`），
- *   验证可选只读通道在对端缺注册或远端 allowlist 明确拒绝时的按对端短路、非缺失错误的即时可恢复性，
- *   以及重连/版本升级/能力变更/切号后的重探行为。
- * - Bug／规则依据：PR #12556 与线上诊断 `maker:model-context-limit:get`（80 次）、`model-groups:get`（2 次）
- *   重复触发 `CHANNEL_NOT_ALLOWED`；`docs/dev-rules/remote-and-mobile-adaptation.md`。
- * - 现有覆盖缺口：#12556 原用例仅记忆线性通道的 `NOT_FOUND: no local IPC handler`，未覆盖同通道精确
- *   `channel '<channel>' not allowed remotely` 记忆，也未验证 `maker:model-context-limit:get` 冷启动缺 handler
- *   保持可恢复、以及本机传输策略 `CHANNEL_NOT_ALLOWED` 不被误锁死。
- * - 最小失败输入：旧对端返回 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'maker:model-context-limit:get' not allowed remotely`
- *   后连续读取；或本机策略返回 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Transport disabled by current host policy` 后重试。
- * - tier：unit（纯 Node `EventEmitter` 模拟 `ipcRenderer`，无 Electron 进程或真实网络）。
- * - 实测耗时：0.99s（`pnpm --dir apps/desktop exec vitest run src/preload/__tests__/remoteReadBridge.test.ts`）
- */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
@@ -22,6 +7,12 @@ const history = 'local-db:history:query';
 const roster = 'maker:remote-resources:list';
 const contextLimit = 'maker:model-context-limit:get';
 const modelGroups = 'model-groups:get';
+const prRefs = 'git-context:pr-refs:list';
+const prStatus = 'git-context:pr-status';
+const hostMissingPolls = [
+  prRefs, prStatus, 'git-context:mr-status', 'git-context:get-for-session',
+  'maker:session-background-activity', 'maker:session-background-tasks:list',
+];
 
 const missing = (channel: string) => new Error(
   `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] no local IPC handler for channel '${channel}'`,
@@ -88,6 +79,45 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     invoke.mockRejectedValueOnce(error).mockResolvedValueOnce(['task']);
     await expect(read()).rejects.toBe(error);
     await expect(read()).resolves.toEqual(['task']);
+  });
+
+  it.each(hostMissingPolls)('asks a peer without %s once per link generation across tasks and refresh rounds', async (channel) => {
+    const { bridge, invoke, push } = fixture();
+    const sends = () => invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE).length;
+    invoke.mockImplementation(async (method: string) => {
+      if (method === DEVICE_LINK_INVOKE.OPEN_LINK) return { appVersion: '1', allowlistHash: 'h', capabilities: [] };
+      throw disallowedRemotely(channel);
+    });
+    await bridge.openLink('host');
+    for (let round = 0; round < 3; round++) {
+      for (const task of ['a', 'b', 'c']) {
+        await expect(bridge.invoke('host', channel, [task])).rejects.toThrow(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}'`);
+      }
+    }
+    expect(sends()).toBe(1);
+    const relinks: Array<[string, unknown]> = [
+      [DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'host', online: true, remoteControlEnabled: true, appVersion: '2' }],
+      [DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: 'host' }],
+      ['auth:state-change', {}],
+    ];
+    for (const [event, payload] of relinks) {
+      push(event, payload);
+      await expect(bridge.invoke('host', channel, ['a'])).rejects.toThrow('not allowed remotely');
+      await expect(bridge.invoke('host', channel, ['b'])).rejects.toThrow('not allowed remotely');
+    }
+    expect(sends()).toBe(4);
+  });
+
+  it.each([
+    [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prRefs}' not allowed`],
+    [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prStatus}' not allowed remotely`],
+    [prRefs, `[NOT_FOUND] no local IPC handler for channel '${prRefs}'`],
+    ['local-db:sessions:get-many', "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:sessions:get-many' not allowed remotely"],
+  ])('keeps sending %s after %s', async (channel, message) => {
+    const { read, invoke } = fixture();
+    invoke.mockRejectedValueOnce(new Error(message)).mockResolvedValueOnce(['ok']);
+    await expect(read('host', channel)).rejects.toThrow(message);
+    await expect(read('host', channel)).resolves.toEqual(['ok']);
   });
 
   it('rechecks known misses on reconnect and ignores in-flight failures from before it', async () => {
@@ -190,7 +220,6 @@ describe('remote optional reads at the desktop IPC boundary', () => {
       .mockResolvedValueOnce(['upgraded']);
 
     const staleOpen = bridge.openLink('old');
-    // Peer resets and comes back at v2 before the old v1 openLink settles.
     push(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: 'old' });
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
@@ -201,9 +230,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     resolveStaleHandshake({ appVersion: '1', allowlistHash: 'old-hash', capabilities: [] });
     await staleOpen;
 
-    // Subsequent probe at v2 caches miss under version '2' (not clobbered back to '1').
     await expect(read('old', modelGroups)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
-    // Routine v2 heartbeat keeps the cached miss because knownVersions stayed '2'.
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
       online: true,
@@ -213,7 +240,6 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     await expect(read('old', modelGroups)).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
     expect(invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE)).toHaveLength(1);
 
-    // Real upgrade to v3 clears the miss and succeeds.
     push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, {
       deviceId: 'old',
       online: true,

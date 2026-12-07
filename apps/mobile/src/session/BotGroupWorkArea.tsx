@@ -20,14 +20,12 @@ import { lineHeight, spacing, typeScale } from '@/theme/tokens';
 export interface BotGroupWorkRow { key: string; executionId?: string; sourceMessageId?: string; startedAt?: number; timelineAt?: number; node: ReactNode }
 const EMPTY_WORK_ROWS: BotGroupWorkRow[] = [];
 
-/** Live work is inserted into messages by its original timestamp. Only an owned companion's computer can
- * resolve its execution to a task; another member's private task is never queried. */
-export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMentionBot, onStop, stopping = false, onError, children, enabled = true }: {
+export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMentionMember, onStop, stopping = false, onError, children, enabled = true }: {
   enabled?: boolean;
   children?: (rows: BotGroupWorkRow[]) => ReactNode;
   group: BotGroupRemoteChatData; deviceId: string; online: boolean;
   identityFor(botId: string, name: string): BotGroupIdentity;
-  onMentionBot?(botId: string): void;
+  onMentionMember?(botId: string): void;
   onStop?(scope?: 'all'): Promise<void>;
   stopping?: boolean;
   onError(message: string | null): void;
@@ -66,7 +64,7 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
             const speaker = remote.round.speakers.find(speaker => speaker.executionId === candidate.executionId);
             if (speaker?.sessionId) targets.set(candidate.executionId, { deviceId: host, sessionId: speaker.sessionId, botId: speaker.botId, inputClientId: speaker.inputClientId });
           }
-        } catch { /* Generic server status remains available while the computer cannot be reached. */ }
+        } catch { }
       }));
       if (!cancelled) setResolved({ scope, targets });
       reading = false;
@@ -98,7 +96,6 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
   const laneOf = (speaker: BotGroupSpeaker) => group.members.find(member => member.botId === speaker.botId)?.isOwned === false ? null
     : speaker.sessionId ?? targetOf(speaker)?.sessionId ?? null;
   const revealsOf = (speaker: BotGroupSpeaker) => speaker.isSelfRequested === true || !group.serverBacked && !speaker.executionId;
-  // Several of my teammates at once: only the newest run opens by itself (bot-group-chat.md「群里显示什么」第 3 条).
   const openOnItsOwn = speakers.filter(speaker => laneOf(speaker) && revealsOf(speaker) && speaker.executionStatus !== 'queued')
     .reduce<BotGroupSpeaker | undefined>((newest, speaker) => !newest || (speaker.startedAt ?? 0) >= (newest.startedAt ?? 0) ? speaker : newest, undefined);
   const rows: BotGroupWorkRow[] = speakers.flatMap((speaker) => {
@@ -120,7 +117,7 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
         const key = `${accountGeneration}:${group.id}:${deviceId}:${speaker.executionId ?? `${speaker.botId}:${speaker.activity}`}`;
         return [{ key, executionId: speaker.executionId, sourceMessageId: speaker.sourceMessageId, startedAt: speaker.startedAt, timelineAt: speaker.timelineAt, node: <BotGroupSpeakerRow key={key}
           deviceId={host} online={speakerOnline}
-          avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline} member={member} onMention={onMentionBot} />}
+          avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline} member={member} assistantEnabled={group.assistantEnabled} onMention={onMentionMember} />}
           identity={speakerIdentity} sessionId={laneOf(speaker)} autoExpand={speaker === openOnItsOwn}
           executionId={speaker.executionId} inputClientId={target ? target.inputClientId : speaker.inputClientId} startedAt={speaker.startedAt} groupId={group.id}
           workStep={plan && step ? { position: step.position + 1, total: plan.steps.length, task: step.task } : undefined}
