@@ -24,7 +24,11 @@ vi.mock('../inputHost', () => ({
   readDesktopClipboardVersion: mocks.version,
   readDesktopSelection: mocks.selection,
 }));
-import { transferDesktopClipboard, transferDesktopClipboardContent } from '../clipboard';
+import {
+  clearTransientPaste,
+  transferDesktopClipboard,
+  transferDesktopClipboardContent,
+} from '../clipboard';
 
 const png = Buffer.from('iVBORw0KGgo=', 'base64');
 const image = { isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toPNG: () => png };
@@ -195,6 +199,15 @@ describe('handoff paste', () => {
     await vi.advanceTimersByTimeAsync(1);
     await done;
     expect(held).toBe('');
+  });
+
+  // The handoff can end, and the Agent resume, before the window has had its 600 ms.
+  it('clears at once when the handoff ends during the wait', async () => {
+    const done = paste(true);
+    await vi.advanceTimersByTimeAsync(100);
+    clearTransientPaste();
+    expect(held).toBe('');
+    await done;
   });
 
   it('keeps whatever was copied after the paste', async () => {

@@ -1467,6 +1467,7 @@ import { onQuit } from '../lifecycle.js';
 import { isInputHandoffDisabledForSession } from '../input-handoff/botPolicy.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { createMacHandoffDriver, readPictureQr } from '../input-handoff/macDriver.js';
+import { clearTransientPaste } from '../remote-desktop/clipboard.js';
 import { supportsRemotePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   parseOrcaRemoteLead,
@@ -5315,6 +5316,7 @@ initInputHandoffService({
   },
   captureWakeRoute: captureHostWakeRoute,
   continueAgent: async (sessionId, requestId, message, route) => {
+    clearTransientPaste();
     if (!inputHandoffContinuation) throw new Error('INPUT_HANDOFF_CONTINUATION_UNAVAILABLE');
     await inputHandoffContinuation(sessionId, requestId, message, route);
   },

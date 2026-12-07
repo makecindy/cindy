@@ -98,6 +98,14 @@ export async function transferDesktopClipboard(
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
     throw new Error('DESKTOP_CLIPBOARD_INVALID');
+  let ended: Promise<void> | undefined;
+  if (transient)
+    ended = new Promise((resolve) => {
+      endTransientPaste = () => {
+        clearPastedText(text);
+        resolve();
+      };
+    });
   try {
     if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
     else clipboard.writeText(text);
@@ -107,17 +115,32 @@ export async function transferDesktopClipboard(
     check();
     if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     const delivered = input(clipboardPasteShortcut());
-    if (transient) {
+    if (ended) {
       // The window reads the clipboard after the shortcut lands.
-      await delivered;
-      await new Promise((resolve) => setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS));
+      await Promise.race([delivered, ended]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        new Promise((resolve) => (timer = setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS))),
+        ended,
+      ]);
+      clearTimeout(timer);
     }
   } finally {
-    if (transient) clearPastedText(text);
+    if (transient) {
+      endTransientPaste = null;
+      clearPastedText(text);
+    }
   }
 }
 
 const TRANSIENT_PASTE_SETTLE_MS = 600;
+let endTransientPaste: (() => void) | null = null;
+
+/** Call before the Agent resumes after a handoff: a paste still waiting for its
+ * window leaves this computer's clipboard now rather than after the wait. */
+export function clearTransientPaste(): void {
+  endTransientPaste?.();
+}
 
 /** A handoff paste is usually a password: it must not stay on this computer's
  * clipboard, where the Agent resumed after the handoff could read it. */
