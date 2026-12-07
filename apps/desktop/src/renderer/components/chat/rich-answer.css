@@ -50,12 +50,49 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.rich-answer-send[data-choice] {
+  gap: var(--space-1);
+}
+.rich-answer-send[data-choice] > button {
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-xl);
+  text-align: start;
+  text-wrap: pretty;
+}
+.rich-answer-send[data-choice] > button svg {
+  color: var(--text-secondary);
+}
+.rich-answer-send[data-choice] > .rich-answer-send-preview {
+  padding-inline: var(--space-3);
+}
 .rich-answer-grid {
   display: grid;
   grid-template-columns: var(--rich-ratio, repeat(var(--rich-columns, 2), minmax(0, 1fr)));
 }
 .rich-answer-aside {
   grid-template-columns: var(--rich-ratio, minmax(100px, 0.7fr) minmax(0, 1.8fr));
+}
+/* Let the label choose its column before wrapping the words. A long send
+   preview can fold and must not force an otherwise short choice onto a new row. */
+@container (width > 600px) {
+  [data-flow-choices] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rich-gap, var(--space-3));
+  }
+  [data-flow-choices] > .rich-answer-send {
+    flex: 1 1 max-content;
+    max-width: 100%;
+  }
+  .rich-answer-grid[data-flow-choices] > .rich-answer-send {
+    min-width: calc((100% + var(--rich-gap, var(--space-3))) / var(--rich-columns) - var(--rich-gap, var(--space-3)));
+  }
+  [data-flow-choices] > .rich-answer-send > .rich-answer-send-preview {
+    contain: inline-size;
+  }
 }
 .rich-answer-content {
   min-width: 0;

@@ -11,8 +11,9 @@ export default {
   cases: {
     default: { about: 'Edit values and explicitly submit the displayed message' },
     narrow: { about: 'Controls and submitted message at 320px', viewport: { width: 320, height: 520 } },
-    'long-options': { about: 'Long option labels wrap within adjacent buttons', viewport: { width: 720, height: 180 } },
+    'long-options': { about: 'Long choices wrap as a unit and shorter choices share the remaining row', viewport: { width: 720, height: 180 } },
     'long-options-narrow': { about: 'Stacked options keep long labels visible at 320px', viewport: { width: 320, height: 360 } },
+    'long-options-preview': { about: 'Descriptive choices get a row each; expanding the preview never selects a choice', viewport: { width: 720, height: 440 } },
     readonly: { about: 'Read-only history cannot send a message' },
     'argument-limit': { about: '#13479: a send expression with 33 entries keeps selection editable and explains the limit at 320px', viewport: { width: 320, height: 520 } },
     'invalid-image': { about: '#9158: invalid image references offer explicit redelivery rather than reloading the placeholder' },
@@ -21,19 +22,39 @@ export default {
   },
   async check(page, ui) {
     if (ui.case.startsWith('long-options')) {
-      const buttons = page.locator('[data-rich-node="options"] button');
+      const options = page.locator('[data-rich-node="options"]');
+      const buttons = options.locator('.rich-answer-send > button');
       const labels = await buttons.evaluateAll(elements => elements.map(button => {
         const box = button.getBoundingClientRect();
         const range = document.createRange();
-        range.selectNodeContents(button);
-        const lines = [...range.getClientRects()];
+        range.selectNodeContents(button.querySelector('.rich-answer-choice-label'));
+        const lines = [...range.getClientRects()].filter(line => line.width > 0);
         return {
-          lines: lines.length,
+          top: box.top,
+          lines: new Set(lines.map(line => line.top)).size,
           fits: lines.every(line => line.left >= box.left && line.right <= box.right && line.top >= box.top && line.bottom <= box.bottom),
         };
       }));
       assert.deepEqual(labels.map(label => label.fits), [true, true, true], 'Every label fits inside its own button');
-      assert.deepEqual(labels.map(label => label.lines > 1), [true, true, false], 'Only the long labels wrap');
+      if (ui.case === 'long-options') {
+        assert.deepEqual(labels.map(label => label.lines), [1, 1, 1]);
+        assert.ok(labels[0].top < labels[1].top && labels[1].top === labels[2].top);
+      } else {
+        assert.ok(labels[0].top < labels[1].top && labels[1].top < labels[2].top);
+        if (ui.case === 'long-options-narrow') {
+          assert.deepEqual(labels.map(label => label.lines > 1), [true, true, false]);
+        } else {
+          await options.getByRole('button', { name: await ui.t('richAnswer.showMore') }).click();
+          assert.equal(await page.getByTestId('sent-messages').innerText(), '');
+          const expected = await options.locator('.rich-answer-caption').first().innerText();
+          const selected = buttons.first();
+          const title = await selected.locator('.rich-answer-choice-label').innerText();
+          await selected.click();
+          assert.equal(await page.getByTestId('sent-messages').textContent(), expected);
+          assert.equal(await selected.isDisabled(), true);
+          assert.equal(await selected.locator('.rich-answer-choice-label').innerText(), title);
+        }
+      }
       return;
     }
     if (ui.case.startsWith('invalid-image')) {

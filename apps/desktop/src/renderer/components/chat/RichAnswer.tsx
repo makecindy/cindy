@@ -16,15 +16,19 @@ import {
   X,
   Maximize2,
   ExternalLink,
+  CornerDownLeft,
 } from 'lucide-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Fragment,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
   type ReactElement,
   useMemo,
+  useContext,
+  useId,
   useRef,
   useState,
   useEffect,
@@ -255,7 +259,7 @@ function RichExpandable({ label, body, children }: { label: string; body: (width
 
 /** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
  * text stays one click away, so the user still sees exactly what will be sent. */
-function RichSendPreview({ text }: { text: string }) {
+function RichSendPreview({ text, id }: { text: string; id?: string }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
@@ -286,12 +290,22 @@ function RichSendPreview({ text }: { text: string }) {
     };
   }, [text, open]);
   return <div className="rich-answer-send-preview">
-    <p ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
+    <p id={id} ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
     {(foldable || open) && <button type="button" className="rich-answer-more" aria-expanded={open}
       onClick={() => setOpen(value => !value)}>
       {open ? t('richAnswer.showLess') : t('richAnswer.showMore')}
     </button>}
   </div>;
+}
+
+const SendChoiceGroup = createContext(false);
+
+function ChoiceLabel({ text }: { text: string }) {
+  // Break long identifiers at word boundaries before splitting a word mid-letter.
+  const words = text.split(/(?<=[a-z0-9])(?=[A-Z])/);
+  return <span className="rich-answer-choice-label">{words.map((word, index) => (
+    <Fragment key={index}>{index > 0 && <wbr />}{word}</Fragment>
+  ))}</span>;
 }
 
 function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
@@ -300,14 +314,23 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
 }) {
   const { t } = useTranslation();
   const sender = useSessionQuickSend();
+  const choice = useContext(SendChoiceGroup);
+  const previewId = useId();
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !sender || !text || status === 'sending' || status === 'sent';
-  return <div className="rich-answer-layout rich-answer-stack rich-answer-send" style={style}>
-    {text && <RichSendPreview text={text} />}
-    <Button type="button" variant="secondary" disabled={disabled}
+  const preview = text && <RichSendPreview text={text} id={previewId} />;
+  const label = richString(node, 'label', richString(node, 'text')) || t('richAnswer.send');
+  const feedback = status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : '';
+  return <div className="rich-answer-layout rich-answer-stack rich-answer-send" data-choice={choice || undefined} style={style}>
+    {!choice && preview}
+    <Button type="button" variant="secondary" disabled={disabled} aria-busy={status === 'sending' || undefined}
+      aria-describedby={choice && text ? previewId : undefined}
       onClick={() => { if (!disabled) void submissions.submit(receiptKey, text, value => sender.send(value, { literalText: true, independent: true })); }}>
-      {status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : richString(node, 'label', richString(node, 'text')) || t('richAnswer.send')}
+      {choice ? <ChoiceLabel text={label} /> : feedback || label}
+      {choice && (status === 'sent' ? <Check size={14} aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />)}
+      {choice && feedback && <span className="sr-only">{feedback}</span>}
     </Button>
+    {choice && preview}
     {ready && sender && issue && <p className="rich-answer-caption" role="status">
       {t(`richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
     </p>}
@@ -527,10 +550,15 @@ function RichAnswerDocument({
       case 'stack':
       case 'row':
       case 'grid':
-      case 'group':
+      case 'group': {
+        const choices = (node.kind === 'row' || node.kind === 'grid') && node.children.length > 1 && node.children.every(child => {
+          const item = nodeAt(child, values);
+          return item?.kind === 'button' && 'send' in item.props && !('open' in item.props || 'call' in item.props);
+        });
         return (
           <div
             data-rich-node={id}
+            data-flow-choices={(choices && !node.props.weights && node.props.layout !== 'aside') || undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
             style={
               {
@@ -545,9 +573,10 @@ function RichAnswerDocument({
               } as CSSProperties
             }
           >
-            {children}
+            <SendChoiceGroup.Provider value={choices}>{children}</SendChoiceGroup.Provider>
           </div>
         );
+      }
       case 'stat':
         return (
           <div className="rich-answer-stat">
