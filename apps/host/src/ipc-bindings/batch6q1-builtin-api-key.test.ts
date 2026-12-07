@@ -187,6 +187,7 @@ test('provider credential presence rejects a replaced DB or changed owner before
   // The config captured the old snapshot, so this lookup cannot read the slot again.
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.deepEqual(f.reads, [physicalKey('gemini')]);
+  assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   configureHostOwner({ userDataDir: f.profile, ownerId: 'synthetic-owner-b' });
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.equal(f.replies.at(-1)![0], 409);

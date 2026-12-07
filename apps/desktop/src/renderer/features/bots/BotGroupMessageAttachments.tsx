@@ -34,12 +34,18 @@ export function BotGroupMessageAttachments({
   attachments,
   align,
   onRetryAttachment,
+  resolveAttachmentPath,
+  recoverAttachmentImage,
+  beforeOpenAttachmentImage,
 }: {
   attachments: readonly BotGroupAttachment[];
   /** `end` under the user's own bubble; `start` beside an avatar. */
   align: 'start' | 'end';
   /** Re-triggers a failed remote attachment download without reloading the whole room. */
   onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  recoverAttachmentImage?: (attachment: BotGroupAttachment) => Promise<boolean>;
+  beforeOpenAttachmentImage?: (attachment: BotGroupAttachment) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -57,6 +63,8 @@ export function BotGroupMessageAttachments({
           src={slot.url}
           filename={name}
           variant="user-attached"
+          recoverImage={recoverAttachmentImage && (() => recoverAttachmentImage(slot.attachment))}
+          beforeOpenImage={beforeOpenAttachmentImage && (() => beforeOpenAttachmentImage(slot.attachment))}
         />
       );
     }
@@ -77,13 +85,14 @@ export function BotGroupMessageAttachments({
       <UserAttachmentChip
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
-        onOpenTextPreview={(chip) => {
-          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(slot.path)) {
-            void openHtmlFileByPreference('', slot.path, t, undefined, 'external');
+        resolvePath={resolveAttachmentPath && (() => resolveAttachmentPath(slot.attachment, slot.path))}
+        onOpenTextPreview={(chip, path) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(path)) {
+            void openHtmlFileByPreference('', path, t, undefined, 'external');
             return;
           }
           chipRef.current = chip;
-          setTextPreview({ path: slot.path, name });
+          setTextPreview({ path, name });
         }}
       />
     );

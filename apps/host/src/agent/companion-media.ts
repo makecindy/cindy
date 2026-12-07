@@ -68,7 +68,7 @@ export function createCompanionAttachmentStage() {
       directory = undefined;
       staged.clear();
       stagedBytes = 0;
-      if (root) void fs.promises.rm(root, { recursive: true, force: true }).catch(() => undefined);
+      if (root) return fs.promises.rm(root, { recursive: true, force: true }).catch(() => undefined);
     },
   };
 }

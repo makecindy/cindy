@@ -160,7 +160,8 @@ export function createHostIpcRoute(deps) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return { ...handlerFailure(error, signal), replyScopeIsCurrent };
+      const failure = handlerFailure(error, signal);
+      return replyChecks.length ? { ...failure, replyScopeIsCurrent } : failure;
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.

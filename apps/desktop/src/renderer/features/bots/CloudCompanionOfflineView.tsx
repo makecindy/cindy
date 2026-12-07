@@ -336,28 +336,77 @@ function CloudMessageAttachments({ botId, files, align }: {
   const key = files.map((file) => file.mediaId).join(',');
   const box = useRef<HTMLDivElement | null>(null);
   const near = useNearView(box);
+  const scope = useMemo(() => ({ owner: getDataOwnerGeneration(), live: false,
+    pending: new Map<string, Promise<BotGroupAttachment>>() }), [botId, key]);
+  useLayoutEffect(() => {
+    scope.live = true;
+    return () => { scope.live = false; };
+  }, [scope]);
   useEffect(() => {
     if (!near) return;
     const api = companionCloudApi();
     let live = true;
-    const owner = getDataOwnerGeneration();
     for (const file of files) {
       const settle = (value: BotGroupAttachment | 'unavailable') => {
-        if (live && isDataOwnerGenerationCurrent(owner)) setLoaded((current) => ({ ...current, [file.mediaId]: value }));
+        if (live && scope.live && isDataOwnerGenerationCurrent(scope.owner)) setLoaded((current) => ({ ...current, [file.mediaId]: value }));
       };
       if (!api || typeof api.getCompanionAttachment !== 'function') { settle('unavailable'); continue; }
       queuedAttachmentLoad(() => api.getCompanionAttachment(botId, file.mediaId)
         .then((value) => settle({ ...value, id: file.mediaId }), () => settle('unavailable')),
-      () => live && isDataOwnerGenerationCurrent(owner));
+      () => live && scope.live && isDataOwnerGenerationCurrent(scope.owner));
     }
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the files' ids
-  }, [botId, key, near]);
+  }, [botId, key, near, scope]);
+  const assertCurrent = () => {
+    if (!scope.live || !isDataOwnerGenerationCurrent(scope.owner)) throw new Error('OWNER_CHANGED');
+  };
+  const refetch = async (attachment: BotGroupAttachment) => {
+    assertCurrent();
+    const api = companionCloudApi();
+    if (typeof api?.getCompanionAttachment !== 'function') throw new Error('PRECONDITION_FAILED');
+    let pending = scope.pending.get(attachment.id);
+    if (!pending) {
+      pending = api.getCompanionAttachment(botId, attachment.id).then(value => {
+        assertCurrent();
+        const recovered = { ...value, id: attachment.id };
+        setLoaded(current => ({ ...current, [attachment.id]: recovered }));
+        return recovered;
+      }).finally(() => { scope.pending.delete(attachment.id); });
+      scope.pending.set(attachment.id, pending);
+    }
+    return pending;
+  };
+  const isMissing = async (path: string) => {
+    assertCurrent();
+    const stat = await window.electronAPI.fsBrowse?.statPath(path);
+    assertCurrent();
+    return stat?.kind === 'missing';
+  };
+  const resolveAttachmentPath = async (attachment: BotGroupAttachment, path: string) => {
+    if (!await isMissing(path)) return path;
+    const recovered = await refetch(attachment);
+    if (!recovered.path) throw new Error('ATTACHMENT_UNAVAILABLE');
+    return recovered.path;
+  };
+  const recoverAttachmentImage = async (attachment: BotGroupAttachment) => {
+    if (!attachment.url?.startsWith('xdt-file://local/')) return false;
+    try { return Boolean((await refetch(attachment)).url); }
+    catch { return false; }
+  };
+  const beforeOpenAttachmentImage = async (attachment: BotGroupAttachment) => {
+    assertCurrent();
+    if (!attachment.url?.startsWith('xdt-file://local/')) return;
+    const path = new URL(attachment.url).searchParams.get('path');
+    if (path && await isMissing(path) && !(await refetch(attachment)).url) throw new Error('ATTACHMENT_UNAVAILABLE');
+  };
   const attachments: BotGroupAttachment[] = files.map((file) => {
     const value = loaded[file.mediaId];
     if (value && value !== 'unavailable') return value;
     return { id: file.mediaId, name: file.name, category: 'file', mimeType: '', size: 0, url: null, path: null,
       state: value === 'unavailable' ? 'unavailable' : 'loading' };
   });
-  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align} /></div>;
+  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align}
+    resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
+    beforeOpenAttachmentImage={beforeOpenAttachmentImage} /></div>;
 }

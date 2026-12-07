@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Tooltip } from '@/components/ui/tooltip';
 import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'test-owner', generation: 0 },
   navigate: vi.fn(),
   toast: vi.fn(),
+  realAttachments: false,
   ensureLoaded: vi.fn(async (): Promise<Array<{ id: string; status: string }>> => []),
   profiles: [] as Array<{ id: string; status: string; sessions?: Array<{ id: string; role: string }> }>,
   devices: [{ deviceId: 'tablet', name: 'Tablet', isSelf: false }],
@@ -17,16 +22,22 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
   isDataOwnerPushCurrent: () => true,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async original => ({
+  ...(await original<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string, opts?: Record<string, unknown>) => opts ? `${key}:${JSON.stringify(opts)}` : key }),
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div> }));
 vi.mock('../BotSessionContentHeader', () => ({ BotSessionContentHeaderRegistration: () => null }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span /> }));
-vi.mock('../BotGroupMessageAttachments', () => ({
-  BotGroupMessageAttachments: ({ attachments }: { attachments: Array<{ name: string; state?: string; url?: string | null }> }) =>
-    <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>,
-}));
+vi.mock('../BotGroupMessageAttachments', async (original) => {
+  const { BotGroupMessageAttachments } = await original<typeof import('../BotGroupMessageAttachments')>();
+  return { BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
+    ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
+    : <StubAttachments {...props} /> };
+});
+
+const StubAttachments = ({ attachments }: { attachments: ReadonlyArray<{ name: string; state?: string; url?: string | null }> }) =>
+    <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>;
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: h.ensureLoaded, useBotProfiles: () => h.profiles }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => h.devices }));
 vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast } }));
@@ -56,6 +67,7 @@ const snapshot = (home: string | null, enabled = true): CompanionCloudSnapshot =
 });
 
 beforeEach(() => {
+  h.realAttachments = false;
   h.owner = { dataOwnerId: 'test-owner', generation: h.owner.generation + 1 };
   for (const fn of Object.values(maker)) fn.mockReset();
   maker.chatDisplayCache.mockResolvedValue(null);
@@ -293,6 +305,68 @@ describe('CloudCompanionOfflineView', () => {
     while (pending.length) await act(async () => { pending.shift()!(); });
     await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(5));
     while (pending.length) await act(async () => { pending.shift()!(); });
+  });
+
+  it('reopens an evicted file once on demand, but never for an old owner', async () => {
+    h.realAttachments = true;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-click-'));
+    const filePath = path.join(directory, 'report.html');
+    const reopened = path.join(directory, 'reopened.html');
+    const descriptor = { id: 'media-1', name: 'report.html', category: 'file', mimeType: 'text/html', size: 6, url: null, path: filePath };
+    const openFileInBrowser = vi.fn(async (file: string) => {
+      await fs.access(file);
+      return { success: true };
+    });
+    const statPath = vi.fn(async (file: string) => ({ kind: await fs.stat(file).then(() => 'file', () => 'missing') }));
+    Object.assign(window.electronAPI, { openFileInBrowser, fsBrowse: { statPath } });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: 'old message', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'report.html' }] },
+    ] });
+    const fetchDone = Promise.withResolvers<void>();
+    maker.getCompanionAttachment.mockResolvedValueOnce(descriptor).mockImplementationOnce(async () => {
+      try {
+        await fs.writeFile(reopened, 'report');
+        return { ...descriptor, path: reopened };
+      } finally { fetchDone.resolve(); }
+    });
+    try {
+      await fs.writeFile(filePath, 'report');
+      renderView();
+      const button = await screen.findByRole('button', { name: 'report.html' });
+      await fs.unlink(filePath);
+      fireEvent.scroll(screen.getByText('old message').closest('article')!);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+      fireEvent.click(button);
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith(reopened));
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(filePath);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+      await fs.unlink(reopened);
+      h.owner = { ...h.owner, generation: h.owner.generation + 1 };
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'report.html' })); });
+      expect(openFileInBrowser).toHaveBeenCalledTimes(1);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      if (maker.getCompanionAttachment.mock.calls.length > 1) await fetchDone.promise;
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers a failed local image once without looping on another load error', async () => {
+    h.realAttachments = true;
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValue({ id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
+      size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null });
+    renderView();
+    const initial = await screen.findByAltText('cat.png', {}, { timeout: 2000 });
+    await act(async () => { fireEvent.error(initial); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    const restored = await screen.findByAltText('cat.png');
+    expect(restored).not.toBe(initial);
+    await act(async () => { fireEvent.error(restored); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
   });
 
   it('loads older messages on request', async () => {

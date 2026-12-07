@@ -84,6 +84,8 @@ function rememberTileSize(src: string, size: UserImageNaturalSize): void {
 
 interface ChatImageViewProps {
   src: string;
+  recoverImage?: () => Promise<boolean>;
+  beforeOpenImage?: () => Promise<void>;
   filename: string;
   variant: ChatImageVariant;
   /**
@@ -152,6 +154,8 @@ const VARIANT_STYLES: Record<
 
 export function ChatImageView({
   src,
+  recoverImage,
+  beforeOpenImage,
   filename,
   variant,
   modelFile,
@@ -208,6 +212,7 @@ export function ChatImageView({
   // confirmed-missing diagnosis and focus/online retry, using the displayed URL.
   const { errored, onLoadError } = useRemoteMediaErrorRetry(displaySrc);
   const localFailure = useImageLoadFailure(displaySrc);
+  const recoveryAttempted = useRef(false);
   const remote = isRemoteMediaUrl(displaySrc);
   const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
   // Right-click → 复制图片 / 打开图片所在目录. Mirrors MarkdownRenderer.LightboxImage
@@ -317,6 +322,7 @@ export function ChatImageView({
           } : style)}
           aria-describedby={describedBy}
           onLoad={(event) => {
+            recoveryAttempted.current = false;
             const image = event.currentTarget;
             if (!image.isConnected) return;
             const size = { width: image.naturalWidth, height: image.naturalHeight };
@@ -346,7 +352,9 @@ export function ChatImageView({
             // 打 image lightbox 前,在被点的这张图上做个临时标记,让 lightbox
             // 精确定位到用户点的这张(而不是按 src 搜到的第一张)。model 路径
             // 不进 gallery,不标记。
-            setLightboxOpen(next);
+            if (beforeOpenImage) {
+              void beforeOpenImage().then(() => setLightboxOpen(next), () => undefined);
+            } else setLightboxOpen(next);
           }}
           onContextMenu={(e) => {
             if (!showMenu) return;
@@ -354,7 +362,12 @@ export function ChatImageView({
             e.stopPropagation();
             setMenuPos({ x: e.clientX, y: e.clientY });
           }}
-          onError={remote ? onLoadError : localFailure.onError}
+          onError={remote ? onLoadError : () => {
+            localFailure.onError();
+            if (!recoverImage || recoveryAttempted.current) return;
+            recoveryAttempted.current = true;
+            void recoverImage().then(recovered => { if (recovered) localFailure.retry(); });
+          }}
         />
         {longImage && (
           <span

@@ -178,7 +178,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     deliverClaimed: async () => assert.fail('read claimed room work'), readDelivery: async () => false,
     changed() {}, log: { warn() {} },
   });
-  t.after(() => runtime.dispose());
+  t.after(() => runtime.dispose(true));
   await runtime.refresh();
   let source: import('../agent/companion-runtime.js').HostCompanionReadSource | null = runtime;
   const assertWritable = () => { if (held) throw holdError('Fixture profile held'); };
@@ -222,6 +222,11 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   });
   return {
     cloudTraffic, probes, replies, events, baseUrl, auth,
+    fillAttachmentStage() {
+      for (let index = 0; index < 64; index++) {
+        attachmentStage.persistForegroundFile(knownRoom, 'filler-' + index, 'filler.txt', 'text/plain', Buffer.from('x'), () => {});
+      }
+    },
     request: (suffix: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry('maker:companion-cloud:' + suffix)!, args),
     bytes: () => fs.readFileSync(stateFile, 'utf8'),
     fingerprint: () => fs.readdirSync(profile, { recursive: true, encoding: 'utf8' }).sort().map(file =>
@@ -348,6 +353,28 @@ test('attachment uses room-scoped authorization and does not return the signed U
   assert.equal(f.cloudTraffic.length, 2);
 });
 
+for (const revoke of [false, true]) {
+  test('an evicted attachment must reauthorize before downloading (revoke=' + revoke + ')', async t => {
+    const f = await fixture(t);
+    const original = await f.request('attachment', 'known', media) as { path: string };
+    f.fillAttachmentStage();
+    assert.equal(fs.existsSync(original.path), false);
+    const before = f.cloudTraffic.length;
+    if (revoke) {
+      await f.disableCloud();
+      await assert.rejects(f.request('attachment', 'known', media), /PRECONDITION_FAILED/);
+      assert.equal(fs.existsSync(original.path), false);
+      assert.deepEqual(f.cloudTraffic.slice(before), []);
+    } else {
+      const replacement = await f.request('attachment', 'known', media) as { path: string };
+      assert.equal(fs.readFileSync(replacement.path, 'utf8'), 'cloud file');
+      assert.deepEqual(f.cloudTraffic.slice(before), [
+        'GET /conversations/' + knownRoom + '/media/' + media, 'GET /signed-file',
+      ]);
+    }
+  });
+}
+
 test('companion invalidation reaches only a native subscription for the active owner', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const channel = 'maker:companion-cloud:changed';
@@ -459,6 +486,19 @@ test('a business error rechecks the same account owner generation at HTTP write'
   const rejected = assert.rejects(pending, /OWNER_CHANGED/);
   await gate.entered;
   f.changeOwnerGeneration();
+  gate.release();
+  await rejected;
+  assert.equal(f.replies.at(-1), 409);
+});
+
+test('an error with a registered companion reply check is fenced after authorization changes', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.request('transcript', 'absent'), /PERMISSION_DENIED/);
+  const gate = f.beforeFinalReply();
+  const pending = f.request('transcript', 'absent');
+  const rejected = assert.rejects(pending, /OWNER_CHANGED/);
+  await gate.entered;
+  await f.disableCloud();
   gate.release();
   await rejected;
   assert.equal(f.replies.at(-1), 409);
