@@ -317,7 +317,7 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   service.dispose();
 
-  // 后半段:主人明确拒收(删队列行 / stop 清队列)→ 停表、删凭证,不留给对账复活。
+  // 后半段:用户明确拒收(删队列行 / stop 清队列)→ 停表、删凭证,不留给对账复活。
   const capture2 = vi.fn();
   let rejected: { onDiscarded?: () => void } | undefined;
   capture2.mockImplementation(async (request: typeof rejected) => {

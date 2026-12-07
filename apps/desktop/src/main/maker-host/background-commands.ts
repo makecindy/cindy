@@ -367,7 +367,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             : `被信号终止（${input.exit.signal ?? 'unknown'}）`;
     const head = input.command.length > 160 ? `${input.command.slice(0, 160)}…` : input.command;
     // 摘要行只放一行:终端最后两行通常一起构成结果(报错行 + 收尾标记如 TSC-DONE),
-    // 只取一行会被自己的收尾 echo 挤掉真报错。命令本身主人刚写过,排后面且截短。
+    // 只取一行会被自己的收尾 echo 挤掉真报错。命令本身用户刚写过,排后面且截短。
     // 按 \r 也切:进度条用回车原地刷,终端最后看到的是最后一段。
     const lastLines = input.tail
       .split(/[\r\n]+/)
@@ -389,7 +389,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       : `完整日志：${input.logPath}`;
     const intro = input.exit.hostTerminated
       ? `〔后台命令观察中断〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
-      : `〔后台命令完成〕这条消息由宿主在后台命令结束时自动发来，不是主人输入。`;
+      : `〔后台命令完成〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
     const text =
       `${intro}\n` +
       `命令：${head}\n状态：${status}\n耗时：${duration}\n` +
@@ -398,7 +398,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       (plainExit
         ? `请以日志尾部判断成败：exit ${input.exit.code} 只说明进程怎么结束——0 也可能带着错误走完，非 0 也可能是预期结果。\n`
         : '') +
-      `请根据结果继续推进任务；不需要主人决策时向主人简短汇报即可。`;
+      `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
     return {
       text,
       persistedContent: `${input.exit.hostTerminated ? '后台命令观察中断' : '后台命令完成'} · ${status} · ${duration} · ${digest} · ${shortHead}`,
@@ -434,7 +434,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     // 报告若心跳停滞,会被其他实例当孤儿接走造成双投;活着的心跳 = 有人正在负责
     // 投递。受理/失败/作废任一收尾都停表。
     let metaTouch: NodeJS.Timeout | undefined;
-    // 停表同时从登记表除名:所有收尾路径(落盘确认/不可逆受理/主人拒收/失败/
+    // 停表同时从登记表除名:所有收尾路径(落盘确认/不可逆受理/用户拒收/失败/
     // 作废)都走这里,正常收尾即自动除名。
     const stopMetaTouch = (): void => {
       if (metaTouch) clearInterval(metaTouch);
@@ -503,8 +503,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           },
           onAccepted: () => {},
           onDiscarded: () => {
-            // 用户删了队列行 / stop 清了队列:这份报告被主人明确拒收,停表、
-            // 删凭证、清状态——不再重试,也不留给对账复活(那会违背主人意愿)。
+            // 用户删了队列行 / stop 清了队列:这份报告被用户明确拒收,停表、
+            // 删凭证、清状态——不再重试,也不留给对账复活(那会违背用户意愿)。
             releaseReceipt();
           },
           // 内存受理 ≠ 落盘:队列快照写盘成功才删 meta。写失败不触发(协调器有界
