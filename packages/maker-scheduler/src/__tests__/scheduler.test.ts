@@ -9615,6 +9615,40 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     }
   });
 
+  it('accounts a manual precheck in the precheck pool while its run is being persisted', async () => {
+    const persisting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    const hooked = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const another = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const insert = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async (run) => {
+      if (run.scheduleId === hooked.id) {
+        persisting.resolve();
+        await release.promise;
+      }
+      return insert(run);
+    });
+    const running = h.scheduler.runNow(hooked.id);
+    try {
+      await persisting.promise;
+      expect(h.scheduler.getRuntimeSnapshot()).toMatchObject({ slotsInUse: 0, prechecksInUse: 1 });
+      expect(await h.scheduler.runNow(another.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/example/project/pull/1' },
+      })).toMatchObject({ deferred: true });
+      expect(await h.storage.listRuns(another.id)).toEqual([]);
+    } finally {
+      release.resolve();
+      await running;
+      await h.scheduler.stop();
+    }
+  });
+
   it('reserves webhook prechecks from storage and holds no Agent slot after refused promotion', async () => {
     const agent = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
@@ -9885,6 +9919,26 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(afterRearm!.nextFireAt!).toBeLessThanOrEqual(fireTime + 5 * 60_000);
 
     await h.scheduler.stop();
+  });
+
+  it('does not rearm a normal PR interval aligned to its original phase after backlog', async () => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const intervalMs = 300_000;
+    const url = 'https://github.com/example/project/pull/1';
+    try {
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs, prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+      });
+      h.clock.setTo(schedule.nextFireAt! + intervalMs / 2);
+      await h.scheduler.tick();
+      const normalNext = h.clock.now() + intervalMs * 1.5;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
   });
 
   it('invokes storage.pruneOldSkippedRuns opportunistically on a 6h cadence', async () => {

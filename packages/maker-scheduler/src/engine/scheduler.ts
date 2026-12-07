@@ -1904,6 +1904,9 @@ export class Scheduler extends EventEmitter {
       await this.storage.updateRun(runId, { status: 'interrupted', errorMsg: 'app restarted' });
       return { runId, deferred: true };
     }
+    const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
+    const attempt = this.inflightAttempts.get(runId);
+    if (enterPrecheck && attempt) attempt.precheckOnly = true;
     this.updateInflightAttempt(runId, 'persisting', schedule);
     const firedAt = recovery?.firedAt ?? this.clock.now();
     const initialRun: ScheduleRun = {
@@ -1969,10 +1972,7 @@ export class Scheduler extends EventEmitter {
     let nextCheckAt: number | undefined;
     let preRunCheckSucceeded = false;
     let knownSessionId: string | undefined;
-    const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
     if (enterPrecheck) {
-      const attempt = this.inflightAttempts.get(runId);
-      if (attempt) attempt.precheckOnly = true;
       this.updateInflightAttempt(runId, 'precheck');
     } else {
       const attempt = this.inflightAttempts.get(runId);
@@ -2756,26 +2756,28 @@ export class Scheduler extends EventEmitter {
       }
     }
     const now = this.clock.now();
+    const rearmAt = (schedule: Schedule): number | undefined => {
+      if (schedule.status !== 'active' || !schedule.recurring || schedule.manual || schedule.nextFireAt === undefined) return undefined;
+      const triggers = schedulePrTriggers(schedule);
+      if (triggers.length === 0 || (filter && !triggers.some((trigger) => filter.has(trigger.url.toLowerCase())))) return undefined;
+      const normalNextAt = this.normalPrNextCheckAt(schedule, now);
+      const backlogPhaseAllowanceMs = Math.floor((schedule.intervalMs ?? 0) / 2);
+      if (schedule.nextFireAt <= normalNextAt + Math.max(60_000, backlogPhaseAllowanceMs)) return undefined;
+      return beforeDeadline(schedule, normalNextAt);
+    };
     let rearmed = 0;
     for (const schedule of [...this.activeSchedules.values()]) {
-      if (schedule.status !== 'active' || !schedule.recurring || schedule.manual) continue;
-      const triggers = schedulePrTriggers(schedule);
-      if (triggers.length === 0) continue;
-      if (filter && !triggers.some((t) => filter.has(t.url.toLowerCase()))) continue;
-      if (schedule.nextFireAt === undefined) continue;
-      const normalNextAt = this.normalPrNextCheckAt(schedule, now);
-      if (schedule.nextFireAt <= normalNextAt + 60_000) continue;
-      const clamped = beforeDeadline(schedule, normalNextAt);
-      if (clamped === undefined || clamped >= schedule.nextFireAt) continue;
+      if (rearmAt(schedule) === undefined) continue;
       try {
+        let didRearm = false;
         const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
-          if (current.status !== 'active' || !current.recurring || current.manual) return {};
-          if (current.nextFireAt === undefined || current.nextFireAt <= clamped) return {};
-          return { nextFireAt: beforeDeadline(current, clamped) };
+          const nextFireAt = rearmAt(current);
+          didRearm = nextFireAt !== undefined;
+          return didRearm ? { nextFireAt } : {};
         });
         if (updated?.status === 'active') {
           this.activeSchedules.set(updated.id, updated);
-          rearmed += 1;
+          if (didRearm) rearmed += 1;
         }
       } catch (err) {
         this.logger?.warn?.('scheduler: failed to rearm deferred PR schedule on webhook degradation', {
@@ -3609,6 +3611,7 @@ export class Scheduler extends EventEmitter {
         attempt.phase !== 'queued' &&
         attempt.phase !== 'cancelling' &&
         attempt.phase !== 'precheck' &&
+        !(attempt.phase === 'loading' && attempt.bypassExecutionSlotGate) &&
         !attempt.precheckOnly
       ) {
         n += 1;
