@@ -108,6 +108,28 @@ describe('代输入 live view leases', () => {
     expect(h.controller.state).toBeNull();
   });
 
+  // 2026-12-07 regression: pasting a password from the viewer's clipboard into the handed-off window
+  // failed, the paste shortcut pasting this computer's old clipboard instead. Paste in, nothing out.
+  it('pastes the viewer\'s text into the window, and gives none of this computer\'s back', async () => {
+    const h = harness();
+    h.deps.clipboardContent = vi.fn(async () => undefined);
+    h.deps.clipboardVersion = vi.fn(async () => '1');
+    const { lease } = await h.open({ control: true });
+    expect(await h.controller.request('phone', { op: 'clipboard', lease, action: 'paste', text: 'secret' })).toEqual({ ok: true });
+    expect(h.deps.clipboard).toHaveBeenCalledWith('paste', 'secret', expect.any(Function));
+    for (const request of [
+      { op: 'clipboardContent', lease, action: 'copy' },
+      { op: 'clipboardContent', lease, action: 'begin', length: 20 },
+      { op: 'clipboardContent', lease, action: 'begin', length: 20, sync: true, version: '1' },
+      { op: 'clipboardSync', lease, enabled: true },
+      { op: 'clipboardVersion', lease },
+    ])
+      await expect(h.controller.request('phone', request)).rejects.toThrow('DESKTOP_HANDOFF_WINDOW_ONLY');
+    expect(h.deps.clipboard).toHaveBeenCalledOnce();
+    expect(h.deps.clipboardContent).not.toHaveBeenCalled();
+    expect(h.deps.clipboardVersion).not.toHaveBeenCalled();
+  });
+
   it('resumes only as the same request, and ends when the request ends', async () => {
     const h = harness();
     const first = await h.open();

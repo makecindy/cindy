@@ -1061,12 +1061,17 @@ export async function customProviderExists(id: string): Promise<boolean> {
 export async function createCustomProvider(
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void },
 ): Promise<CustomProviderConfig> {
   const c = normalizeConfig(config);
-  const db = getDbClient().drizzle;
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
   const rows = await db.select({ sortOrder: customProviders.sortOrder }).from(customProviders);
   const nextOrder = rows.reduce((max, r) => Math.max(max, r.sortOrder), -1) + 1;
-  await db.insert(customProviders).values({
+  // Same turn as the dispatch, as in updateCustomProvider.
+  options?.assertWritable?.();
+  await writer.insert(customProviders).values({
     id: c.id,
     name: c.name,
     runtimes: JSON.stringify(c.runtimes),
@@ -1074,7 +1079,7 @@ export async function createCustomProvider(
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
-  });
+  }).run();
   return c;
 }
 
@@ -1158,13 +1163,14 @@ export async function updateCustomProviderIfUnchanged(
   expected: CustomProviderConfig,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void; restoreSnapshot?: boolean },
 ): Promise<boolean> {
   const expectedConfig = normalizeConfig({ ...expected, id });
-  const nextConfig = invalidateEditedProviderMetadata(
-    expectedConfig,
-    normalizeConfig({ ...config, id }),
-  );
-  const db = getDbClient().drizzle;
+  const normalized = normalizeConfig({ ...config, id });
+  const nextConfig = options?.restoreSnapshot ? normalized : invalidateEditedProviderMetadata(expectedConfig, normalized);
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
   const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
   if (!existing) return false;
   const expectedRuntimes = JSON.stringify(expectedConfig.runtimes);
@@ -1175,7 +1181,8 @@ export async function updateCustomProviderIfUnchanged(
     existing.auth !== expectedAuth
   )
     return false;
-  const result = await db
+  options?.assertWritable?.();
+  const result = await writer
     .update(customProviders)
     .set({
       name: nextConfig.name,
@@ -1189,7 +1196,9 @@ export async function updateCustomProviderIfUnchanged(
 }
 
 /** 删除（幂等：不存在也不报错）。 */
-export async function deleteCustomProvider(id: string): Promise<void> {
-  const db = getDbClient().drizzle;
-  await db.delete(customProviders).where(eq(customProviders.id, id));
+export async function deleteCustomProvider(id: string, options?: { assertWritable?: () => void }): Promise<void> {
+  const dbClient = getDbClient();
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : dbClient.drizzle;
+  options?.assertWritable?.();
+  await writer.delete(customProviders).where(eq(customProviders.id, id)).run();
 }

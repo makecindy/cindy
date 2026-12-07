@@ -388,6 +388,22 @@ describe('代输入 continuation for the agent', () => {
     expect(text).toContain('not from the single-window view');
     expect(text).toContain('sudo -A');
   });
+
+  // 2026-12-07: a sign-in left unanswered for 30 minutes came back as only `failure=timeout`; the agent could
+  // not tell that its fields had not matched the page and the user had been shown a screenshot.
+  it('says where an unfinished request stood', () => {
+    const unmatched = buildInputHandoffContinuation({
+      status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'picture', fieldPlanUnmatched: true, liveViewOpened: true,
+    });
+    expect(unmatched).toContain('failure=timeout shown=picture fields=unmatched live_view=opened');
+    expect(unmatched).toContain('so the user was shown the window\'s own fields instead');
+    const waited = buildInputHandoffContinuation({ status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'form' });
+    expect(waited).toContain('shown=form');
+    expect(waited).toContain('did not finish before the request timed out (the card offered: a form of the fields to fill)');
+    // A finished request says nothing of what was offered on the way.
+    expect(buildInputHandoffContinuation({ status: 'succeeded', reason: 'owner', steps: 1, shown: 'form', liveViewOpened: true }))
+      .not.toMatch(/shown=|live_view=/);
+  });
 });
 
 describe('teammate 代输入 setting', () => {

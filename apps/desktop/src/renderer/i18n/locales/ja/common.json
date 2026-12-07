@@ -4513,7 +4513,8 @@
           "updated": "プロバイダーを更新しました",
           "saveFailed": "保存に失敗しました",
           "deleted": "プロバイダーを削除しました",
-          "deleteFailed": "削除に失敗しました"
+          "deleteFailed": "削除に失敗しました",
+          "credentialsNotWritten": "Cindy デスクトップ版が設定を使用中のため、この接続は完全には保存されず、キーが欠けている可能性があります。しばらくしてから接続を開いて確認し、キーを入力し直してください。"
         },
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
@@ -23815,9 +23816,42 @@
         "emailSubject": "Cindy 返金申請 - {{orderId}}",
         "sendAction": "返金申請を送信",
         "gmailFallbackDescription": "返金申請には注文情報が含まれます。Gmailを開くと、この情報がGoogleに共有されます。続行しますか？",
-        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n（状況を簡単にご記入ください）\n\nよろしくお願いいたします。",
+        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n{{reason}}\n\nよろしくお願いいたします。",
         "fields": {
           "amount": "支払金額"
+        }
+      },
+      "refundRequest": {
+        "title": "返金を申請",
+        "progressTitle": "返金の状況",
+        "viewAction": "状況を見る",
+        "description": "返金の理由を簡単にお書きください。承認されると元の支払い方法に返金され、結果はメールでお知らせします。",
+        "reasonLabel": "返金の理由",
+        "reasonPlaceholder": "例：誤って購入した、二重に支払った、期待した機能ではなかった",
+        "submit": "申請する",
+        "submitted": "返金を申請しました",
+        "submitFailed": "申請できませんでした。しばらくしてからもう一度お試しください。",
+        "notAvailable": "この注文は現在返金を申請できません",
+        "cancelAction": "申請を取り下げる",
+        "canceled": "返金申請を取り下げました",
+        "cancelFailed": "取り下げできませんでした。しばらくしてからもう一度お試しください。",
+        "status": {
+          "SUBMITTED": "返金審査中",
+          "WAITING_INVOICE_VOID": "請求書の取消待ち",
+          "REFUNDING": "返金処理中",
+          "REFUNDED": "返金済み",
+          "REJECTED": "返金不可",
+          "ESCALATED": "担当者が確認中",
+          "CANCELED": "取り下げ済み"
+        },
+        "statusHint": {
+          "SUBMITTED": "申請を受け付け、確認しています。結果はメールでお知らせします。",
+          "WAITING_INVOICE_VOID": "この注文は請求書（発票）が発行済みのため、先に取り消す必要があります。完了後、自動で返金されます。",
+          "REFUNDING": "返金を開始しました。決済サービスでの反映をお待ちください。",
+          "REFUNDED": "元の支払い方法に返金しました。",
+          "REJECTED": "今回の申請は承認されませんでした。ご不明な点があれば、詳しい説明を添えて再度申請できます。",
+          "ESCALATED": "担当者による確認が必要です。結果はメールでお知らせします。",
+          "CANCELED": "この申請は取り下げられました。"
         }
       },
       "invoice": {

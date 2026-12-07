@@ -15,6 +15,7 @@ import {
   overloadRetryNotice,
   countsAsInTurnOverloadRetry,
   quotaFailureNoticePrefix,
+  subscriptionAccountErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
@@ -536,6 +537,33 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
     metadata: { autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' } };
   expect(autoReviewUnavailablePromptLine(request)).toBe(text);
   expect(permissionPromptDescription(request)).toBe('Source');
+});
+
+// #16251 invariant: structured subscription quota errors localize with reset time for IM surfaces,
+// never leak secrets, and keep raw structured messages untouched when terminalErrorText runs without
+// IM options (scheduler run persistence needs the machine-readable code & resetAtMs).
+describe('subscriptionAccountErrorNotice (#16251)', () => {
+  it('localizes SUBSCRIPTION_ACCOUNT_LIMITED with future resetAtMs and redacts arbitrary trailing text', () => {
+    const resetAtMs = Date.now() + 7_200_000;
+    const err = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${resetAtMs}\nsecret=tok-12345`,
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('订阅账号用量已达上限');
+    expect(localized).toContain('重置');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+    expect(localized).not.toContain('tok-12345');
+    expect(localized).not.toContain(String(resetAtMs));
+
+    // IM terminalErrorText with options returns localized guidance; scheduler persistence without options preserves raw code.
+    expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
+    expect(terminalErrorText({ message: err.message })).toBe(err.message);
+  });
+
+  it('returns null for ordinary internal errors', () => {
+    expect(subscriptionAccountErrorNotice(new Error('ordinary internal error'))).toBeNull();
+    expect(subscriptionAccountErrorNotice(null)).toBeNull();
+  });
 });
 
 it('keeps unrelated providers, status codes and generic 401s out of subscription recovery', () => {

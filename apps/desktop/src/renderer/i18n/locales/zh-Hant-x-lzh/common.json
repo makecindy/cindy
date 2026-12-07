@@ -4511,7 +4511,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已刪供方",
-          "deleteFailed": "刪之未成"
+          "deleteFailed": "刪之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其設，此連未盡存，或闕其鑰。少頃啟而察之，復填其鑰。"
         },
         "deleteConfirm": {
           "title": "刪供方乎？",
@@ -23815,9 +23816,42 @@
         "emailSubject": "Cindy 退款之請 - {{orderId}}",
         "sendAction": "寄退款之請",
         "gmailFallbackDescription": "退款之請含訂單資訊。開 Gmail 則此資訊將分享予 Google，續乎？",
-        "emailBody": "您好，欲請退還下列訂單款項，煩請協助。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n實付金額：{{amount}}\n\n所遇之事：\n（請略述所遇之情）\n\n謹謝。",
+        "emailBody": "您好，欲請退還下列訂單款項，煩請協助。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n實付金額：{{amount}}\n\n所遇之事：\n{{reason}}\n\n謹謝。",
         "fields": {
           "amount": "實付金額"
+        }
+      },
+      "refundRequest": {
+        "title": "請退款",
+        "progressTitle": "退款之進",
+        "viewAction": "觀其進",
+        "description": "請略陳退款之由。核驗既畢，款循原途而返，其果以書函告之。",
+        "reasonLabel": "退款之由",
+        "reasonPlaceholder": "如：誤購、重付、功用不合所期",
+        "submit": "呈請",
+        "submitted": "退款之請已呈",
+        "submitFailed": "呈請未成，稍後再試",
+        "notAvailable": "此單今不可請退款",
+        "cancelAction": "撤其請",
+        "canceled": "退款之請已撤",
+        "cancelFailed": "撤請未成，稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "待廢發票",
+          "REFUNDING": "退款辦理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未准",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤"
+        },
+        "statusHint": {
+          "SUBMITTED": "請已收，方核驗，其果以書函告之。",
+          "WAITING_INVOICE_VOID": "此單已開發票，須先廢之，事畢自當退款。",
+          "REFUNDING": "退款已發，待付款之途入賬。",
+          "REFUNDED": "款已循原途而返。",
+          "REJECTED": "此請未准。若有疑，可補陳其由再請。",
+          "ESCALATED": "須人工再核，其果以書函告之。",
+          "CANCELED": "此請已撤。"
         }
       },
       "invoice": {

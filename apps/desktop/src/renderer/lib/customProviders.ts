@@ -11,12 +11,15 @@ import { catalogModelMetadata, mergeDiscoveredRuntimeModels, isOpenRouterModelsU
  *     串行暂存 / 回滚，跨窗口 mutation 不会被较早请求的迟到回滚覆盖。
  */
 
+import type { TFunction } from 'i18next';
+
 import { customProviderSecretStorageKey } from '@/../shared/providerSecrets';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { prepareAppDefaultProviderDeletion } from '@/state/newMakerDraft';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  isProviderCredentialsNotWritten,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '@/../shared/customProviderUpdate';
 
 import {
@@ -277,6 +280,15 @@ export async function fetchCustomProviderModelsForRefresh(
 // 鉴权请求头是 main-only 密文(通用 safe-storage 白名单不放行 provider_headers_
 // 前缀,与 API key 不同),renderer 不得回读明文。编辑时不再向 renderer 暴露头值:未在
 // 表单显式改动请求头,update 由 main 侧保留旧值(planProviderHeaderMutations 'update' 分支)。
+
+/**
+ * The message for a connection change the desktop stopped part way (it was using the settings):
+ * the connection may now lack its key. The connection list refreshes on its own; null for any
+ * other error.
+ */
+export function customProviderPartialSaveMessage(error: unknown, t: TFunction): string | null {
+  return isProviderCredentialsNotWritten(error) ? t('settings.providers.custom.toast.credentialsNotWritten') : null;
+}
 
 /** 新建：配置与 runtime 密钥交给 main 的同一 provider mutation queue。 */
 export async function createCustomProvider(

@@ -29,10 +29,11 @@ import { isGeminiChatEndpoint } from '../../shared/geminiApiConnection.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
-import type {
-  CodexImageGenerationRestartPolicy,
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  PROVIDER_CREDENTIALS_NOT_WRITTEN,
+  type CodexImageGenerationRestartPolicy,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
 import { createLogger } from '../logger.js';
 import { removeConfirmedWithdrawnModels, validateCustomProviderConfig } from '../maker-host/custom-provider-store.js';
@@ -53,6 +54,70 @@ const log = createLogger('maker-ipc:provider');
 
 export const VALID_AGENTS: readonly string[] = ['claude-code', 'codex', 'pi'];
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
+/** `migrate:false` keeps a catalog refresh a pure read of what the profile holds. */
+export type CatalogRefreshOptions = { migrate?: false };
+const STOPPED_REFRESH: CatalogRefreshOptions = { migrate: false };
+
+/** Positional `keys` argument of create/update: agent → API key. */
+export function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
+  if (input === undefined) return {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.some(([agent, value]) => !VALID_AGENTS.includes(agent) || typeof value !== 'string'))
+    return null;
+  return Object.fromEntries(entries) as RuntimeKeys;
+}
+
+/** The options argument of create/update/delete/disconnect; null = invalid. */
+export function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
+  if (input === undefined) return {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  if ('bindGeminiImages' in input) {
+    return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
+  }
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
+    return null;
+  const source = (input as Record<string, unknown>).source;
+  if (source !== undefined && source !== 'manual-settings') return null;
+  const policy = (input as Record<string, unknown>).codexImageGenerationRestartPolicy;
+  const append = (input as Record<string, unknown>).appendSpeechModelsOnly;
+  const realtime = (input as Record<string, unknown>).appendRealtimeModelsOnly;
+  const refreshAgents = (input as Record<string, unknown>).speechReferenceRefreshAgents;
+  if (refreshAgents !== undefined && (!Array.isArray(refreshAgents) ||
+    refreshAgents.length === 0 || refreshAgents.length > VALID_AGENTS.length ||
+    refreshAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
+    new Set(refreshAgents).size !== refreshAgents.length)) return null;
+  if (append !== undefined && append !== true) return null;
+  if (realtime !== undefined && realtime !== true) return null;
+  if (realtime && entries.length !== 1) return null;
+  if (policy !== undefined && policy !== 'interrupt') return null;
+  if (append && (source || policy || refreshAgents)) return null;
+  const withdrawn = (input as Record<string, unknown>).removeWithdrawnModels;
+  if (withdrawn !== undefined && (!Array.isArray(withdrawn) || withdrawn.length === 0 || withdrawn.length > 8192
+    || withdrawn.some(target => !target || typeof target !== 'object' || Array.isArray(target)
+      || Object.keys(target).some(key => key !== 'agent' && key !== 'modelId')
+      || !VALID_AGENTS.includes((target as { agent?: unknown }).agent as AgentKind)
+      || typeof (target as { modelId?: unknown }).modelId !== 'string'
+      || !(target as { modelId: string }).modelId))) return null;
+  // Any ID the store can persist must be removable; bound the payload as a whole instead.
+  if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
+  if (withdrawn && (append || refreshAgents)) return null;
+  const receipts = (input as Record<string, unknown>).listingReceipts;
+  if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
+    || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
+      || typeof value !== 'string' || !value || value.length > 128))) return null;
+  return {
+    ...(source === 'manual-settings' ? { source } : {}),
+    ...(policy ? { codexImageGenerationRestartPolicy: policy } : {}),
+    ...(append ? { appendSpeechModelsOnly: true as const } : {}),
+    ...(realtime ? { appendRealtimeModelsOnly: true as const } : {}),
+    ...(refreshAgents ? { speechReferenceRefreshAgents: refreshAgents as AgentKind[] } : {}),
+    ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
+      .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
+    ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
+  };
+}
 
 /** The part of registerProviderHandlers' deps the mutation transactions use. */
 export interface ProviderMutationDeps {
@@ -66,8 +131,11 @@ export interface ProviderMutationDeps {
   listProviders(opts?: Partial<ProviderListOptions>): Promise<ProviderView[]>;
   /** Synchronous catalog ownership check; injected to keep this IPC module free of Host cycles. */
   isOrganizationManagedProviderId(providerId: string): boolean;
-  /** CRUD 成功后重算 active-catalog（生产 = refreshCustomProvidersIntoCatalog）。 */
-  refreshCatalog(): Promise<void>;
+  /**
+   * CRUD 成功后重算 active-catalog（生产 = refreshCustomProvidersIntoCatalog）。
+   * `migrate:false`：一次被 hold 停下的调用的刷新只读投影，不迁移旧 header（仅 Host 区分）。
+   */
+  refreshCatalog(options?: CatalogRefreshOptions): Promise<void>;
   /**
    * 配置、secret 与 active catalog 切换期间暂停该 provider 的新请求；返回幂等 release。
    * 生产 = beginProviderRouteMutation。
@@ -175,6 +243,16 @@ export interface ProviderMutationEnvironment {
   setProviderPresentation: typeof ProviderPresentationStore.setProviderPresentation;
   writeProviderGroup: typeof writeProviderGroup;
   pruneProviderGroupBindings: typeof pruneProviderGroupBindings;
+  /**
+   * Host only. A desktop hold refuses every later write of a call, its rollback included, and
+   * nothing is written for the call afterwards. An update then clears the old value of a changed
+   * credential before the row commit and writes the new one after it, so a call a hold stops
+   * leaves a connection without that credential, never a row next to another version's key.
+   * `refusedAfterWrite`: the error is such a refusal and the call had already written.
+   */
+  holdStopsWrites?: { refusedAfterWrite(error: unknown): boolean };
+  /** Host only: runs the destructive part of a deletion in the provider group lock, once the connection has no group. */
+  withDeletionPrecondition?<T>(providerId: string, run: () => Promise<T>): Promise<T>;
 }
 
 function sortedStringRecord(
@@ -384,6 +462,15 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     try {
       await previous.catch(() => undefined);
       return await withAvailabilityPolicyMutation(providerId, () => operation(commitRouteMutation));
+    } catch (error) {
+      if (!env.holdStopsWrites?.refusedAfterWrite(error)) throw error;
+      // Nothing more is written for this call, now or later: what the profile holds (at worst a
+      // connection without its key) is what routes and the window see. The refresh is a pure
+      // read: the hold may already be over, and this call must not migrate what the desktop wrote.
+      commitRouteMutation();
+      await refreshCatalogAfterCommit(STOPPED_REFRESH);
+      deps.broadcastChanged();
+      throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
     } finally {
       release();
       if (providerConfigMutationTails.get(providerId) === tail) {
@@ -739,9 +826,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     }
   };
 
-  async function refreshCatalogAfterCommit(): Promise<void> {
+  async function refreshCatalogAfterCommit(options?: CatalogRefreshOptions): Promise<void> {
     try {
-      await deps.refreshCatalog();
+      await deps.refreshCatalog(options);
     } catch {
       // Configuration/credentials have committed; catalog enrichment cannot reverse success.
       log.warn('provider catalog refresh failed after committed configuration change');
@@ -753,10 +840,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   async function afterChange(
     codexHostPrepared: boolean,
     commitRouteMutation?: () => void,
+    refresh?: CatalogRefreshOptions,
   ): Promise<void> {
     commitRouteMutation?.();
     try {
-      await refreshCatalogAfterCommit();
+      await refreshCatalogAfterCommit(refresh);
     } finally {
       // 持久化一旦成功，即使 catalog refresh 报错也不能让旧 Host 留在新凭证代次旁继续跑。
       if (codexHostPrepared) {
@@ -801,6 +889,39 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     await deps.prepareCodexCustomProviderHostChange();
     assertProviderMutationOwner(ownerAtIngress);
     return { prepared: true, confirmation: null };
+  }
+
+  /** Removes credentials stored under an id; throws when one cannot be removed. */
+  function clearCredentials(providerId: string): void {
+    for (const agent of VALID_AGENTS as readonly AgentKind[]) {
+      if (deps.readCustomProviderKeyForMutation(providerId, agent) !== null
+        && !deps.removeCustomProviderKey(providerId, agent).success) throwIpcError('INTERNAL', `failed to update ${agent} provider credential`);
+    }
+    for (const agent of CUSTOM_PROVIDER_RUNTIME_AGENTS) {
+      if (deps.readCustomProviderHeadersForMutation(providerId, agent) !== null
+        && !deps.removeCustomProviderHeaders(providerId, agent).success) throwIpcError('INTERNAL', `failed to update ${agent} provider headers`);
+    }
+  }
+  /**
+   * Host: what a deletion a hold stopped after its commit left under this id (credentials, the
+   * icon, the display name). A new connection of the id never inherits them.
+   */
+  async function clearLeftovers(providerId: string): Promise<void> {
+    clearCredentials(providerId);
+    const runtimeId = runtimeCustomProviderId(providerId);
+    if (Object.hasOwn(readProviderConnectionIcons(), runtimeId)) await setProviderConnectionIcon(runtimeId, null);
+    let named = false;
+    try { named = readProviderPresentation(runtimeId, { allowSideEffects: false }).name !== undefined; } catch { /* unreadable: nothing to clear */ }
+    if (named) await setProviderPresentation(runtimeId, { name: null });
+  }
+  /** Host sweep: removes the credentials of an id that has no connection row. True when it had none. */
+  function clearOrphanCredentials(providerId: string): Promise<boolean> {
+    const id = storedCustomProviderId(providerId);
+    return withProviderConfigMutation(id, async () => {
+      if (await store.customProviderExists(id)) return false;
+      clearCredentials(id);
+      return true;
+    });
   }
 
   /** Credential identity changes invalidate labels before an optional re-discovery. */
@@ -869,6 +990,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       try {
         if (assertActionCurrent) await assertActionCurrent();
         assertProviderMutationOwner(ownerAtIngress);
+        if (env.holdStopsWrites) await clearLeftovers(config.id);
         const credentialSnapshots = stageProviderCredentials(
           config.id,
           planProviderKeyMutations(config, keys, 'create'),
@@ -1046,10 +1168,25 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         codexHostPrepared = preparation.prepared;
         if (assertActionCurrent) await assertActionCurrent();
         assertProviderMutationOwner(ownerAtIngress);
+        // Host: only the old values of changed credentials are cleared before the commit; the new
+        // ones are written after it (holdStopsWrites).
+        const keysAfterCommit: KeyMutation[] = [];
+        const headersAfterCommit: HeaderMutation[] = [];
+        const clearedFirst = <M extends KeyMutation | HeaderMutation>(mutations: readonly M[], replacements: M[], kind: 'key' | 'headers'): M[] =>
+          !env.holdStopsWrites ? [...mutations] : mutations.flatMap((mutation) => {
+            const { agent, replacement } = mutation;
+            if (replacement === null) return [mutation];
+            replacements.push(mutation);
+            const now = kind === 'key'
+              ? deps.readCustomProviderKeyForMutation(config.id, agent)
+              : deps.readCustomProviderHeadersForMutation(config.id, agent);
+            // An undecryptable old value stays until the new one replaces it.
+            return now !== null && typeof now !== 'symbol' ? [{ ...mutation, replacement: null }] : [];
+          });
         const credentialSnapshots = stageProviderCredentials(
           config.id,
-          keyMutations,
-          headerMutations,
+          clearedFirst(keyMutations, keysAfterCommit, 'key'),
+          clearedFirst(headerMutations, headersAfterCommit, 'headers'),
           commitRouteMutation,
         );
         // 先阻止在途 flow 写回，再改描述符；否则旧 flow 可能在 clear 后迟到落一枚旧 token。
@@ -1097,12 +1234,49 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           throwIpcError('NOT_FOUND', `custom provider '${config.id}' not found`);
         }
         assertProviderMutationOwner(ownerAtIngress);
+        // Committed. A hold refuses the next write and stops the remaining ones; the call then
+        // fails as credentials-not-written once the change below is applied.
+        let stopped = false;
+        let credentialFailure = false;
+        let rollbackFailed = false;
+        try {
+          stageProviderCredentials(config.id, keysAfterCommit, headersAfterCommit, () => { rollbackFailed = true; });
+        } catch (error) {
+          if (env.holdStopsWrites?.refusedAfterWrite(error)) {
+            stopped = true;
+          } else {
+            credentialFailure = true;
+            assertProviderMutationOwner(ownerAtIngress);
+            if (!rollbackFailed) {
+              try {
+                const rowRestored = await store.updateCustomProviderIfUnchanged(config.id, updated, previous, undefined, { restoreSnapshot: true });
+                assertProviderMutationOwner(ownerAtIngress);
+                if (rowRestored) {
+                  const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
+                  const credentialsRestored = restoreProviderCredentials(config.id, credentialSnapshots);
+                  rollbackFailed = !oauthRestored || !credentialsRestored;
+                } else {
+                  rollbackFailed = true;
+                }
+              } catch (rollbackError) {
+                if (env.holdStopsWrites?.refusedAfterWrite(rollbackError)) stopped = true;
+                else rollbackFailed = true;
+                assertProviderMutationOwner(ownerAtIngress);
+              }
+            }
+            if (!stopped && !rollbackFailed) throw error;
+          }
+        }
         modelSourceConfigGenerations.set(config.id, Symbol(config.id));
         await afterChange(
           codexHostPrepared,
-          codexHostChangeRequired ? commitRouteMutation : undefined,
+          codexHostChangeRequired || stopped || rollbackFailed ? commitRouteMutation : undefined,
+          stopped ? STOPPED_REFRESH : undefined,
         );
+        // Refreshed and broadcast once above; the wrapper passes this failure through as is.
+        if (stopped) throwIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
         assertProviderMutationOwner(ownerAtIngress);
+        if (credentialFailure) throwIpcError('INTERNAL', 'provider credential update failed and could not be rolled back');
         return { ok: true, ...(speechReferenceAdded ? { speechReferenceAdded: true as const } : {}),
           ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}) };
       } finally {
@@ -1172,82 +1346,92 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             // 进入 disable 全局队列后可能再次换号；以下会写 owner-scoped override/OAuth blob。
             if (assertActionCurrent) await assertActionCurrent();
             assertProviderMutationOwner(ownerAtIngress);
-            const credentialSnapshots = stageProviderCredentials(
-              providerId,
-              (VALID_AGENTS as readonly AgentKind[]).map((agent) => ({
-                agent,
-                replacement: null,
-              })),
-              planProviderHeaderMutations(
-                { id: providerId, name: providerId, runtimes: {} },
-                {},
-                'delete',
-              ),
-              commitRouteMutation,
-              { deferUnrecoverableRemovals: true },
-            );
-            try {
-              // 停用 override 清理进事务(第二十轮):放在配置删除之前,后续任一步失败
-              // 由恢复函数把停用状态原样写回;清理自身抛错时事务未产生破坏,删除中止,
-              // 不再出现「配置删了、override 残留」让同 id 重建复活旧停用状态。
-              restoreDisableOverrides =
-                deps.stageClearProviderDisableOverrides?.(runtimeProviderId) ?? null;
-              restorePriceOverrides =
-                deps.stageClearProviderModelPriceOverrides?.(runtimeProviderId) ?? null;
-              restoreCompactionOverrides =
-                deps.stageClearProviderModelCompaction?.(runtimeProviderId) ?? null;
-              assertProviderMutationOwner(ownerAtIngress);
-              if (previous) restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
-              restoreOAuthCredentials = deps.removeOAuthCredentials(providerId);
-              if (!restoreOAuthCredentials) {
-                throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
+            // The Host checks here, in the provider group lock, that the connection has no group.
+            const commitDeletion = async () => {
+              const credentialSnapshots = stageProviderCredentials(
+                providerId,
+                (VALID_AGENTS as readonly AgentKind[]).map((agent) => ({
+                  agent,
+                  replacement: null,
+                })),
+                planProviderHeaderMutations(
+                  { id: providerId, name: providerId, runtimes: {} },
+                  {},
+                  'delete',
+                ),
+                commitRouteMutation,
+                { deferUnrecoverableRemovals: true },
+              );
+              try {
+                // 停用 override 清理进事务(第二十轮):放在配置删除之前,后续任一步失败
+                // 由恢复函数把停用状态原样写回;清理自身抛错时事务未产生破坏,删除中止,
+                // 不再出现「配置删了、override 残留」让同 id 重建复活旧停用状态。
+                restoreDisableOverrides =
+                  deps.stageClearProviderDisableOverrides?.(runtimeProviderId) ?? null;
+                restorePriceOverrides =
+                  deps.stageClearProviderModelPriceOverrides?.(runtimeProviderId) ?? null;
+                restoreCompactionOverrides =
+                  deps.stageClearProviderModelCompaction?.(runtimeProviderId) ?? null;
+                assertProviderMutationOwner(ownerAtIngress);
+                if (previous) restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
+                restoreOAuthCredentials = deps.removeOAuthCredentials(providerId);
+                if (!restoreOAuthCredentials) {
+                  throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
+                }
+                await store.deleteCustomProvider(providerId);
+                restoreOrder = null; // The deletion is committed, even if the owner changed.
+                if (providerId === MANAGED_OLLAMA_PROVIDER_ID) notifyManagedOllamaRemoved();
+                assertProviderMutationOwner(ownerAtIngress);
+              } catch (err) {
+                const orderRestored = !restoreOrder || restoreOrder();
+                assertProviderMutationOwner(ownerAtIngress);
+                const overridesRestored = !restoreDisableOverrides || restoreDisableOverrides();
+                const pricesRestored = !restorePriceOverrides || restorePriceOverrides();
+                const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
+                const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
+                const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
+                if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
+                  commitRouteMutation();
+                  throwIpcError(
+                    'INTERNAL',
+                    'provider deletion failed and existing credentials could not be restored',
+                  );
+                }
+                throw err;
               }
-              await store.deleteCustomProvider(providerId);
-              restoreOrder = null; // The deletion is committed, even if the owner changed.
-              if (providerId === MANAGED_OLLAMA_PROVIDER_ID) notifyManagedOllamaRemoved();
-              assertProviderMutationOwner(ownerAtIngress);
-            } catch (err) {
-              const orderRestored = !restoreOrder || restoreOrder();
-              assertProviderMutationOwner(ownerAtIngress);
-              const overridesRestored = !restoreDisableOverrides || restoreDisableOverrides();
-              const pricesRestored = !restorePriceOverrides || restorePriceOverrides();
-              const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
-              const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
-              const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-              if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
-                commitRouteMutation();
-                throwIpcError(
-                  'INTERNAL',
-                  'provider deletion failed and existing credentials could not be restored',
-                );
-              }
-              throw err;
-            }
+              return credentialSnapshots;
+            };
+            const credentialSnapshots = env.withDeletionPrecondition
+              ? await env.withDeletionPrecondition(providerId, commitDeletion)
+              : await commitDeletion();
+            // The deletion is committed and stands. On the Host a hold refusal stops the cleanup
+            // below and the call still succeeds: the orphan sweep (when the desktop releases the
+            // profile, and at Host start) removes credentials left without a row, and a new
+            // connection of this id clears the icon and name first (clearLeftovers).
+            let stopped = false;
+            const stoppedBy = (error: unknown): boolean => (stopped ||= env.holdStopsWrites?.refusedAfterWrite(error) === true);
             // DB 删除已提交后再清理不可解密的旧密文：失败只记告警、不阻断目录刷新。
             assertProviderMutationOwner(ownerAtIngress);
-            for (const agent of credentialSnapshots.deferredUnrecoverableKeyAgents) {
-              const removed = deps.removeCustomProviderKey(providerId, agent);
-              if (!removed.success) {
-                log.warn('failed to remove undecryptable custom provider key after deletion', {
-                  providerId,
-                  agent,
-                  error: removed.error ?? 'remove_failed',
-                });
+            const removeDeferred = (remove: () => { success: boolean; error?: string }, warning: string, agent: AgentKind) => {
+              if (stopped) return;
+              let removed: { success: boolean; error?: string };
+              try { removed = remove(); } catch (error) {
+                if (stoppedBy(error)) return;
+                throw error;
               }
+              if (!removed.success) log.warn(warning, { providerId, agent, error: removed.error ?? 'remove_failed' });
+            };
+            for (const agent of credentialSnapshots.deferredUnrecoverableKeyAgents) {
+              removeDeferred(() => deps.removeCustomProviderKey(providerId, agent),
+                'failed to remove undecryptable custom provider key after deletion', agent);
             }
             for (const agent of credentialSnapshots.deferredUnrecoverableHeaderAgents) {
-              const removed = deps.removeCustomProviderHeaders(providerId, agent);
-              if (!removed.success) {
-                log.warn('failed to remove undecryptable custom provider headers after deletion', {
-                  providerId,
-                  agent,
-                  error: removed.error ?? 'remove_failed',
-                });
-              }
+              removeDeferred(() => deps.removeCustomProviderHeaders(providerId, agent),
+                'failed to remove undecryptable custom provider headers after deletion', agent);
             }
-            if (Object.hasOwn(readProviderConnectionIcons(), runtimeProviderId)) {
-              await setProviderConnectionIcon(runtimeProviderId, null).catch(() => {
-                log.warn('Failed to clear connection icon after provider deletion', { providerId });
+            if (!stopped && Object.hasOwn(readProviderConnectionIcons(), runtimeProviderId)) {
+              await setProviderConnectionIcon(runtimeProviderId, null).catch((error) => {
+                if (!stoppedBy(error)) log.warn('Failed to clear connection icon after provider deletion', { providerId });
               });
               assertProviderMutationOwner(ownerAtIngress);
             }
@@ -1258,24 +1442,25 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             } catch {
               log.warn('Failed to read presentation name after provider deletion', { providerId });
             }
-            if (hasCustomName) {
-              await setProviderPresentation(runtimeProviderId, { name: null }).catch(() => {
-                log.warn('Failed to clear presentation name after provider deletion', { providerId });
+            if (!stopped && hasCustomName) {
+              await setProviderPresentation(runtimeProviderId, { name: null }).catch((error) => {
+                if (!stoppedBy(error)) log.warn('Failed to clear presentation name after provider deletion', { providerId });
               });
               assertProviderMutationOwner(ownerAtIngress);
             }
             // 在队列内尝试刷新目录；刷新失败不撤销已经提交的删除。
             // 凭证/override 的恢复只覆盖删除本身失败的场景。
-            await afterChange(codexHostPrepared, commitRouteMutation);
+            await afterChange(codexHostPrepared, commitRouteMutation, stopped ? STOPPED_REFRESH : undefined);
             assertProviderMutationOwner(ownerAtIngress);
             deps.broadcastPricingChanged();
             // 删除连接即删除它的供应商组(provider-groups.md §3)：同名重建会得到同一个 id，不能让旧组复活。
-            await writeProviderGroup(providerId, null)
+            if (!stopped) await writeProviderGroup(providerId, null)
               .then(() => {
                 deps.kickProviderGroupReshare?.('provider-delete');
                 return pruneProviderGroupBindings(providerId, null);
               })
               .catch((error) => {
+                if (stoppedBy(error)) return;
                 log.warn('provider group cleanup after provider deletion failed', {
                   providerId,
                   error: error instanceof Error ? error.message : String(error),
@@ -1378,5 +1563,6 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     updateCustomProvider,
     deleteCustomProvider,
     disconnectCustomProvider,
+    clearOrphanCredentials,
   };
 }

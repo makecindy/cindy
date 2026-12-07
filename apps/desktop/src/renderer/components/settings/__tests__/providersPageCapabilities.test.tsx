@@ -349,7 +349,8 @@ describe('providers page capabilities', () => {
       const apiCalls: string[] = [];
       const source = renderPage(provider, true, apiCalls);
       await screen.findByTestId('provider-detail-scroll');
-      await waitFor(() => expect(apiCalls).toContain('maker.scanLocalCli'));
+      await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
+      expect(apiCalls).not.toContain('maker.scanLocalCli');
       if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
       reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
       expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();

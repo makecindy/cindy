@@ -4643,7 +4643,8 @@
           "updated": "Fornecedor atualizado",
           "saveFailed": "Falha ao guardar",
           "deleted": "Fornecedor eliminado",
-          "deleteFailed": "Falha ao eliminar"
+          "deleteFailed": "Falha ao eliminar",
+          "credentialsNotWritten": "A app de computador do Cindy está a usar as definições, por isso esta ligação não foi guardada por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, verifique-a e introduza novamente a chave."
         },
         "deleteConfirm": {
           "title": "Eliminar fornecedor?",
@@ -24214,9 +24215,42 @@
         "emailSubject": "Pedido de reembolso Cindy - {{orderId}}",
         "sendAction": "Enviar pedido de reembolso",
         "gmailFallbackDescription": "O seu pedido de reembolso inclui detalhes da encomenda. Ao abrir o Gmail, estas informações serão partilhadas com a Google. Continuar?",
-        "emailBody": "Olá, gostaria de pedir o reembolso da seguinte encomenda. Podem ajudar-me a tratar deste pedido?\n\nID da encomenda: {{orderId}}\nID de transação do fornecedor: {{providerTransactionId}}\nAplicação: {{application}}\nMétodo de pagamento: {{paymentMethod}}\nMontante pago: {{amount}}\n\nProblema encontrado:\n(Descreva brevemente o que aconteceu)\n\nObrigado.",
+        "emailBody": "Olá, gostaria de pedir o reembolso da seguinte encomenda. Podem ajudar-me a tratar deste pedido?\n\nID da encomenda: {{orderId}}\nID de transação do fornecedor: {{providerTransactionId}}\nAplicação: {{application}}\nMétodo de pagamento: {{paymentMethod}}\nMontante pago: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nObrigado.",
         "fields": {
           "amount": "Montante pago"
+        }
+      },
+      "refundRequest": {
+        "title": "Pedir reembolso",
+        "progressTitle": "Estado do reembolso",
+        "viewAction": "Ver estado",
+        "description": "Diga-nos resumidamente porque pretende o reembolso. Se for aprovado, o valor regressa ao método de pagamento original e enviaremos o resultado por e-mail.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por exemplo: comprei por engano, cobrança duplicada, não era o que esperava",
+        "submit": "Enviar pedido",
+        "submitted": "Pedido de reembolso enviado",
+        "submitFailed": "Não foi possível enviar. Tente novamente mais tarde.",
+        "notAvailable": "De momento, não é possível pedir o reembolso desta encomenda",
+        "cancelAction": "Retirar pedido",
+        "canceled": "Pedido de reembolso retirado",
+        "cancelFailed": "Não foi possível retirar. Tente novamente mais tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso em análise",
+          "WAITING_INVOICE_VOID": "A aguardar anulação da fatura",
+          "REFUNDING": "Reembolso em curso",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso recusado",
+          "ESCALATED": "Em análise manual",
+          "CANCELED": "Retirado"
+        },
+        "statusHint": {
+          "SUBMITTED": "Recebemos o seu pedido e estamos a analisá-lo. Enviaremos o resultado por e-mail.",
+          "WAITING_INVOICE_VOID": "Foi emitida uma fatura para esta encomenda. Tem de ser anulada primeiro e, depois, o reembolso é feito automaticamente.",
+          "REFUNDING": "O reembolso foi iniciado e está a ser processado pelo prestador de pagamento.",
+          "REFUNDED": "O valor foi devolvido ao método de pagamento original.",
+          "REJECTED": "Este pedido não foi aprovado. Se tiver dúvidas, pode voltar a pedir com mais detalhes.",
+          "ESCALATED": "Um membro da equipa tem de analisar com mais atenção. Enviaremos o resultado por e-mail.",
+          "CANCELED": "Retirou este pedido."
         }
       },
       "invoice": {
