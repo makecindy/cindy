@@ -10885,50 +10885,53 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     }
   });
 
-  it('restores nextFireAt when a stretched hint exceeded expireAt and webhook degrades during persistence', async () => {
-    const writeStarted = Promise.withResolvers<void>();
-    const writeGate = Promise.withResolvers<void>();
+  it.each([
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'cron', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'interval', hint: 'at', hasNext: true },
+    { source: 'pr-watch', cadence: 'cron', hint: 'beyond', hasNext: true },
+    { source: 'timer', cadence: 'interval', hint: 'beyond', hasNext: false },
+    { source: 'pr-watch', cadence: 'cron', hint: 'at', hasNext: false },
+  ])('uses the remaining $cadence cadence after a $source hint $hint the deadline (remaining slot=$hasNext)', async ({ source, cadence, hint, hasNext }) => {
+    const fireAt = Date.UTC(2026, 6, 1, 10, 5);
+    const intervalMs = 300_000;
+    const nextAt = fireAt + intervalMs;
+    const expireAt = hasNext ? nextAt + intervalMs : nextAt;
     const url = 'https://github.com/example/project/pull/1';
     const h = makeHarness({
-      runnerImpl: async () => ({ sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 }),
+      runnerImpl: async () => ({
+        sessionId: '', skipped: true, nextCheckAt: expireAt + (hint === 'beyond' ? intervalMs : 0),
+      }),
     });
+    h.clock.setTo(fireAt - intervalMs);
     await h.scheduler.start();
-    const baseNow = h.clock.now();
-    const schedule = await h.scheduler.create({
-      ...baseInput,
-      intervalMs: 300_000,
-      expireAt: baseNow + 2 * 3_600_000,
-      prTrigger: { url, change: 'any' },
-      preRunHook: { command: 'gate' },
-    });
-    h.clock.setTo(schedule.nextFireAt!);
-    const normalNextAt = h.clock.now() + 300_000;
-    const update = h.storage.update.bind(h.storage);
-    let intercepted = false;
-    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
-      if (!intercepted && 'nextFireAt' in patch && patch.nextFireAt === undefined) {
-        intercepted = true;
-        writeStarted.resolve();
-        await writeGate.promise;
-      }
-      return update(id, patch, expected);
-    });
-    const skipped = vi.fn();
-    h.scheduler.on('skipped', skipped);
-    const running = h.scheduler.tick();
     try {
-      await writeStarted.promise;
-      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
-      writeGate.resolve();
-      await running;
-      expect((await h.scheduler.get(schedule.id))?.nextFireAt).toBe(normalNextAt);
+      const schedule = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '*/5 * * * *',
+        intervalMs: cadence === 'interval' ? intervalMs : undefined,
+        expireAt,
+        prTrigger: { url, change: 'any' },
+        preRunHook: { command: 'gate' },
+      });
+      expect(schedule.nextFireAt).toBe(fireAt);
+      h.clock.setTo(fireAt);
+      const skipped = vi.fn();
+      h.scheduler.on('skipped', skipped);
+      if (source === 'timer') await h.scheduler.tick();
+      else await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: url }, deferToCaller: true,
+      });
+      const expectedNext = hasNext ? nextAt : undefined;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(expectedNext);
       expect(skipped).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        scheduleId: schedule.id,
-        nextFireAt: normalNextAt,
+        scheduleId: schedule.id, nextFireAt: expectedNext,
       }));
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      h.clock.setTo(nextAt);
+      await h.scheduler.tick();
+      expect(h.runner.fire).toHaveBeenCalledTimes(hasNext ? 2 : 1);
     } finally {
-      writeGate.resolve();
-      await running;
       await h.scheduler.stop();
     }
   });

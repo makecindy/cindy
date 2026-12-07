@@ -2665,13 +2665,14 @@ export class Scheduler extends EventEmitter {
         ? Math.min(Math.ceil(hintNextCheckAt), finishedAt + MAX_NEXT_CHECK_AHEAD_MS)
         : undefined;
     const getHint = (current: Schedule) => {
-      if (validHintNextCheckAt === undefined) return undefined;
+      const hint = beforeDeadline(current, validHintNextCheckAt);
+      if (hint === undefined) return undefined;
       const degraded = this.inflightAttempts.get(runId)?.degradedPrUrls;
       if (degraded && schedulePrTriggers(current).some((trigger) =>
         degraded === true || degraded.has(trigger.url.toLowerCase()))) {
-        return Math.min(validHintNextCheckAt, this.normalPrNextCheckAt(current, finishedAt));
+        return Math.min(hint, this.normalPrNextCheckAt(current, finishedAt));
       }
-      return validHintNextCheckAt;
+      return hint;
     };
     // Update the schedule row (schedules table — different from schedule_runs above).
     // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
@@ -2701,7 +2702,7 @@ export class Scheduler extends EventEmitter {
             // 前置检查通过 CINDY_NEXT_CHECK_AT=<ms> 告知了下一次精确检查时间点
             //（短窗如 30s auto-merge 缓冲 / 4m quiet settle / 20m settle 封顶，或长窗如健康 Webhook 下 60m–4h 兜底）。
             nextAt = nextCheckAt;
-            appliedStretchedHint = validHintNextCheckAt !== undefined && nextCheckAt === validHintNextCheckAt;
+            appliedStretchedHint = nextCheckAt === validHintNextCheckAt;
           } else if (current.intervalMs !== undefined) {
             const intervalMs = current.intervalMs;
             // When an automatic interval run was delayed past its planned fire time (e.g. sleep
@@ -2741,8 +2742,8 @@ export class Scheduler extends EventEmitter {
         // single PR this schedule's fallback timer watches (and no independent webhookTrigger
         // is attached). Ordinary webhook + interval tasks keep their independent timer untouched.
         if (nextCheckAt !== undefined) {
-          patch.nextFireAt = beforeDeadline(current, nextCheckAt);
-          appliedStretchedHint = validHintNextCheckAt !== undefined && nextCheckAt === validHintNextCheckAt;
+          patch.nextFireAt = nextCheckAt;
+          appliedStretchedHint = nextCheckAt === validHintNextCheckAt;
         } else if (current.intervalMs !== undefined) {
           patch.nextFireAt = beforeDeadline(current, finishedAt + current.intervalMs);
         } else if (current.nextFireAt <= finishedAt) {
@@ -2764,23 +2765,22 @@ export class Scheduler extends EventEmitter {
       if (
         appliedStretchedHint &&
         validHintNextCheckAt !== undefined &&
-        updated.nextFireAt === beforeDeadline(updated, validHintNextCheckAt) &&
+        updated.nextFireAt === validHintNextCheckAt &&
         getHint(updated) !== validHintNextCheckAt
       ) {
         updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
-          const currentStretchedAt = beforeDeadline(current, validHintNextCheckAt);
           if (
             current.status !== 'active' ||
             !current.recurring ||
             current.manual ||
-            current.nextFireAt !== currentStretchedAt
+            current.nextFireAt !== validHintNextCheckAt
           ) {
             return {};
           }
           const nextCheckAt = getHint(current);
-          if (nextCheckAt === undefined || nextCheckAt >= validHintNextCheckAt) return {};
-          const rearmedAt = beforeDeadline(current, nextCheckAt);
-          return rearmedAt !== current.nextFireAt ? { nextFireAt: rearmedAt } : {};
+          return nextCheckAt !== undefined && nextCheckAt < validHintNextCheckAt
+            ? { nextFireAt: nextCheckAt }
+            : {};
         });
         if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
         else this.activeSchedules.delete(schedule.id);
