@@ -3297,9 +3297,11 @@ const permissionResponseGuardTimers = new Map<string, ReturnType<typeof setTimeo
  * A's delayed click from approving the newly promoted B within the gesture window.
  * After the window expires, B can be responded to normally.
  */
-function rearmPermissionResponseGuard(sessionId: string): void {
-  if (!permissionResponseInFlight.has(sessionId)) return;
-  // Keep the existing requestId — only restart the dedupe timer.
+function rearmPermissionResponseGuard(sessionId: string, requestId: string): void {
+  // A dismissal may only extend the window owned by that same request. In
+  // particular, an independent MCP-app dismissal must not reset an ordinary
+  // permission's timer while its response is still in flight.
+  if (permissionResponseInFlight.get(sessionId) !== requestId) return;
   const timer = permissionResponseGuardTimers.get(sessionId);
   if (timer !== undefined) clearTimeout(timer);
   const next = setTimeout(
@@ -9156,7 +9158,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     // 既挡住 A 的迟到输入,又不依赖旧 RPC settle(可达 ~30s)才放行 B 的真实
     // 响应。guard 不在场时(远端撤回)no-op,不影响新卡即时响应。
     // Dismissal: rearm guard to block A's delayed click within gesture window.
-    rearmPermissionResponseGuard(sessionId);
+    rearmPermissionResponseGuard(sessionId, dismissPayload.requestId);
     setState(sessionId, (s) =>
       handleStreamEvent(s, { sessionId, type: 'permission_dismissed', data }),
     );
@@ -11154,8 +11156,8 @@ function reconcilePendingInteractions(
       if (inFlightRequestId !== undefined
         && !authoritativePermissionIds.has(inFlightRequestId)) {
         if (authoritativePermissionIds.size > 0) {
-          rearmPermissionResponseGuard(sessionId);
-        } else {
+          rearmPermissionResponseGuard(sessionId, inFlightRequestId);
+        }
           releaseOwnedPermissionResponseGuard(sessionId, inFlightRequestId);
         }
       }
@@ -17884,9 +17886,14 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       // owns: a stale A may reject after B took over, and clearing B's guard
       // would let a late input for A authorize the card that follows.
       if (!hasCurrentCard()) {
-        // The card was dismissed while its receipt was pending. Keep its
-        // request-scoped dedupe window until it expires so a delayed duplicate
-        // input cannot be rebound to the newly promoted queue head.
+        // Keep the guard only while a dismissal has armed its bounded dedupe
+        // timer. Stop can clear the card without a dismissal; in that case a
+        // failed receipt must release the reservation so reconnect can retry.
+        const hasOwnedDismissalWindow = !isAppRequest &&
+          permissionResponseInFlight.get(sessionId) === requestId &&
+          permissionResponseGuardTimers.has(sessionId);
+        if (hasOwnedDismissalWindow) return;
+        releaseOwnedPermissionResponseGuard(sessionId, requestId);
         return;
       }
       releaseOwnedPermissionResponseGuard(sessionId, requestId);
