@@ -506,4 +506,24 @@ describe('createMobileOutboxCreationHandlers', () => {
       recoveryKey: 'cancel-key-absent-1234',
     });
   });
+
+  it('forgets the precreated worktree ledger when an uncreated session retires on host deletion', async () => {
+    const record = makeRecord({
+      worktree: {
+        workingDir: '/repo/app',
+        recoveryKey: 'retired-deleted-key-1234',
+        worktreeAccountId: 'official:user-1',
+        createStarted: false,
+        createdAt: 7_777,
+      },
+    });
+    const harness = makeMockHarness(record);
+
+    await harness.handlers.onDeletedSessionRetired(harness.stored);
+    expect(harness.forgetPrecreatedWorktree).toHaveBeenCalledWith('official:user-1', {
+      sessionId: 'sess-1',
+      recoveryKey: 'retired-deleted-key-1234',
+      createdAt: 7_777,
+    });
+  });
 });

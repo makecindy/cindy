@@ -13,6 +13,7 @@ import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetr
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
+  canDiscardUncreatedSession,
   createDurableOutbox,
   hasUncreatedHostSession,
   isDurableOutboxUnsent,
@@ -319,6 +320,44 @@ it('keeps an unsent project draft when the tombstone is discovered during projec
     creation: { cancelled: true, editReady: true, draft: { workingDir: '/project' } } });
   expect(deps.cleanup).not.toHaveBeenCalled();
   expect(deps.enqueue).not.toHaveBeenCalled();
+});
+
+it('clears worktree and hostCreateStarted ownership and notifies ledger cleanup when a deleted session retires', async () => {
+  const { store, storage, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'project', workingDir: '/repo/.cindy-worktrees/wt-1', firstMessage: record.item.text } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', needsHostCreation: true, hostCreateStarted: true, failureKind: 'worktree',
+    originalWorkingDir: '/repo', planModeArm: false, restorePermissionMode: null,
+    worktree: {
+      workingDir: '/repo', recoveryKey: 'rk-deleted-1', worktreeAccountId: 'alice',
+      createStarted: true, createdPath: '/repo/.cindy-worktrees/wt-1', createdAt: 42,
+    },
+  };
+  await store.add(record);
+  const onDeletedSessionRetired = vi.fn(async () => { throw new Error('ledger storage unavailable'); });
+  await createDurableOutboxDelivery({
+    ...deps, store, onDeletedSessionRetired,
+    session: async () => ({ id: record.item.sessionId, status: 'deleted' }),
+  }).run();
+  expect(onDeletedSessionRetired).toHaveBeenCalledTimes(1);
+  const restarted = createDurableOutbox(storage);
+  await restarted.activate('alice');
+  const saved = restarted.getSnapshot()[0]!;
+  expect(saved).toMatchObject({
+    state: 'failed', suspended: true,
+    creation: {
+      cancelled: true, editReady: true,
+      draft: { workingDir: '/repo' },
+      worktree: { workingDir: '/repo', recoveryKey: 'rk-deleted-1', worktreeAccountId: 'alice', createStarted: false, createdAt: 42 },
+    },
+  });
+  expect(saved.creation?.needsHostCreation).toBeUndefined();
+  expect(saved.creation?.hostCreateStarted).toBeUndefined();
+  expect(saved.creation?.failureKind).toBeUndefined();
+  expect(saved.creation?.worktree?.createdPath).toBeUndefined();
+  expect(canDiscardUncreatedSession(saved)).toBe(true);
+  expect(deletedSessionCreationDraft(saved)).toEqual(deletedSessionCreationDraft(record));
 });
 
 // Unit: if host creation succeeds via outbox recovery and a later

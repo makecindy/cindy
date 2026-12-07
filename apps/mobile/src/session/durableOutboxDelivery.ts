@@ -52,6 +52,8 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
   ): Promise<boolean>;
+  /** Release local recovery ledgers after an uncreated session retires to an edit draft on host deletion. */
+  onDeletedSessionRetired?(record: DurableOutboxRecord): Promise<void> | void;
   classifyCreationFailure?(error: unknown): OutboxCreationFailureKind;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
@@ -208,6 +210,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (record.cancelRequested || !hasUncreatedHostSession(record) || !unsent || record.sendAtMs !== undefined
         || record.chat || record.resourceRef) return await finish(unsent);
       await update(deletedSessionCreationDraft(record));
+      if (current(record)) {
+        await Promise.resolve(deps.onDeletedSessionRetired?.(record)).catch(() => undefined);
+      }
     };
     const settleRetained = async (projection: DeliveryProjection) => {
       const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);

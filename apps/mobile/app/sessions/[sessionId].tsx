@@ -12428,7 +12428,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const claim = await probeExactRemoteSessionClaim(sessionId, maker.getSession);
       if (!current()) return false;
       if (claim === 'deleted') {
+        const worktree = record.creation?.worktree;
         await mobileDurableOutbox.update(record, deletedSessionCreationDraft(record));
+        if (isMobileAuthOwnerCurrent(owner) && worktree?.worktreeAccountId && worktree.recoveryKey) {
+          await forgetPendingPrecreatedWorktree(worktree.worktreeAccountId, {
+            sessionId,
+            recoveryKey: worktree.recoveryKey,
+            ...(worktree.createdAt !== undefined ? { createdAt: worktree.createdAt } : {}),
+          }).catch(() => undefined);
+        }
         return false;
       }
       if (claim === 'claimed') {

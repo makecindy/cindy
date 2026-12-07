@@ -204,8 +204,12 @@ export function MobileOutboxBridge() {
       dismissCancelled: dismissRecoveredPrecreatedSession,
       store: remoteSessionStore,
     });
-    const { createMissingSession, afterHostSessionReady, cancelUncreatedSession } =
-      createMobileOutboxCreationHandlers({
+    const {
+      createMissingSession,
+      afterHostSessionReady,
+      cancelUncreatedSession,
+      onDeletedSessionRetired,
+    } = createMobileOutboxCreationHandlers({
         ownerAccountKey: owner.accountKey,
         isCurrent,
         canRun,
@@ -227,6 +231,7 @@ export function MobileOutboxBridge() {
       createMissingSession,
       afterHostSessionReady,
       cancelUncreatedSession,
+      onDeletedSessionRetired,
       onHostSessionReady: (record, session) => {
         if (session.status === 'archived') {
           remoteSessionStore.applySessionPatch(record.deviceId, session.id, { status: 'archived' });

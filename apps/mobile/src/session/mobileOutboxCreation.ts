@@ -556,9 +556,16 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     return true;
   };
 
+  const onDeletedSessionRetired = async (record: DurableOutboxRecord): Promise<void> => {
+    if (!deps.isCurrent()) return;
+    const wt = record.creation?.worktree;
+    if (wt) await forgetWorktreeLedger(record, wt);
+  };
+
   return {
     createMissingSession,
     afterHostSessionReady,
     cancelUncreatedSession,
+    onDeletedSessionRetired,
   };
 }

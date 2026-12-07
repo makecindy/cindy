@@ -8,24 +8,36 @@ export function cancelledCreationDraft(
   if (!record.creation || record.prepared || record.enqueueStarted || record.sendAtMs !== undefined) {
     throw new Error('OUTBOX_CREATION_OWNERSHIP_UNRESOLVED');
   }
-  const creation = record.creation;
+  const {
+    needsHostCreation: _needsHostCreation,
+    hostCreateStarted: _hostCreateStarted,
+    failureKind: _failureKind,
+    worktree,
+    ...creation
+  } = record.creation;
   // Pre-field records used Cindy's managed worktree layout. Never restore its deleted directory.
   const originalWorkingDir = creation.originalWorkingDir
-    ?? creation.worktree?.workingDir
+    ?? worktree?.workingDir
     ?? managedWorktreeBaseRepo(creation.draft.workingDir ?? '')
     ?? fallbackWorkingDir;
+  let clearedWorktree: typeof worktree;
+  if (worktree) {
+    const { createdPath: _createdPath, ...restWorktree } = worktree;
+    clearedWorktree = { ...restWorktree, createStarted: false };
+  }
   return {
     ...record, suspended: true, state: 'failed',
     creation: {
       ...creation, cancelled: true, originalWorkingDir,
       draft: { ...creation.draft, workingDir: originalWorkingDir },
+      ...(clearedWorktree ? { worktree: clearedWorktree } : {}),
     },
   };
 }
 
 export function deletedSessionCreationDraft(record: DurableOutboxRecord) {
   const { state, suspended, creation } = cancelledCreationDraft(record, record.creation?.draft.workingDir);
-  return { state, suspended, creation: { ...creation, needsHostCreation: undefined, editReady: true as const } };
+  return { state, suspended, creation: { ...creation, editReady: true as const } };
 }
 
 export function retryCreationPatch(
