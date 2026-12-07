@@ -70,6 +70,20 @@ test('Markdown bracket matching does not cross source string boundaries', () => 
   assert.deepEqual(matchBareColors("const link = '[#fff](help.md)';"), []);
 });
 
+test('Markdown link labels stay inside their source literal and target', () => {
+  const cases = [
+    ['const label = "[#4022' + ' text'.repeat(220) + '](https://example.org)";', []],
+    ['const label = "[#4022 ![CI](badge.svg)](https://example.org)";', []],
+    [`const help = '[Guide](/[)'; const style = { color: '#fff' }; const tail = '](url)';`, ['#fff']],
+    [`const config = { prefix: '[', color: '#fff', suffix: '](help.md)' };`, ['#fff']],
+    [`const label = "[#4022 user's title](pr.md)";`, []],
+    [`const prefix = '[Guide]('; const label = '[#4022](pr.md)';`, []],
+  ];
+  for (const [source, expected] of cases) {
+    assert.deepEqual(matchBareColors(source), expected, source);
+  }
+});
+
 test('numeric colour functions need a colour-bearing context; plain strings are prose', () => {
   for (const source of [
     "const label = 'RGB(1, 2, 3)';", "const label = 'hsl(120, 10%, 20%)';",
