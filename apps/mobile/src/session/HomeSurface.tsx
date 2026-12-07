@@ -237,7 +237,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components/ConnectionBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
-import { resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
+import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -632,6 +632,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // The task mirror also feeds navigation while the teammate pane is visible.
   // Only read/sync work stays active; native headers and list presentation remain pane-scoped.
   const screenFocused = routeFocused;
+  const network = useLocalNetworkStatus();
   const screenFocusedRef = useRef(screenFocused);
   screenFocusedRef.current = screenFocused;
   const styles = useHomeStyles();
@@ -809,6 +810,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
   const resetDisplayOrder = useCallback(() => setDisplayOrderRevision(value => value + 1), [setDisplayOrderRevision]);
   const [error, setError] = useState<HomeConnectionError>(null);
+  const [homeDirectoryRetryAttempt, setHomeDirectoryRetryAttempt] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const clearDirectoryBudget = useCallback(() => {
     const budget = directoryBudgetRef.current;
@@ -1121,6 +1123,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setDisplayOrderSeed(null);
     setRefreshing(false);
     setError(null);
+    setHomeDirectoryRetryAttempt(0);
     setLastSyncedAt(null);
     setDeviceConnectionStates({});
     setScheduleIndex(new Map());
@@ -1776,9 +1779,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           return readDeviceList({ fresh: true });
         },
         { maxAttempts: 3 },
-      );
+      ).catch((failure) => {
+        if (homeAccountGenerationRef.current === accountGenerationAtStart && rosterVersionRef.current === rosterVersionAtStart) {
+          const retryable = isOptimisticConnectionError(formatRemoteError(failure));
+          setHomeDirectoryRetryAttempt((attempt) => retryable ? attempt + 1 : 0);
+        }
+        throw failure;
+      });
       if (homeAccountGenerationRef.current !== accountGenerationAtStart) return;
       if (rosterVersionRef.current !== rosterVersionAtStart) return;
+      setHomeDirectoryRetryAttempt(0);
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
@@ -2261,6 +2271,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     void loadHome({ visible: false });
   }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload]);
 
+  const shouldRetryHomeDirectory = screenFocused && active && homeAppActive && status === 'online'
+    && network !== 'unavailable' && !isBlockingConnectionIssue(connectionIssue)
+    && homeDirectoryRetryAttempt > 0;
+  useEffect(() => {
+    if (!shouldRetryHomeDirectory) return;
+    const retry = setTimeout(() => {
+      if (!screenFocusedRef.current || AppState.currentState !== 'active' || syncInFlightRef.current) return;
+      startSilentHomeSync();
+    }, 15_000 * 2 ** Math.min(homeDirectoryRetryAttempt - 1, 2));
+    return () => clearTimeout(retry);
+  }, [homeDirectoryRetryAttempt, shouldRetryHomeDirectory, startSilentHomeSync]);
+
   useEffect(() => {
     if (!screenFocused) homeBlurredAtRef.current = Date.now();
   }, [screenFocused]);
@@ -2341,6 +2363,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // foreground and manual refresh remain the legitimate triggers.
   useEffect(() => {
     if (rosterVersion === 0) return;
+    setHomeDirectoryRetryAttempt(0);
     devicesRef.current = [];
     setDevices([]);
     setDirectoryAuthoritative(false);
@@ -3036,18 +3059,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const ids = new Set<string>();
     for (const device of visibleDevices) {
       const id = device.deviceId;
-      const available = getPresenceAvailability(id);
-      if (
-        available === false
-        || (!device.online && available !== true)
-        || unresponsiveDevices.has(id)
-        || revokedDevices.has(id)
-      ) {
+      if (revokedDevices.has(id)) {
+        ids.add(id);
+        continue;
+      }
+      if (network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false) {
         ids.add(id);
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -3330,9 +3351,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setRestoredDeviceName(null);
     void saveHomeViewPreferences({ selectedDevice: null });
   }, [home.deviceFilters, home.selectedDeviceId, initialHomeSettled, selectedDeviceId]);
-  // 连接层失败原因比请求级 error 更根因:unstable 在 online 时也需保持可见。
-  const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
-  const network = useLocalNetworkStatus();
+  // 只有阻塞类连接 issue(登录失效/设备移出/版本不匹配/连接上限)展示浮窗；
+  // 手机自身断网、connecting/stopped 普通断线与 unstable/replaced 保持乐观静默。
+  const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
+    ? connectionIssue
+    : null;
   const networkUnavailable = network === 'unavailable';
   const rawAvatarConnection = useMemo(() => resolveHomeAvatarConnection(
     networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
@@ -3355,8 +3378,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
-  // Use this relay generation's authoritative presence; unknown stays neutral.
-  const selectedDeviceDisconnected = status === 'online'
+  // Use this relay generation's authoritative presence; unknown or phone-side outage stays neutral.
+  const selectedDeviceDisconnected = !networkUnavailable && status === 'online'
     && resolveHomeDeviceDisconnected(home.deviceFilters.map((device) => ({
       deviceId: device.deviceId,
       sessionCount: device.sessionCount,
@@ -3367,31 +3390,30 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     deviceDisconnected: selectedDeviceDisconnected,
     deviceUnresponsive: homeDeviceRecovery && homeDeviceUnresponsive,
   });
-  const showConnectionRow = networkUnavailable || selectedDeviceDisconnected || resolveConnectionBannerVisibility({
+  const showConnectionRow = !networkUnavailable && (selectedDeviceDisconnected || resolveConnectionBannerVisibility({
     offline: status !== 'online',
     connecting: status === 'connecting',
     offlineLongEnough: true,
     hasError: !!connectionError,
     hasIssue: activeConnectionIssue !== null,
-    hasUnstableIssue: activeConnectionIssue?.kind === 'unstable',
+    hasUnstableIssue: false,
     deviceUnresponsive: homeDeviceUnresponsive,
-  });
+  }));
   const showConnectionNotice = useDelayedConnectionNotice(showConnectionRow);
-  const quietSyncing = !showConnectionRow && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
-  const showHomeSyncAction = !networkUnavailable && resolveConnectionBannerSyncActionVisibility({
+  const quietSyncing = !networkUnavailable && !showConnectionRow
+    && (refreshing || homeRecoveringDeviceIds.size > 0 || status === 'connecting');
+  const showHomeSyncAction = !networkUnavailable && !selectedDeviceDisconnected && resolveConnectionBannerSyncActionVisibility({
     online: status === 'online',
     hasActiveIssue: activeConnectionIssue !== null,
     deviceUnresponsive: homeDeviceRecovery,
     hasRequestError: connectionError !== null,
-    // loadHome has no outer retry after its bounded REST retries are exhausted.
     requestErrorAutoRecovering: false,
   });
-  const showHomeRecoveryProgress = !networkUnavailable && (!activeConnectionIssue
-    || activeConnectionIssue.kind === 'unstable' || activeConnectionIssue.kind === 'replaced')
+  const showHomeRecoveryProgress = !networkUnavailable && !selectedDeviceDisconnected && !activeConnectionIssue
     && (status === 'connecting' || homeDeviceRecovery);
   const connectionTone = networkUnavailable || activeConnectionIssue
     ? 'off'
-    : homeDeviceRecovery ? 'busy' : selectedDeviceDisconnected ? 'off' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+    : selectedDeviceDisconnected ? 'off' : homeDeviceRecovery ? 'busy' : connectionError ? 'muted' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
@@ -5494,7 +5516,7 @@ function DeviceMenuModal({
               />
             ))}
             {deviceFilters.map((item) => {
-              const offline = Boolean(item.deviceId && (!item.available || disconnectedDeviceIds.has(item.deviceId)));
+              const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));
               return (
                 <DeviceMenuItem
                   dimmed={!canBrowseMobileHomeDevice(item)}

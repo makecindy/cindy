@@ -4115,6 +4115,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Nur Bilder",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} aktiv",
@@ -6087,6 +6088,7 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
@@ -9573,6 +9575,18 @@
         "recommendedSection": "Empfohlen",
         "allPlugins": "Alle Plugins",
         "searchResults": "Suchergebnisse",
+        "categories": {
+          "label": "Plugins nach Kategorie filtern",
+          "all": "Alle Kategorien",
+          "productivity": "Produktivität",
+          "communication": "Kommunikation",
+          "creative": "Kreativität",
+          "knowledge": "Suche & Wissen",
+          "development": "Entwicklung",
+          "assistant": "KI-Assistenten",
+          "lifestyle": "Freizeit",
+          "other": "Sonstige"
+        },
         "marketSort": {
           "label": "Sortierung"
         },

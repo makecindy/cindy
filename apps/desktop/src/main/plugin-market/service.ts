@@ -4987,6 +4987,7 @@ export class PluginMarketService {
       name: plugin.name,
       description: plugin.description,
       author,
+      ...(plugin.scope === 'public' && plugin.marketCategory ? { marketCategory: plugin.marketCategory } : {}),
       ...(plugin.scope === 'public' && plugin.publisherKind !== undefined ? { publisherKind: plugin.publisherKind } : {}),
       ...(evidence?.packageSha256 && evidence.packageSha256 === record?.sha256
         ? { installedAuthor: record.releaseId === plugin.currentRelease.id

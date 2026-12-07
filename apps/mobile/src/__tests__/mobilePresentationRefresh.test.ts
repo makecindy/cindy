@@ -60,7 +60,7 @@ describe('mobile localized presentation refresh', () => {
   it('rebuilds remote notices when the language changes', () => {
     const source = read('app/sessions/[sessionId].tsx');
 
-    expect(source).toContain('[connectionError, i18nInstance.language]');
+    expect(source).toContain('[visibleConnectionError, i18nInstance.language]');
   });
 
   it('rebuilds localized session sections when the language changes', () => {
