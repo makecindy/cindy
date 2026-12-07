@@ -194,6 +194,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
+  persistSessionPlanOnDone: effects.fn('persistSessionPlanOnDone'),
+  persistSessionPlanOnTerminalError: effects.fn('persistSessionPlanOnTerminalError'),
   preserveTurnPersistStateForBackground: effects.fn('preserveTurnPersistStateForBackground'),
   onTurnErrorEvent: effects.fn('onTurnErrorEvent'),
   releaseReservedTurnErrorPersistId: effects.fn('releaseReservedTurnErrorPersistId'),
