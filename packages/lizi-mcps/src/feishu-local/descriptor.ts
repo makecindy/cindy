@@ -299,68 +299,95 @@ function isIncompleteCellReply(reply: Record<string, unknown>): boolean {
     || (typeof reply.warning_message === 'string' && reply.warning_message.trim() !== '');
 }
 
-function indexedAxisMatches(indices: readonly unknown[], first: number | null, last: number | null): boolean {
-  const start = first ?? 1;
-  return indices.length > 0 && (last === null || indices.length === last - start + 1)
-    && indices.every((index, offset) => Number.isSafeInteger(index) && index === start + offset);
+interface CellMatrix {
+  values: unknown[][];
+  bounds: A1Bounds;
 }
 
-function parseIndexedCells(range: unknown, requested: A1Bounds, required?: A1Bounds): unknown[][] | null {
+function parseCellMatrix(values: unknown, requested: A1Bounds): CellMatrix | null {
+  if (!Array.isArray(values) || !Array.isArray(values[0]) || !values[0].length) return null;
+  const width = values[0].length;
+  if (!values.every(row => Array.isArray(row) && row.length === width)) return null;
+
+  const firstRow = requested.firstRow ?? 1;
+  const firstColumn = requested.firstColumn ?? 1;
+  const lastRow = firstRow + (values.length - 1);
+  const lastColumn = firstColumn + (width - 1);
+  if (!Number.isSafeInteger(lastRow) || !Number.isSafeInteger(lastColumn) ||
+      (requested.lastRow !== null && requested.lastRow !== lastRow) ||
+      (requested.lastColumn !== null && requested.lastColumn !== lastColumn)) return null;
+  return { values, bounds: { firstRow, lastRow, firstColumn, lastColumn } };
+}
+
+function matchesReturnedRange(range: unknown, bounds: A1Bounds): boolean {
+  if (typeof range !== 'string') return false;
+  const actual = parseA1Range(range.slice(range.lastIndexOf('!') + 1));
+  return actual !== null && a1RangeCovers(actual, bounds) && a1RangeCovers(bounds, actual);
+}
+
+function indexedAxisMatches(indices: readonly unknown[], start: number, length: number): boolean {
+  return indices.length === length && indices.every((index, offset) => index === start + offset);
+}
+
+function parseIndexedCells(range: unknown, requested: A1Bounds): CellMatrix | null {
   const record = cellRecord(range);
   if (!record || isIncompleteCellReply(record)) return null;
   const { cells, row_indices: rows, col_indices: columns } = record;
-  if (!Array.isArray(rows) || !Array.isArray(columns) || !Array.isArray(cells)) return null;
+  const matrix = parseCellMatrix(cells, requested);
+  if (!matrix || !Array.isArray(rows) || !Array.isArray(columns)) return null;
   const columnIndices = columns.map(column => typeof column === 'string' ? columnNumber(column) : null);
-  if (!indexedAxisMatches(rows, requested.firstRow, requested.lastRow) ||
-      !indexedAxisMatches(columnIndices, requested.firstColumn, requested.lastColumn) ||
-      cells.length !== rows.length ||
-      !cells.every(row => Array.isArray(row) && row.length === columns.length)) return null;
+  if (!indexedAxisMatches(rows, requested.firstRow ?? 1, matrix.values.length) ||
+      !indexedAxisMatches(columnIndices, requested.firstColumn ?? 1, matrix.values[0].length) ||
+      (record.actual_range !== undefined && !matchesReturnedRange(record.actual_range, matrix.bounds))) return null;
+  return matrix;
+}
 
-  const returned = {
-    firstRow: requested.firstRow ?? 1,
-    lastRow: (requested.firstRow ?? 1) + rows.length - 1,
-    firstColumn: requested.firstColumn ?? 1,
-    lastColumn: (requested.firstColumn ?? 1) + columns.length - 1,
-  };
-  if (record.actual_range !== undefined) {
-    if (typeof record.actual_range !== 'string') return null;
-    const actual = parseA1Range(record.actual_range.slice(record.actual_range.lastIndexOf('!') + 1));
-    if (!actual || !a1RangeCovers(actual, returned) || !a1RangeCovers(returned, actual)) return null;
-  }
-  if (required && !a1RangeCovers(returned, required)) return null;
-  return cells;
+function parseLegacyCells(
+  root: Record<string, unknown>,
+  data: Record<string, unknown> | null,
+  requested: A1Bounds,
+): CellMatrix | null {
+  const dataRanges = data?.cell_ranges;
+  const dataRange = Array.isArray(dataRanges) && dataRanges.length === 1 ? dataRanges[0] : null;
+  const candidates = [
+    { reply: root.values, envelope: root },
+    { reply: data?.values, envelope: data },
+    { reply: data?.valueRange, envelope: data },
+    { reply: dataRanges === undefined ? undefined : dataRange, envelope: data },
+    { reply: root.cell_ranges, envelope: root },
+  ];
+  const candidate = candidates.find(({ reply }) => reply !== undefined);
+  if (!candidate) return null;
+  const record = cellRecord(candidate.reply);
+  if (record && isIncompleteCellReply(record)) return null;
+  const matrix = parseCellMatrix(record ? record.values : candidate.reply, requested);
+  if (!matrix) return null;
+
+  const declared = [root, candidate.envelope, record]
+    .flatMap(envelope => [envelope?.actual_range, envelope?.range])
+    .filter(range => range !== undefined);
+  if ((requested.lastRow === null || requested.lastColumn === null) && declared.length === 0) return null;
+  if (declared.some(range => !matchesReturnedRange(range, matrix.bounds))) return null;
+  return matrix;
 }
 
 export function parseCellValues(stdout: string, range: string, required?: A1Bounds): unknown[][] | null {
+  const requested = parseA1Range(range);
+  if (!requested) return null;
   const root = parseJsonObject(stdout);
   if (!root || root.ok === false || isIncompleteCellReply(root)) return null;
   const data = cellRecord(root.data);
   if (data && isIncompleteCellReply(data)) return null;
   const indexed = data && 'ranges' in data ? data : root;
+  let matrix: CellMatrix | null;
   if ('ranges' in indexed) {
-    const requested = parseA1Range(range);
-    return requested && Array.isArray(indexed.ranges) && indexed.ranges.length === 1
-      ? parseIndexedCells(indexed.ranges[0], requested, required)
+    matrix = Array.isArray(indexed.ranges) && indexed.ranges.length === 1
+      ? parseIndexedCells(indexed.ranges[0], requested)
       : null;
+  } else {
+    matrix = parseLegacyCells(root, data, requested);
   }
-
-  const candidates: unknown[] = [
-    root.values,
-    data?.values,
-    cellRecord(data?.valueRange)?.values,
-    Array.isArray(data?.cell_ranges) ? data.cell_ranges[0] : undefined,
-    root.cell_ranges,
-  ];
-  for (const candidate of candidates) {
-    if (Array.isArray(candidate) && candidate.every(row => Array.isArray(row))) {
-      return candidate as unknown[][];
-    }
-    if (candidate && typeof candidate === 'object') {
-      const nested = (candidate as Record<string, unknown>).values;
-      if (Array.isArray(nested) && nested.every(row => Array.isArray(row))) return nested as unknown[][];
-    }
-  }
-  return null;
+  return matrix && (!required || a1RangeCovers(matrix.bounds, required)) ? matrix.values : null;
 }
 
 const FINGERPRINT_METADATA_KEYS = new Set([

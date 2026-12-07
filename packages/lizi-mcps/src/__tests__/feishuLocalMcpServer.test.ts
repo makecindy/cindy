@@ -29,6 +29,8 @@ interface FakeState {
   ownerKey: string;
 }
 
+const identityRow = [['identity', ...Array<null>(10).fill(null)]];
+
 function okJson(payload: unknown) {
   return {
     ok: true as const,
@@ -82,10 +84,12 @@ function makeFakePort(readPayload?: (range: string, include: string) => unknown)
         const includeIndex = argv.indexOf('--include');
         const include = includeIndex >= 0 ? argv[includeIndex + 1] ?? '' : '';
         if (readPayload) return okJson(readPayload(range, include));
-        if (state.styleProjection && include.includes('style')) {
-          return okJson({ values: [[{ value: 'identity', style: { bold: true } }]] });
+        if (range === 'A85:K85' || range === 'A92:K92') {
+          const values = state.styleProjection && include.includes('style')
+            ? [[{ value: 'identity', style: { bold: true } }, ...identityRow[0].slice(1)]]
+            : identityRow;
+          return okJson({ values });
         }
-        if (range === 'A85:K85' || range === 'A92:K92') return okJson({ values: [['identity']] });
         if (range === 'I92') return okJson({ values: state.imageReadback });
         if (range === 'I85') {
           if (include.includes('style')) {
@@ -205,8 +209,8 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       range: 'A85:K85',
     });
-    expect(result.values).toEqual([['identity']]);
-    expect(result.row_hash).toBe(rowHash([['identity']]));
+    expect(result.values).toEqual(identityRow);
+    expect(result.row_hash).toBe(rowHash(identityRow));
     noRawOutput(result);
   });
 
@@ -314,6 +318,62 @@ describe('cindy_feishu_local MCP server', () => {
     });
   });
 
+  describe('legacy cell reply coverage', () => {
+    const sheet = { spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' } };
+    const rowRange = 'D6:F6';
+    const targetRange = 'E6:F6';
+    const values = [['label', 'value', null]];
+
+    it.each([
+      ['root values', { values: [['label']] }],
+      ['nested values', { data: { values: [['label', 'value']] } }],
+      ['valueRange offset', { data: { valueRange: { range: 'sheet-fixture!E6:G6', values } } }],
+      ['incomplete cell_ranges', { data: { cell_ranges: [{ range: rowRange, values, truncated: true }] } }],
+      ['root cell_ranges', { cell_ranges: { range: 'D7:F7', values } }],
+    ])('rejects incomplete or mismatched %s before either preview', async (_label, reply) => {
+      const { port, state } = makeFakePort(() => reply);
+      const guard = { ...sheet, row_range: rowRange, expected_row_hash: rowHash(values) };
+      const image = await callTool(port, 'set_cell_image', {
+        ...guard, cell: 'E6', image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+      });
+      const clear = await callTool(port, 'clear_cells', { ...guard, range: targetRange });
+      expect(image).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(clear).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(image.confirmation_token).toBeUndefined();
+      expect(clear.confirmation_token).toBeUndefined();
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get']);
+    });
+
+    it.each([
+      { label: 'complete', readback: [[null, null]], complete: true },
+      { label: 'incomplete', readback: [[null]], complete: false },
+    ])('only verifies a clear with complete readback: $label', async ({ readback, complete }) => {
+      const { port } = makeFakePort(range => ({
+        data: { valueRange: { range: `sheet-fixture!${range}`, values: range === rowRange ? values : readback } },
+      }));
+      const args = { ...sheet, row_range: rowRange, range: targetRange, expected_row_hash: rowHash(values) };
+      const preview = await callTool(port, 'clear_cells', args);
+      expect(preview.ok).toBe(true);
+      const result = await callTool(port, 'clear_cells', {
+        ...args, dry_run: false, confirm: true, confirmation_token: preview.confirmation_token,
+      });
+      if (complete) expect(result).toMatchObject({ ok: true, verified: true });
+      else expect(result).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+    });
+
+    it.each([
+      { label: 'no declared bounds', reply: { values: [['label']] } },
+      { label: 'declared prefix only', reply: { range: 'A6', values: [['label']] } },
+    ])('does not use a whole-axis legacy prefix to guard an uncovered target: $label', async ({ reply }) => {
+      const { port, state } = makeFakePort(() => reply);
+      const result = await callTool(port, 'clear_cells', {
+        ...sheet, row_range: '6:6', range: 'B6', expected_row_hash: rowHash([['label']]),
+      });
+      expect(result).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get']);
+    });
+  });
+
   it('requires a dry-run token, uses a relative managed image, and verifies the embedded image', async () => {
     const { port, state } = makeFakePort();
     const base = {
@@ -321,7 +381,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       cell: 'I92',
       row_range: 'A92:K92',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
     };
     const dryRun = await callTool(port, 'set_cell_image', base);
@@ -354,7 +414,7 @@ describe('cindy_feishu_local MCP server', () => {
         sheet: { sheet_name: '表'.repeat(256) },
         cell: 'I92',
         row_range: 'A92:K92',
-        expected_row_hash: rowHash([['identity']]),
+        expected_row_hash: rowHash(identityRow),
         image_ref: `cindy-media://blobs/${'a'.repeat(980)}.png`,
         display_name: '名'.repeat(255),
       },
@@ -367,7 +427,7 @@ describe('cindy_feishu_local MCP server', () => {
         sheet: { sheet_name: '表'.repeat(256) },
         range: 'I85',
         row_range: 'A85:K85',
-        expected_row_hash: rowHash([['identity']]),
+        expected_row_hash: rowHash(identityRow),
         scope: 'content',
       },
       write: { confirm: true } as Record<string, unknown>,
@@ -397,7 +457,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       cell: 'I92',
       row_range: 'A92:K92',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       image_ref: '/tmp/fixture/image.png',
     });
     expect(result.reason_code).toBe('PATH_HANDOFF_REJECTED');
@@ -426,7 +486,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       cell: 'I92',
       row_range: 'A92:K92',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
     };
     const dryRun = await callTool(port, 'set_cell_image', base);
@@ -448,7 +508,7 @@ describe('cindy_feishu_local MCP server', () => {
     state.imageReadback = values as unknown as unknown[][];
     const base = {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
-      row_range: 'A92:K92', expected_row_hash: rowHash([['identity']]),
+      row_range: 'A92:K92', expected_row_hash: rowHash(identityRow),
       image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
     };
     const dryRun = await callTool(port, 'set_cell_image', base);
@@ -468,7 +528,7 @@ describe('cindy_feishu_local MCP server', () => {
     state.imageReadback = values as unknown as unknown[][];
     const base = {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
-      row_range: 'A92:K92', expected_row_hash: rowHash([['identity']]),
+      row_range: 'A92:K92', expected_row_hash: rowHash(identityRow),
       image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
     };
     const dryRun = await callTool(port, 'set_cell_image', base);
@@ -486,7 +546,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       range: 'I85',
       row_range: 'A85:K85',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       scope: 'content',
     };
     const dryRun = await callTool(port, 'clear_cells', base);
@@ -532,12 +592,12 @@ describe('cindy_feishu_local MCP server', () => {
   it.each([
     ['set_cell_image', {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
-      row_range: 'A85:K85', expected_row_hash: rowHash([['identity']]),
+      row_range: 'A85:K85', expected_row_hash: rowHash(identityRow),
       image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', dry_run: true,
     }],
     ['clear_cells', {
       spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, range: 'I92',
-      row_range: 'A85:K85', expected_row_hash: rowHash([['identity']]), dry_run: true,
+      row_range: 'A85:K85', expected_row_hash: rowHash(identityRow), dry_run: true,
     }],
   ] as const)('rejects %s when row_range does not cover the target before any CLI call', async (name, args) => {
     const { port, state } = makeFakePort();
@@ -547,27 +607,22 @@ describe('cindy_feishu_local MCP server', () => {
   });
 
   it.each([
-    ['set_cell_image', '92:92', {
-      spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
-      row_range: '92:92', expected_row_hash: rowHash([['value']]),
-      image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', dry_run: true,
-    }],
-    ['clear_cells', '92:92', {
-      spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, range: 'I92',
-      row_range: '92:92', expected_row_hash: rowHash([['value']]), dry_run: true,
-    }],
-    ['set_cell_image', 'I:K', {
-      spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
-      row_range: 'I:K', expected_row_hash: rowHash([['value']]),
-      image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', dry_run: true,
-    }],
-    ['clear_cells', 'I:K', {
-      spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, range: 'I92',
-      row_range: 'I:K', expected_row_hash: rowHash([['value']]), dry_run: true,
-    }],
-  ] as const)('accepts %s with unbounded row_range %s before a dry-run write', async (name, _range, args) => {
-    const { port, state } = makeFakePort();
-    const result = await callTool(port, name, args);
+    ['set_cell_image', '92:92', 'A92:K92', 'I92', identityRow],
+    ['clear_cells', '92:92', 'A92:K92', 'I92', identityRow],
+    ['set_cell_image', 'I:K', 'I1:K2', 'I2', [['value', null, null], [null, null, null]]],
+    ['clear_cells', 'I:K', 'I1:K2', 'I2', [['value', null, null], [null, null, null]]],
+  ] as const)('accepts %s with unbounded row_range %s when the response covers the target', async (name, rowRange, returnedRange, cell, values) => {
+    const { port, state } = makeFakePort(() => ({ data: { valueRange: { range: returnedRange, values } } }));
+    const result = await callTool(port, name, {
+      spreadsheet: 'fixture-token',
+      sheet: { sheet_id: 'sheet-fixture' },
+      row_range: rowRange,
+      expected_row_hash: rowHash(values.map(row => [...row])),
+      ...(name === 'set_cell_image'
+        ? { cell, image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png' }
+        : { range: cell }),
+      dry_run: true,
+    });
     expect(result.ok).toBe(true);
     expect(typeof result.confirmation_token).toBe('string');
     expect(state.calls.some(call => call.argv.includes('+cells-get'))).toBe(true);
@@ -628,7 +683,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       range: 'I85',
       row_range: 'A85:K85',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       scope: 'formats',
     };
     const dryRun = await callTool(port, 'clear_cells', base);
@@ -736,7 +791,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       cell: 'I92',
       row_range: 'A92:K92',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       image_ref: imageRef,
     };
     const clearBase = {
@@ -744,7 +799,7 @@ describe('cindy_feishu_local MCP server', () => {
       sheet: { sheet_id: 'sheet-fixture' },
       range: 'I85',
       row_range: 'A85:K85',
-      expected_row_hash: rowHash([['identity']]),
+      expected_row_hash: rowHash(identityRow),
       scope: 'content',
     };
 
@@ -854,7 +909,7 @@ describe('cindy_feishu_local MCP server', () => {
         include: ['style'],
       });
       expect(styleRead.ok).toBe(true);
-      expect(styleRead.row_hash).toBe(rowHash([['identity']]));
+      expect(styleRead.row_hash).toBe(rowHash(identityRow));
 
       const setImage = await callTool(port, 'set_cell_image', {
         ...setImageBase,
@@ -868,7 +923,7 @@ describe('cindy_feishu_local MCP server', () => {
         range: 'A85:K85',
         include: ['style'],
       });
-      expect(clearRead.row_hash).toBe(rowHash([['identity']]));
+      expect(clearRead.row_hash).toBe(rowHash(identityRow));
       const clear = await callTool(port, 'clear_cells', {
         ...clearBase,
         expected_row_hash: clearRead.row_hash,
