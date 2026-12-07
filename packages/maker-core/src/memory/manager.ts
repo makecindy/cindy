@@ -141,6 +141,7 @@ interface PooledEntry {
   store: MakerMemoryStore;
   db: Database.Database;
   independent: boolean;
+  storageDir: string;
   /** 入池时的池世代 — resetAll 后 +1, getStore 命中旧世代时惰性关闭重建 */
   generation: number;
 }
@@ -225,12 +226,12 @@ export class MakerMemoryManager {
     this.ensureOwnerScope();
     const root = this.resolvedBasePath!;
     const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
-    const target = this.deps.resolveStorageDir?.(scope, root) || previous;
+    const target = projectDirs?.[0] ?? (this.deps.resolveStorageDir?.(scope, root) || previous);
     const dirs = projectDirs ? [...projectDirs] : [target];
     if (!projectDirs && previous !== target && !fsSync.existsSync(path.join(target, STORAGE_MIGRATION_RECEIPT))) dirs.push(previous);
     const sources = new Map<string, readonly string[] | undefined>(dirs.map(dir => [dir, undefined]));
     for (const { directory, filenames } of extraSources) if (!sources.has(directory)) sources.set(directory, filenames);
-    const native = this.getProjectMemoryDirectory(scope) !== undefined;
+    const native = !!projectDirs || this.getProjectMemoryDirectory(scope) !== undefined;
     const readers = [...sources].map(([dir, filenames]) => ({ storage: new MemoryStorage(dir, undefined, undefined, native), filenames }));
     const list = async () => {
       const records = new Map<string, Awaited<ReturnType<MemoryStorage['read']>>>();
@@ -608,7 +609,7 @@ export class MakerMemoryManager {
    */
   async getStore(
     absWorkdir: string,
-    opts?: { skipDisabledCheck?: boolean },
+    opts?: { skipDisabledCheck?: boolean; projectMemoryDir?: string },
   ): Promise<MakerMemoryStore> {
     this.writeAdmission.getStore()?.();
     if (!absWorkdir || absWorkdir.length === 0) {
@@ -620,7 +621,7 @@ export class MakerMemoryManager {
     // 可能已持过期 isEnabled()=true 快照 (withStore / session opts) 通过检查,
     // 换根后 enabled=false 不得继续打开新 owner store; 仅 host 提供
     // reloadEnabled 时判定 (静态宿主无 rebind 语义, disabled 由 isEnabled 拦)。
-    const independentScope = this.deps.isIndependentScope?.(absWorkdir) === true;
+    const independentScope = !!opts?.projectMemoryDir || this.deps.isIndependentScope?.(absWorkdir) === true;
     if (
       !opts?.skipDisabledCheck
       && this.deps.reloadEnabled
@@ -637,11 +638,15 @@ export class MakerMemoryManager {
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset in progress; retry shortly');
     }
+    const sanitized = memoryScopeDirName(absWorkdir);
+    const legacyStorageDir = path.join(this.resolvedBasePath!, MEMORY_SUBDIR, sanitized);
+    const resolvedStorageDir = opts?.projectMemoryDir ?? this.deps.resolveStorageDir?.(absWorkdir, this.resolvedBasePath!);
+    const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
     const cached = this.stores.get(absWorkdir);
     if (cached) {
       // 旧世代 (resetAll 后) 的缓存条目惰性失效: close + 移除, 走重建;
       // 不立即关闭已返回给调用方的实例 (review #2388 Greptile 16th)。
-      if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
+      if (cached.storageDir === storageDir && (cached.independent || cached.generation === this.poolGeneration)) return cached.store;
       try {
         cached.db.close();
       } catch {
@@ -657,14 +662,9 @@ export class MakerMemoryManager {
     // 开始**并完成** (resetInFlight 已回 0) — 用 generation 对比识别「重置前
     // 打开、closeAllStores 从未见过的 stale store」。
     const generationAtEntry = this.poolGeneration;
-    const rootAtEntry = this.resolvedBasePath!;
 
     // 目录名派生见 memoryScopeDirName:本地键 = sanitizeWorkdir 原规则 (不迁移),
     // 远端 ssh: 键 = 碰撞安全的 hash 形态 (review R4 P2)。
-    const sanitized = memoryScopeDirName(absWorkdir);
-    const legacyStorageDir = path.join(rootAtEntry, MEMORY_SUBDIR, sanitized);
-    const resolvedStorageDir = this.deps.resolveStorageDir?.(absWorkdir, rootAtEntry);
-    const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
     // mkdir 在 storage.init() 里也会做, 但 db open 时父目录必须存在 — 提前 mkdir
@@ -719,7 +719,7 @@ export class MakerMemoryManager {
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir,
-      nativeFileEdits: this.getProjectMemoryDirectory(absWorkdir) !== undefined,
+      nativeFileEdits: !!opts?.projectMemoryDir || this.getProjectMemoryDirectory(absWorkdir) !== undefined,
       db,
       logger: this.logger.child(`memory:${sanitized}`),
       ...(this.deps.config ? { config: this.deps.config } : {}),
@@ -796,7 +796,7 @@ export class MakerMemoryManager {
     // 仅复用同世代的 (resetAll 后旧世代条目先关闭, 由本调用重建覆盖)。
     const existing = this.stores.get(absWorkdir);
     if (existing) {
-      if (existing.independent || existing.generation === this.poolGeneration) {
+      if (existing.storageDir === storageDir && (existing.independent || existing.generation === this.poolGeneration)) {
         try {
           db.close();
         } catch {
@@ -814,6 +814,7 @@ export class MakerMemoryManager {
       store,
       db,
       independent: independentScope,
+      storageDir,
       generation: this.poolGeneration,
     });
     this.logger.debug('memory store opened', { workdir: absWorkdir, sanitized });

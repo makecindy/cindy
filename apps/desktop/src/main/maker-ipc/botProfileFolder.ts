@@ -85,7 +85,7 @@ import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { publishLegacyBotFile } from './legacyBotFilePublication.js';
-import { BOT_SKILL_SLOTS, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
+import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -524,6 +524,7 @@ export async function migrateLegacyBotProfileFolder(
   botId: string,
   assertWritable?: () => void,
   projectMode?: boolean,
+  workspace?: string,
 ): Promise<boolean> {
   if (!legacyUserDataDir || path.resolve(ownerRoot) === path.resolve(legacyUserDataDir)) return false;
   const source = botProfileDir(legacyUserDataDir, botId);
@@ -538,8 +539,8 @@ export async function migrateLegacyBotProfileFolder(
       return false;
     }
     if (claim !== 'current') return false;
-    await mergeLegacyDirectory(source, target, assertWritable, legacyPublicationRoot(ownerRoot), isLegacySkillSlot);
-    await mergeLegacySkillSlots(source, target, assertWritable, projectMode);
+    await mergeLegacyDirectory(source, target, assertWritable, legacyPublicationRoot(ownerRoot), isLegacySkillSlot, workspace);
+    await mergeLegacySkillSlots(source, target, assertWritable, projectMode, workspace);
     writeSourceReceipt(receipt, assertWritable);
     return true;
   }
@@ -678,6 +679,7 @@ async function claimLegacyOwner(source: string, ownerRoot: string, assertWritabl
 async function mergeLegacyDirectory(source: string, target: string, assertWritable: () => void,
   intentRoot?: string,
   skip?: (name: string) => boolean,
+  workspace?: string,
 ): Promise<void> {
   const metadata = await fs.lstat(source).catch(missingLegacyPath);
   if (!metadata?.isDirectory()) return;
@@ -688,7 +690,7 @@ async function mergeLegacyDirectory(source: string, target: string, assertWritab
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
     const from = path.join(source, entry.name);
-    const to = path.join(target, entry.name);
+    const to = workspace && entry.name === 'workspace' && entry.isDirectory() ? workspace : path.join(target, entry.name);
     if (entry.isDirectory()) await mergeLegacyDirectory(from, to, assertWritable, intentRoot,
       skip && (relative => skip(`${entry.name}/${relative}`)));
     else if (entry.isFile()) publishLegacyBotFile(from, to, assertWritable, intentRoot);
@@ -748,7 +750,7 @@ function isRealSkillSlot(home: string, slot: string): boolean {
 }
 
 async function mergeLegacySkillSlots(
-  source: string, home: string, assertWritable: () => void, projectMode?: boolean,
+  source: string, home: string, assertWritable: () => void, projectMode?: boolean, workspace?: string,
 ): Promise<boolean> {
   if (!isRealLegacyDirectory(home)) return false;
   let changed = false;
@@ -757,34 +759,38 @@ async function mergeLegacySkillSlots(
     const incoming = path.join(source, slot);
     const targetSlot = slot === 'disabled-skills' || projectMode === undefined
       ? slot : projectMode ? PROJECT_SKILLS_SLOT : 'skills';
-    const target = path.join(home, targetSlot);
     for (const entry of await fs.readdir(incoming, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
       const occupied = () => {
-        if (isBotSkillTouched(home, entry.name)) {
+        if (isBotSkillTouched(home, entry.name, workspace)) {
           logBotSkillMigrationConflict(incoming, entry.name);
           return true;
         }
-        return BOT_SKILL_SLOTS.some(location =>
-          isRealSkillSlot(home, location) && lstatSync(path.join(home, location, entry.name), { throwIfNoEntry: false }));
+        return BOT_SKILL_SLOTS.some(location => {
+          const [root, relative] = botSkillSlot(home, location, workspace);
+          return isRealSkillSlot(root, relative)
+            && lstatSync(path.join(root, relative, entry.name), { throwIfNoEntry: false });
+        });
       };
       if (occupied()) continue;
       assertWritable();
-      const stage = mkdtempSync(path.join(home, '.skill-migration-'));
+      const [targetRoot, targetRelative] = botSkillSlot(home, targetSlot, workspace);
+      if (!isRealLegacyDirectory(targetRoot)) continue;
+      let cursor = targetRoot;
+      for (const segment of targetRelative.split('/')) {
+        cursor = path.join(cursor, segment);
+        mkdirSync(cursor, { recursive: true });
+        if (!isRealLegacyDirectory(cursor)) throw new BotProfileFolderError('INVALID_ARGS', 'Invalid skill destination');
+      }
+      const stage = mkdtempSync(path.join(cursor, '.skill-migration-'));
       try {
         if (!isRealSkillSlot(source, slot)) continue;
         const sourceDir = path.join(incoming, entry.name);
         if (!isRealLegacyDirectory(sourceDir)) continue;
         await mergeLegacyDirectory(sourceDir, stage, assertWritable);
         assertWritable();
-        if (occupied() || !isRealLegacyDirectory(home) || !isRealLegacyDirectory(stage)) continue;
-        let cursor = home;
-        for (const segment of targetSlot.split('/')) {
-          cursor = path.join(cursor, segment);
-          mkdirSync(cursor, { recursive: true });
-          if (!isRealLegacyDirectory(cursor)) throw new BotProfileFolderError('INVALID_ARGS', 'Invalid skill destination');
-        }
-        renameSync(stage, path.join(target, entry.name));
+        if (occupied() || !isRealSkillSlot(targetRoot, targetRelative) || !isRealLegacyDirectory(stage)) continue;
+        renameSync(stage, path.join(cursor, entry.name));
         changed = true;
       } finally {
         rmSync(stage, { recursive: true, force: true });
@@ -809,7 +815,7 @@ export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: st
 
 /** Only the owner lifecycle or an admitted write can claim and migrate old Skill directories. */
 export async function migrateHostBotSkillHome(
-  ownerRoot: string, profileRoot: string, botId: string, projectMode: boolean | undefined, assertWritable: () => void,
+  ownerRoot: string, profileRoot: string, botId: string, projectMode: boolean | undefined, assertWritable: () => void, workspace?: string,
 ): Promise<boolean> {
   const home = botProfileDir(ownerRoot, botId);
   let changed = false;
@@ -820,7 +826,7 @@ export async function migrateHostBotSkillHome(
     if (claim === 'current') {
       assertWritable();
       mkdirSync(home, { recursive: true });
-      const imported = await mergeLegacySkillSlots(source, home, assertWritable, projectMode);
+      const imported = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
       changed ||= imported;
       await mergeLegacyDirectory(path.join(source, '.claude-plugin'), path.join(home, '.claude-plugin'), assertWritable, legacyPublicationRoot(ownerRoot));
     }

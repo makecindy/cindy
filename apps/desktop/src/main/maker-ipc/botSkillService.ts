@@ -369,7 +369,8 @@ export async function deleteBotSkillForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<boolean> {
   const boundary = captureOwnerBoundary(deps);
-  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug, undefined,
+    () => assertOwnerBoundary(deps, boundary));
   assertOwnerBoundary(deps, boundary);
   return deleted;
 }

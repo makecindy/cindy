@@ -100,13 +100,13 @@ export async function misplacedBotMemory(launchDirs: readonly string[], ownerRoo
 }
 
 export async function recoverMisplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string,
-  projectMode: boolean, assertWritable: () => void) {
+  projectMode: boolean, assertWritable: () => void, workspace?: string) {
   const plan = await misplacedSources(launchDirs, ownerRoot, botId);
   if (!plan?.sources.length) return;
   const { target, receipt, scope, sources } = plan;
   assertBotSkillDirectory(ownerRoot, target);
-  const destination = projectMode ? unlinkedTeammateProjectMemoryDir(teammateWorkspaceDir(ownerRoot, botId)) : target;
-  assertBotSkillDirectory(ownerRoot, destination);
+  const destination = projectMode ? unlinkedTeammateProjectMemoryDir(workspace ?? teammateWorkspaceDir(ownerRoot, botId)) : target;
+  assertBotSkillDirectory(workspace ?? ownerRoot, destination);
   const processed = processedSources(receipt);
   for (const { cwd, candidate, directory, filenames } of sources) {
     const previous = processed.get(directory);
@@ -117,6 +117,7 @@ export async function recoverMisplacedBotMemory(launchDirs: readonly string[], o
     for (const filename of pending) {
       const source = path.join(directory, filename);
       if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
+      assertWritable();
       mkdirSync(destination, { recursive: true });
       const file = path.join(destination, filename);
       try { copyFileSync(source, file, constants.COPYFILE_EXCL); }
@@ -126,6 +127,7 @@ export async function recoverMisplacedBotMemory(launchDirs: readonly string[], o
       names.add(filename);
     }
     if (previous !== null && names.size === (previous?.size ?? 0)) continue;
+    assertWritable();
     processed.set(directory, names);
     const storedSources = Object.fromEntries([...processed].map(([source, files]) => [source, files === null ? null : [...files]]));
     mkdirSync(target, { recursive: true });

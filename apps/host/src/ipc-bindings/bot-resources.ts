@@ -11,6 +11,7 @@ import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSki
   parseBotSkillFile, readCompatibleBotSkillSource, saveBotSkillSettings, setBotProjectSkillsDir, setBotSkillEnabled,
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { botSkillSettingsDetail, botSkillSettingsSummary, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
+import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
 import { botProfileDir, migrateHostBotSkillHome, migrateLegacyBotProfileFolder, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { isBotSkillTouched } from '../../../desktop/src/main/maker-ipc/botSkillMigrationState.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
@@ -74,22 +75,48 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     scope.assertCurrent();
     const home = botProfileDir(scope.root, botId);
     assertBotSkillDirectory(ports.profileDir, home);
-    if (projectMode) assertBotSkillDirectory(scope.root, teammateWorkspaceDir(scope.root, botId));
-    return { botId, sessionId: canonical.sessionId, projectMode, home };
+    let workspace: string | undefined;
+    let assertWorkspaceCurrent: (() => void) | undefined;
+    if (projectMode) {
+      try {
+        const captured = await captureWorkspaceResources(scope.root, botId);
+        workspace = captured.directory;
+        assertWorkspaceCurrent = () => {
+          try { captured.assertCurrent(); }
+          catch (error) {
+            if (error instanceof WorkspaceResourceError) throwIpcError('PRECONDITION_FAILED', error.message);
+            throw error;
+          }
+        };
+      }
+      catch (error) {
+        if (error instanceof WorkspaceResourceError) throwIpcError('PRECONDITION_FAILED', error.message);
+        throw error;
+      }
+    }
+    return { botId, sessionId: canonical.sessionId, projectMode, home, workspace, assertWorkspaceCurrent,
+      assertWritable: () => { scope.assertWritable(); assertWorkspaceCurrent?.(); } };
+  }
+
+  function assertResourceDirectory(scope: ReturnType<typeof capture>, bot: Awaited<ReturnType<typeof readBot>>, directory: string) {
+    const relative = bot.workspace ? path.relative(bot.workspace, directory) : '';
+    const inWorkspace = !!bot.workspace && !!relative && !relative.startsWith('..') && !path.isAbsolute(relative);
+    assertBotSkillDirectory(inWorkspace ? bot.workspace! : scope.root, directory);
   }
 
   async function migrate(scope: ReturnType<typeof capture>, bot: Awaited<ReturnType<typeof readBot>>) {
     return withBotSkillWrite(bot.home, async () => {
-      scope.assertWritable();
+      bot.assertWritable();
       const check = () => {
-        scope.assertWritable();
+        bot.assertWritable();
         assertBotSkillDirectory(scope.root, bot.home);
-        if (bot.projectMode) assertBotSkillDirectory(scope.root, path.join(bot.home, 'workspace', '.agents', 'skills'));
+        if (bot.projectMode) assertResourceDirectory(scope, bot, path.join(bot.workspace!, '.agents', 'skills'));
       };
-      await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
-      await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
-      if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, scope.assertWritable);
-      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, scope.assertWritable);
+      const movedWorkspace = bot.workspace === teammateWorkspaceDir(scope.root, bot.botId) ? undefined : bot.workspace;
+      await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, bot.assertWritable, bot.projectMode, movedWorkspace);
+      await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check, movedWorkspace);
+      if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, bot.assertWritable, bot.workspace);
+      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, bot.assertWritable, bot.workspace);
     });
   }
 
@@ -126,16 +153,18 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     },
     async getStore(scopeKey) {
       const { scope, bot, manager } = call.getStore()!;
-      for (const dir of await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode)) assertBotSkillDirectory(scope.root, dir);
-      scope.assertWritable();
-      return manager.getStore(scopeKey, { skipDisabledCheck: true });
+      const dirs = await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode, bot.workspace);
+      for (const dir of dirs) assertResourceDirectory(scope, bot, dir);
+      bot.assertWritable();
+      return manager.getStore(scopeKey, { skipDisabledCheck: true, projectMemoryDir: bot.projectMode ? dirs[0] : undefined });
     },
     async getReadStore(scopeKey) {
       const { scope, bot, manager } = call.getStore()!;
-      const dirs = await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode);
+      const dirs = await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode, bot.workspace);
       const previous = await misplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId);
       scope.assertCurrent();
-      for (const dir of dirs) assertBotSkillDirectory(scope.root, dir);
+      bot.assertWorkspaceCurrent?.();
+      for (const dir of dirs) assertResourceDirectory(scope, bot, dir);
       return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous);
     },
     async requestRefresh(id) { ports.refreshRuntime(id); },
@@ -148,7 +177,8 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     if (!manager) throwIpcError('PRECONDITION_FAILED', 'Companion memory is not ready');
     if (write) await migrate(scope, bot);
     const run = () => call.run({ scope, bot, manager }, work);
-    const result = await (write ? manager.withWriteAdmission(scope.assertWritable, run) : run());
+    const result = await (write ? manager.withWriteAdmission(bot.assertWritable, run) : run());
+    if (!write) bot.assertWorkspaceCurrent?.();
     scope.assertCurrent();
     return result;
   }
@@ -164,7 +194,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         scope.assertOwner();
         setBotProjectSkillsDir(scope.root, bot.botId, bot.projectMode);
         if (bot.sessionId) ports.refreshRuntime(bot.sessionId);
-      }
+      } else bot.assertWorkspaceCurrent?.();
       scope.assertCurrent();
       return result;
     } catch (error) {
@@ -187,7 +217,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         const dir = path.join(legacy, enabled ? 'skills' : 'disabled-skills');
         assertBotSkillDirectory(ports.profileDir, dir);
         for (const item of await listBotSkillsInDirectory(dir, enabled, true, slug =>
-          !bySlug.has(slug) && !isBotSkillTouched(bot.home, slug))) {
+          !bySlug.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace))) {
           if (!bySlug.has(item.slug)) bySlug.set(item.slug, item);
         }
       }
@@ -214,7 +244,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       const name = (slug as string).trim();
       const current = await readBotSkill(root, bot.botId, name, bot);
       if (current) return botSkillSettingsDetail(current);
-      if (isBotSkillTouched(bot.home, name)) return null;
+      if (isBotSkillTouched(bot.home, name, bot.workspace)) return null;
       const legacy = (await listSkills(root, bot, name)).find(item => item.slug === name);
       if (!legacy) return null;
       const { body } = parseBotSkillFile(await readCompatibleBotSkillSource(legacy.filePath, name, false));
@@ -224,13 +254,13 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       if (!bot.sessionId) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
       const { slug, name, description, ...input } = args as BotSkillSaveInput;
       const edit = { ...input, slug: slug.trim(), name: name.trim(), description: description.trim() };
-      await saveBotSkillSettings(scope.root, bot.botId, edit, { ...bot, assertWritable: scope.assertWritable },
+      await saveBotSkillSettings(scope.root, bot.botId, edit, bot,
         (source, updatedAt) => patchBotSkillForSettings(source, edit, updatedAt));
     }),
     [base + 'skills:set-enabled']: ([id, slug, enabled], ctx) => skills(ctx, id as string, true, (scope, bot) =>
-      setBotSkillEnabled(scope.root, bot.botId, (slug as string).trim(), enabled as boolean, { ...bot, assertWritable: scope.assertWritable })),
+      setBotSkillEnabled(scope.root, bot.botId, (slug as string).trim(), enabled as boolean, bot)),
     [base + 'skills:delete']: ([id, slug], ctx) => skills(ctx, id as string, true, async (scope, bot) => {
-      await deleteBotSkill(scope.root, bot.botId, (slug as string).trim(), { ...bot, assertWritable: scope.assertWritable });
+      await deleteBotSkill(scope.root, bot.botId, (slug as string).trim(), bot);
     }),
   };
   return { bindings, migrateOwner };

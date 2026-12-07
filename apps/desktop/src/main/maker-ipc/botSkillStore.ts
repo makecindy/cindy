@@ -360,14 +360,20 @@ async function ensureLayout(userDataDir: string, botId: string): Promise<void> {
 /** Host settings operate with a captured owner and a fixed layout for the entire request. */
 export interface BotSkillAccess {
   projectMode: boolean;
+  workspace?: string;
   assertWritable?: () => void;
 }
 
 function settingsSkillRoot(userDataDir: string, botId: string, enabled: boolean, access?: BotSkillAccess) {
   const home = botSkillRootDir(userDataDir, botId);
   return enabled
-    ? access ? path.join(home, ...(access.projectMode ? ['workspace', '.agents', 'skills'] : ['skills'])) : botSkillsDir(userDataDir, botId)
+    ? access ? access.projectMode ? path.join(access.workspace ?? path.join(home, 'workspace'), '.agents', 'skills')
+      : path.join(home, 'skills') : botSkillsDir(userDataDir, botId)
     : path.join(home, 'disabled-skills');
+}
+
+function settingsSkillAnchor(userDataDir: string, enabled: boolean, access?: BotSkillAccess): string {
+  return (enabled && access?.projectMode && access.workspace) || userDataDir;
 }
 
 /** Walk from the trusted profile root. A project can contain user-managed links. */
@@ -392,7 +398,7 @@ function settingsSkillDir(userDataDir: string, botId: string, slug: string, enab
   if (!access) return resolveSkillDir(userDataDir, botId, slug, enabled);
   if (!slug || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const result = path.join(settingsSkillRoot(userDataDir, botId, enabled, access), slug);
-  assertBotSkillDirectory(userDataDir, result);
+  assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), result);
   return result;
 }
 
@@ -422,7 +428,7 @@ export async function listBotSkills(
   access?: BotSkillAccess,
 ): Promise<BotSkillSummary[]> {
   const dir = settingsSkillRoot(userDataDir, botId, enabled, access);
-  if (access) assertBotSkillDirectory(userDataDir, dir);
+  if (access) assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), dir);
   const out = await listBotSkillsInDirectory(dir, enabled, access !== undefined);
   if (includeDisabled && enabled) out.push(...await listBotSkills(userDataDir, botId, false, false, access));
   return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -502,8 +508,8 @@ export async function readBotSkill(
   };
 }
 
-function writeSettingsSkill(userDataDir: string, botId: string, skillDir: string, source: string, assertWritable: () => void) {
-  assertBotSkillDirectory(userDataDir, skillDir);
+function writeSettingsSkill(userDataDir: string, botId: string, skillDir: string, source: string, anchor: string, assertWritable: () => void) {
+  assertBotSkillDirectory(anchor, skillDir);
   const manifestDir = path.join(botSkillRootDir(userDataDir, botId), '.claude-plugin');
   assertBotSkillDirectory(userDataDir, manifestDir);
   assertWritable();
@@ -514,8 +520,8 @@ function writeSettingsSkill(userDataDir: string, botId: string, skillDir: string
   const temporary = path.join(skillDir, `.skill-${randomUUID()}.tmp`);
   writeFileSync(temporary, source, { flag: 'wx' });
   try {
-    renameSync(temporary, path.join(skillDir, 'SKILL.md'));
     recordBotSkillTouch(path.dirname(skillDir), path.basename(skillDir));
+    renameSync(temporary, path.join(skillDir, 'SKILL.md'));
   }
   finally { rmSync(temporary, { force: true }); }
   invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
@@ -527,7 +533,9 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
   patch: (source: string, updatedAt: string) => string | null,
 ): Promise<void> {
   await withBotSkillWrite(botSkillRootDir(userDataDir, botId), async () => {
+    access.assertWritable();
     const current = await readBotSkill(userDataDir, botId, input.slug, access);
+    access.assertWritable();
     if (input.expectedUpdatedAt !== undefined && current?.updatedAt !== input.expectedUpdatedAt) {
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
     }
@@ -537,7 +545,8 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
       ? patch(await readCompatibleBotSkillSource(current.filePath, input.slug, false), updatedAt)
       : null;
     writeSettingsSkill(userDataDir, botId, skillDir,
-      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input), updatedAt }), access.assertWritable);
+      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input), updatedAt }),
+      settingsSkillAnchor(userDataDir, current?.enabled !== false, access), access.assertWritable);
   });
 }
 
@@ -762,6 +771,7 @@ export async function setBotSkillEnabled(userDataDir: string, botId: string, slu
   if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const key = botSkillRootDir(userDataDir, botId);
   await withBotSkillWrite(key, async () => {
+    access?.assertWritable?.();
     const previous = await readBotSkill(userDataDir, botId, slug, access);
     if (!previous) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
     if ((previous.enabled !== false) === enabled) return;
@@ -770,8 +780,8 @@ export async function setBotSkillEnabled(userDataDir: string, botId: string, slu
     if (access?.assertWritable) {
       access.assertWritable();
       mkdirSync(path.dirname(skillDir), { recursive: true });
-      renameSync(source, skillDir);
       recordBotSkillTouch(path.dirname(skillDir), slug);
+      renameSync(source, skillDir);
     } else {
       await fs.mkdir(path.dirname(skillDir), { recursive: true });
       await fs.rename(source, skillDir);
@@ -967,28 +977,17 @@ export async function deleteBotSkill(
   botId: string,
   slug: string,
   access?: BotSkillAccess,
+  assertWritable = access?.assertWritable ?? (() => {}),
 ): Promise<boolean> {
-  if (access?.assertWritable) {
-    const assertWritable = access.assertWritable;
-    const root = botSkillRootDir(userDataDir, botId);
-    return withBotSkillWrite(root, async () => {
-      const existing = await readBotSkill(userDataDir, botId, slug, access);
-      const dir = settingsSkillDir(userDataDir, botId, slug, existing?.enabled !== false, access);
-      assertWritable();
-      recordBotSkillTouch(path.dirname(dir), slug, existing ? dir : undefined);
-      invalidateBotSkillCaches(root);
-      return !!existing;
-    });
-  }
-  // Match read/edit precedence, including any pre-existing duplicate directories.
-  // Deleting one visible skill must never remove another directory implicitly.
-  for (const enabled of [true, false]) {
-    const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    try { if (!(await fs.stat(skillDir)).isDirectory()) continue; }
-    catch { continue; }
-    await fs.rm(skillDir, { recursive: true, force: true });
-    invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
-    return true;
-  }
-  return false;
+  const root = botSkillRootDir(userDataDir, botId);
+  return withBotSkillWrite(root, async () => {
+    assertWritable();
+    const slots = [true, false].map(enabled => settingsSkillDir(userDataDir, botId, slug, enabled, access));
+    const existing = slots.find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
+    if (!existing && !access) return false;
+    assertWritable();
+    recordBotSkillTouch(path.dirname(existing ?? slots[0]), slug, existing);
+    invalidateBotSkillCaches(root);
+    return !!existing;
+  });
 }

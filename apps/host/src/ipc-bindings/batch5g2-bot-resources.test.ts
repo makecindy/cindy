@@ -28,8 +28,10 @@ import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/be
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { botProfileDir, botProfileMemoryDir, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { provisionDecoupledWorkspace } from '../../../desktop/src/main/workspace-migration/service.js';
 import { teammateProjectMemoryDir, teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
+import { deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../desktop/src/shared/botMemory.js';
@@ -255,6 +257,164 @@ test('parent companion memory, home and project skills survive Host reopen and c
   assert.deepEqual(await h.invoke('memory:list', bot), []);
   assert.match((await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'notes.md')).body, /Old workspace facts/);
   assert.ok(h.refreshes.includes(bot + '-session'));
+});
+
+test('Host uses one verified physical workspace for relocated project skills and memory', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(projectBot, true);
+  const customRoot = path.join(h.profile, 'isolated-custom-workspaces');
+  await fsp.mkdir(customRoot);
+  await provisionDecoupledWorkspace(h.root, projectBot, customRoot);
+  const logical = teammateWorkspaceDir(h.root, projectBot);
+  const physical = await fsp.realpath(logical);
+  const skillDir = path.join(physical, '.agents', 'skills', 'relocated-skill');
+  await fsp.mkdir(skillDir, { recursive: true });
+  await fsp.writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: relocated\ndescription: verified\n---\n\nRelocated skill\n');
+  await fsp.mkdir(path.join(physical, '.cindy', 'memory'), { recursive: true });
+  const physicalSeed = new MakerMemoryManager({ basePath: h.root, sqliteFactory: createBetterSqliteDatabase,
+    agents: {}, logger: LOGGER.child('relocated-workspace-memory-fixture'), resolveStorageDir: () => path.join(physical, '.cindy', 'memory') });
+  t.after(() => physicalSeed.dispose());
+  const projectStore = await physicalSeed.getStore(await resolveMemoryScopeKey(logical), { skipDisabledCheck: true });
+  const { filename } = await projectStore.write({ ...seedMemory, name: 'relocated-note', title: 'Seeded note', body: 'Initial physical workspace content' });
+  await writeShelfSkill(path.join(h.root, 'bot-skills', projectBot), 'legacy-relocated', 'Imported skill');
+  await h.reopen();
+  await h.migrate();
+  const skill = await h.invoke<BotSkillDetail>('skills:read', projectBot, 'relocated-skill');
+  assert.equal(skill.body.trim(), 'Relocated skill');
+  assert.equal((await h.invoke<BotSkillDetail>('skills:read', projectBot, 'legacy-relocated')).body, 'Imported skill');
+  await h.invoke('skills:save', projectBot, { ...seedSkill, slug: 'relocated-skill', expectedUpdatedAt: skill.updatedAt });
+  assert.match(await fsp.readFile(path.join(skillDir, 'SKILL.md'), 'utf8'), /Old procedure/);
+  assert.deepEqual((await h.invoke<BotMemorySummary[]>('memory:list', projectBot)).map(item => item.filename), [filename]);
+  const current = (await h.invoke<BotMemoryDetail>('memory:read', projectBot, filename));
+  const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: projectBot, filename, title: current.title, body: 'Physical workspace write', expectedUpdatedAt: current.updatedAt });
+  assert.equal(written.body, 'Physical workspace write');
+  assert.equal(await fsp.readFile(path.join(physical, '.cindy', 'memory', filename), 'utf8').then(value => value.includes('Physical workspace write')), true);
+});
+
+for (const unavailable of ['unregistered', 'foreign owner', 'foreign companion', 'offline', 'replaced', '.agents', '.cindy'] as const) {
+  test('Host refuses a relocated workspace with ' + unavailable, { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(projectBot, true);
+    const custom = path.join(h.profile, 'fixture-drive');
+    const logical = teammateWorkspaceDir(h.root, projectBot);
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await fsp.mkdir(custom);
+    if (unavailable === 'unregistered' || unavailable.startsWith('foreign')) {
+      const root = unavailable === 'foreign owner' ? ownerScopedPath(h.profile, 'fixture-companion-b') : h.root;
+      const foreignBot = unavailable === 'foreign companion' ? bot : projectBot;
+      const physical = unavailable === 'unregistered' ? custom : await fsp.realpath(await provisionDecoupledWorkspace(root, foreignBot, custom));
+      await fsp.mkdir(path.dirname(logical), { recursive: true });
+      await fsp.symlink(physical, logical, linkType);
+    } else {
+      await provisionDecoupledWorkspace(h.root, projectBot, custom);
+      const physical = await fsp.realpath(logical);
+      if (unavailable.startsWith('.')) {
+        const unrelated = path.join(custom, 'unrelated');
+        await fsp.mkdir(unrelated);
+        await fsp.symlink(unrelated, path.join(physical, unavailable), linkType);
+      }
+      else {
+        await fsp.rename(physical, physical + '-old');
+        if (unavailable === 'replaced') await fsp.mkdir(physical);
+      }
+    }
+    const before = h.fingerprint();
+    const refused = { code: 'PRECONDITION_FAILED' };
+    await assert.rejects(h.invoke('skills:read', projectBot, seedSkill.slug), refused);
+    await assert.rejects(h.invoke('memory:list', projectBot), refused);
+    await assert.rejects(h.invoke('skills:save', projectBot, seedSkill), refused);
+    assert.deepEqual(h.fingerprint(), before);
+  });
+}
+
+test('Host refuses a skill write when the verified workspace changes before commit', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(projectBot, true);
+  const custom = path.join(h.profile, 'fixture-drive');
+  await fsp.mkdir(custom);
+  const physical = await fsp.realpath(await provisionDecoupledWorkspace(h.root, projectBot, custom));
+  const file = await writeShelfSkill(path.join(physical, '.agents'), seedSkill.slug, 'Before replacement');
+  const read = fsp.readFile;
+  let replaced = false;
+  const replace = t.mock.method(fsp, 'readFile', async (name: string, options: never) => {
+    const result = await read(name, options);
+    if (name === file && !replaced) {
+      replaced = true;
+      await fsp.rename(physical, physical + '-old');
+      await fsp.mkdir(physical);
+    }
+    return result;
+  });
+  try { await assert.rejects(h.invoke('skills:save', projectBot, seedSkill), { code: 'PRECONDITION_FAILED' }); }
+  finally { replace.mock.restore(); }
+  assert.ok(replaced);
+  assert.deepEqual(await fsp.readdir(physical), []);
+  assert.match(await fsp.readFile(path.join(physical + '-old', path.relative(physical, file)), 'utf8'), /Before replacement/);
+  assert.deepEqual(h.refreshes, []);
+});
+
+test('Desktop deletion leaves a tombstone that survives a pending global legacy claim', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const shelf = path.join(h.profile, 'bot-skills', bot);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  const legacy = path.join(shelf, 'skills', seedSkill.slug);
+  await fsp.mkdir(legacy, { recursive: true });
+  await fsp.writeFile(path.join(legacy, 'SKILL.md'), '---\nname: Global old\ndescription: Fixture\n---\n\nLegacy global body\n');
+  await fsp.writeFile(claim, '');
+  await saveBotSkill(h.root, bot, seedSkill);
+  assert.equal(await deleteBotSkillForBot(bot, seedSkill.slug, {
+    userDataDir: h.root,
+    readProjectMode: async () => false,
+  }), true);
+  await fsp.writeFile(claim, ownerClaimFor(h.root));
+  await h.reopen();
+  await h.migrate();
+  await h.reopen();
+  assert.equal(await h.invoke('skills:read', bot, seedSkill.slug), null);
+});
+
+test('Host skill writes do not expose a visible change when touch persistence fails', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  await saveBotSkill(h.root, bot, seedSkill);
+  await h.reopen();
+  const before = await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug);
+  const original = fs.writeFileSync;
+  const fault = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof original>) => {
+    if (typeof args[0] === 'string' && path.basename(args[0]) === 'touched') throw Object.assign(new Error('touch I/O failed'), { code: 'EIO' });
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const save = await h.request('skills:save', bot, { ...seedSkill, body: 'Changed body', expectedUpdatedAt: before.updatedAt });
+    assert.equal(save.status, 500);
+    assert.equal((await save.json()).error.code, 'INTERNAL');
+    const afterSave = await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug);
+    assert.equal(afterSave.body, before.body);
+    assert.equal(h.refreshes.length, 0);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const disableFault = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof original>) => {
+    if (typeof args[0] === 'string' && path.basename(args[0]) === 'touched') throw Object.assign(new Error('touch I/O failed'), { code: 'EIO' });
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const disable = await h.request('skills:set-enabled', bot, seedSkill.slug, false);
+    assert.equal(disable.status, 500);
+    assert.equal((await disable.json()).error.code, 'INTERNAL');
+    assert.equal((await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).enabled, true);
+    assert.equal(h.refreshes.length, 0);
+  } finally {
+    disableFault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await h.invoke('skills:set-enabled', bot, seedSkill.slug, false);
+  assert.equal((await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).enabled, false);
+  assert.deepEqual(h.refreshes, [bot + '-session']);
 });
 
 async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, cwd: string,

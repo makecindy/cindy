@@ -102,19 +102,20 @@ export async function hasTeammateMemoryMoved(ownerRoot: string, botId: string): 
  * link throws, as for the memory store: the cloud upload must not read whatever it points to, and
  * a failed read keeps the uploaded memories as they are.
  */
-export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean): Promise<string[]> {
+export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean,
+  workspace = teammateWorkspaceDir(ownerRoot, botId), logicalWorkspace = teammateWorkspaceDir(ownerRoot, botId)): Promise<string[]> {
   const old = botProfileMemoryDir(ownerRoot, botId);
   if (!projectMode) return [old];
-  const workspace = teammateWorkspaceDir(ownerRoot, botId);
   const dirs = [unlinkedTeammateProjectMemoryDir(workspace)];
-  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, workspace));
+  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, logicalWorkspace));
   if (!await hasTeammateUpgraded(ownerRoot, botId) && !await exists(path.join(dirs[0], HOST_MEMORY_IMPORT_RECEIPT))) dirs.push(old);
   return dirs;
 }
 
 /** Reuse the Desktop fallback order when a pre-move record must become writable in the project. */
-export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId: string, assertWritable: () => void) {
-  const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true);
+export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId: string, assertWritable: () => void,
+  workspace = teammateWorkspaceDir(ownerRoot, botId), logicalWorkspace = teammateWorkspaceDir(ownerRoot, botId)) {
+  const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true, workspace, logicalWorkspace);
   if (await exists(path.join(target, HOST_MEMORY_IMPORT_RECEIPT))) return;
   let found = false;
   const root = botProfileDir(ownerRoot, botId);
@@ -130,7 +131,7 @@ export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId:
       const source = path.join(dir, record.name);
       const destination = path.join(target, record.name);
       assertWritable();
-      unlinkedTeammateProjectMemoryDir(teammateWorkspaceDir(ownerRoot, botId));
+      unlinkedTeammateProjectMemoryDir(workspace);
       const stat = lstatSync(source);
       if (!stat.isFile()) continue;
       found = true;
