@@ -36,7 +36,6 @@ export async function invokePlugin<T>(
   return reply.result as T;
 }
 
-/** No partial page is mounted. Assets are read from this lease's immutable file list. */
 export async function loadPluginPageAssets(
   document: PluginPageDocument,
   read: (path: string, offset: number) => Promise<PluginPageAsset>,

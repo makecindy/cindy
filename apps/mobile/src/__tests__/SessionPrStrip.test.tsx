@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:`SessionPrStrip`(真实 hook、homeSessionPrStore 与 sessionPrStripModel 加载器),
- *   只替换 device-link 的 invoke;断言用户看到的卡片数量、顺序、状态图标、分段 CI 条、点按打开的链接,
- *   以及发往电脑的 PR 状态查询条数。
- * - 规则依据:P5-2 手机端关联 PR 横条规格(0 条不占位、最多 10 张、进行中置前、分段 CI、点按打开);
- *   docs/dev-rules/server-channel-review.md(已合并 PR 不随轮询重查)。
- * - 现有覆盖缺口:新组件;菜单 PR 入口(SessionMenuPrLinks)只取 3 条、无 CI 条,相邻测试不覆盖。
- * - 最小失败输入:任务没有关联 PR;12 条关联引用(含固定、已合并、已关闭、草稿无检查);第二轮轮询。
- *   最近 10 条已结束、更早 1 条仍开放;移除关联;列表或 GitHub 状态请求在失焦时尚未返回。
- * - tier:unit(jsdom,内存 fake invoke,fake timers)。
- * - 实测耗时:见 PR 描述。
- */
 import { act, createElement as el, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,6 +31,7 @@ vi.mock('react-native', () => {
     return style as Record<string, unknown>;
   };
   return {
+    Animated: { Value: class {}, View: () => null },
     Alert: { alert: (message: string) => h.alert?.(message) },
     AppState: Object.assign(h.appState, {
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -68,6 +56,14 @@ vi.mock('react-native', () => {
     },
   };
 });
+vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => false }));
+vi.mock('@/session/CompanionSheet', () => ({
+  CompanionSheet: ({ visible, title, children, onClose, onClosed }: any) => visible
+    ? el('section', { role: 'dialog', 'aria-label': title }, children,
+        el('button', { onClick: () => { onClose(); onClosed(); } }, 'close'))
+    : null,
+}));
+vi.mock('@/session/sessionDurationFormat', () => ({ formatLocalizedSeconds: (n: number) => Math.floor(n) + 's' }));
 vi.mock('lucide-react-native', () => ({
   Check: () => el('i', { 'data-glyph': 'check' }),
   CircleX: () => el('i', { 'data-glyph': 'failed' }),
@@ -144,6 +140,15 @@ beforeEach(() => {
   h.openURL = vi.fn(async () => undefined);
   h.alert = vi.fn();
   h.invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'git-context:github-read') {
+      const [{ method, args: request }] = args as [{ method: string; args: { kind: string } }];
+      if (method !== 'get_pr_details') throw new Error('unexpected detail method');
+      const items = request.kind === 'checks'
+        ? [{ id: 'run', name: 'build', status: 'IN_PROGRESS', startedAt: '2026-12-04T23:59:58Z',
+            detailsUrl: 'https://github.com/o/r/actions/runs/5' }]
+        : [{ author: { login: 'sam' }, state: 'APPROVED' }];
+      return { ok: true, items, has_more: false };
+    }
     if (channel === 'git-context:pr-refs:list') return h.refs;
     if (channel === 'git-context:pr-status') {
       const queries = (args[0] as { queries: PrIdentity[] }).queries;
@@ -209,7 +214,6 @@ describe('SessionPrStrip', () => {
     h.statuses.set(109, { status: 'draft', checks: null });
     await renderStrip();
     expect(node.querySelector('[data-testid="session.prStrip"]')?.getAttribute('data-horizontal')).toBe('true');
-    // #101 / #102 fall outside the 10 most relevant; the removed #99 and duplicate #111 are ignored.
     expect(cardIds()).toEqual(['pr-100', 'pr-109', 'pr-108', 'pr-107', 'pr-106', 'pr-105', 'pr-104', 'pr-103', 'pr-111', 'pr-110']);
     expect(statusQueries).toHaveLength(1);
     expect(statusQueries[0]).toHaveLength(10);
@@ -253,11 +257,37 @@ describe('SessionPrStrip', () => {
     h.refs = [ref(7), ref(8, { provider: 'gitlab', host: 'gitlab.example.com', owner: 'group/sub', repo: 'web', url: '' })];
     await renderStrip();
     await act(async () => { card('pr-7').click(); });
+    expect(h.openURL).not.toHaveBeenCalled();
+    const open = () => (node.querySelector('[data-testid="session.prDetails.open"]') as HTMLElement).click();
+    expect(node.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('o/r #7');
+    await act(async () => { open(); });
     expect(h.openURL).toHaveBeenCalledWith('https://github.com/o/r/pull/7');
     vi.mocked(h.openURL!).mockRejectedValueOnce(new Error('no handler'));
+    await act(async () => { (node.querySelector('[role="dialog"] button:last-child') as HTMLElement).click(); });
     await act(async () => { card('pr-8').click(); });
+    await act(async () => { open(); });
     expect(h.openURL).toHaveBeenLastCalledWith('https://gitlab.example.com/group/sub/web/-/merge_requests/8');
     expect(h.alert).toHaveBeenCalledWith('devices.glance.openFailed');
+  });
+
+  it('reads only checks and reviews on tap, ticks elapsed time and keeps the open link inside the associated repo', async () => {
+    h.refs = [ref(43)];
+    h.statuses.set(43, { commentCount: 13, unresolvedCount: 2, baseBranch: 'main',
+      checks: { total: 1, pending: 1, passed: 0, skipped: 0, failed: 0 } });
+    await renderStrip();
+    const detailRequests = () => vi.mocked(h.invoke!).mock.calls.filter(([, channel]) => channel === 'git-context:github-read');
+    expect(detailRequests()).toEqual([]);
+    await act(async () => { card('pr-43').click(); });
+    expect(detailRequests().map(([device, , args]) => [device, (args[0] as { args: { kind: string } }).args.kind]))
+      .toEqual([['dev-1', 'checks'], ['dev-1', 'reviews']]);
+    const dialog = node.querySelector('[role="dialog"]')!;
+    for (const part of ['Title 43', 'b → main', 'build', '2s', '13 · ', 'sam']) expect(dialog.textContent).toContain(part);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(dialog.textContent).toContain('3s');
+    const check = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('build'))!;
+    await act(async () => { check.click(); });
+    expect(h.openURL).toHaveBeenCalledWith('https://github.com/o/r/actions/runs/5');
+    expect(detailRequests()).toHaveLength(2);
   });
 
   it('stops re-querying merged PRs on later polls but keeps checking the rest', async () => {

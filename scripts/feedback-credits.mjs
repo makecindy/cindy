@@ -1,4 +1,3 @@
-// Public credit records are released with the change that they describe.
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -82,7 +81,6 @@ export function checkPr(base, head, pr) {
 }
 
 export function collect(releases) {
-  // The reviewed main snapshot also allows a later name correction or withdrawal.
   const active = new Set(paths(git('ls-tree', '-rz', '--name-only', 'HEAD', '--', folder)));
   const rows = new Map();
   if (!active.size) return [];
@@ -99,7 +97,6 @@ export function collect(releases) {
   return [...rows.values()].reverse();
 }
 
-// Escape all user text as literals in the generated GitHub Markdown.
 function literal(value) {
   return value.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
     .replace(/([\\`*_{}\[\]()#+.!|~])/g, '\\$1');

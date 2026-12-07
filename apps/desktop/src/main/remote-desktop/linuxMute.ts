@@ -67,8 +67,6 @@ interface Sink {
   name: string;
   muted: boolean;
 }
-/** Mute playback only, leaving the monitor branch audible remotely. Object
- * serial protects against numeric ID reuse after unplug. Writes are serialized. */
 export class LinuxDesktopMute {
   private original = new Map<string, Sink>();
   private tail: Promise<void> = Promise.resolve();
@@ -145,8 +143,6 @@ export class LinuxDesktopMute {
       ]);
       this.original.delete(this.key(sink));
     }
-    // A missing exact id/serial is conclusively unplugged and must not be
-    // applied to a replacement node.
     if (this.original.size === 0) this.restoreAttempt = 0;
   }
   private startWatch(): void {

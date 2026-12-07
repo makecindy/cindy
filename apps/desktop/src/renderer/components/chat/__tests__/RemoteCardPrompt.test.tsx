@@ -35,9 +35,6 @@ const prompt: Extract<RemoteCardPrompt, { kind: 'model' }> = {
 beforeEach(() => { mocks.answer.mockReset(); mocks.claim.mockReturnValue(true); mocks.prompt = prompt; mocks.lastSelectProps = null; });
 afterEach(cleanup);
 
-// #10734 UI regressions, unit tier: actual prompt view/hook; mock only picker and host transport.
-// Prior store tests never mounted the view. Minimal inputs: host rejects selection; owner unmounts.
-// Protect observable outcomes: another choice remains possible; host request is cancelled on close.
 it('reopens the picker after the host rejects a choice and passes host deviceId with host-frame initial', async () => {
   mocks.answer.mockResolvedValueOnce({ handled: true, accepted: false })
     .mockResolvedValueOnce({ handled: true, accepted: true });

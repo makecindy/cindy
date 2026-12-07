@@ -19,16 +19,11 @@ import {
   translateResponsesRequestWithContext,
 } from '@cindy/responses-chat-bridge';
 
-/** Reasoning blobs are private to a connection, not to a shared upstream URL. */
 export function claudeProviderReasoningNamespace(url: string, providerId?: string): string {
   const material = providerId ? `${providerId}\0${url}` : url;
   return `cindy-provider-${createHash('sha256').update(material).digest('hex')}/`;
 }
 
-/**
- * 读错误正文用于判定,带上限:上游可能回超长正文,而这里只为识别一句措辞。
- * 判定句在正文前部(外层 error.message 里),截断不影响命中。
- */
 const SYSTEM_ORDER_PROBE_LIMIT = 8 * 1024;
 
 async function readBoundedErrorText(response: Response): Promise<string> {
@@ -51,7 +46,6 @@ async function readBoundedErrorText(response: Response): Promise<string> {
   }
 }
 
-/** Reuse the two existing translators without opening another server or forwarding client credentials. */
 export function createClaudeProviderBridge(options: {
   url: string;
   protocol: 'openai-chat' | 'openai-responses';
@@ -61,7 +55,6 @@ export function createClaudeProviderBridge(options: {
   capabilities?: ChatBridgeCapabilities;
   model?: ProviderModelRecord;
   providerId?: string;
-  /** Preset the connection derives from; lets the native route keep its provider-specific headers after edits. */
   catalogPresetId?: string;
   copilotOAuth?: boolean;
   nativeUpstream?: string;
@@ -107,19 +100,13 @@ export function createClaudeProviderBridge(options: {
       body: JSON.stringify(normalizeProviderRequest(request, { harness: 'claude-code', protocol: 'openai-chat', upstreamBase: options.url, model: responses.model }, { reasoningEffortAlreadyMapped: true })),
     });
     let upstream = await send(translated.request);
-    // Claude Code 的 mid-conversation-system 会把 system 消息投到 user 轮次之后;
-    // 只接受开头 system 的上游(Google 的 OpenAI 兼容层、Qwen 模板运行器)会整轮 400,
-    // 且下一轮原样复现 → 会话卡死。这里与 responses-chat-bridge 的 handler 同口径重试一次:
-    // 只并到开头、只限本次请求内,显式策略与原生 developer 语义仍然优先。
     if (!upstream.ok && options.capabilities?.systemMessagePolicy === undefined
       && options.capabilities?.developerRole !== 'developer') {
-      // clone:不重试时错误正文要原样留给调用方(handler 读它做上游错误上报与呈现)。
       const rejection = classifySystemOrderError(upstream.status, await readBoundedErrorText(upstream.clone()));
       if (rejection && shouldRetrySystemNormalization(rejection, translated.request.messages)) {
         const coalesced = coalesceLeadingSystemMessages(translated.request.messages);
         if (coalesced !== translated.request.messages) {
           translated.request.messages = coalesced;
-          // 首个响应被丢弃 → 立刻释放它的 body,别让废弃的连接/缓冲挂到本轮结束。
           void upstream.body?.cancel().catch(() => undefined);
           upstream = await send(translated.request);
         }
@@ -182,9 +169,6 @@ export function createClaudeProviderBridge(options: {
   return createResponsesHandler({
     providers: [{
       prefix: '', reasoningNamespace: claudeProviderReasoningNamespace(options.url, options.providerId), upstreamBase: options.url, wireProtocol: 'openai-responses',
-      // The native branch rebuilds the SDK request from its own headers and never forwards
-      // `init.headers`, so the per-request session carrier only travels into
-      // createPiProviderFetch (#5325). Pass-through protocols must not receive it.
       buildHeaders: async ({ sessionId }) => ({
         ...Object.fromEntries(Object.entries(options.headers).filter(([name]) =>
           !['x-api-key', 'anthropic-version', 'anthropic-beta'].includes(name.toLowerCase()))),

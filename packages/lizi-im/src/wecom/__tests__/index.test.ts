@@ -178,8 +178,6 @@ describe("WecomIM routing and ownership", () => {
     expect(received.map((event) => event.text)).toEqual(["hello"]);
   });
 
-  // 2026-11-24 主人裁决「群成员也能提问」: 个人 bot 只在宿主允许的群里放行其他成员, 带真实的
-  // 非主人标记(此前一律标成主人); 私聊仍只认主人。最小失败输入: 允许的群、不允许的群、陌生私聊各一条。
   it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -1552,7 +1550,6 @@ describe("WecomIM routing and ownership", () => {
       progressMessageId: stream!.messageId,
     });
 
-    // Final reply reuses the same streamId with finish=true
     const finishedCall = client.replyStream.mock.calls.find((call) => call[3] === true);
     expect(finishedCall).toBeDefined();
     expect(finishedCall![1]).toBe(stream!.messageId);
@@ -1560,7 +1557,6 @@ describe("WecomIM routing and ownership", () => {
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
 
-  // Unit regression for PR #15698: a resumed stream used to consume the pending input of the next turn.
   it("leaves the next input frame for its own turn when a stream resumes", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
@@ -1611,7 +1607,6 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
-  // Unit regression for PR #15698: text answers can update a question without a button callback.
   it("sends the updated question as markdown and rejects a retired card action", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
@@ -1643,13 +1638,14 @@ describe("WecomIM routing and ownership", () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
-  // PR #15698: a group approval's private destination and source must survive the final update.
   it("keeps group approval context in the owner DM card and Markdown receipt", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
     const client = new FakeClient();
     const im = new WecomIM(host, { clientFactory: () => client as never });
     await im.init();
+    expect(im.routesOwnerDmCard(encodeWecomGroupLane("group-1"))).toBe(true);
+    expect(im.routesOwnerDmCard("owner-1")).toBe(false);
     const body = "From group-1: review the deployment";
     const note = "A group task needs your approval";
     const { messageId } = await im.sendInteractiveCard(
@@ -1693,7 +1689,6 @@ describe("WecomIM routing and ownership", () => {
     expect(client.sendMessage).toHaveBeenCalledTimes(1);
     const sentCard = (client.sendMessage.mock.calls[0] as unknown as [string, { template_card: { task_id: string; button_list: Array<{ key: string }> } }])[1].template_card;
 
-    // Unauthorized actor click is ignored
     client.emit("event.template_card_event", {
       headers: { req_id: "req-unauth" },
       body: {
@@ -1708,7 +1703,6 @@ describe("WecomIM routing and ownership", () => {
     });
     expect(actions).toHaveLength(0);
 
-    // Owner clicks Next Page button -> updates card in place without dispatching business action
     const nextPageKey = sentCard.button_list[sentCard.button_list.length - 1]!.key;
     client.emit("event.template_card_event", {
       headers: { req_id: "req-page-1" },
@@ -1727,7 +1721,6 @@ describe("WecomIM routing and ownership", () => {
     });
     expect(actions).toHaveLength(0);
 
-    // Owner clicks option on page 2 -> dispatches business action & updateInteractiveCard updates in place
     const page2Card = (client.updateTemplateCard.mock.calls[0] as unknown as [unknown, { button_list: Array<{ key: string }> }])[1];
     client.emit("event.template_card_event", {
       headers: { req_id: "req-pick" },
@@ -1817,7 +1810,6 @@ describe("WecomIM routing and ownership", () => {
       );
     });
 
-    // Enter chat triggers replyWelcome
     client.emit("event.enter_chat", {
       headers: { req_id: "req-enter-1" },
       body: {
@@ -1829,7 +1821,6 @@ describe("WecomIM routing and ownership", () => {
       expect(client.replyWelcome).toHaveBeenCalledTimes(1);
     });
 
-    // Dispose sends offline lifecycle notice
     await im.dispose();
     expect(client.sendMessage).toHaveBeenCalledTimes(2);
   });

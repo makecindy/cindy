@@ -24,13 +24,8 @@ import { ProviderUsageSection } from './ProviderUsageSection';
 import { useShareTimeFormat } from './useShareTimeFormat';
 import { useProviderShareSource } from './providerShareSource';
 
-/**
- * 「组成员」：供应商组里这台分享来的电脑展开后只显示获准的额度(与分享详情同一读取、权限与刷新)，不读用量历史；
- * 分享者开放了用量明细时给入口去分享详情查看(provider-groups.md §10)。
- */
 type InsightsVariant = 'page' | 'groupMember';
 
-/** 可见页面每十五秒复核权限；不持久化数据，身份变化、失败与隐藏都丢弃旧结果。 */
 export function ProviderShareInsightsSection({
   share,
   variant = 'page',
@@ -87,7 +82,6 @@ function InsightsView({
   const valid = useRef(available);
   const expandedRef = useRef(false);
   const generation = useRef(0);
-  // On the cloud instance page the instance (the member) reads it; locally this computer.
   const source = useProviderShareSource();
   const command = useRef(source?.command ?? window.electronAPI.providerShare.command);
   command.current = source?.command ?? window.electronAPI.providerShare.command;
@@ -170,7 +164,6 @@ function InsightsView({
       if (document.visibilityState !== 'hidden') void load();
     };
     document.addEventListener('visibilitychange', visibility);
-    // 保守优化：只降低轮询频率，查询、缓存、可见性和迟到回包语义不变。
     const timer = window.setInterval(() => {
       void load();
     }, 15_000);
@@ -304,7 +297,6 @@ function InsightsView({
                 expandedRef.current = next;
                 if (next) setUsageFailed(false);
                 setExpanded(next);
-                // 收起即丢弃明细；保留额度，切换查询范围不闪空整个卡片。
                 if (!next)
                   setResult((previous) =>
                     previous?.view
@@ -417,7 +409,6 @@ function QuotaAccount({
   account: ProviderShareQuotaAccount;
   title: string | null;
   stamp(value: number): string;
-  /** 嵌在组成员行下：不画外框，左右边距与同组其他电脑的额度一致。 */
   bare?: boolean;
 }) {
   const px = bare ? 'px-4' : 'px-5';

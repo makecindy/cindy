@@ -1,9 +1,3 @@
-/**
- * Plain-text edits for dictation landing in the question card's answer box.
- * The composer keeps its TipTap editor; this surface is a textarea, so ranges
- * are JavaScript string offsets (not ProseMirror positions).
- */
-
 export type TextRange = { start: number; end: number };
 
 export function clampTextRange(value: string, range: TextRange): TextRange {
@@ -21,11 +15,6 @@ export function spliceText(value: string, range: TextRange, insert: string): { v
   };
 }
 
-/**
- * Replace a previously submitted span only when the user has not edited it.
- * Returns null when the span no longer matches the text dictation committed
- * or the raw transcript refinement was based on.
- */
 export function replaceUneditedSpan(
   value: string,
   range: TextRange,

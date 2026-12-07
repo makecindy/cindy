@@ -11,10 +11,6 @@ import {
 } from '@/session/useNewSessionWorktreeSync';
 import { deferred, newSessionDraft } from './fixtures/newSession';
 
-// Unit: exercise the production hook and shared preparation guard used by message
-// and goal creation. Protect same-tick explicit choices, late defaults/echoes,
-// reconnects, and changed targets. The old AST-extraction harness missed module
-// dependencies and could keep passing after page integration drifted.
 type Intent = WorktreeCreateIntentSnapshot;
 type State = ReturnType<typeof useNewSessionWorktreeSync> & {
   create(): Intent | undefined;
@@ -28,7 +24,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 let deviceSequence = 0;
-function mount(remembered?: boolean) {
+function mount(remembered?: boolean, allowDeferred = false) {
   const deviceId = `worktree-sync-${++deviceSequence}`;
   if (remembered !== undefined)
     remoteSessionStore.setNewMakerWorktreePreference(deviceId, remembered);
@@ -40,6 +36,7 @@ function mount(remembered?: boolean) {
     sourceBranch: 'main',
   };
   const bindings = {
+    allowDeferred,
     selectedDeviceId: deviceId,
     connectionEpoch: 1,
     presenceVersion: 1,
@@ -105,6 +102,16 @@ function mount(remembered?: boolean) {
     },
   };
 }
+
+it('captures deferred worktree creation over an online link without using the temporary branch', () => {
+  const harness = mount(true, true);
+  harness.bindings.worktreeBranchPreferenceReady = false;
+  harness.bindings.worktreeBranchPreferenceReadyKeyRef.current = null;
+  harness.render();
+
+  expect(harness.state.worktreeCreateBlocked).toBe(false);
+  expect(harness.state.create()).toMatchObject({ enabled: true, sourceBranch: '' });
+});
 
 for (const entry of ['create', 'createGoalSession'] as const) {
   describe(entry, () => {

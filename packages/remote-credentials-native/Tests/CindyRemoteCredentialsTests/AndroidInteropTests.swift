@@ -49,10 +49,6 @@ final class AndroidInteropTests: XCTestCase {
     process.waitUntilExit(); XCTAssertEqual(process.terminationStatus, 0)
   }
 
-  /// Android automatic unlock uses the same local descriptors as iOS: no identity service.
-  /// The Android controller unlocks the real Swift host session; descriptors must be
-  /// byte-identical to Swift's encoding, and the session id must agree for identifiers
-  /// that org.json would escape differently (`/`, U+2028).
   @MainActor func testAndroidControllerUnlocksSwiftHostWithLocalDescriptors() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard let classpath = environment["CINDY_CREDENTIAL_JVM_CLASSPATH"],
@@ -104,10 +100,10 @@ final class AndroidInteropTests: XCTestCase {
       guard case .reply(let packet) = try await session.receive(ciphertext) else { throw CredentialError.invalidMessage }
       return packet
     }
-    try send(try await reply(line()))     // ready
-    try send(try await reply(line()))     // rejected attempt
+    try send(try await reply(line()))
+    try send(try await reply(line()))
     XCTAssertNil(session.authenticationSession)
-    try send(try await reply(line()))     // accepted attempt
+    try send(try await reply(line()))
     XCTAssertNotNil(session.authenticationSession)
     XCTAssertEqual(verified, [wrong, password])
     guard case .command(let id, let body) = try await session.receive(line()) else { return XCTFail("Expected command") }

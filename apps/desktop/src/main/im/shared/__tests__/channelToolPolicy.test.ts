@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../channelToolPolicy';
+import {
+  channelForceConfirmToolCall,
+  checkChannelDestructiveToolCall,
+  isReadOnlyChannelToolName,
+} from '../channelToolPolicy';
 
-// Unit: the production channel approval guard accepts complete ACP command metadata, even with a display title.
 it('requires the command input for an ACP command approval', () => {
   const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };
   expect(checkChannelDestructiveToolCall('Run command', { command: 'pwd' }, metadata)).toEqual({
@@ -86,5 +89,14 @@ describe('channel policy for Host app update cards', () => {
     ['cindy.app.auto_update', { enabled: true }],
   ])('lets the owner answer the %s card instead of hard-denying it', (toolName, input) => {
     expect(checkChannelDestructiveToolCall(toolName, input)).toEqual({ destructive: false });
+  });
+});
+
+describe('isReadOnlyChannelToolName', () => {
+  it('matches namespaced readonly tool leaves without catastrophic backtracking', () => {
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__list_tools')).toBe(true);
+    expect(isReadOnlyChannelToolName('plugin::fs::Read')).toBe(true);
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__run_tool')).toBe(false);
+    expect(isReadOnlyChannelToolName(`a${'-__'.repeat(50)}!`)).toBe(false);
   });
 });

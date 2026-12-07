@@ -1,14 +1,3 @@
-/**
- * 浏览器扩展作业的地址与载荷校验(宿主侧实现)。
- *
- * 不设站点名单(2026-10-30 决定):AI 本身权限已经很高,安全交给任务的权限档位与自动审核,
- * 与 Cindy 专用浏览器一致。线上的 policy 字段只为兼容旧扩展与旧插件保留,恒为「全部允许」。
- *
- * - 只接受无内嵌凭证的 http(s) URL;本机与私网地址同样允许(2026-10-28 决定);
- * - Agent 读到的地址与链接原样返回(2026-10-30 决定);只有转交给插件的翻译来源地址仍过
- *   redactUrl(bridge.ts),OAuth code、重置令牌与 Basic Auth userinfo 不随它离开本机。
- */
-
 export const BROWSER_EXTENSION_READ_ACTIONS = [
   'tabs',
   'navigate',
@@ -43,16 +32,13 @@ export const BROWSER_EXTENSION_INTERACT_ACTIONS = [
   'resize',
   'cdp',
 ] as const;
-/** Actions that address no page: listing tabs, and checking or granting the on-demand debugger. */
 const UNADDRESSED_ACTIONS: readonly unknown[] = ['tabs', 'debuggerAccess', 'unmark'];
-/** Any attribute may be extracted, as in Cindy's own browser (2026-10-30); only the name is checked. */
 const EXTRACT_ATTRIBUTE_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]{0,99}$/;
 
 export type BrowserExtensionReadAction = (typeof BROWSER_EXTENSION_READ_ACTIONS)[number];
 export type BrowserExtensionInteractAction = (typeof BROWSER_EXTENSION_INTERACT_ACTIONS)[number];
 export type BrowserExtensionAction = BrowserExtensionReadAction | BrowserExtensionInteractAction;
 
-/** Wire shape kept for extensions and plugins of the site-list era; always the permissive default now. */
 export interface BrowserExtensionPolicy {
   read: { block: string[] };
   interact: { allow: string[]; block: string[] };
@@ -100,7 +86,6 @@ export function normalizeBrowserExtensionHost(value: unknown): string {
   // eslint-disable-next-line no-control-regex
   if (host !== raw && !/[^\x00-\x7f]/.test(raw)) throw new Error('Invalid domain.');
   if (
-    // Single-label intranet names (jira, localhost) are valid entries.
     host.length > 253 ||
     host.endsWith('.') ||
     host.split('.').some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
@@ -110,10 +95,6 @@ export function normalizeBrowserExtensionHost(value: unknown): string {
   return (exact ? '=' : '') + host;
 }
 
-/**
- * The address checks every job still gets: a supported action and a plain HTTP(S) URL without embedded
- * credentials. There are no site lists (removed 2026-10-30): safety is the task's permission mode and review.
- */
 export function checkBrowserExtensionTarget(
   action: unknown,
   url: unknown,
@@ -159,7 +140,6 @@ export interface BrowserExtensionJobPayload {
   fields?: Record<string, string | { selector: string; attr?: string }>;
   multiple?: boolean;
   submit?: boolean;
-  /** Tab addressed by id (from tabs / open); the extension resolves the tab's current URL itself. */
   tabId?: number;
   [key: string]: unknown;
 }
@@ -169,7 +149,6 @@ const TAB_ADDRESSED_ACTIONS = [
   'evaluate', 'clickCoords', 'drag', 'dialog', 'resize', 'wait', 'pdf', 'cdp', 'unmark',
 ];
 
-/** 与扩展侧同判据:对齐专用浏览器后新增动作的参数。 */
 function validateParityPayload(action: string, payload: BrowserExtensionJobPayload): void {
   const finite = (v: unknown, lo: number, hi: number) =>
     typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
@@ -209,7 +188,6 @@ function validateParityPayload(action: string, payload: BrowserExtensionJobPaylo
   if (action === 'dialog' && payload.promptText != null && !str(payload.promptText, 16000))
     throw new Error('Invalid promptText.');
   if (action === 'upload' && payload.op != null) {
-    // Files too large for one job arrive in pieces, under one transfer id.
     if (!['begin', 'chunk', 'finish', 'abort'].includes(payload.op as string))
       throw new Error('upload op must be begin, chunk, finish or abort.');
     if (!str(payload.transfer, 64) || !payload.transfer) throw new Error('Invalid upload transfer.');
@@ -231,7 +209,6 @@ function validateParityPayload(action: string, payload: BrowserExtensionJobPaylo
     )
       throw new Error('upload chunk needs a file index and at most about 4 MB of base64 data.');
   } else if (action === 'upload') {
-    // Paths are for a build with Chrome's debugger; published extensions take the bytes.
     const files = payload.files as Array<{ name?: unknown; data?: unknown; mimeType?: unknown }> | undefined;
     const paths = payload.paths as unknown[] | undefined;
     if (files == null && paths == null) throw new Error('upload needs files or paths.');
@@ -274,7 +251,6 @@ function validateParityPayload(action: string, payload: BrowserExtensionJobPaylo
     if (payload[key] != null && !str(payload[key], 8192)) throw new Error('Invalid ' + key + '.');
 }
 
-/** 校验一个作业载荷(与扩展侧 validate 同判据);非法时抛出人话错误。 */
 export function validateBrowserExtensionJob(
   action: unknown,
   input: unknown = {},
@@ -362,7 +338,6 @@ export function validateBrowserExtensionJob(
     ) {
       throw new Error('Extract requires 1–30 fields.');
     }
-    // 与扩展侧同判据:字段名不得含控制字符。
     // eslint-disable-next-line no-control-regex
     if (Object.keys(fields).some((k) => !k || k.length > 32 || /[\x00-\x1f]/.test(k))) {
       throw new Error('Field names must contain 1–32 printable characters.');
@@ -386,8 +361,6 @@ export function validateBrowserExtensionJob(
   }
   return payload;
 }
-
-// ── URL 脱敏(与扩展侧逐字同判据)──────────────────────────────────────────
 
 const CREDENTIAL_WORDS = new Set([
   'code',
@@ -520,7 +493,6 @@ function sanitizeNested(decoded: string): string {
   return decoded;
 }
 
-/** 交给模型前的最后一道门:页面 URL、标签页 URL、链接与提取字段里的凭证都在这里抹掉。 */
 export function redactBrowserUrl<T>(raw: T): T;
 export function redactBrowserUrl(raw: unknown): unknown {
   if (typeof raw !== 'string') return raw;

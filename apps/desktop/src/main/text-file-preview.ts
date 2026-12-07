@@ -3,7 +3,6 @@ import { MAX_TRANSPORT_MESSAGE_BYTES } from '@cindy/device-link';
 export const TEXT_PREVIEW_LIMIT_MB = 10;
 export const TEXT_PREVIEW_MAX_BYTES = TEXT_PREVIEW_LIMIT_MB * 1024 * 1024;
 
-/** Keep envelope/codec metadata outside the body budget; count UTF-8 JSON, not characters. */
 export function textFilePreviewResult(bytes: Buffer, allowFileTransfer: boolean) {
   const metadata = { size: bytes.byteLength, limitMb: TEXT_PREVIEW_LIMIT_MB };
   if (bytes.byteLength > TEXT_PREVIEW_MAX_BYTES)

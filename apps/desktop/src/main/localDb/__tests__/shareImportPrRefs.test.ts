@@ -1,10 +1,3 @@
-/**
- * #8478: inspect/commit a real share bundle, then read its persisted PR associations.
- * Existing share-import tests fake the DB; store tests bypass the import entry.
- * Minimal failure: a visible PR in a db-only bundle after v2 backfill is complete.
- * Tier: db (real SQLite transaction + public projection); separate from the unit
- * import suite so its filesystem/media matrix does not gain a database dependency.
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
@@ -15,7 +8,7 @@ import JSZip from 'jszip';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient';
 import { tx } from '../worker/opHandlers/tx';
-import { messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions } from '../schema';
+import { ghostCards, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions } from '../schema';
 import { commitShareImport, inspectShareFile } from '../../session-share/sessionShareImport';
 import { buildPlainFile } from '../../session-share/xdtshareCrypto';
 import {
@@ -36,7 +29,6 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: 
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
   resolveNewTaskDefaultModelRoute: async () => ({ model: 'fixture', providerId: null }),
 }));
-// This db-only fixture has no media, native transcripts or worktree operations.
 vi.mock('../../maker-host/codex-local-sessions.js', () => ({ importSharedCodexThread: vi.fn(), removeSharedCodexThread: vi.fn() }));
 vi.mock('../../worktree/WorktreeManager.js', () => ({ createWorktree: vi.fn(), detectCwd: vi.fn(), removeWorktreeForSession: vi.fn(), suggestName: vi.fn() }));
 vi.mock('../../cindy-media/ingest.js', () => ({ ingestMedia: vi.fn() }));
@@ -49,7 +41,7 @@ vi.mock('../dialogueWorkspace.js', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 const root = mkdtempSync(path.join(os.tmpdir(), 'share-pr-refs-'));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
 }
@@ -82,7 +74,7 @@ function row(n: number, overrides: Record<string, unknown> = {}) {
 }
 const visibleAndHiddenRows = (base: number) => [
   row(base, { role: 'user' }), row(base + 1),
-  row(base + 2, { createdAt: 10 }), // clear boundary
+  row(base + 2, { createdAt: 10 }),
   row(base + 3, { rewindAt: 30 }),
   row(base + 4, { role: 'tool_result' }),
   row(base + 5, { agentMeta: JSON.stringify({ mcpApp: true }), content: JSON.stringify({ mcpApp: {
@@ -97,7 +89,7 @@ async function bundle(brokenWorker = false) {
   const zip = new JSZip();
   const leadRows = visibleAndHiddenRows(100);
   const workerRows = visibleAndHiddenRows(200);
-  if (brokenWorker) workerRows.push(workerRows[0]); // real UNIQUE failure after lead inserts
+  if (brokenWorker) workerRows.push(workerRows[0]);
   zip.file('session.json', JSON.stringify({ clearedAt: 10 }));
   zip.file('messages.jsonl', leadRows.map(r => JSON.stringify(r)).join('\n'));
   zip.file('orca/workers/0/session.json', JSON.stringify({ clearedAt: 10 }));
@@ -171,7 +163,7 @@ describe('share import PR associations', () => {
     else h.changed.mockImplementationOnce(invalidate);
     const draft = await bundle();
     await expect(commit(draft.draftId)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-    expect(db.select().from(sessions).all()).toHaveLength(2); // committed graph is preserved
+    expect(db.select().from(sessions).all()).toHaveLength(2);
     expect(db.select().from(sessionPrRefs).all()).toHaveLength(when === 'after commit' ? 0 : 3);
     expect(h.changed).toHaveBeenCalledTimes(when === 'after commit' ? 0 : 1);
     h.client = client;

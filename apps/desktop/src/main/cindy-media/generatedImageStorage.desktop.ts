@@ -8,7 +8,6 @@ export {
   type GeneratedImageStorageScope,
 } from './generatedImageStorageCore';
 
-// The desktop's media store, read at call time (generatedImageStorageCore.ts).
 export const {
   captureGeneratedImageStorage,
   readGeneratedImageEpoch,
