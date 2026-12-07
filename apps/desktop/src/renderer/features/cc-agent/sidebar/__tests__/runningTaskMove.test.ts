@@ -31,9 +31,9 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: store.getRunningSnapshot,
     subscribeAll: store.subscribeAll,
     stopSession: (id: string, options: unknown) => {
-      store.stop(id, options);
+      if (store.stop(id, options) === false) return;
       // The stop button shows the task idle at once; the computer may still be winding down.
-      store.setRunning([]);
+      store.setRunning([...store.getRunningSnapshot().keys()].filter((runningId) => runningId !== id));
     },
   },
 }));
@@ -156,6 +156,36 @@ it('checks for Workers added after the user requests a move and waits for them',
   await vi.advanceTimersByTimeAsync(500);
   expect(move).toHaveBeenCalledOnce();
   expect(releaseProjection).toHaveBeenCalledOnce();
+});
+
+it('stops a Worker found by the pre-move refresh and gives the computer time to settle again', async () => {
+  vi.mocked(revalidateWorkersProjection).mockResolvedValue({
+    status: 'applied', leadSessionId: 'lead', requestId: 1,
+    workers: [{ sessionId: 'new-worker' } as Awaited<ReturnType<typeof revalidateWorkersProjection>>['workers'][number]],
+  });
+  const { move } = request({ choice: 'stop', localTask: { id: 'lead' } });
+  store.setRunning(['new-worker']);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(store.stop.mock.calls.map(([id]) => id)).toEqual(['worker', 'new-worker']);
+  expect(move).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(move).toHaveBeenCalledOnce();
+});
+
+it('shows persistent cancellation if a stopped member remains busy without repeating the stop', async () => {
+  store.stop.mockReturnValueOnce(false);
+  const { move } = request({ choice: 'stop' });
+  store.setRunning(['worker']);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(store.stop).toHaveBeenCalledOnce();
+  expect(move).not.toHaveBeenCalled();
+  const options = vi.mocked(toast.info).mock.calls[0]?.[1];
+  expect(options).toMatchObject({ duration: 0, action: { label: 'taskMove.banner.cancel' } });
+  options?.action?.onClick();
+  store.setRunning([]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(move).not.toHaveBeenCalled();
+  expect(toast.dismiss).toHaveBeenCalledWith('notice');
 });
 
 it('replaces a waiting move when the user accepts an immediate move during settling', async () => {

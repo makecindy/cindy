@@ -128,6 +128,8 @@ export function moveTaskAfterTurn({
   const busy = () => isTaskTurnRunning(members, deviceId);
   let disposed = false;
   let moving = false;
+  let stopping = false;
+  const stopRequested = new Set<string>();
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let notice: string | undefined;
@@ -146,7 +148,7 @@ export function moveTaskAfterTurn({
     if (pendingTaskMoves.get(key) === dispose) pendingTaskMoves.delete(key);
   };
   const showNotice = () => {
-    if (choice !== 'wait' || notice) return;
+    if (notice) return;
     const id = toast.info(t('taskMove.banner.waiting', { name }), {
       duration: 0,
       action: { label: t('taskMove.banner.cancel'), onClick: () => { if (notice === id) dispose(); } },
@@ -158,19 +160,42 @@ export function moveTaskAfterTurn({
     clearTimeout(timer);
     timer = setTimeout(() => void attempt(), ms);
   };
+  function stopRunningMembers(): boolean {
+    if (choice !== 'stop') return false;
+    let sent = false;
+    stopping = true;
+    try {
+      for (const id of members) {
+        if (disposed) break;
+        if (stopRequested.has(id) || !isTaskTurnRunning([id], deviceId)) continue;
+        stopRequested.add(id);
+        makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
+        sent = true;
+      }
+    } finally {
+      stopping = false;
+    }
+    return sent;
+  }
   function check() {
-    if (disposed || moving) return;
-    if (busy()) {
+    if (disposed || moving || stopping) return;
+    const sentStop = stopRunningMembers();
+    if (disposed) return;
+    const stillBusy = busy();
+    if (sentStop || stillBusy) {
       clearTimeout(timer);
       timer = undefined;
       retries = 0;
-    } else if (timer === undefined) {
+    }
+    if (choice === 'wait' || stillBusy) showNotice();
+    if (!stillBusy && timer === undefined) {
       schedule(SETTLE_MS);
     }
   }
   async function attempt() {
     timer = undefined;
-    if (disposed || busy()) return;
+    if (disposed) return;
+    if (busy()) return check();
     moving = true;
     try {
       await dispatchTaskMove(key, async () => {
@@ -181,7 +206,12 @@ export function moveTaskAfterTurn({
             members = [sessionId, ...result.workers.map((worker) => worker.sessionId)];
           }
         }
-        if (disposed || busy()) return;
+        if (disposed) return;
+        if (stopRunningMembers()) {
+          retries = 0;
+          return;
+        }
+        if (busy()) return;
         hideNotice();
         await move();
         dispose();
@@ -198,10 +228,7 @@ export function moveTaskAfterTurn({
       onFailed(error);
     } finally {
       moving = false;
-      if (!disposed) {
-        showNotice();
-        check();
-      }
+      check();
     }
   }
   pendingTaskMoves.set(key, dispose);
@@ -223,14 +250,6 @@ export function moveTaskAfterTurn({
     unsubscribe.push(subscribeWorkerProjection(leadSessionId, updateMembers));
     unsubscribe.push(retainWorkerProjection(leadSessionId));
     updateMembers();
-  }
-  if (choice === 'stop') {
-    // The same stop as the task's stop button: queued messages stay, paused.
-    for (const id of members.filter((memberId) => isTaskTurnRunning([memberId], deviceId))) {
-      makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
-    }
-  } else {
-    showNotice();
   }
   check();
 }
