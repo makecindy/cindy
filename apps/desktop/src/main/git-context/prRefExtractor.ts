@@ -67,8 +67,9 @@ export function extractPrRefs(text: string): PrRef[] {
  * 状态位 pr-status 只在跟进中出现,未跟进的卡片靠 pr-open-only / pr-merge-ready,已合并或关闭的
  * 卡片还有 task-archive。库里存的是净化后的 html,净化器对四者用同一套校验,只保留合格值。
  * 净化后正文和属性值里的尖括号都已转义(属性值里的引号也是),所以只在 `<…>` 起始标签内读标记,
- * 正文里写着同样字样的文字不算。
+ * 正文里写着同样字样的文字不算。<style> 是净化器唯一原样保留内容的标签(且已剥掉其中的闭合序列),先整块去掉。
  */
+const CARD_STYLE_BLOCK_RE = /<style>[\s\S]*?<\/style>/g;
 const CARD_START_TAG_RE = /<[a-zA-Z][^>]*>/g;
 const CARD_PR_ATTR_RE = /\sdata-ghost-(?:pr-status|pr-open-only|pr-merge-ready|task-archive)="([^"]+)"/g;
 /** SQL 预筛用的子串(LIKE 模式);命中后仍以 CARD_PR_ATTR_RE + 校验为准。 */
@@ -86,7 +87,7 @@ export function cardHtmlMayDeclarePr(html: string): boolean {
  */
 export function extractCardPrRefs(html: string): PrRef[] {
   const urls: string[] = [];
-  for (const tag of html.matchAll(CARD_START_TAG_RE)) {
+  for (const tag of html.replace(CARD_STYLE_BLOCK_RE, '').matchAll(CARD_START_TAG_RE)) {
     for (const m of tag[0].matchAll(CARD_PR_ATTR_RE)) {
       const value = m[1].trim();
       if (!cardPrSlotKey(value)) continue;

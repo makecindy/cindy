@@ -95,6 +95,9 @@ describe('extractCardPrRefs', () => {
     expect(extractCardPrRefs('<div><code> data-ghost-pr-status="example/repo#14"</code></div>')).toEqual([]);
     expect(extractCardPrRefs('<p>see data-ghost-pr-open-only="example/repo#14"</p><div data-ghost-pr-status="example/repo#15"></div>'))
       .toMatchObject([{ prNumber: 15 }]);
+    // <style> keeps its CSS verbatim, so a fake tag inside generated content is not an element either.
+    expect(extractCardPrRefs('<style>.x::before{content:\'<div data-ghost-pr-status="example/repo#18">\'}</style><div></div>'))
+      .toEqual([]);
   });
 });
 
