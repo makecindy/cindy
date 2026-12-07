@@ -64,11 +64,11 @@ function markdownLinkLabels(source) {
     let contentEnd = contentStart;
     while (contentEnd < source.length) {
       const ch = source[contentEnd];
-      if (ch === '\\\\') {
+      if (ch === '\\') {
         contentEnd += 2;
         continue;
       }
-      if (ch === quote || ch === '\\n' || ch === '\\r') break;
+      if (ch === quote || ch === '\n' || ch === '\r') break;
       contentEnd++;
     }
 
@@ -76,11 +76,11 @@ function markdownLinkLabels(source) {
     let cursor = contentStart;
     while (cursor < contentEnd) {
       const ch = source[cursor];
-      if (ch === '\\\\') {
+      if (ch === '\\') {
         cursor += 2;
         continue;
       }
-      if (ch === '\\n' || ch === '\\r') {
+      if (ch === '\n' || ch === '\r') {
         opens.length = 0;
         cursor++;
         continue;
@@ -106,7 +106,7 @@ function markdownLinkLabels(source) {
       let destinationEnd = cursor + 2;
       while (destinationEnd < contentEnd && depth > 0) {
         const targetChar = source[destinationEnd];
-        if (targetChar === '\\\\') {
+        if (targetChar === '\\') {
           destinationEnd += 2;
           continue;
         }
