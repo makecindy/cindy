@@ -1,9 +1,5 @@
 vi.mock('@/session/TaskDrawerPresentation', () => ({ TaskDrawerPresentationProvider: ({ children }: any) => children }));
 // @vitest-environment jsdom
-// Integration regression: group -> task replaced the whole native sidebar even
-// with warm data. Existing drawer tests retained one route, never changed owner.
-// Real shared provider/publisher: keep list state, adopt only focused callbacks,
-// hide without destroying on other routes, and clear across account boundaries.
 import { act, useCallback, useContext, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,9 +9,6 @@ import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigatio
 const state = vi.hoisted(() => ({ segments: ['companions', 'groups', '[groupId]'], persistent: true, mounts: 0, unmounts: 0 }));
 vi.mock('react-native', () => ({ View: ({ children, pointerEvents }: any) => <div data-input={pointerEvents}>{children}</div>, StyleSheet: { hairlineWidth: 1 } }));
 vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
-// Mirror expo-router/react-navigation's real IsFocusedContext + NavigationProvider contract
-// (useIsFocused reads IsFocusedContext, never NavigationContext.isFocused) so root-hosted
-// focus leaks are caught in jsdom without pulling expo-router's nested copy of React.
 vi.mock('expo-router/react-navigation', async () => {
   const React = await import('react');
   const NavigationContext = React.createContext<any>(null);
@@ -153,9 +146,6 @@ it('discards the retained list on account replacement', () => {
   show('second'); expect(host.querySelector('input')?.value).toBe(''); expect(state.mounts).toBe(2); expect(state.unmounts).toBe(1);
 });
 
-// Unit regression: root-hosted SharedTaskListProvider runs above <Stack> where root
-// IsFocusedContext is always true. Without scoping IsFocusedContext via NavigationProvider,
-// useIsFocused() stayed true when the drawer was closed or the owning route blurred.
 it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blurred route owners', () => {
   let ownerFocused = true;
   const listeners = { focus: new Set<() => void>(), blur: new Set<() => void>() };
@@ -191,19 +181,16 @@ it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blu
     </RootHost>,
   ));
 
-  // Drawer closed on focused task route: retained Home must NOT observe focus.
   renderDrawer(false);
   expect(observedFocused).toBe(false);
   expect(observedRouteName).toBe('sessions/[sessionId]');
   expect(events).toEqual([]);
 
-  // Opening drawer grants focus and runs focus effect.
   renderDrawer(true);
   expect(observedFocused).toBe(true);
   expect(observedRouteName).toBe('sessions/[sessionId]');
   expect(events).toEqual(['focus']);
 
-  // Blurring the owning route revokes focus reactively even while active stays true.
   act(() => {
     ownerFocused = false;
     for (const cb of [...listeners.blur]) cb();
@@ -211,7 +198,6 @@ it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blu
   expect(observedFocused).toBe(false);
   expect(events).toEqual(['focus', 'blur']);
 
-  // Refocusing the owning route restores focus without remounting the retained tree.
   act(() => {
     ownerFocused = true;
     for (const cb of [...listeners.focus]) cb();
@@ -219,7 +205,6 @@ it('scopes real IsFocusedContext and useFocusEffect for inactive drawers and blu
   expect(observedFocused).toBe(true);
   expect(events).toEqual(['focus', 'blur', 'focus']);
 
-  // Closing the drawer blurs again without remounting.
   renderDrawer(false);
   expect(observedFocused).toBe(false);
   expect(events).toEqual(['focus', 'blur', 'focus', 'blur']);

@@ -39,7 +39,6 @@ describe('Bot Skill config', () => {
         { path: paths[0], enabled: true }, { path: paths[1], enabled: false },
         { path: policy.catalog[0]!.path, enabled: false },
       ]));
-      // A scoped native discovery error wins over a previously granted path.
       expect(buildCodexBotSkillConfigOverrides(policy, { grants,
         skills: [{ path: paths[0]!, enabled: false }],
       })['skills.config']).toEqual(expect.arrayContaining([{ path: paths[0], enabled: false }]));
@@ -137,7 +136,6 @@ describe('Bot MCP config', () => {
 
     if (allowed) expect(config).not.toHaveProperty('mcp_servers.cindy_orca.enabled');
     else expect(config).toHaveProperty('mcp_servers.cindy_orca.enabled', false);
-    // Group history remains restricted even when explicitly selected.
     expect(config).toHaveProperty('mcp_servers.cindy_group_history.enabled', false);
   });
 
@@ -166,8 +164,6 @@ describe('Bot MCP config', () => {
   });
 
   it('keeps an explicitly configured builtin capability server enabled', () => {
-    // The docs toolset mounts cindy_docs through the same explicit allowlist
-    // as custom MCPs; it must not be pinned off like ambient builtins.
     expect(buildCodexBotMcpConfigOverrides({
       mode: 'allowlist',
       configured: ['cindy_docs'],
@@ -185,8 +181,6 @@ describe('Bot MCP config', () => {
     });
   });
 
-  // P1 regression: only real transports enter this set; a colliding custom name
-  // must not escape the restriction. Existing native-only cases had no transport.
   it('disables an unselected transport named codex_apps', () => {
     expect(buildCodexBotMcpConfigOverrides({
       mode: 'allowlist', configured: [],
@@ -198,8 +192,6 @@ describe('Bot MCP config', () => {
     });
   });
 
-  // Regression: native Apps has no transport and escaped explicit Bot restrictions.
-  // Unit tier: inspect actual thread config; never synthesize or enable a transport/account.
   it.each([true, false])('preserves the native Apps selection (allowed=%s)', (allowed) => {
     expect(buildCodexBotMcpConfigOverrides({
       mode: 'allowlist', configured: allowed ? ['codex_apps'] : [],

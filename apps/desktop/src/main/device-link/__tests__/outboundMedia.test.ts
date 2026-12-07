@@ -1,8 +1,3 @@
-/**
- * outboundMedia.test.ts — 控制端出方向附件改写:上传 OSS + 替换为引用串。
- * mock mediaTransfer + imageCacheStore,验 scheme 路由 / 双形态(send block / enqueue files)/
- * 失败传播 / 非媒体 channel 与无附件透传。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
 
@@ -24,7 +19,6 @@ import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-li
 import { buildUserMessageAttachmentPayload } from '../../../renderer/lib/messageAttachmentPayload';
 import { REVIEW_START_REQUEST_LIMITS } from '../../maker-ipc/reviewStartHandler';
 
-// Authorization/snapshot behavior has its own filesystem-backed regression suite.
 vi.mock('../../maker-ipc/reviewOutboundInput', () => ({
   withPreparedOutboundReview: (request: unknown, upload: (value: unknown) => unknown) => upload(request),
 }));
@@ -51,8 +45,6 @@ beforeEach(() => {
 });
 
 describe('rewriteOutboundMedia — channel gating', () => {
-  // #6530: native confirmation resumes the same attachment rewrite, never a second message.
-  // Unit tier; existing access-denial coverage stops before this recovery boundary.
   it('confirms the denied original and resumes its upload without changing the draft payload', async () => {
     const file = '/private/wechat/test.pdf';
     const args = ['session', { type: 'user', content: [{ type: 'file', path: file }] }];
@@ -182,8 +174,6 @@ describe('rewriteOutboundMedia — channel gating', () => {
       sourceSessionId: 'source', attachments: [{ name: 'notes.md', path: '/controller/notes.md' }],
     }])).rejects.toThrow('upload failed');
   });
-  // #6530: a source-file permission denial needs recovery guidance, not a network retry.
-  // Existing upload-failure coverage did not distinguish local open/stat from transport errors.
   it.each(['EPERM', 'EACCES'])('classifies %s on the source file without exposing its path', async code => {
     const file = '/private/wechat/temp/drag/inventory.xlsx';
     uploadLocalFile.mockRejectedValue(Object.assign(new Error(`${code}: open '${file}'`), {
@@ -350,7 +340,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
 
-    // 两个附件各只上传一次(persistedContent 复用 refMap,不再额外上传)。
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
 
     const imgRef = out.files[0].url;
@@ -360,7 +349,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
     expect(out.files[0]).toMatchObject({ size: 1, sha256: SHA256 });
     expect(out.files[1]).toMatchObject({ size: 1, sha256: SHA256 });
 
-    // persistedContent 用同一批引用(images→url、files→path),与 files[] 对齐。
     const pc = JSON.parse(out.persistedContent) as {
       images: Array<{ url: string; size: number; sha256: string }>;
       files: Array<{ path: string; size: number; sha256: string }>;
@@ -385,7 +373,7 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
     expect(isAttachmentOssRef(out.files[0].url)).toBe(true);
-    expect(out.persistedContent).toBe('not-json{'); // 解析失败原样
+    expect(out.persistedContent).toBe('not-json{');
   });
 });
 
@@ -566,7 +554,6 @@ describe('rewriteOutboundMedia — enqueue files 形态', () => {
     ['absolute PDF path', undefined, 'report.pdf', 'application/pdf'],
     ['media blob', `cindy-media://blobs/${SHA256}.png`, 'picture.png', 'image/png'],
   ])('preserves host-owned %s when sending an existing queue item', async (_label, url, name, mimeType) => {
-    // These POSIX paths describe the remote host, regardless of the test platform.
     const hostPath = `/remote/cache/sess/${name}`;
     const item = {
       clientId: 'already-queued',

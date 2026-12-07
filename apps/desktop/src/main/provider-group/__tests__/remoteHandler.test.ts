@@ -1,7 +1,3 @@
-/**
- * 组所在电脑这一侧(provider-groups.md §4–§6)：同账号其他电脑来问该用哪台、报告冷却与运行中的任务；
- * 目录只给同账号电脑补组摘要。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { encodeReliableFrames, MAX_FRAME_BYTES, MAX_TRANSPORT_MESSAGE_BYTES, PROVIDER_GROUP_REMOTE_CHANNEL, type Envelope } from '@cindy/device-link';
 
@@ -47,9 +43,6 @@ import { createGroupContinuityExecutor } from '../continuityExecutor';
 
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 
-// Load only the five real SDK submodules this file's production chain uses. The SDK
-// root index unconditionally assembles client/routedClient/direct runtime unrelated to
-// these tests; this facade re-exports the real values and keeps wire encoding/reader real.
 vi.mock('@cindy/device-link', async () => {
   const [protocol, transport, metadata, group, share] = await Promise.all([
     import('../../../../../../packages/device-link/src/protocol.js'),
@@ -136,9 +129,6 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
 const PICK = { action: 'pick', sessionId: 's1', providerId: 'anthropic', agentKind: 'claude-code', model: 'opus', exclude: ['local'] };
 
 describe('provider-group:remote', () => {
-  // PR #10910 / unit: real same-account handler → router → external load. Earlier
-  // provisional coverage used local reserveFor only; busy unrelated accounts hid
-  // the first four remote picks. Two controllers must share the pending count.
   it('balances concurrent external picks independently of busy sibling accounts', async () => {
     let clock = 1_000;
     const second = { ...MINI, key: 'device:second:anthropic-2', agentDeviceId: 'second', providerId: 'anthropic-2' };
@@ -172,7 +162,6 @@ describe('provider-group:remote', () => {
     expect(externalLoad.pending('anthropic', MINI.key)).toBe(0);
     expect(externalLoad.running('anthropic', MINI.key)).toBe(1);
   });
-  // Unit/protocol, §6.2：手机/远控写任务所在电脑；未装配与坏请求不可伪报成功。
   it('saves a task balancing preference on its host and rejects invalid requests', async () => {
     const rebalancePreference = vi.fn(async () => true);
     const d = deps({ rebalancePreference });
@@ -216,7 +205,6 @@ describe('provider-group:remote', () => {
     expect(d.router.pick.mock.calls[1][0].exclude?.has(MINI.key)).toBe(true);
     expect(bind).toHaveBeenLastCalledWith({ group: 'anthropic', deviceId: null, sessionId: 's1', controllerDeviceId: 'laptop' });
   });
-  // Unit/protocol: old owners ignored the final rebalance constraints. Verify the real wire and acknowledgement.
   it('requires the owner to acknowledge the rebalance constraint before accepting its pick', async () => {
     const d = deps();
     let legacy = false;
@@ -240,7 +228,6 @@ describe('provider-group:remote', () => {
     expect(rebalanceDecision).toHaveBeenCalledWith('s1', MINI.key, false, 'message-a');
   });
 
-  // Unit protocol regression: the real host/client used to discard the reset at both boundaries.
   it.each([null, 5_000_000])('preserves verified quota exhaustion across computers (reset=%s)', async (resetAtMs) => {
     const d = deps();
     d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs } } as never);
@@ -311,8 +298,6 @@ describe('provider-group:remote', () => {
     expect(d.router.view).toHaveBeenLastCalledWith('anthropic', { includeGuestSupport: false });
   });
 
-  // Unit/protocol: a bridge/Pi pre-send read must reach the owner with its harness to select WHAM.
-  // Legacy model-only reads remain valid; invalid harness values cannot become quota selectors.
   it('carries the optional quota harness through the real client/parser/host path', async () => {
     const d = deps();
     const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
@@ -440,7 +425,6 @@ describe('provider-group:remote', () => {
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 5, entries: [lease, { ...lease, sessionId: 's2' }] });
     await handleProviderGroupRemote(d, 'desktop', { action: 'leases', seq: 1, entries: [{ ...lease, sessionId: 's9' }] });
     expect(d.externalLoad.running('anthropic', MINI.key)).toBe(3);
-    // 乱序到达的旧报告不能盖掉新的。
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 4, entries: [] });
     expect(d.externalLoad.running('anthropic', MINI.key)).toBe(3);
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 6, entries: [] });
@@ -452,13 +436,11 @@ describe('provider-group:remote', () => {
   it('keeps the usage other computers report through its groups, except what ran here or out of order', async () => {
     const replaceReportedUsage = vi.fn();
     const d = deps({ replaceReportedUsage });
-    // [day, providerId, memberKey, kind, model, turns, input, output, cacheRead, cacheCreate, costUsd, lastAt]
     const row = (providerId: string, memberKey: string) => ['2026-10-11', providerId, memberKey, 'claude-code', 'opus', 2, 30, 4, 0, 0, 0, 9_000];
     await handleProviderGroupRemote(d, 'laptop', {
       action: 'usage',
       seq: 7,
       sinceDay: '2026-10-10',
-      // 分到本机这台的本机自己记过；此刻没有组的供应商照收(组删了又建时历史不丢)。
       rows: [row('anthropic', MINI.key), row('anthropic', 'local'), row('openai', 'device:x:openai')],
     });
     expect(replaceReportedUsage).toHaveBeenCalledTimes(1);
@@ -469,7 +451,6 @@ describe('provider-group:remote', () => {
       },
       expect.objectContaining({ providerId: 'openai', memberKey: 'device:x:openai' }),
     ]);
-    // 乱序到达的旧报告丢弃；换了账号之后的也不收。
     await handleProviderGroupRemote(d, 'laptop', { action: 'usage', seq: 6, sinceDay: null, rows: [] });
     expect(replaceReportedUsage).toHaveBeenCalledTimes(1);
     d.switchAccount();
@@ -495,7 +476,6 @@ describe('provider-group:remote', () => {
       release = resolve;
     });
     const directory: ProviderGroupDirectory = {
-      // 两个请求都在等目录时，读负载与选电脑要在目录回来后的同一步里完成。
       resolveMembers: async (_providerId, cfg) => {
         await gate;
         return cfg.members.map((m) => ({
@@ -549,12 +529,10 @@ describe('provider-group:remote', () => {
       .toEqual({ group: { groupDeviceId: 'studio', providerId: 'anthropic' } });
     expect(await handleProviderGroupRemote(d, 'phone', { action: 'session-group', sessionId: 's2' }))
       .toEqual({ group: null });
-    // 只读：不碰分配器与负载，也不看这台有没有组。
     expect(d.router.pick).not.toHaveBeenCalled();
     expect(d.router.markCooling).not.toHaveBeenCalled();
     await expect(handleProviderGroupRemote(d, 'phone', { action: 'session-group', sessionId: '../x' }))
       .rejects.toThrow('[INVALID_PARAMS]');
-    // 问的一方读回包：格式不对一律按没归组。
     expect(parseProviderGroupRemoteSessionGroup({ group: { groupDeviceId: null, providerId: 'anthropic' } }))
       .toEqual({ groupDeviceId: null, providerId: 'anthropic' });
     expect(parseProviderGroupRemoteSessionGroup({ group: { providerId: 'anthropic' } }))
@@ -611,7 +589,6 @@ describe('完整用量报告分批传输', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(replace).toHaveBeenCalledTimes(1);
     expect(received).toEqual(rows);
-    // 完成后的旧份重送不再次记账。
     expect(await handleProviderGroupRemote(d, 'laptop', part(1, 0))).toMatchObject({ committed: true });
     expect(replace).toHaveBeenCalledTimes(1);
   });
@@ -735,7 +712,6 @@ describe('完整用量报告分批传输', () => {
     d.switchAccount();
     await handleProviderGroupRemote(d, 'laptop', part(1, 3000));
     expect(d.replaceReportedUsage).not.toHaveBeenCalled();
-    // 新账号是另一份 scope，不会承接旧账号首批。
     await expect(handleProviderGroupRemote(deps(), 'laptop', part(1, 3000))).rejects.toThrow('PRECONDITION_FAILED');
   });
 
@@ -748,7 +724,6 @@ describe('完整用量报告分批传输', () => {
     const d = deps();
     let current = true;
     const invoke = vi.fn<ProviderGroupRemoteInvoke>(async (_device, _channel, args, options) => {
-      // 模拟实际后台 invoke 在发送前的异步建链/排队；调用入口的检查此时已经通过。
       await Promise.resolve();
       current = false;
       options?.preSend?.();
@@ -783,7 +758,6 @@ describe('decorateProviderListWithGroups', () => {
     }, (id) => (id === 'anthropic' ? CONFIG : null)) as { providers: Array<Record<string, unknown>>; other: number };
     expect(result.other).toBe(1);
     expect(result.providers[0].group).toEqual({
-      // 旧版电脑读 strategy(它认识的名字)，新版读 pick。
       strategy: 'least',
       pick: 'expiring',
       autoSwitch: true,
@@ -792,7 +766,6 @@ describe('decorateProviderListWithGroups', () => {
         { key: MINI.key, kind: 'device', agentDeviceId: 'mini', providerId: MINI.providerId, label: 'Mini', paused: false },
       ],
     });
-    // 只有本机设置能产生组摘要；关闭远程调用的组仍需保留管理入口。
     expect(result.providers[1]).not.toHaveProperty('group');
     expect(result.providers[2].group).toEqual(result.providers[0].group);
   });
@@ -823,9 +796,7 @@ describe('decorateProviderListWithGroups', () => {
       () => null,
       new Map([['anthropic', 3], ['deepseek', 1]]),
     ) as { providers: Array<Record<string, unknown>> };
-    // 没在跑的为 0；结果里原有的值不认；没开放的不带。
     expect(result.providers.map((p) => p.runningTurns ?? null)).toEqual([3, 0, null]);
-    // 读不到运行数时都不带，组所在电脑照旧只算经组的。
     const unknown = decorateProviderListWithGroups({ providers }, () => null) as { providers: Array<Record<string, unknown>> };
     expect(unknown.providers.every((p) => !('runningTurns' in p))).toBe(true);
   });
@@ -853,7 +824,6 @@ describe('sharedProviderGroupSize', () => {
         share('s2', 'anthropic-x'),
       ],
     };
-    // 本机 + Mini(两个账号) + Kai 的那台(两个分享) = 3 台。
     expect(sharedProviderGroupSize({ readGroup: () => config, isRemoteAllowed: () => true }, 'anthropic')).toBe(3);
   });
 });

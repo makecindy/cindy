@@ -2,6 +2,7 @@ import { BrowserWindow, dialog } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { isSshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { t } from '../i18n.desktop.js';
+import { trackIsolatedRenderer } from '../lifecycle.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 
@@ -93,6 +94,7 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
         },
       });
       const contents = window.webContents;
+      trackIsolatedRenderer(contents, 'SSH passphrase prompt');
       contents.session.setPermissionCheckHandler(() => false);
       contents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -188,7 +190,6 @@ async function presentPassphrase(parent: BrowserWindow, target: string, signal: 
   }
 }
 
-/** Invoke only after platform RPC has verified the Host instance and owner. */
 export async function runSshWindowRequest(
   parent: BrowserWindow | null | undefined, request: unknown, signal: AbortSignal,
 ): Promise<boolean | string | null> {

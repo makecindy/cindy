@@ -126,8 +126,6 @@ describe('SessionInfoMeta PR 徽标', () => {
     expect(container.querySelector('[aria-hidden].rounded-full')).toBeNull();
   });
 
-  // Unit: SessionInfoMeta PR badge lights the same accent corner dot for failed CI checks
-  // and exposes failed-check counts in hover title (both standalone and alongside unresolved threads).
   it('open/draft 仅有 CI 检查失败时打同款角点并在 hover title 显示失败数', () => {
     status = {
       ok: true,

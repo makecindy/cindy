@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseRemoteUtilityRequest, parseRemoteUtilityResponse } from '../remoteUtilityText.js';
 
-// Unit: new wire entry points have no existing coverage; reject unserializable options,
-// oversize UTF-8 input and forged diagnostics while preserving real HTTP failures.
 const route = { providerId: 'openai', agentKind: 'codex', model: 'test' };
 const run = { version: 1, op: 'run', hostEpoch: 'epoch', requestId: 'one', route, prompt: 'hello', options: {} };
 describe('remote utility wire contract', () => {

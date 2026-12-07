@@ -1,24 +1,3 @@
-/**
- * TodoListCard
- * ---------------------------------------------------------------------------
- * 计划清单常驻胶囊(composer 上方,PinnedPlanPanel 专用)。
- *
- * 交互与形态 1:1 对齐 Codex IDE 扩展:
- *   - 收起态:居中小胶囊 `[进度 icon] Step N / M`,不占整行宽度;
- *   - 鼠标悬停时临时展开,移开即收起;点击/Enter 后固定展开,再次触发立即收起。
- *     浮层绝对定位(bottom-full),不改变 composer overlay 的实测高度,
- *     消息流不会因 hover 抖动。
- *   - 浮层行:completed 灰(check 圆圈),in_progress 高亮(与空心圆同径的圆环 +
- *     环内光点;Agent 工作中光点 2.4s 原地呼吸,会话空闲常亮静止,reduced-motion 静止;
- *     动画只挂 HTML 元素),pending 正常前景色(空心圆圈)。
- *   - 胶囊图标使用静态灰度进度圆环表达当前步骤位置(它表达"第几步",不是
- *     loading 语义,不旋转);进度变化只通过圆环长度的短过渡反馈。
- *
- * 颜色沿用 ToolCallCard 同套 token(设计系统零阴影,浮层用 1px 边框):
- *   --msg-tool-card-text:    primary(icon、in_progress/pending 文本)
- *   --msg-tool-card-chevron: secondary(completed 置灰)
- */
-
 import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   ChevronDown,
@@ -34,21 +13,10 @@ import type { MessageRenderTodoItem } from '@cindy/maker-shared/message-render';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
-// ---------------------------------------------------------------------------
-// Types — normalized agent plan/todo item
-// ---------------------------------------------------------------------------
-
 export type TodoItem = MessageRenderTodoItem;
 
 type FlyoutOpenMode = 'closed' | 'hover' | 'pinned';
 
-/**
- * 静态灰度进度圆环。
- *
- * 这里没有 loading 语义:圆环表达计划当前位于第几步,而不是告诉用户“还在转”。
- * SVG 本身不挂常驻动画;步骤变化时只过渡 stroke-dashoffset,避免在聊天底部制造
- * 持续运动和额外注意力竞争。
- */
 function ProgressRing({
   progress,
   size,
@@ -101,13 +69,6 @@ function ProgressRing({
   );
 }
 
-/**
- * 进行中步骤:与旁边空心圆同径同粗的圆环(lucide 24 网格 r=10、描边 1.5,按 18px 缩放),
- * 环内一颗光点。旋转弧线读起来像 loading,会把注意力从步骤文字上拽走;光点只在 Agent
- * 确实在跑时(animated)原地柔和呼吸,会话停下后常亮静止,不谎报还在执行。
- * 光点用边框画实心,浏览器强制配色时仍可见;呼吸只动 opacity / transform,挂在 HTML
- * 元素上(SVG 常驻动画红线),reduced-motion 与窗口隐藏由 globals.css 统一冻结。
- */
 function PlanInProgressIcon({
   animated,
   variant,
@@ -139,19 +100,11 @@ function PlanInProgressIcon({
   );
 }
 
-/**
- * InlinePlanCard —— 计划在聊天时间线里的主呈现。
- *
- * 计划默认留在产生它的消息位置，用户滚回任务经过时能直接看到完整清单；
- * composer 上方的 TodoListCard 只在这张卡离开可见区域后接力。两者消费同一份
- * todos，但交互职责不同：流内卡负责阅读与历史，胶囊负责滚动后的轻量提醒。
- */
 export const InlinePlanCard = memo(function InlinePlanCard({
   todos,
   animated = false,
 }: {
   todos: TodoItem[];
-  /** 只有会话确实在跑时，进行中行的光点才呼吸；失败/中断后的历史卡保持常亮静止。 */
   animated?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -256,10 +209,6 @@ export const InlinePlanCard = memo(function InlinePlanCard({
   );
 });
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
 export const TodoListCard = memo(function TodoListCard({
   todos,
   animated = false,
@@ -267,13 +216,8 @@ export const TodoListCard = memo(function TodoListCard({
   onDismiss,
 }: {
   todos: TodoItem[];
-  /**
-   * 会话运行时进行中步骤的光点呼吸，停止、失败或中断时常亮。
-   */
   animated?: boolean;
-  /** Composer/chat column width. Keeps the flyout inside clipped compact panes. */
   maxWidth?: CSSProperties['maxWidth'];
-  /** Hide the current rendered snapshot without mutating the agent's plan state. */
   onDismiss?: () => void;
 }) {
   const { t } = useTranslation();
@@ -345,7 +289,6 @@ export const TodoListCard = memo(function TodoListCard({
           data-plan-pill-anchor="true"
           className="pointer-events-auto relative inline-flex items-center justify-center"
         >
-          {/* Collapsed pill — `[icon] Step N / M`,点击/Enter 也可切换浮层(键盘可达)。 */}
           <button
             type="button"
             onClick={() => {
@@ -357,7 +300,6 @@ export const TodoListCard = memo(function TodoListCard({
               'flex items-center gap-2 rounded-full',
               'border border-[var(--msg-tool-card-border)]',
               'bg-[var(--msg-tool-card-bg)]',
-              // 28px 紧凑高度:计划槽位仍保持 32px,上下各留约 2px,避免胶囊贴住输入框。
               'px-3.5 py-1.5',
               'cursor-pointer select-none',
               'hover:opacity-80 transition-opacity',
@@ -377,7 +319,6 @@ export const TodoListCard = memo(function TodoListCard({
             </span>
           </button>
 
-          {/* 只让 hover 热区跟随胶囊；完整浮层则相对 composer 中央区域定位。 */}
           {renderFlyout && (
             <div
               className="absolute bottom-full left-1/2 h-3 min-w-full -translate-x-1/2"
@@ -386,9 +327,6 @@ export const TodoListCard = memo(function TodoListCard({
           )}
         </div>
 
-        {/* Hover flyout — 相对 composer 中央区域居中,被控提示把胶囊左推时也不会越界。
-            外层 .absolute 定位与内层 relative 动效卡片拆成两层，须标记 data-wallpaper-opaque
-            排除壁纸/桌面半透明规则，防止盖在消息正文上时透出底层文字。 */}
         {renderFlyout && (
           <div
             id={flyoutId}
@@ -446,7 +384,6 @@ export const TodoListCard = memo(function TodoListCard({
               >
                 {todos.map((todo, i) => (
                   <div key={i} className="flex h-[30px] items-center gap-2.5">
-                    {/* Icon */}
                     {todo.status === 'completed' && (
                       <CircleCheck
                         size={18}
@@ -465,7 +402,6 @@ export const TodoListCard = memo(function TodoListCard({
                       />
                     )}
 
-                    {/* Text — 对齐 Codex:completed 置灰,in_progress 高亮,pending 正常。 */}
                     <span
                       className={cn(
                         'mt-px truncate text-13',

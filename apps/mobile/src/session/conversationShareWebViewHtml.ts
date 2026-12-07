@@ -24,24 +24,16 @@ import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
 export type ConversationShareAvatarPreset = "cindy" | "dash" | "lizi";
 
-/** Optional group-chat speaker identity rendered beside messages in group share images. */
 export interface ConversationShareAuthor {
-  /** Stable speaker key for grouping adjacent messages from the same author without a gap. */
   key: string;
-  /** Speaker display name shown above the message. */
   name: string;
   isBuddy?: boolean;
-  /** Optional avatar image URI prepared into `message.images`. */
   avatarUri?: string;
-  /** Bundled preset avatar (`cindy://avatar/preset/*`). */
   avatarPreset?: ConversationShareAvatarPreset;
-  /** Single emoji or initial grapheme used when no image is available or decoding fails. */
   avatarText: string;
-  /** Optional circular tint background color for text/emoji fallback. */
   avatarBackground?: string;
 }
 
-/** 分享图只含消息内容：1:1 会话不带消息来源；群聊可携带发言人头像与名字以区分角色。 */
 export interface ConversationShareMessage {
   attachments?: readonly ConversationShareAttachment[];
   author?: ConversationShareAuthor;
@@ -50,15 +42,12 @@ export interface ConversationShareMessage {
   body: string;
   bodyParts?: readonly ConversationShareBodyPart[];
   secondaryBody?: string;
-  /** 自己发的消息:聊天里按「我的消息气泡颜色」着色,分享图同样着色。 */
   ownUserBubble?: boolean;
-  /** Export-only decoded images, keyed by attachment/Markdown/avatar source. */
   images?: ReadonlyMap<string, ConversationShareImage>;
   richStateKey?: string;
   richValues?: Readonly<Record<number, RichValues>>;
 }
 
-/** In a group, only the viewer's messages use the right-hand bubble. */
 export function conversationShareBubbleKind(message: ConversationShareMessage): ConversationShareMessage["kind"] {
   if (message.author) return message.ownUserBubble ? "user" : "assistant";
   return message.kind;
@@ -93,7 +82,6 @@ export interface ConversationShareWebViewColors {
   textPrimary: string;
   textSecondary: string;
   textTertiary: string;
-  /** 「我的消息气泡颜色」;默认外观为 null,沿用 surfaceElevated / border。 */
   ownUserBubble?: { background: string; border: string } | null;
   dark?: boolean;
   syntax: NonNullable<SelectableMarkdownHtmlOptions["syntaxColors"]>;
@@ -108,13 +96,10 @@ export interface BuildConversationShareHtmlOptions {
   selectedMessages: readonly ConversationShareMessage[];
 }
 
-/** 左右边距与聊天消息流一致(spacing.lg),同一屏宽下换行位置相同;上下留白给分享卡片。 */
 export const CONVERSATION_SHARE_PADDING_X = spacing.lg;
 export const CONVERSATION_SHARE_PADDING_Y = spacing.xl;
-/** 气泡与 chip 描边对应聊天里的 StyleSheet.hairlineWidth。 */
 export const CONVERSATION_SHARE_HAIRLINE = 0.5;
 
-/** 使用聊天面板的视口（双栏时不是整个窗口），两种出图路径共用可读宽度。 */
 export function buildConversationShareContentWidth(viewport: {
   width: number;
   height: number;
@@ -214,9 +199,6 @@ function buildMessageHtml(
   const visibleTexts = texts.map((text) =>
     conversationShareReadableBody(message, text),
   );
-  // Redaction can consume image delimiters as well as URLs. Let the existing
-  // SVG path own all image-bearing text that needs redaction, even when image
-  // preparation failed; never parse damaged Markdown or expose its source URL.
   if (
     visibleTexts.some((text) => redactSensitiveText(text) !== text) &&
     visibleTexts.some((text) => collectMobileMarkdownImages(text).length > 0)
@@ -224,12 +206,9 @@ function buildMessageHtml(
     throw new Error("conversation-share-image-requires-svg");
   }
   const readable = conversationShareReadableBody(message, message.body);
-  // Parse operations before redaction: changing a string inside JSON can invalidate the whole document.
-  // Cross-node secrets still take the existing whole-message redaction fallback.
   if (readable !== redactSensitiveText(readable)) {
     message = { ...message, body: readable, richValues: undefined };
   }
-  // Rich part keys are source offsets into the unmodified conversation body.
   const body =
     message.kind === "assistant"
       ? message.body
@@ -282,7 +261,6 @@ function buildMessageHtml(
     message.attachments ?? [],
     message.images,
   );
-  // 与聊天气泡同一套疏密档:短消息上下更紧凑,带附件 / 补充说明时间距更大。
   const bubbleKind = conversationShareBubbleKind(message);
   const density = summarizeMessageBubblePresentation({
     attachmentCount: message.attachments?.length ?? 0,
@@ -397,7 +375,6 @@ function buildConversationShareCss({
   textTertiary: string;
   width: number;
 }): string {
-  // 尺寸与间距照搬聊天消息流(MessageRenderer):同屏宽下换行、气泡与附件一致。
   const layout = buildMessageContentLayout({ screenWidth: width });
   const bodyGap = spacing.lg;
   return `

@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createRemoteUtilityHost, type RemoteUtilityHostDeps } from '../host.js';
 
-// Unit: no prior coverage for this handler; exercise permission and cancellation races
-// through the production entry, including a stale outbox result and a changed owner.
 const route = { providerId: 'openai', agentKind: 'codex' as const, model: 'model' };
 const request = { version: 1, op: 'run', hostEpoch: 'epoch', requestId: 'id', prompt: 'private', options: {}, route };
 const success = { ok: true as const, text: 'answer', providerId: 'openai', model: 'model', transport: 'codex-responses' as const };

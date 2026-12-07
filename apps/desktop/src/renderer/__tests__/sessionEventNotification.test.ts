@@ -94,10 +94,6 @@ describe('shared session event notifications', () => {
     });
   });
 
-  // #9317 / unit: the production sender is the only place that reaches main.
-  // A needs-reply or error must carry the turn identity the hook built, or main
-  // never records it and the same event toasts again. A completion keeps its own
-  // turn identity there, so its id must not ride along (main rejects it).
   it('forwards the alert identity for a needs-reply or error and drops it on completion', () => {
     sendSessionEventNotification('session-1', 'Task', 'needs-reply', { alertEventId: 'turn:100:ask:1' });
     sendSessionEventNotification('session-1', 'Task', 'error', { alertEventId: 'turn:100:error' });
@@ -122,8 +118,6 @@ describe('shared session event notifications', () => {
     });
   });
 
-  // #6754 review 4373832299 / unit: persisted sources and bindings do not prove
-  // that this request has an IM pointer. Main resolves the actual request target.
   it.each([
     { source: 'desktop', openId: null, attached: false, fallback: true },
     { source: 'feishu', openId: 'ou_native', attached: false, fallback: true },
@@ -138,7 +132,6 @@ describe('shared session event notifications', () => {
     resolveBinding.mockResolvedValue({ attached: entry.attached });
 
     sendSessionEventNotification('handoff', 'Task', 'needs-reply', { inputHandoff: true, inputHandoffRequestId: 'request-1' });
-    // Desktop must not wait for the asynchronous route lookup.
     expect(showSessionEvent).toHaveBeenCalledWith({
       sessionId: 'handoff', title: 'Task', kind: 'needs-reply',
       channels: { desktop: true, feishu: false, mobile: false },
@@ -191,9 +184,6 @@ describe('shared session event notifications', () => {
     expect(resolveBinding).not.toHaveBeenCalled();
   });
 
-  // #13214 / unit: renderer only enforces the global desktop notification preference;
-  // live Agent Notch display visibility and Live Activity ownership are decided in main
-  // so a disconnected external display can fall back to OS notifications.
   it.each(['done', 'needs-reply', 'error'] as const)('leaves %s desktop arbitration to main while honoring the global desktop toggle', (kind) => {
     gates.feishu = true;
     gates.desktop = true;
@@ -218,7 +208,6 @@ describe('shared session event notifications', () => {
 
     sendSessionEventNotification('remote-1', 'Fix login', 'done', { remoteDevice: true });
 
-    // 未读归属那台设备:本机 Dock 角标两条标记路径都不记。
     expect(markAttention).not.toHaveBeenCalled();
     expect(showSessionEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -228,8 +217,6 @@ describe('shared session event notifications', () => {
     );
   });
 
-  // Older execution hosts send pending, then teammate (or nothing) for a V1 background task's
-  // completion; newer hosts never send either. The controller keeps honouring both.
   it.each([true, false])('uses an older execution host decision for remote mobile/Feishu completion calls (%s)', async handled => {
     gates.feishu = true;
     const frame = { sessionId: 'remote-task', phase: 'completed', attention: true, compactDetail: 'Final result' } as const;

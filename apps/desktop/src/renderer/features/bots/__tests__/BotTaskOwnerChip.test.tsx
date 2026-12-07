@@ -11,7 +11,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: ({ bot }: any) => <span data-avatar={bot.name} /> }));
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: mocks.ensure }));
-// The delegation projection of the same follow scopes the sidebar mark reads; the chip adds no second ownership rule.
 vi.mock('../botFollowScopes', () => ({
   useSessionDelegatingBot: (session: { id: string }) => mocks.delegators.get(session.id) ?? null,
 }));

@@ -1,10 +1,3 @@
-/**
- * Settings for the shared auxiliary-model chain: the options a window may choose from, patch
- * validation, the connection test and the save that runs it. Shared with the Node Host;
- * auxiliary-model-settings.ts builds the single Desktop instance and its IPC. Every port is read
- * when called, never when the settings are created.
- */
-
 import { z } from 'zod';
 import type { Catalog, ModelDisableOverrides } from '@cindy/model-providers';
 
@@ -45,12 +38,9 @@ type RequestUtilityText = OneShot['requestUtilityText'];
 type SettingsStore = ReturnType<typeof createAuxiliaryModelSettingsStore>;
 
 export interface AuxiliaryModelSettingsPorts {
-  /** The signed-in owner; a test or save started for another owner is dropped. */
   ownerScopeKey(): string;
-  /** An account switch is under way. */
   isSessionBoundaryPending(): boolean;
   getCatalog(): Catalog;
-  /** Display name of the Cindy AI provider in the current locale. */
   cindyAiProviderName(): string;
   readModelDisableOverrides(): ModelDisableOverrides | undefined;
   readProviderOrder(): readonly string[];
@@ -63,16 +53,13 @@ export interface AuxiliaryModelSettingsPorts {
   readSettings: SettingsStore['readAuxiliaryModelSettings'];
   readSettingsState: SettingsStore['readAuxiliaryModelSettingsState'];
   writeSettingsPatch: SettingsStore['writeAuxiliaryModelSettingsPatch'];
-  /** A check that the chosen routes still resolve as they did (oneShotCandidates captureAuxiliaryRoutes). */
   captureRoutes: OneShot['captureAuxiliaryRoutes'];
   requestText: RequestUtilityText;
   getMaker(): Promise<Parameters<RequestUtilityText>[0]>;
   expandRouteRef(routeId: string): string[];
   buildRouteOptions: typeof buildAuxiliaryRouteOptions;
-  /** Refresh the merged-provider routes before a window reads the settings. */
   refreshModelGroups(): Promise<unknown> | undefined;
   getEffectiveChain(): EffectiveAuxiliaryModelChain;
-  /** Route health (auxiliaryModelRouteHealthCore.ts) and chain health (auxiliaryModelHealthServiceCore.ts). */
   recoverTestedRoutes(refs: readonly string[]): void;
   retainRoutes(chain: EffectiveAuxiliaryModelChain, saved: boolean): void;
   dismissNotice(sessionId: string, noticeId: number): void;
@@ -156,10 +143,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     };
   }
 
-  /**
-   * Return currently usable choices plus any persisted-but-unavailable selections.
-   * The latter remain visible and removable without becoming selectable elsewhere.
-   */
   function buildAuxiliaryModelOptions(args: {
     settings: AuxiliaryModelSettings;
     catalog: Catalog;
@@ -238,7 +221,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     const maker = deps?.maker ?? (await ports.getMaker());
     const models = patch.models ?? [];
     for (const ref of models) {
-      // 一格选的是路由：测路由此刻会先用的那个本机模型；本机一个能用的成员都没有就算这一格不可用。
       const routeId = auxiliaryRouteRefId(ref);
       const expanded = routeId !== null ? ports.expandRouteRef(routeId) : null;
       if (expanded && expanded.length === 0) return { ok: false, model: ref, reason: 'model_unavailable' };
@@ -268,11 +250,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   let latestSave = 0;
 
-  /**
-   * The persistence boundary owns the connection test. Runtime settings and
-   * future IPC callers therefore cannot write a new model chain without first
-   * exercising every selected route through the real one-shot dispatcher.
-   */
   async function saveAuxiliaryModelSettings(
     rawPatch: unknown,
     allowedPins: ReadonlySet<string>,
@@ -293,7 +270,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       if (ports.isSessionBoundaryPending() || ports.ownerScopeKey() !== owner) throwIpcError('INVALID_PARAMS', 'Session changed');
       if (!routesCurrent()) throwIpcError('INVALID_PARAMS', 'The selected connection changed during testing');
       if (revision !== latestSave) throwIpcError('INVALID_PARAMS', 'A newer auxiliary model configuration was requested');
-      // Also checked inside the store lock: a save from an earlier read must not replace a newer one.
       guard?.assertUnchanged();
     };
     assertCurrent();
@@ -332,18 +308,14 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       isCustomized: state.isCustomized,
       customizedKeys: state.customizedKeys,
       defaults: state.defaults ?? { models: [] },
-      // 智能路由排在具体模型前面，与选模型面板一致。
       options: [...ports.buildRouteOptions(usable, models), ...modelOptions],
     };
   }
 
-  /** 现在能存的路由引用：智能路由里此刻列着的那些(不管成员能不能用，执行前还会再判断)。 */
   function routeRefIds(): string[] {
     return ports.buildRouteOptions(new Map(), []).map((option) => option.id);
   }
 
-  /** Persisted intent ignores transient credential readiness, while execution
-   * still validates credentials and fails closed immediately before dispatch. */
   function allowedPins(): Set<string> {
     return new Set(
       buildTextOneshotPinOptions(
@@ -356,10 +328,8 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     );
   }
 
-  /** auxiliary-model-settings:get. */
   async function readSettingsForWindow(): Promise<AuxiliaryModelSettingsState> {
     try {
-      // 合并整个供应商的路由按供应商目录合成：先让配置读取带上此刻的目录(一秒内的重复读取共用一次，不等别的电脑)。
       await ports.refreshModelGroups()?.catch(() => undefined);
       return settingsWire();
     } catch (error) {
@@ -369,7 +339,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     }
   }
 
-  /** auxiliary-model-settings:set, and the runtime settings section. */
   async function updateAuxiliarySettings(rawPatch: unknown, guard?: AppSettingsWriteGuard) {
     try {
       const owner = ports.ownerScopeKey();
@@ -378,7 +347,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       const input = rawPatch && typeof rawPatch === 'object' ? (rawPatch as { models?: unknown }).models : undefined;
       const readCapabilities = ports.readRemoteCapabilities;
       if (readCapabilities && isValidAuxiliaryModelListInput(input)) {
-        // Reuse each device's capability read across the selected models.
         const reads = new Map<string, ReturnType<typeof readCapabilities>>();
         for (const ref of input) {
           if (persistedPins.has(ref)) continue;
@@ -411,7 +379,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     }
   }
 
-  /** auxiliary-model-settings:test. */
   async function testAuxiliarySettings(rawPatch: unknown): Promise<AuxiliaryModelSettingsTestResult> {
     try {
       const allowed = allowedPins();
@@ -427,7 +394,6 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     }
   }
 
-  /** auxiliary-model-health:dismiss. */
   function dismissNoticeForWindow(sessionId: unknown, noticeId: unknown): void {
     const args = z.tuple([z.string().min(1).max(200), z.number().int().positive()]).safeParse([sessionId, noticeId]);
     if (!args.success) throwIpcError('INVALID_PARAMS', 'Invalid auxiliary notice');

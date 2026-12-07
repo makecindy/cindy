@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit: execution capabilities and device catalogs must agree before a remote route can be saved.
-// Existing picker tests mock the selector and cannot detect a stale or forged capability response.
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 

@@ -29,7 +29,6 @@ export function ProviderTaskStatusDot({ status }: { status: ProviderTaskStatus }
 
 function TaskStatusLabel({ summary }: { summary: Summary }) {
   const { t } = useTranslation();
-  // Awaiting/error states may persist on older tasks outside the cached window.
   const atLeast = summary.truncated && summary.status !== 'running';
   const label = atLeast
     ? t(`${key}.count.${summary.status}AtLeast`, { amount: summary.count })
@@ -67,7 +66,6 @@ export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { s
 }
 
 
-/** One task entry controller for every detail header; no data hooks in the header itself. */
 export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
   provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[];
   pluginModels?: readonly { id: string; name: string }[];
@@ -93,8 +91,6 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
     rootRef,
     usageStatus: hasTasks && usage ? <span data-provider-tasks-pill><ProviderTaskPill summary={usage.summary} onClick={show}/></span> : undefined,
     menuItem, runningDot, onCloseAutoFocus,
-    // Received shares have no existing overflow action. Only create a menu when
-    // the task entry actually folds, leaving the existing Leave action intact.
     overflowOnly: (collapsed: boolean) => collapsed && hasTasks ? <DropdownMenu>
       <DropdownMenuTrigger asChild><Tip text={t('settings.providers.detail.moreActionsAria')}>
         <button type="button" data-provider-tasks-overflow-trigger data-settings-search-action="Opens the menu holding the collapsed task list entry; changes no setting" aria-label={t('settings.providers.detail.moreActionsAria')}
@@ -149,9 +145,6 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
     const { session, status, activityAt } = row;
     const selection = session.modelGroupBinding?.selection;
     const route = session.runtimeEffective ?? session;
-    // Same provider catalog/alias lookup and localized display name as the model picker.
-    // Prefer the task's own connection (including retained pool aliases), falling
-    // back to the selected provider's catalog if it has absorbed the old connection.
     const source = providerCatalog.find(candidate => candidate.id === route.providerId) ?? provider;
     const agent = dbToMakerAgentKind(route.agentKind);
     const modelName = row.modelName ?? pluginModels?.find(model => model.id === route.model)?.name ?? findCatalogModel(source, route.model, agent)?.name

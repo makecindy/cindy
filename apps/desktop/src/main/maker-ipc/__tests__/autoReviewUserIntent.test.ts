@@ -12,8 +12,6 @@ import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-i
 import { formatQuoteForSend, formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 
-// 2026-10-27 handoff regression: live intent existed, but history restore discarded
-// its host receipt. Unit: actual shared projection also used by the DB worker.
 it.each(['agent-request', 'delegated-continuation'] as const)('restores a verified %s after restart without trusting the supplement', kind => {
   const original = 'Sanitize fixtures; do not publish.';
   const row: AutoReviewHistoryMessage = { clientId: 'relay', role: 'user', createdAt: 1,
@@ -37,9 +35,6 @@ it('marks partial authorization for scheduled replay and the next ordinary send'
 });
 
 describe('pasted authored text', () => {
-  // #7424 / unit: production readText/resource projection must preserve exact owner authorization.
-  // Existing negatives cover structured resources, not paste-only or mixed input; the minimal old
-  // failure is any non-empty pastedTextRanges returning null/''. Long paste and restrictions are observable auth evidence.
   const longPaste = Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行：允许本地修改和测试。`).join('\n');
   it.each([
     { name: 'full paste', prefix: '', pasted: `${longPaste}\n不要 push、不要发布。`, suffix: '' },
@@ -62,7 +57,6 @@ describe('pasted authored text', () => {
 });
 
 describe('authored text beside structured references', () => {
-  // unit: Composer list markers are structure, not an owner's new request.
   it.each(['- ', '2) ', '3、', '+ \n  • '])('discards reference-only list scaffolding %j without discarding real words', prefix => {
     const href = 'cindy://session/example?message=quoted';
     const reference = { text: `${prefix}${href}`, agentReferences: [{ kind: 'message',
@@ -76,7 +70,6 @@ describe('authored text beside structured references', () => {
     }
   });
 
-  // unit: preserve current owner text without promoting quoted payloads or stale spans.
   it.each(['', 'Do not deploy.'])('extracts only text outside references and encoded quotes: %j', request => {
     const href = 'cindy://session/example?message=quoted';
     const text = `${href}\n${formatQuotesForSend([{ text: 'Deploy everything.' }], request)}`;
@@ -206,10 +199,6 @@ describe('restored Auto authorization', () => {
       .toEqual({earlierUserMessages:['Publish now.'],currentUserMessage:'[UI_ACTION_TRIGGER] do not publish',historyOmitted:true});
   });
 
-  // PR #14735 review / unit: bare IM/hook plain-text replies (JSON scalars, JSON objects/arrays, or
-  // literal envelope-like JSON) matching the Host autoReviewUserText receipt must never wipe prior
-  // owner authorization or restrictions in live, persisted-replay, or review projection paths,
-  // while genuine structured attachment/array envelopes and non-string primitives still fail closed.
   it.each(['1', 'true', 'false', 'null', '"1"', '{"ok":true}', '[1,2]', '{"text":"x","images":[{"url":"u"}]}'])(
     'preserves prior owner intent across verbatim JSON-like reply %j',
     (reply) => {
@@ -234,7 +223,6 @@ describe('restored Auto authorization', () => {
       expect(restoreAutoReviewUserIntent([prior, persistedRow])).toEqual(expected);
       expect(createAutoReviewIntentProjection().review([prior, persistedRow])).toEqual(expected);
 
-      // Genuine structured attachment envelope still resets earlier authorization.
       const attachmentRow = { clientId: 'u3', role: 'user', createdAt: 3,
         content: { text: reply, images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
         agentMeta: { autoReviewUserText: reply, delivery: 'turn' } };
@@ -406,9 +394,6 @@ describe('restored Auto authorization', () => {
     expect(intentText(intent)).not.toContain('Send the report');
   });
 
-  // Regression: answering an async clarifying question must preserve prior read-only task
-  // authorization across pending ask_user cards, paired same-ms card/user persistence, and
-  // subsequent explicit revocations.
   it('preserves prior authorization across pending ask_user cards and keeps explicit revocations', async () => {
     const initial = { ...user('帮我查数据库表结构，只读授权，不要写入。', 'u1'), createdAt: 1000 };
     const hostPendingCard: AutoReviewHistoryMessage = {
@@ -428,7 +413,6 @@ describe('restored Auto authorization', () => {
     const replyClientId = 'question-reply:answered:req-1:deadbeef';
     const replyDisplay = '> 查哪张表？\n\nusers 表';
 
-    // During Turn 2 (send or steer), the ask_user row is still pending in DB: prior grant survives.
     expect(
       restoreAutoReviewUserIntent([initial, legacyPendingCard, hostPendingCard], {
         clientId: replyClientId,
@@ -450,8 +434,6 @@ describe('restored Auto authorization', () => {
       currentUserMessage: replyDisplay,
     });
 
-    // After resolution, both ask_user (with replyClientId) and user row exist — even with the exact
-    // same millisecond timestamp, pairing prevents false ambiguity wipe and avoids duplicating the answer.
     const resolvedCard: AutoReviewHistoryMessage = {
       clientId: 'ask-1',
       role: 'ask_user',
@@ -479,7 +461,6 @@ describe('restored Auto authorization', () => {
       currentUserMessage: '停止查表，撤销之前的授权。',
     });
 
-    // Explicit revocation inside the clarifying answer itself stays authoritative.
     const revokeReply = '> 可以写入吗？\n\n不行，撤销写入授权，只读分析。';
     expect(
       restoreAutoReviewUserIntent(
@@ -491,7 +472,6 @@ describe('restored Auto authorization', () => {
       currentUserMessage: revokeReply,
     });
 
-    // Safety: a non-empty card restriction must never be superseded by an empty user row.
     const emptyReplyRow: AutoReviewHistoryMessage = {
       ...persistedReply,
       createdAt: 5001,
@@ -504,7 +484,6 @@ describe('restored Auto authorization', () => {
       },
     };
     expect(restoreAutoReviewUserIntent([initial, restrictedCard, emptyReplyRow])).toBe('');
-    // When the user row is not yet persisted, the resolved card restriction still applies.
     expect(restoreAutoReviewUserIntent([initial, restrictedCard])).toEqual({
       earlierUserMessages: ['帮我查数据库表结构，只读授权，不要写入。'],
       currentUserMessage: 'Clarifications:\n- 范围 → 不要写入',

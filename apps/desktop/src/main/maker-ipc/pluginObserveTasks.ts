@@ -13,10 +13,6 @@ import { createCanonicalSessionRightStatusBatchReader, type PersistedSidebarActi
 const MAX_PROJECT_TASKS = 200;
 const projectKey = (dir: string) => projectKeyComparisonKey(`local:${dir}`, process.platform);
 
-/**
- * Same visibility as plugin targets, plus archived tasks; excludes dialogues. A task whose Agent
- * runs on another computer or a shared provider is still a local task; SSH tasks are not.
- */
 const visibleTask = and(
   pluginObservableSessionFilter(),
   eq(sessions.workspaceKind, 'project'),
@@ -53,7 +49,6 @@ async function registeredProjectKey(snapshot: CurrentDbClientSnapshot, project: 
   return key;
 }
 
-/** Sidebar rule: a local lead shows its workers' error, then awaiting, above its own status. */
 function withWorkerAttention(own: SessionRightStatus, workers: SessionRightStatus[]): SessionRightStatus {
   if (own === 'error' || workers.includes('error')) return 'error';
   if (own === 'awaiting' || workers.includes('awaiting')) return 'awaiting';
@@ -100,7 +95,6 @@ async function readObserveStatuses(
   return statuses;
 }
 
-/** Metadata-only task list for one registered local project. */
 export async function listPluginObserveTasks(project: string): Promise<PluginObserveTask[]> {
   const read = captureObserveRead();
   const { snapshot, db, assertCurrent } = read;
@@ -136,7 +130,6 @@ export async function listPluginObserveTasks(project: string): Promise<PluginObs
   }));
 }
 
-/** The record owner is the selected database. SSH and agent-device fields describe execution. */
 export async function listPluginSessionStatuses(
   ids: string[], delivery: 'local' | 'device-link' = 'local', readLive?: ReadSessionActivityFlags,
 ): Promise<PluginSessionStatus[]> {
@@ -154,7 +147,6 @@ export async function listPluginSessionStatuses(
     const status = statuses.get(id);
     return status ? [{ id, status }] : [];
   });
-  // Device Link rechecks these IDs when it sends the reply, including queued deliveries.
   if (delivery === 'device-link' || result.length === 0) return result;
   const visible = await selectVisiblePluginSessionStatusIds(db, [...statuses.keys()]);
   assertCurrent();
@@ -162,7 +154,6 @@ export async function listPluginSessionStatuses(
   return result.filter(row => visibleIds.has(row.id));
 }
 
-/** Only a visible task of a registered local project may be opened. */
 export async function assertPluginObservableTask(taskId: string): Promise<void> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throw new Error('HOST_NOT_READY');

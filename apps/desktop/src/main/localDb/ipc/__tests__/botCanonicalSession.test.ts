@@ -65,7 +65,6 @@ import {
   sessions,
 } from '../../schema';
 
-// Host preference storage is outside this database/runtime integration test.
 vi.mock('../sessionCreatedBroadcast.js', () => ({ emitSessionCreated: vi.fn(), emitSessionListChangedLocally: vi.fn() }));
 vi.mock('electron-store', () => ({ default: class {
   private values = new Map<string, unknown>();
@@ -140,9 +139,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, default: { ...actual, rm: h.remove } };
 });
-// Legacy byte migration has its own real-storage suite.
 vi.mock('../legacyTeammateAvatar.js', () => ({ migrateLegacyTeammateAvatar: async () => false }));
-// Native activity UI is outside this database/runtime integration test.
 vi.mock('../../../agent-island/service.js', () => ({ getAgentIslandService: () => null }));
 vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   provisionDefaultBot: vi.fn(), markDefaultBotOffered: vi.fn(),
@@ -548,7 +545,6 @@ async function invoke(channel: string, body: unknown): Promise<any> {
 const capabilityDeps = {
   getMaker, getPluginRegistry, isBotToolsetAvailable,
   resolveBotAgentKind: async (): Promise<AgentKind | null> => 'pi',
-  // Same narrowing as the production wiring (maker-host/index.ts): Bot catalogs are built-in only.
   listMcpServers: async ({ agentKind, remoteHostId }: { agentKind: EngineKind; remoteHostId?: string }) => buildBotMcpCatalog({
     agentKind: requireBuiltinAgentKind(agentKind, 'teammate tools'), remoteHostId, providers: h.mcpProviders, builtinNames: getBuiltinMcpServerNames(),
     customServers: h.customMcpConfigs.map((config) => ({ ...config, updatedAt: 1 })),
@@ -557,7 +553,6 @@ const capabilityDeps = {
 const { list: findBotCapabilities, select: selectBotCapability } = createBotCapabilityService(capabilityDeps);
 
 beforeEach(async () => {
-  // 本文件不测归档保留，每个用例前显式清空全局恢复钩子以保持隔离。
   setSessionRestoreObserver(null);
   h.dbReady = true;
   setSessionOpeningModelAdmission(async body => body);
@@ -620,9 +615,6 @@ beforeEach(async () => {
   });
 });
 
-// #10847 / unit: the registered editor metadata query must check actual account ownership
-// without provisioning or hydrating any profiles. Existing list tests exercise those side effects.
-// Minimal input: an owned workspace whose profile-version JSON cannot be read.
 describe('Bot project ownership IPC', () => {
   const workspace = () => join(h.userDataDir, 'owners', testSha256(h.ownerScopeKey), 'bots', 'bot-1', 'workspace');
 
@@ -697,9 +689,6 @@ describe('Bot global model restore IPC', () => {
 });
 
 describe('Bot canonical Session lifecycle', () => {
-  // DB regression: an unanswered host write is not cancelled by the UI timeout.
-  // Prior persistence tests always awaited its receipt; unit form tests use a
-  // memory fake. Exercise real IPC + SQLite and read back the last chosen route.
   it('persists the latest model after an unconfirmed settings save finally completes', async () => {
     const original = await invoke('local-db:bots:get', 'bot-1');
     let baseline = normalizeBotSettingsPayload(original, original.name);
@@ -791,7 +780,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(result).toMatchObject({ capabilities: expect.arrayContaining([
       expect.objectContaining({ id: 'missing-tool', available: false, joined: true }),
     ]) });
-    // Reading the upgraded projection must not rewrite historical profile versions.
     expect(JSON.parse((h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1')
       .get('bot-1') as { capabilities_json: string }).capabilities_json)).toEqual(config);
   });
@@ -809,7 +797,6 @@ describe('Bot canonical Session lifecycle', () => {
     h.sqlite!.pragma('foreign_keys = ON');
   });
 
-  // cindy-bots-runtime.md §2: hidden/archive affects listing, not owner access to an original task.
   it.each(['hidden', 'archived'])('keeps %s companion tasks accessible by ID and live pushes while omitting default lists and companion resources', async (state) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -850,26 +837,19 @@ describe('Bot canonical Session lifecycle', () => {
     expect(source).not.toHaveProperty('capabilities');
     expect(source).not.toHaveProperty('sessions');
     expect((await listBotRemoteResourceSources()).map((row) => row.id)).toContain(created.id);
-    // Inbox (2026-11-20): the snooze lives on the conversation's Session; both the roster source
-    // and the local profile must mirror it, and it is absent while there is no conversation.
     const unset = { snoozedUntil: null, snoozedAt: null, userSendAt: null };
     expect(source?.inboxSnooze).toEqual(unset);
     h.sqlite!.prepare('UPDATE sessions SET snoozed_until = 3000, snoozed_at = 1000, user_send_at = 2000 WHERE id = ?').run(canonical.session.id);
     const snoozed = { snoozedUntil: new Date(3000).toISOString(), snoozedAt: new Date(1000).toISOString(), userSendAt: new Date(2000).toISOString() };
     expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze).toEqual(snoozed);
     expect((await invoke('local-db:bots:get', created.id)).inboxSnooze).toEqual(snoozed);
-    // A message another task sends with a tool does not move the Session's userSendAt; the
-    // newest message still counts as input, so the snoozed teammate comes back for it.
     await createMessage(canonical.session.id, { clientId: 'from-a-task', role: 'user', content: 'Please get a decision', createdAt: 5000 });
     expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze).toEqual({ ...snoozed, userSendAt: new Date(5000).toISOString() });
     expect((await invoke('local-db:bots:get', created.id)).inboxSnooze.userSendAt).toBe(new Date(5000).toISOString());
-    // Regression #11623: a reply starts before snoozing and seals afterwards. Its
-    // createdAt stays fixed, but the completed turn must wake both local and remote inboxes.
     await createMessage(canonical.session.id, { clientId: 'streamed-reply', role: 'assistant', content: 'Decision ready', createdAt: 6000 });
     h.sqlite!.prepare('UPDATE sessions SET snoozed_at = 7000, snoozed_until = 12000, active_turn_started_at = 5500, last_turn_ended_at = 8000 WHERE id = ?').run(canonical.session.id);
     expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze?.userSendAt).toBe(new Date(8000).toISOString());
     expect((await invoke('local-db:bots:get', created.id)).inboxSnooze.userSendAt).toBe(new Date(8000).toISOString());
-    // Starting another turn without a new visible reply cannot lend its end time to old text.
     h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = 9000, last_turn_ended_at = 10000 WHERE id = ?').run(canonical.session.id);
     expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze?.userSendAt).toBe(new Date(6000).toISOString());
     const bare = await invoke('local-db:bots:create', { id: 'no-chat-yet', name: 'Quiet', identitySource: '', capabilities: { permissions: 'auto' } });
@@ -891,7 +871,6 @@ describe('Bot canonical Session lifecycle', () => {
         model: route.model, provider_id: route.providerId, effort });
   });
 
-  // #14478: sidebar membership and the native project-rule directory are independent.
   it('opens and resumes an unregistered V2 main chat in the workspace containing its rules', async () => {
     const botId = 'bot-1';
     h.ownerScopeKey = 'v2-main-chat-workspace:1';
@@ -991,8 +970,6 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
-  // #15547, DB tier: two teammates choose the same model from separate Claude providers.
-  // Reopen the stored profiles and create sessions through IPC to check the provider survives both.
   it('persists each teammate Claude source through profile reload and canonical session creation', async () => {
     const model = 'claude-sonnet';
     const max = 'anthropic-sub-12345678';
@@ -1021,7 +998,6 @@ describe('Bot canonical Session lifecycle', () => {
       const route: BotModelRoute = { harness: 'pi', providerId: state === 'implicit' ? null : 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
       if (state === 'disconnected') h.providers[0]!.connected = false;
       if (state === 'deleted') h.providers = [];
-      // A stale backup from an older peer must not prevent saving a usable primary; 2026-11-26 single-model decision: only the first route is kept.
       const modelChainOverride = [route, { ...route, model: 'stale-backup' }];
       const saving = invoke('local-db:bots:update', { id: 'desktop-settings', capabilities: { modelChainOverride } });
       if (state === 'available' || state === 'implicit') {
@@ -1029,16 +1005,12 @@ describe('Bot canonical Session lifecycle', () => {
       } else {
         await expect(saving).rejects.toThrow('Model route unavailable');
         expect(h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all()).toEqual(before);
-        // Unrelated profile edits remain possible with an unavailable stored route.
         await expect(invoke('local-db:bots:update', { id: 'desktop-settings', name: 'Renamed' }))
           .resolves.toMatchObject({ name: 'Renamed' });
       }
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
-  // 依据：用户把伙伴恢复为跟随全局默认（默认是可用模型组）时，主进程用存下的兜底模型做 validateTaskModel 导致保存失败。
-  // 覆盖缺口：botCanonicalSession 既有校验用例只测纯具体模型，未覆盖全局默认是带 modelGroup 的路由且兜底源已断开。
-  // 最小失败输入（db/unit）：全局默认带 modelGroup 且兜底供应商已断开，伙伴从独立模型切回 modelChainOverride: null。
   it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
     await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
     const control = await import('../../../maker-ipc/appDefaultModelControl.js');
@@ -1102,7 +1074,6 @@ describe('Bot canonical Session lifecycle', () => {
       if (edit === 'rename') expect(saved.name).toBe('Renamed legacy');
       else expect(saved.skills).toEqual(['legacy-skill']);
       expect(control.validateTaskModel).not.toHaveBeenCalled();
-      // Actual model changes must still pass live validation.
       await expect(invoke('local-db:bots:update', { id, capabilities: {
         modelChainOverride: [{ ...route, model: 'another-unavailable-model' }],
       } })).rejects.toThrow('Model route unavailable');
@@ -1229,7 +1200,6 @@ describe('Bot canonical Session lifecycle', () => {
     }));
   });
 
-  // A durable accepted outcome must fence mirror cursors while its DB replay still fails.
   it.each([false, true])('blocks mirror progress until durable settlement replay succeeds (existing cursor=%s)', async existingCursor => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -1272,8 +1242,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(state.bot('bot-1')?.mirror?.createdAt).toBe(20 * 60_000);
   });
 
-  // #7095: the default companion seeded on a fresh computer is demoted mid-meeting; the take-over then
-  // writes the cloud profile onto that copy.
   describe('cloud take-over of a copy whose first meeting never finished', () => {
     const stored = () => JSON.parse(h.sqlite!.prepare(
       'SELECT v.capabilities_json AS json FROM bot_profile_versions v JOIN bot_profiles p ON p.id = v.bot_id AND p.current_version = v.version WHERE p.id = ?',
@@ -1287,15 +1255,11 @@ describe('Bot canonical Session lifecycle', () => {
         { replacesUnfinishedMeeting: true });
       expect(updated.name).toBe('Cindy');
       expect(stored().invitation).toBeUndefined();
-      // The take-over goes on to the main task, which a pending meeting would refuse.
       await expect(invoke('local-db:bots:create-canonical-session', {
         botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: updated.currentVersion,
       })).resolves.toMatchObject({ created: true });
     });
 
-    // The take-over retries about once a minute, and each try builds the main task from the live
-    // default: a follow-default companion on a computer with only a custom provider stops at the
-    // model guidance until the owner picks the companions' default model, then goes through unrestarted.
     it('retries into the main task once the owner sets the companions\' default model', async () => {
       await invoke('local-db:bots:create', { id: 'bot-follow', name: 'Cindy', capabilities: {} });
       h.providers = [{
@@ -1307,16 +1271,11 @@ describe('Bot canonical Session lifecycle', () => {
       try {
         await expect(createMain()).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
         await expect(createMain()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', reason: 'BOT_MODEL_REQUIRED' });
-        // Host-only explicit take-over path creates the canonical session with missingModel so cloud history
-        // can be imported and demotion lifted even before the owner picks a default model; IPC stays strict.
         const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
         const ensured = await ensureBotCanonicalSession('bot-follow', { allowMissingModel: true });
         expect(ensured).toMatchObject({ ok: true, missingModel: true });
-        // #12777 integration: retry after history import failed after creating the task.
-        // Reusing the same task must still guide the owner until their model becomes usable.
         const retry = () => ensureBotCanonicalSession('bot-follow', { allowMissingModel: true });
         await expect(retry()).resolves.toEqual(ensured);
-        // Creating a second bot confirms the IPC path still rejects until the owner picks a default model.
         await invoke('local-db:bots:create', { id: 'bot-follow-ipc', name: 'Cindy 2', capabilities: {} });
         const createIpcMain = () => invoke('local-db:bots:create-canonical-session', {
           botId: 'bot-follow-ipc', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
@@ -1334,9 +1293,6 @@ describe('Bot canonical Session lifecycle', () => {
       expect(stored().invitation).toMatchObject({ id: 'invite-1', stage: 'ready' });
     });
 
-    // #6897 + #7116 + #7213: database-only tests bypass the host's trusted restore flags.
-    // This unit fixture combines a name collision, pending meeting and rejected avatar;
-    // losing any flag blocks the main task or loses the persisted fallback provenance.
     it('takes over an unfinished meeting next to a same-named companion while retaining avatar provenance', async () => {
       const local = await invoke('local-db:bots:create', {
         id: 'same-name-local', name: 'Cloud companion', avatar: '🐈',
@@ -1369,13 +1325,9 @@ describe('Bot canonical Session lifecycle', () => {
     });
   });
 
-  // cloud-companions.md §3.1 (2026-10-26): a companion taken over from another computer may share its
-  // name with a different companion already here; the two stay independent.
   describe('cloud take-over next to a same-named local companion', () => {
     const names = () => h.sqlite!.prepare("SELECT id FROM bot_profiles WHERE display_name = 'Release Bot' ORDER BY id").pluck().all();
 
-    // #12587 (DB tier): a broken migration link makes ENOENT look like an empty
-    // project. Exercise the real host snapshot and uploader, with no network.
     it('preserves uploaded memories while a migrated workspace is unavailable', async () => {
       const botId = 'bot-1';
       h.ownerScopeKey = 'workspace-migration-cloud-fixture:1';
@@ -1421,8 +1373,6 @@ describe('Bot canonical Session lifecycle', () => {
       }
     });
 
-    // #10205 review, DB tier: the real host must use a source-only versioned update on
-    // the current home. Runtime fakes cannot prove local-file conflict detection or preservation.
     it.each([
       { field: 'identitySource', status: 'active' }, { field: 'userContextSource', status: 'active' },
       { field: 'identitySource', status: 'paused' }, { field: 'userContextSource', status: 'paused' },
@@ -1451,8 +1401,6 @@ describe('Bot canonical Session lifecycle', () => {
       expect(readFileSync(file, 'utf8')).toBe('New edit while the draft was open');
     });
 
-    // #10205 review, DB tier: the normal profile writer logs folder failures. The recovery
-    // action must not acknowledge them, and the same draft must retry a partially saved pair.
     it.each(['identitySource', 'userContextSource'] as const)('keeps the repair draft after a failed %s file write and retries it', async field => {
       const id = `repair-write-${field.toLowerCase()}`;
       await invoke('local-db:bots:create', { id, name: 'Local name', identitySource: 'Old identity', userContextSource: 'Old user' });
@@ -1495,8 +1443,6 @@ describe('Bot canonical Session lifecycle', () => {
       } finally { failure.mockRestore(); runtime.dispose(); }
     });
 
-    // #10112: fakeLocal never ran readText's 12000-character boundary. DB tier:
-    // real host creation/update and runtime recovery must agree, without losing text.
     it.each(['identitySource', 'userContextSource'] as const)('preserves the real source boundary through take-over: %s', async field => {
       const actor = { id: 'profile-actor', kind: 'bot', externalId: 'profile-limit', name: 'Profile limit', avatar: null, homeDeviceId: 'old-home' };
       let source = 'x'.repeat(12001);
@@ -1533,7 +1479,6 @@ describe('Bot canonical Session lifecycle', () => {
           .rejects.toMatchObject({ code: 'INVALID_PARAMS', failure });
         expect(await invoke('local-db:bots:get', actor.externalId)).toEqual(original);
         expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: false, code: 'FAILED', profileFailure: failure });
-        // This case exercises re-materialization of a handed-over copy, not in-place home editing.
         state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
         const repair = await runtime.repairProfile(actor.externalId, { action: 'read' });
         if (!repair.ok || !repair.draft) throw new Error('Missing recovery editor');
@@ -1551,8 +1496,6 @@ describe('Bot canonical Session lifecycle', () => {
       } finally { runtime.dispose(); companionHomes.reset(); }
     });
 
-    // #14697, DB tier: automatic take-over used to lose the missing-default reason inside
-    // the capabilities save. Exercise that save and the canonical history destination together.
     it('recovers the original companion after its destination default becomes usable', async () => {
       const botId = 'bot-1';
       const route = { harness: 'pi', providerId: 'xd', model: 'previous-choice', effort: 'high', fastMode: false };
@@ -1605,9 +1548,6 @@ describe('Bot canonical Session lifecycle', () => {
       }
     });
 
-    // #9960: the runtime preflight and the real host/SQLite creation must agree. The old
-    // materializer projection had no worker singleton, so relaxing only preflight was insufficient.
-    // DB tier; synthetic cloud, isolated SQLite; no Electron app or real account involved.
     it.each(['missing', 'remote', 'local', 'unregistered'] as const)('handles a local Cindy copy during take-over: %s', async location => {
       h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
         .run(JSON.stringify({ templateId: 'cindy' }), 'bot-1');
@@ -1638,8 +1578,6 @@ describe('Bot canonical Session lifecycle', () => {
         const result = await runtime.takeOver(actor.externalId);
         if (location === 'local' || location === 'unregistered') {
           expect(result).toEqual({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'bot-1', conflictingDeviceId: 'self' });
-          // The original active+absent/empty-state orphan remains protected, but the exact
-          // profile is readable through the settings route even when absent from cloud merge.
           expect(await invoke('local-db:bots:list', {})).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'bot-1' })]));
           expect(calls.every(call => call.method === 'GET')).toBe(true);
           expect(actor.homeDeviceId).toBe('old-home');
@@ -1647,10 +1585,8 @@ describe('Bot canonical Session lifecycle', () => {
           expect(result).toEqual({ ok: true });
           expect(await invoke('local-db:bots:get', actor.externalId)).toMatchObject({ id: actor.externalId, name: 'Cloud Cindy', status: 'active' });
           expect(actor.homeDeviceId).toBe('self');
-          // Recovery also takes the existing-copy path, without duplicating or changing the orphan.
           expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: true });
           expect(state.isDemoted(actor.externalId)).toBe(false);
-          // Ordinary creation must return the effective local Cindy, not the hidden old one.
           expect(await invoke('local-db:bots:create', { id: 'another_cindy', name: 'Another Cindy', templateId: 'cindy' }))
             .toMatchObject({ id: actor.externalId });
         }
@@ -1659,9 +1595,6 @@ describe('Bot canonical Session lifecycle', () => {
       } finally { runtime.dispose(); companionHomes.reset(); }
     });
 
-    // Regression (cloud-companions.md §6): the actual host + SQLite singleton must distinguish
-    // the exact externalId from a different Cindy, including legacy identity fingerprints.
-    // The pure materializer tests have no DB uniqueness constraint. DB tier; no user data/network.
     it.each(['same-id', 'different-id', 'legacy-identity'] as const)('restores Cindy by identity: %s', async scenario => {
       h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ?, identity_source = ? WHERE bot_id = ?')
         .run(JSON.stringify(scenario === 'legacy-identity' ? {} : { templateId: 'cindy' }),
@@ -1691,15 +1624,12 @@ describe('Bot canonical Session lifecycle', () => {
         expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(original);
         expect(state.isDemoted(id)).toBe(true);
         expect(state.bot(id)?.backedUp).toBeUndefined();
-        // The singleton no longer blocks after it is archived. This read alone must not create anything.
         h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = ?").run('bot-1');
         expect(await host.materializer!.findConflictingCindy!(id)).toBeNull();
       }
       expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').pluck().all()).toEqual(['bot-1']);
     });
 
-    // #6897 + #7213: the host create path must pass both flags into the real profile transaction.
-    // The database-only name checks below cannot catch an omitted host flag. No network is used.
     it('creates a same-named cloud copy with persisted fallback avatar provenance', async () => {
       const local = await invoke('local-db:bots:get', 'bot-1');
       const host = createCompanionCloudHost({
@@ -1784,9 +1714,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(updated.invitation.stage).toBe('avatar');
   });
 
-  // #6448: the read-back test above checks only the returned profile. This one also checks the saved
-  // profile version in SQLite and the update response, so a save that drops either choice is caught
-  // even if a later read happens to show it. Absent keys mean the defaults (follow off, handoff on).
   it('persists scheduler follow and input handoff choices to the saved profile version in both directions', async () => {
     for (const capabilities of [
       { allowSchedulerFollow: true, inputHandoff: false },
@@ -1815,14 +1742,11 @@ describe('Bot canonical Session lifecycle', () => {
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions } });
     expect(h.sqlite!.prepare('SELECT permission_mode AS mode FROM sessions WHERE id = ?').get(created.session.id)).toEqual({ mode });
     expect(setPermissionMode).toHaveBeenCalledWith(mode);
-    // Saving the same value repairs an old chat left at the prior permission mode.
     h.sqlite!.prepare("UPDATE sessions SET permission_mode = 'default' WHERE id = ?").run(created.session.id);
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions } });
     expect(h.sqlite!.prepare('SELECT permission_mode AS mode FROM sessions WHERE id = ?').get(created.session.id)).toEqual({ mode });
   });
 
-  // #6782, unit: real settings IPC and worker transaction. Earlier coverage did
-  // not commit a composer permission between the profile read and settings save.
   it.each([['ask', 'bypassPermissions', 'trusted'], ['trusted', 'ask', 'ask']])(
     'preserves a newer permission through an in-flight profile edit (%s -> %s)',
     async (previous, mode, expected) => {
@@ -1852,8 +1776,6 @@ describe('Bot canonical Session lifecycle', () => {
     },
   );
 
-  // #6782, unit: creation repairs in the worker before Main can see the old
-  // Profile. The returned repair receipt must still update an existing runtime.
   it('repairs legacy permissions during new channel creation and hot-switches an existing lane', async () => {
     const initial = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
     const created = await invoke('local-db:bots:create-canonical-session', {
@@ -1874,8 +1796,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect((await invoke('local-db:bots:get', 'bot-1')).capabilities.permissions).toBe('trusted');
   });
 
-  // P1 review: settings remain available when the canonical task/link is absent.
-  // Persisted rows alone never updated an already loaded IM runtime in this case.
   it('tightens a live channel from settings without a canonical link', async () => {
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'trusted' } });
     const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:orphan', title: 'Orphan' });
@@ -1889,8 +1809,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(lane.sessionId)).toBe('ask');
   });
 
-  // #6782, unit: an explicit idempotent edit is still a new permission intent.
-  // The previous diff only protected changed=true profile saves.
   it('commits an explicit same-value permission after a concurrent composer choice', async () => {
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
     const initial = await invoke('local-db:bots:get', 'bot-1');
@@ -1914,7 +1832,6 @@ describe('Bot canonical Session lifecycle', () => {
       .toEqual(['ask', 'ask']);
   });
 
-  // Actual Session serialization alone cannot order the surrounding DB commits.
   it('orders complete settings and composer permission commits with a real Session', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -1942,8 +1859,6 @@ describe('Bot canonical Session lifecycle', () => {
     h.validateCapabilityAdditions.mockImplementationOnce(async () => { validated(); });
     const settings = invoke('local-db:bots:update', { id: 'bot-1', name: 'Edited name', capabilities: { permissions: 'ask' } });
     await preflight;
-    // Let continuations already released by the completed validation reach either
-    // the native queue or the host commit fence; no wall-clock sleep is involved.
     await new Promise<void>(resolve => setImmediate(resolve));
     release();
     try {
@@ -2028,7 +1943,6 @@ describe('Bot canonical Session lifecycle', () => {
     const identitySource = `My customized ${templateId} identity`;
     await invoke('local-db:bots:create', { id, name: templateId, identitySource,
       avatar: `cindy://avatar/preset/${templateId}` });
-    // Replay an old persisted profile; the removed template is only historical metadata.
     const readConfig = () => JSON.parse((h.sqlite!.prepare(
       'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? ORDER BY version DESC LIMIT 1',
     ).get(id) as { capabilities_json: string }).capabilities_json);
@@ -2067,7 +1981,6 @@ describe('Bot canonical Session lifecycle', () => {
     const created = await invoke('local-db:bots:create', { id: 'file-first', name: 'File First', identitySource: 'Original identity' });
     const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
     writeFileSync(join(home, 'SOUL.md'), 'Identity written in an editor\n');
-    // A stale caller from before an unrelated concurrent save still loses the CAS.
     await invoke('local-db:bots:update', { id: created.id, name: 'File First 2', expectedVersion: 1 });
     await expect(invoke('local-db:bots:create-canonical-session', {
       botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -2132,14 +2045,12 @@ describe('Bot canonical Session lifecycle', () => {
       userContextSource: 'Stored user context',
     });
     const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
-    // A profile from before the Home existed: no editable files yet.
     rmSync(join(home, 'SOUL.md'));
     rmSync(join(home, 'memories', 'USER.md'));
     await invoke('local-db:bots:update', { id: created.id, pinned: true });
     expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe('Stored identity');
     expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8').trim()).toBe('Stored user context');
 
-    // Only SOUL.md missing: seeding fills it without resetting a hand-edited USER.md.
     rmSync(join(home, 'SOUL.md'));
     writeFileSync(join(home, 'memories', 'USER.md'), 'User context written in an editor\n');
     await invoke('local-db:bots:update', { id: created.id, pinned: false });
@@ -2163,7 +2074,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe('Identity written in an editor\n');
     expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('User context written in an editor\n');
 
-    // An explicit identity or user-context edit in settings writes only its own file.
     await invoke('local-db:bots:update', { id: created.id, identitySource: 'Identity from settings' });
     expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe('Identity from settings');
     expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('User context written in an editor\n');
@@ -2224,8 +2134,6 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  // #6897 (existing SQLite integration fixture): sync bookkeeping cannot be the only guard against
-  // publishing a fallback. Existing avatar tests never persisted this provenance.
   it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
     const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
     const readProvenance = (botId = created.id) => {
@@ -2318,7 +2226,6 @@ describe('Bot canonical Session lifecycle', () => {
       const resource = await botRemoteManagement.getEditor(context, 'create', 'zh-CN');
       return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input: intent });
     };
-    // Count durable profile inserts on B, including any accidental write during receipt recovery.
     h.sqlite!.exec('CREATE TEMP TABLE creation_writes (id TEXT); CREATE TEMP TRIGGER count_creates AFTER INSERT ON bot_profiles BEGIN INSERT INTO creation_writes VALUES (NEW.id); END');
     const writes = () => h.sqlite!.prepare('SELECT id FROM creation_writes ORDER BY rowid').all();
     const first = await submit();
@@ -2332,12 +2239,10 @@ describe('Bot canonical Session lifecycle', () => {
     expect(preparing.blocks).toContainEqual(expect.objectContaining({ id: 'invitation', data: { stage: 'skills' } }));
     expect(preparing.links).toEqual([]);
     expect(readFileSync(resolveSafe(profile.avatar).absPath)).toEqual(bytes);
-    // Receipt recovery must still return the existing teammate after its provider disconnects.
     h.providers[0]!.connected = false;
     try { expect(await submit()).toEqual(first); }
     finally { h.providers[0]!.connected = true; }
     expect(writes()).toEqual([{ id: botId }]);
-    // A second intent with the same name is a definite rejection across the registry IPC boundary.
     const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
     await expect(submit({ ...input, requestId: 'another-request-001' }).catch(transport.rethrowRegistryError))
       .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
@@ -2347,7 +2252,6 @@ describe('Bot canonical Session lifecycle', () => {
     if (opened?.kind !== 'navigate' || opened.target.kind !== 'resource') throw Error('Missing renamed buddy');
     expect(opened.target.ref.id).not.toBe(botId);
     expect(writes()).toEqual([{ id: botId }, { id: opened.target.ref.id }]);
-    // The host invitation worker owns progress; a reconnect cannot advance it.
     expect((await invoke('local-db:bots:get', botId)).invitation.stage).toBe('skills');
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'failed') WHERE bot_id = ?").run(botId);
     const failed = await botRemoteManagement.getInvitation(context, botId);
@@ -2414,9 +2318,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.showOpenDialog).not.toHaveBeenCalled();
   });
 
-  // #6889 unit: exercise the registered Bot source IPC in local mode,
-  // including sender and owner-boundary errors. Existing tests only saved
-  // avatars for an already-created Bot; source preparation must not mutate it.
   it('prepares a Bot avatar source in local mode without a profile write', async () => {
     h.ownerScopeKey = 'local:fixture:1';
     const filePath = resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png');
@@ -2470,7 +2371,6 @@ describe('Bot canonical Session lifecycle', () => {
       '../../../maker-ipc/botDefaultProvisioning');
     vi.mocked(provisionDefaultBot).mockImplementation(real.provisionDefaultBot);
     h.sqlite!.prepare('DELETE FROM bot_profiles').run();
-    // A fresh owner has no receipt, roster or history. No desktop list has run.
     h.ownerScopeKey = `mobile-first-${entry}:1`;
     const legacyList = () => runDeviceLinkInvokeContext(
       { controllerDeviceId: 'mobile-first', channel: 'local-db:bots:list' },
@@ -2490,7 +2390,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(first[0]).not.toHaveProperty('identitySource');
     await invoke('local-db:bots:list', undefined);
     expect(h.sqlite!.prepare('SELECT COUNT(*) AS n FROM bot_profiles').get()).toEqual({ n: 1 });
-    // Removing even all history cannot undo the account's one-time receipt.
     h.sqlite!.prepare('DELETE FROM bot_profiles').run();
     await expect(mobileList()).resolves.toEqual([]);
     await expect(invoke('local-db:bots:list', undefined)).resolves.toEqual([]);
@@ -2507,8 +2406,6 @@ describe('Bot canonical Session lifecycle', () => {
     let projectionFailed = false;
     h.listProviders.mockImplementation(async () => {
       if (!projectionFailed && h.sqlite!.prepare("SELECT id FROM bot_profiles WHERE id = 'cindy-default'").get()) {
-        // A provider read after the create transaction, before the presentation
-        // can complete. The invitation must already be queued at this point.
         expect(queued).toHaveBeenCalledWith('cindy-default', expect.any(Object), false);
         projectionFailed = true;
         throw new Error('Temporary provider projection failure');
@@ -2525,8 +2422,6 @@ describe('Bot canonical Session lifecycle', () => {
       expect(queued).toHaveBeenCalledTimes(1);
       const stored = h.sqlite!.prepare("SELECT capabilities_json AS config FROM bot_profile_versions WHERE bot_id = 'cindy-default'").get() as { config: string };
       expect(JSON.parse(stored.config).invitation).toMatchObject({ stage: 'skills' });
-      // A second remote read only sees durable history. It must not be needed
-      // to repair the lost queue entry, or create a second default teammate.
       expect((await list()).map(row => row.id)).toEqual(['cindy-default']);
       expect(queued).toHaveBeenCalledTimes(1);
     } finally {
@@ -2599,7 +2494,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await remoteList()).toEqual([expect.objectContaining({ id: discovered.id })]);
   });
 
-  // The profile and SQLite-backed chat must reopen on the selected harness even without built-in credentials.
   it.each([
     { harness: 'codex', model: 'gpt-5.6-sol', providerId: 'openai', effort: 'xhigh', fastMode: true },
     { harness: 'acp', model: 'chosen', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false },
@@ -2646,8 +2540,6 @@ describe('Bot canonical Session lifecycle', () => {
       botId: profile.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
     });
     expect(created.session.permissionMode).toBe(permissionMode);
-    // The permission chip persists the canonical task's choice. Reopening it must
-    // retain that choice rather than reapplying the profile's creation default.
     h.sqlite!.prepare('UPDATE sessions SET permission_mode = ? WHERE id = ?')
       .run('ask', created.session.id);
     const reopened = await invoke('local-db:bots:create-canonical-session', {
@@ -2891,7 +2783,6 @@ describe('Bot canonical Session lifecycle', () => {
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
     });
-    // All group lanes, including private digests, are visible owner tasks.
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     vi.mocked(emitSessionCreated).mockClear();
     const group = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group' });
@@ -2931,12 +2822,8 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
   });
 
-  // DB tier, review r4657940362. Verify the actual session chosen by the iMessage adapter and
-  // turn runner for two groups sharing one transport, beyond the HTTP receiver's dedup receipt.
   it('routes only the delegated iMessage group to its new teammate session', async () => {
     const { BlueBubblesIM } = await import('@cindy/im');
-    // The real companion lane resolver depends on desktop IPC for callbacks
-    // outside this routing test. Keep the iMessage adapter and its DB work real.
     vi.doMock('../../../maker-ipc/register', () => ({}));
     const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
       import('../../../im/imessage/adapter'),
@@ -2954,8 +2841,6 @@ describe('Bot canonical Session lifecycle', () => {
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
-    // The adapter, turn runner and lane DB are real. The desktop normally binds
-    // the vendor-options subscription when bootstrapping IM.
     const unbind = bindImRuntimeFixture({
       companionRoutes: createImCompanionRouteDeps,
       sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
@@ -2985,8 +2870,6 @@ describe('Bot canonical Session lifecycle', () => {
     if (!first.ok) throw new Error(first.message);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
-    // The owner archived the lane from the task list: the next message resumes it, not a second lane.
-    // Restoring re-reads the task row with its tags and IM origin, as in the production schema.
     h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
       CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
@@ -2994,7 +2877,6 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
     expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
-    // A restore failure other than deletion must surface for retry, never replace the lane.
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .rejects.toThrow(/Restore the managed task/);
@@ -3004,7 +2886,6 @@ describe('Bot canonical Session lifecycle', () => {
     const canonical = h.sqlite!.prepare(
       'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
     ).get(created.session.id);
-    // Same Home workspace, model and permission profile as the canonical chat.
     expect(h.sqlite!.prepare(
       `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
               s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
@@ -3041,7 +2922,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(fresh.ok && fresh.sessionId).not.toBe(first.sessionId);
   });
 
-  // Same topic contract through the authorized mobile channel, including empty lanes and roots with colons (unit).
   it.each(['local', 'remote'])('opens one private-chat topic per main-chat message via %s, with its own context note and timeline entry', async (entry) => {
     const topicInvoke = async (channel: string, body: unknown): Promise<any> => entry === 'local' ? invoke(channel, body)
       : runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel }, () => h.handlers.get(channel)!({}, body));
@@ -3050,11 +2930,9 @@ describe('Bot canonical Session lifecycle', () => {
     });
     const chatId = created.session.id;
     const insert = h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-    // Host-written messages such as the opening hello carry colons in their clientId.
     insert.run('m-root', 'bot-opening:inv-1', chatId, 'user', JSON.stringify({ text: 'Plan the launch post' }), 1_000);
     const root = { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' };
 
-    // A root outside the companion's main Chat cannot carry a topic.
     await expect(topicInvoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId: 'missing' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     const first = await topicInvoke('local-db:bots:dm-thread:ensure', { ...root, title: 'Plan the launch post' });
@@ -3079,7 +2957,6 @@ describe('Bot canonical Session lifecycle', () => {
       { id: first.sessionId, role: 'thread', status: 'active', threadRoot: { rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' } },
     ]) });
 
-    // Opened and left empty: no entry under the root yet.
     await expect(topicInvoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId })).resolves.toEqual([]);
     insert.run('t-1', 'topic-1', first.sessionId, 'user', JSON.stringify({ text: 'Shorter, please' }), 2_000);
     insert.run('t-2', 'topic-2', first.sessionId, 'assistant', JSON.stringify('Here is a shorter draft.'), 3_000);
@@ -3088,7 +2965,6 @@ describe('Bot canonical Session lifecycle', () => {
       replyCount: 2, lastReplyAt: 3_000, lastAssistantAt: 3_000, createdAt: expect.any(Number),
     }]);
 
-    // The topic's model context names its root; a rewound root is reported as unavailable, not guessed.
     const { readBotDmThreadContextNote } = await import('../../../maker-ipc/botDmThreadContext');
     expect((await readBotDmThreadContextNote(first.sessionId))?.text).toContain('Plan the launch post');
     await expect(readBotDmThreadContextNote(chatId)).resolves.toBeNull();
@@ -3114,20 +2990,17 @@ describe('Bot canonical Session lifecycle', () => {
       .run('m-quoted', 'quoted-1', chatId, 'assistant', JSON.stringify('Ship the launch post on Friday.'), 1_000);
     const { readReplyQuoteNote } = await import('../../../maker-ipc/chatReplyQuoteNote');
     const sent = (replyQuote: unknown) => JSON.stringify({ text: 'Why Friday?', images: [], files: [], replyQuote });
-    // The original comes from the chat itself; the excerpt the renderer sent is display only.
     const note = await readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'assistant', excerpt: 'forged' }));
     expect(note?.text).toContain('Ship the launch post on Friday.');
     expect(note?.text).not.toContain('forged');
     await expect(readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'system', excerpt: '' }))).resolves.toBeNull();
     await expect(readReplyQuoteNote(chatId, JSON.stringify({ text: 'no quote', images: [], files: [] }))).resolves.toBeNull();
-    // A quote that points elsewhere or at a rewound row says the original is unavailable.
     expect((await readReplyQuoteNote('other-session', sent({ clientId: 'quoted-1', role: 'assistant', excerpt: '' })))?.text)
       .toContain('不可用');
     h.sqlite!.prepare("UPDATE messages SET rewind_at = 5000 WHERE id = 'm-quoted'").run();
     const rewound = await readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'assistant', excerpt: '' }));
     expect(rewound?.text).toContain('不可用');
     expect(rewound?.text).not.toContain('Ship the launch post');
-    // An owner message with only an attachment is still there, not "unavailable".
     h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run('m-image', 'image-1', chatId, 'user', JSON.stringify({ text: '', images: [{ url: `xdt-image://${chatId}/chart.png`, originalName: 'chart.png' }], files: [] }), 2_000);
     const imageOnly = await readReplyQuoteNote(chatId, sent({ clientId: 'image-1', role: 'user', excerpt: 'chart.png' }));
@@ -3151,7 +3024,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await prependPrivateChatContext({ type: 'user', content: [image] }, imageOnly!, chatId, prepare))
       .toMatchObject({ content: [expect.objectContaining({ type: 'text' }), image] });
     expect(prepare).not.toHaveBeenCalled();
-    // A blob visible to this account needs a grant from the selected original session.
     const { recordBlob } = await import('../../../cindy-media/ledger');
     const hash = 'f'.repeat(64);
     const managedUrl = `cindy-media://blobs/${hash}.png`;
@@ -3356,7 +3228,6 @@ describe('Bot canonical Session lifecycle', () => {
       readMemoryIndex: async () => '# Bot facts\n- Durable fact',
     }, { persistSnapshot: false });
     expect(engineOn.makerMemoryEnabled).toBe(true);
-    // Both settings states resolve to the same Bot-owned memory space.
     expect(engineOff.makerMemoryScopeKey).toBe(engineOn.makerMemoryScopeKey);
   });
 
@@ -3440,7 +3311,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(allowed.includes('xdt_helper')).toBe(helperEnabled);
     expect(opts.botProfileContextPrompt?.includes('`list_agents`')).toBe(helperEnabled);
     expect(opts.botProfileContextPrompt?.includes('`find_teammate_capabilities`')).toBe(helperEnabled);
-    // Remote Claude/Codex mount helper but not the cindy plugin gateway.
     expect(opts.botProfileContextPrompt).not.toContain('ghost_list');
     expect(opts.botProfileContextPrompt).not.toContain('ghost_call');
   });
@@ -3562,12 +3432,7 @@ describe('Bot canonical Session lifecycle', () => {
     });
   });
 
-  // DB regression: shared learning used to leave running chats with the old
-  // memory/Skill index. Exercise hydrate + persisted applied snapshots, not hash
-  // implementation details; the minimal mutation keeps Profile and paths fixed.
   it.each(['canonical', 'channel', 'thread'])('refreshes shared learned resources in a running %s chat', async role => {
-    // Model successive completed bootstraps at distinct persisted times. Real
-    // millisecond ties otherwise make the existing latest-snapshot query arbitrary.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
     try {
@@ -3602,10 +3467,6 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
-  // PR #11992 review (P1): a refresh signal may skip the rebuild only after a
-  // real comparison. If the first runtime-applied write failed (Maker still
-  // publishes the runtime), there is no baseline: a later Profile change must
-  // still rebuild instead of being read as "unchanged".
   it('keeps rebuilding on refresh signals until an applied baseline exists', async () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
@@ -3617,7 +3478,7 @@ describe('Bot canonical Session lifecycle', () => {
         id: created.session.id, agentKind: 'codex', workingDir: created.session.workingDir,
         workspaceKind: 'dialogue', model: 'gpt-5', permissionMode: 'bypassPermissions',
       });
-      await hydrateBotProfileRuntime(makeOpts()); // started, but never marked applied
+      await hydrateBotProfileRuntime(makeOpts());
       await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: false } });
       const noBaseline = await hydrateBotProfileRuntime(makeOpts(), {}, { persistSnapshot: false });
       expect(noBaseline?.runtimeEpochChanged).toBe(false);
@@ -3691,13 +3552,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(refreshed?.runtimeEpochChanged).toBe(true);
   });
 
-  /*
-    「TA 学会的」闭环的挂载端:伙伴自己沉淀的技能必须在下一次会话真的被挂进去。
-
-    它们走独立的 ownSkills 通道,不进 catalog / configured —— allowlist 管的是
-    「用户允许这个伙伴保留哪些 harness 发现到的 Skill」,而这些是伙伴自己写的
-    文件,恒挂载,不该被用户的勾选误关掉。
-  */
   it('mounts the Bot\'s own learned Skills into the next task', async () => {
     await invoke('local-db:bots:update', {
       id: 'bot-1',
@@ -3746,17 +3600,14 @@ describe('Bot canonical Session lifecycle', () => {
         filePath: '/userdata/bot-skills/bot-1/skills/weekly-report/SKILL.md',
       },
     ]);
-    // Claude Code 只会开关它自己发现到的 Skill,所以还要给它一个本地 plugin 根。
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkillPluginRoots).toEqual([
       '/userdata/managed-teammate-skills/v1',
       '/userdata/bot-skills/bot-1',
     ]);
     expect(opts.botProfileContextPrompt).toContain('Use `update_teammate_profile`');
     expect(opts.botProfileContextPrompt).not.toContain('direct the user to the teammate’s model settings');
-    // The card details are on-demand (read_teammate_skill name=plugins); the core keeps the route.
     expect(opts.botProfileContextPrompt).toContain('Plugin logins go through `connect_account` cards on the trusted desktop.');
     expect(opts.botProfileContextPrompt).not.toContain('This remote runtime has no authorization cards');
-    // 用户配的 Skill 那一栏不受影响。
     expect(opts.botRuntimeProfile?.skillPolicy.catalog).toEqual([]);
   });
 
@@ -3785,7 +3636,6 @@ describe('Bot canonical Session lifecycle', () => {
       }),
     }, { persistSnapshot: false });
 
-    // 路径是本机的,远端 harness 打不开 —— 挂一串死路径比不挂更糟。
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toBeUndefined();
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkillPluginRoots).toBeUndefined();
     expect(opts.botProfileContextPrompt).not.toContain('`save_teammate_skill`');
@@ -3823,8 +3673,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(existsSync(userDataDir)).toBe(false);
     expect(requestRefresh).not.toHaveBeenCalled();
 
-    // Device-link control of a desktop runtime is still local: the execution
-    // target, not the caller's phone/transport, determines shelf availability.
     h.sqlite!.prepare('UPDATE sessions SET remote_host_id = NULL WHERE id = ?').run(sessionId);
     expect(await saveBotSkillForSession(input, deps)).toMatchObject({ ok: true, effective: 'next-turn' });
     expect(await listBotSkillsForSession({ callerSessionId: sessionId }, deps)).toMatchObject({
@@ -3862,11 +3710,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(opts.botProfileContextPrompt).not.toContain('local-only overlay');
   });
 
-  /*
-    伙伴在任务里刚学会一个技能,紧接着还得能续跑同一个任务。所以自有技能
-    不进 skillResources —— 那是冻结漂移检查的口径,进去就等于「一学会就
-    再也 resume 不了」。
-  */
   it('lets a Bot resume its own task right after it learned something new', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -3923,7 +3766,6 @@ describe('Bot canonical Session lifecycle', () => {
       },
     }, { persistSnapshot: false });
 
-    // The session starts with a degraded snapshot. No individual skill was identified as missing.
     expect(snapshot?.resolutionStatus).toBe('degraded');
     expect(snapshot?.unavailableSkills).toEqual([]);
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toBeUndefined();
@@ -4048,7 +3890,6 @@ describe('Bot canonical Session lifecycle', () => {
       await expect(invoke('local-db:bots:update', { id: 'bot-1', ...patch([id]) })).resolves.toMatchObject({ currentVersion: 2 });
       available = false;
       resolveBotAgentKind.mockClear();
-      // Retaining a now-unavailable reference must not prevent an unrelated edit or removal.
       await expect(invoke('local-db:bots:update', { id: 'bot-1', name: 'Saved name', ...patch([id]) })).resolves.toMatchObject({ name: 'Saved name' });
       await expect(invoke('local-db:bots:update', { id: 'bot-1', ...patch([]) })).resolves.toBeTruthy();
       expect(resolveBotAgentKind).not.toHaveBeenCalled();
@@ -4059,8 +3900,6 @@ describe('Bot canonical Session lifecycle', () => {
     const patch = (ids: string[]) => field === 'skills' ? { skills: ids } : { capabilities: { [field]: ids } };
     const selected = (profile: { skills: string[]; capabilities: { mcpServers: string[]; toolsets: string[] } }): string[] =>
       field === 'skills' ? profile.skills : profile.capabilities[field];
-    // Model-side writes use the same mutation with their captured version. The
-    // renderer has not received this new snapshot when its request reaches Main.
     await updateStoredBotProfile({ id: 'bot-1', ...patch(['external']) }, 1);
     const saved = await invoke('local-db:bots:update', {
       id: 'bot-1', ...patch(['local']), capabilityBaseline: { [field]: [] },
@@ -4070,8 +3909,6 @@ describe('Bot canonical Session lifecycle', () => {
       next: expect.objectContaining({ [field]: ['external', 'local'] }),
     }));
     expect(saved).not.toHaveProperty('capabilityBaseline');
-    // A trailing save can run before the merged response is rendered. Its local
-    // baseline still lacks external; removing local must leave external alone.
     const trailing = await invoke('local-db:bots:update', {
       id: 'bot-1', ...patch([]), capabilityBaseline: { [field]: ['local'] },
     });
@@ -4081,7 +3918,6 @@ describe('Bot canonical Session lifecycle', () => {
       id: 'bot-1', ...patch(['external', 'new-local']), capabilityBaseline: { [field]: ['external'] },
     });
     expect(selected(afterRemoval)).toEqual(['new-local']);
-    // Repeating the same local delta is idempotent.
     const repeated = await invoke('local-db:bots:update', {
       id: 'bot-1', ...patch(['external', 'new-local']), capabilityBaseline: { [field]: ['external'] },
     });
@@ -4099,8 +3935,6 @@ describe('Bot canonical Session lifecycle', () => {
     const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };
     h.customMcpConfigs.push(eventsConfig);
     await refreshCustomMcpProviders();
-    // Keep this test on the legacy direct provider path so the model-route
-    // admission guard still covers a transport unavailable to Codex.
     const eventsProviderIndex = h.mcpProviders.findIndex((provider) => provider.name === eventsConfig.id);
     expect(eventsProviderIndex).toBeGreaterThanOrEqual(0);
     h.mcpProviders[eventsProviderIndex] = new CustomMcpProvider(eventsConfig, () => null);
@@ -4144,8 +3978,6 @@ describe('Bot canonical Session lifecycle', () => {
     const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };
     h.customMcpConfigs.push(eventsConfig);
     await refreshCustomMcpProviders();
-    // The production registry mounts the Apps facade for every harness. Use a
-    // direct provider here to exercise the route-change rejection itself.
     const eventsProviderIndex = h.mcpProviders.findIndex((provider) => provider.name === eventsConfig.id);
     expect(eventsProviderIndex).toBeGreaterThanOrEqual(0);
     h.mcpProviders[eventsProviderIndex] = new CustomMcpProvider(eventsConfig, () => null);
@@ -4175,7 +4007,6 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(service.list(input)).resolves.toMatchObject({ capabilities: expect.arrayContaining([
       expect.objectContaining({ id: 'events', available: true }),
     ]) });
-    // The profile changes during the current Claude turn; it has not applied a switch yet.
     chain = [{ ...chain[0]!, harness: 'codex', model: 'codex-x' }];
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChain: chain } });
     for (const [kind, id] of [['mcp', 'events'], ['skill', 'route-skill'], ['toolset', 'calendar']] as const) {
@@ -4188,7 +4019,6 @@ describe('Bot canonical Session lifecycle', () => {
     expect(toolsetAvailable).toHaveBeenLastCalledWith(expect.objectContaining({ agentKind: 'codex' }));
     expect(apply).not.toHaveBeenCalled();
     expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(3);
-    // Previewing a grant must not consume the pending route change for the next send.
     await reconcile(created.session.id);
     expect(apply).toHaveBeenCalledWith(created.session.id, expect.objectContaining({ agentKind: 'codex' }), current);
   });
@@ -4307,8 +4137,6 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
-  // P1 integration: a quarantined persisted row used to duplicate the native
-  // capability id, making selection operate on the wrong entry.
   it('lists and selects native Apps once despite a retained custom collision', async () => {
     h.customMcpConfigs.push({ id: 'codex_apps', name: 'Legacy custom Apps', transport: 'http',
       url: 'https://example.invalid/legacy', headers: {} });
@@ -4348,7 +4176,6 @@ describe('Bot canonical Session lifecycle', () => {
       await expect(service.list(input)).resolves.toMatchObject({
         capabilities: [
           expect.objectContaining({ id: 'shared-docs', joined: true, available: agentKind !== 'codex' }),
-          // Native Apps is discoverable but cannot be selected on SSH Codex.
           ...(agentKind === 'codex' ? [expect.objectContaining({ id: 'codex_apps', joined: false, available: false })] : []),
         ],
       });
@@ -4752,8 +4579,6 @@ describe('Bot canonical Session lifecycle', () => {
     };
     await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
     expect(opts.botProfilePrompt).toBe(expected);
-    // The derived identity must still be accepted by the same API, including
-    // maximum-length descriptions copied back by editing/duplication clients.
     const copy = await invoke('local-db:bots:create', {
       id: 'finance-role-copy', name: 'Finance copy', avatar: '🤖', description,
       identitySource: created.identitySource,
@@ -4786,22 +4611,6 @@ describe('Bot canonical Session lifecycle', () => {
   });
 
   describe('Buddy rename default SOUL', () => {
-    /*
-     * 测试价值
-     * - 生产入口与可观察结果：`local-db:bots:update` 改名后，版本行、SOUL.md、
-     *   `reconcileBotProfileFolder` 回写路径与运行时稳定层提示词都跟随当前名。
-     * - Bug／规则依据：F1 默认身份旧名残留；`docs/product-rules/cindy-bots-runtime.md` §1
-     *   要求伙伴名字以当前 Profile 为准，历史快照另属 F2。
-     * - 现有覆盖缺口：相邻用例只验证显式清空 identity 时重建默认身份，未覆盖普通改名、
-     *   文件夹回写、连续改名、用户手写 SOUL、旧版 Home 迁移、保存暂停期间的手改，
-     *   以及失败保存前预检查 Home 的已提交配置播种。
-     * - 不变量：只有在实际写入边界仍与冻结快照逐字节一致的 Home 文件，才可被这次保存改写；
-     *   旧版 Home 必须先迁移，读取失败或手改一律 fail-closed，由后续对账收进版本行；
-     *   事务提交前的 Home 播种只能用已提交配置，不能让被拒绝的保存部分生效。
-     * - 最小失败输入：以 OldName 创建、未显式提供 identitySource 的伙伴，只提交 `name: NewName`。
-     * - tier：db/integration；沿用本文件既有真实 SQLite 与 Bot Home 夹具，不新增模块重载或真实等待。
-     * - 实测耗时：新增用例单独运行 135.35s（收集 119.82s，用例 888ms）；本机负载导致收集耗时远超单文件预算，沿用既有重型集成文件。
-     */
     const home = (botId: string) =>
       join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', botId);
     const soul = (botId: string) => readFileSync(join(home(botId), 'SOUL.md'), 'utf8');
@@ -4903,9 +4712,6 @@ describe('Bot canonical Session lifecycle', () => {
       expect(soul(created.id)).toBe(expected);
     });
 
-    // §3.2 db/integration: restore through the fenced profile writer with a
-    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
-    // opening the task; switching owners still rejects before deriving a version.
     it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
       const id = 'unwritable-restored-home';
       const dir = home(id);
@@ -5091,7 +4897,6 @@ describe('Bot canonical Session lifecycle', () => {
 });
 
 describe('Bots list conversation projection', () => {
-  /** messages.content is a serialized structure, exactly like production rows. */
   function insertMessage(
     sessionId: string,
     row: {
@@ -5204,7 +5009,6 @@ describe('Bots list conversation projection', () => {
       createdAt: 4_000,
       agentMeta: { autoResume: true },
     });
-    // Attachment-only send: no text to extract, must not shadow the real row.
     insertMessage(sessionId, {
       id: 'm5',
       role: 'user',
@@ -5353,9 +5157,6 @@ describe('Bots list unread projection', () => {
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
 
-  // Merge compatibility: test the real list handler and SQLite-visible replies,
-  // not only the renderer projection. Host seeds must not hide a reply after a
-  // complete window's earlier seed; actual host acknowledgements still clear it.
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'host-seed-reply', role: 'assistant', content: 'Unread reply', createdAt: 2000 });
@@ -5496,14 +5297,9 @@ describe('Bots list unread projection', () => {
     });
 
     expect(await unreadFor('bot-1', { 'bot-1': 2_000 })).toBe(2);
-    // A read position exactly on a row means that row has been seen.
     expect(await unreadFor('bot-1', { 'bot-1': 4_000 })).toBe(0);
   });
 
-  // Regression / unit: list/get and the remote projection must agree with the
-  // transcript's persisted tool-parent classification. Earlier coverage only
-  // used parentToolUseId, not the parentUuid written by message persistence.
-  // Minimal case: one read reply followed by a sealed child (or legacy parent).
   it.each([
     { parentUuid: 'toolu_child', internal: true },
     { parentUuid: 'call_child', internal: true },
@@ -5533,7 +5329,6 @@ describe('Bots list unread projection', () => {
     for (let i = 0; i < 105; i++) insertMessage(sessionId, { id: `empty-${i}`, role: 'assistant', content: '', createdAt: 6000 + i });
     expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
     expect((await getBotRemoteResourceSource('bot-1')).lastReplyAt).toBe(3000);
-    // Empty rows cannot consume the unread cap and hide the real reply.
     expect(await unreadFor('bot-1', { 'bot-1': 3000 })).toBe(0);
   });
 
@@ -5553,11 +5348,6 @@ describe('Bots list unread projection', () => {
     expect(await unreadFor('bot-1', { 'bot-1': 2000 })).toBe(0);
   });
 
-  // #6958: short histories missed repeated scans of later turns; the first fix also
-  // scanned the entire remaining history for each narration in one long tool turn.
-  // Exercise real list/get, remote watermark and DM handlers with SQLite in the unit tier.
-  // A TEMP view counts role reads while retaining the real session/time index, so
-  // quadratic work fails deterministically without a host-sensitive time limit.
   it.each(['later turns', 'single long tool turn'] as const)('bounds message reads through %s without losing replies behind empty rows', async (history) => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'root', role: 'user', content: '', createdAt: 1 });
@@ -5609,8 +5399,6 @@ describe('Bots list unread projection', () => {
       .toEqual([expect.objectContaining({ sessionId: thread.sessionId, replyCount, lastReplyAt: replyAt, lastAssistantAt: replyAt })]);
   });
 
-  // The bound must preserve the former strict next_input < tool comparison, including
-  // ties, absent boundaries and inputs that do not start a new turn (#6958).
   it.each([
     { label: 'next input before tool', inputAt: 2000, toolAt: 2001, visible: true },
     { label: 'next input tied with tool', inputAt: 2000, toolAt: 2000, visible: false },
@@ -5737,7 +5525,6 @@ describe('Bots list unread projection', () => {
     const readState = { 'bot-1': 1_000, 'bot-2': 1_000 };
     expect(await unreadFor('bot-1', readState)).toBe(1);
     expect(await unreadFor('bot-2', readState)).toBe(2);
-    // A read position for one Bot must not silence the other.
     expect(await unreadFor('bot-2', { 'bot-1': 9_000 })).toBe(0);
   });
 
@@ -5770,11 +5557,6 @@ describe('Bots list unread projection', () => {
 });
 
 describe('Bot avatar sentinel persistence', () => {
-  // A Bot avatar is either one grapheme or a reserved `cindy://avatar/…`
-  // sentinel resolving to bundled artwork (renderer/features/bots/
-  // botAvatarIdentity.ts). The create/update guards used to cap avatar text at
-  // 16 chars, which rejected every sentinel — including the shipped Cindy
-  // assistant template and every auto-assigned character.
   it('accepts the official and preset sentinels on create and update', async () => {
     await invoke('local-db:bots:create', {
       id: 'bot-official',
@@ -5887,9 +5669,6 @@ describe('Teammate task delivery and group lane messages', () => {
     expect(byId.get('session-1')).not.toHaveProperty('groupId');
   });
 
-  // V1 background tasks were retired (2026-11-08); nothing writes bot_delegations any more. Guards
-  // old task cards and glance outputs going blank and old children losing their creator mark.
-  // Real SQLite, production readers; a row still running at upgrade keeps its stored status.
   it('keeps old background tasks readable and still opened by their teammate', async () => {
     await seedPair(); seedGroupLane();
     for (const id of ['child-done', 'child-running']) {
@@ -5998,12 +5777,10 @@ afterAll(() => {
 
 
 describe('Bot self control uses the same profile authority as settings', () => {
-  // DB tier: a versioned project file must use the same save and readback as the settings page.
   it('applies only supported fields from the bound project and rejects stale files', async () => {
     const canonical = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
     const sessionId = canonical.session.id;
     const profile = await invoke('local-db:bots:get', 'bot-1');
-    // Provision the real project without loading the automation host for its nightly review.
     const provisionAutomations = vi.spyOn(botProjectMode, 'ensureBotProjectAutomations').mockResolvedValue(false);
     try {
       await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { projectMode: true } });
@@ -6039,8 +5816,6 @@ describe('Bot self control uses the same profile authority as settings', () => {
     const after = await invoke('local-db:bots:get', 'bot-1');
     expect(after.name).toBe('Renamed');
     expect(after.capabilities).toEqual(before.capabilities);
-    // A Cindy-generated default SOUL follows the current name; user-authored
-    // identities are protected by the rename regression cases above.
     expect(after.identitySource).toBe(buildDefaultBotIdentity('Renamed', before.description));
     expect(after.canonicalSessionId).toBe(before.canonicalSessionId);
     expect(await service.updateProfile({ callerSessionId: sessionId,
@@ -6052,10 +5827,6 @@ describe('Bot self control uses the same profile authority as settings', () => {
 
 
 describe('Teammate model selection shares profile persistence and route reconciliation', () => {
-  // #7177, DB tier: older clients leave an unversioned automation baseline
-  // after a permanent choice. Existing cases only change the saved model.
-  // Exercise the real IPC/transaction and cold send preparation: accepting the
-  // already-saved choice must fence the old restore without editing the choice.
   it('accepts the saved permanent choice over a legacy baseline after restart', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -6105,10 +5876,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
 
-  // #6895 P1: the previous crash test stopped at the profile commit. A subsequent
-  // automation could recreate A before runtime refresh. DB tier: exercise the
-  // real save transaction, send locks, reconciler and baseline writer in both
-  // orders, then restore through a fresh scope (no runtime refresh or timers).
   it.each(['save-first', 'automation-first'] as const)('does not resurrect an old route when %s races baseline capture', async (order) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -6143,7 +5910,7 @@ describe('Teammate model selection shares profile persistence and route reconcil
     const waiting = new Promise<void>((resolve) => { savingReachedLock = resolve; });
     configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
       acquireSessionLock: (id) => { savingReachedLock(); return acquireSendToSessionLock(id); },
-      cancelRecovery: () => {}, // This fixture has no input coordinator or pending continuation.
+      cancelRecovery: () => {},
       invalidate: reconcile.invalidate,
     }));
     const deps = { read, apply, isBusy: () => false, createId: () => 'race-scope',
@@ -6158,7 +5925,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     };
     const scope = createScheduledModelScope(deps);
     const save = () => invoke('local-db:bots:update', { id: 'bot-1', capabilities: {
-      // Combined settings also enter the permission commit fence from #6782.
       permissions: 'auto',
       modelChainOverride: [{ harness: 'codex', model: 'new-saved-model', providerId: null, effort: 'medium', fastMode: false }],
     } });
@@ -6176,8 +5942,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
       await save();
     }
     expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(sessionId)).toBe('auto');
-    // requestRuntimeRefresh is inert in this fixture: begin must align the saved
-    // route itself rather than relying on the asynchronous refresh continuation.
     await withSendToSessionLock(sessionId, () => scope.begin(sessionId));
     expect(JSON.parse((await read()).baseline!)).toMatchObject({ agentKind: 'codex', model: 'new-saved-model' });
     await apply(sessionId, { agentKind: 'pi', model: 'temporary', providerId: null, effort: null, fastMode: false });
@@ -6186,9 +5950,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     expect((await read()).baseline).toBeNull();
   });
 
-  // #6895 review, DB tier: a lane linked after the follower snapshot has no
-  // send lock in that save. The real IPC save and conditional baseline writer
-  // must reject its post-commit write, rather than resurrect A after restart.
   it('fences a new lane baseline writer outside the model-save lock snapshot', async () => {
     let sessionId = '';
     const read = async () => {
@@ -6255,8 +6016,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     expect((await read()).profile).toMatchObject({ model: 'new-saved-model' });
   });
 
-  // #6895 DB regression: a crash after the profile commit but before the async
-  // runtime refresh must not restore the superseded choice on the next cold send.
   it('commits a new model and retires its restore before runtime refresh, while unrelated edits retain it', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -6308,8 +6067,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
       id: JSON.stringify(['pi', 'xd', model.id]), model };
   }
 
-  // DB regression (model-groups §6.2): the profile must not save a per-buddy effort that a group ignores.
-  // Concrete-model tests do not cover a model-group id plus an explicit effort.
   it('requires a custom route to own the teammate effort', async () => {
     const { service, sessionId, model } = await setupModelControl();
     const { configureTaskModelGroupPreview } = await import('../../../maker-ipc/appDefaultModelControl.js');
@@ -6339,8 +6096,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     }
   });
 
-  // #7177, DB tier: an explicit same-value tool selection must reach the
-  // acceptance transaction; a plain metadata edit must retain the old scope.
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {
     const { service, sessionId, id } = await setupModelControl();
     const modelChain = [{ id, effort: 'low', fastMode: false }];
@@ -6365,8 +6120,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     expect(after.currentVersion).toBe(renamed.currentVersion + 1);
   });
 
-  // 用户反馈：伙伴用 update_teammate_profile 改自己的模型时选不到插件引擎（设置页可以）。DB tier：经真实
-  // 伙伴工具服务读到本机插件引擎、保存进伙伴自己的模型链，并由同一读取入口解析出插件引擎路由；应用默认不变。
   it('saves a plugin engine of this computer into its own chain through the teammate tool', async () => {
     const { service, sessionId, id } = await setupModelControl();
     pluginEngineViews.list = () => [{ key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
@@ -6381,7 +6134,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
       const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
       expect(choice).toMatchObject({ route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
       const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
-      // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
       const before = await invoke('local-db:bots:get', 'bot-1');
       const baseline = JSON.stringify({ scopeId: 'legacy', agentKind: 'pi', model: 'old-model' });
       h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sessionId);
@@ -6392,19 +6144,15 @@ describe('Teammate model selection shares profile persistence and route reconcil
       expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
         modelChain: [{ id: choice!.id, effort: 'high', fastMode: false }, { id, effort: 'low' }] })).toMatchObject({ ok: true, effective: 'next-turn' });
       const after = await invoke('local-db:bots:get', 'bot-1');
-      // 2026-11-26 伙伴只用一个模型：旧版发来的备用项照样校验，但只存第一条。
       expect(await modelSettings.readEffectiveBotModelChain(after.capabilities)).toEqual([
         { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false },
       ]);
       expect(getSelectedNewMakerRoute(h.ownerScopeKey)).toEqual(appDefault);
-      // Fast is not offered for plugin engines.
       expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: after.currentVersion,
         modelChain: [{ id: choice!.id, fastMode: true }] })).toMatchObject({ ok: false });
     } finally { pluginEngineViews.list = null; }
   });
 
-  // DB regression: a per-teammate reset follows the teammate default even if
-  // the new-task composer changes later; previously the two were coupled.
   it('saves its own model chain, applies it through the send resolver, and resets independently of new tasks', async () => {
     const { service, sessionId, id } = await setupModelControl();
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Other teammate', avatar: '🐈' });
@@ -6424,7 +6172,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
     expect(await invoke('local-db:bots:get', 'bot-2')).toEqual(other);
     expect(getSelectedNewMakerRoute(h.ownerScopeKey)).toEqual(appDefault);
     const apply = vi.fn();
-    // A fresh reconciler models restart; the saved choice, not an ephemeral override, owns the next send.
     await createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
       read: async () => ({ chain, current: { agentKind: 'pi', model: 'grok-4.5', providerId: null, effort: 'high', fastMode: false }, hasRuntimeOverride: false }), apply,
     })(sessionId);
@@ -6461,7 +6208,6 @@ describe('Teammate model selection shares profile persistence and route reconcil
 });
 
 
-/** Delay real SQL replies to expose fan-out hidden by the synchronous fixture. */
 function observeBotReadConcurrency(onRead?: (sql: string, rows: unknown[][]) => void) {
   let active = 0;
   let peak = 0;
@@ -6523,9 +6269,6 @@ it('reads long companion history snapshots sequentially and keeps every latest s
   expect(peak()).toBe(1);
 });
 
-// DB-tier regression (P04): the real bots:get projection used one Worker RPC per
-// linked session. Existing concurrency coverage only bounded simultaneous reads,
-// not round trips or latest-row semantics. At 10+ links the old path fails.
 it.each([10, 100, 250])('batches latest runtime snapshots for %i linked tasks without returning old JSON', async (count) => {
   await invoke('local-db:bots:create-canonical-session', {
     botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -6559,8 +6302,6 @@ it.each([10, 100, 250])('batches latest runtime snapshots for %i linked tasks wi
   expect(peak()).toBe(1);
 });
 
-// DB tier: account switches while the first batch is in flight must stop later
-// batches and reject the old projection, not publish another owner's results.
 it('rejects an owner switch during batched runtime snapshot reads', async () => {
   await invoke('local-db:bots:create-canonical-session', {
     botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -6579,9 +6320,6 @@ it('rejects an owner switch during batched runtime snapshot reads', async () => 
   expect(queries).toBe(1);
 });
 
-// #9706 / db: invoke the production registered handler against the existing real
-// SQLite fixture. CRUD coverage never withheld publication of the DbClient.
-// The same stored buddy must appear once ready; no synthetic empty success.
 it('rejects a roster read before DbClient publication instead of reporting no buddies', async () => {
   h.dbReady = false;
   try {
@@ -6594,8 +6332,6 @@ it('rejects a roster read before DbClient publication instead of reporting no bu
   );
 });
 
-// PR #12070 review: Bot creation and settings read the Skill catalog before any Agent launches;
-// startup only warms the shared Skill preparation, so the catalog must join it first.
 describe('Bot capability Skill catalog', () => {
   it('joins shared Skill preparation before listing Skills for creation', async () => {
     const order: string[] = [];
@@ -6618,9 +6354,6 @@ describe('Bot capability Skill catalog', () => {
     expect(result.skill.map((entry) => entry.name)).toContain('release-check');
   });
 
-  // 依据：PR #14634 第八轮复审 P2 回归（伙伴 models / setDefaultModel / updateProfile 远程目录读取须绑定原 DB 实例，同账号换 DB 后须在发包前拦截）。
-  // 覆盖缺口：此前 botCapabilityService context().assertOwner 仅检查 activeOwnerScopeKey，不比较 DB 实例。
-  // 最小失败输入（db）：保持 ownerScopeKey 不变、等待远程目录期间替换 h.db 为新实例，断言三类入口返回 ok:false 且模拟传输发送为 0。
   it.each(['models', 'setDefaultModel', 'updateProfile'] as const)(
     'blocks %s remote catalog send when the DB instance changes under the same account',
     async (op) => {
@@ -6677,7 +6410,6 @@ describe('Bot capability Skill catalog', () => {
             });
 
         await enteredWait.promise;
-        // Same account (h.ownerScopeKey unchanged), new DB instance.
         h.db = drizzle(replacementSqlite);
         releaseWait.resolve();
 

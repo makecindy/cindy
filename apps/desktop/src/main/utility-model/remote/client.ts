@@ -11,7 +11,6 @@ import { requestUtilityTextWithinTimeout } from '../utilityTextTimeout.js';
 import type { RemoteUtilityTextClient, RemoteUtilityTextTransport } from './transport.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../resolveAuxiliaryModelChain.js';
 
-/** Wraps the injected transport into the client the auxiliary chain consumes. */
 export function createRemoteUtilityTextClient(transport: RemoteUtilityTextTransport): RemoteUtilityTextClient {
   return {
     readCapabilities: (deviceId) => readRemoteUtilityTextCapabilities(transport, deviceId),
@@ -19,7 +18,6 @@ export function createRemoteUtilityTextClient(transport: RemoteUtilityTextTransp
   };
 }
 
-/** Uses the existing link, scheduler, request deduplication and result outbox. */
 async function readRemoteUtilityTextCapabilities(transport: RemoteUtilityTextTransport, deviceId: string) {
   const reply = await transport.backgroundInvoke(deviceId, REMOTE_UTILITY_TEXT_CHANNEL, [{ version: 1, op: 'caps' }]);
   if (!reply.ok) return null;
@@ -34,12 +32,9 @@ function unavailable(route: RemoteUtilityRoute, reason: 'model_unavailable' | 't
       status: reason === 'model_unavailable' ? 'skipped' : 'failed', reason }] };
 }
 
-/** An exact remote candidate; only the owning auxiliary chain chooses a fallback. */
 async function requestRemoteUtilityText(transport: RemoteUtilityTextTransport, route: RemoteAuxiliaryRoute, prompt: string, opts: UtilityTextRequestOptions = {}): Promise<UtilityTextResult> {
   const owner = activeOwnerScopeKey();
   const linkEpoch = transport.linkCloseEpoch(route.deviceId);
-  // Capture the caller's routing decision too: a chain edited while this request
-  // waits for the link must not dispatch the old choice afterwards.
   const chain = getEffectiveAuxiliaryModelChainSnapshot();
   const current = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()
     && !opts.signal?.aborted && getEffectiveAuxiliaryModelChainSnapshot() === chain
@@ -52,13 +47,11 @@ async function requestRemoteUtilityText(transport: RemoteUtilityTextTransport, r
     let submitted = false;
     const cancel = () => {
       if (!submitted || !hostEpoch || activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) return;
-      // Never retry inference to retrieve an uncertain result. Cancellation is best effort.
       void transport.invokeOnExistingLink(route.deviceId, REMOTE_UTILITY_TEXT_CHANNEL,
         [{ version: 1, op: 'cancel', hostEpoch, requestId }], { preSend: () => {
           if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()
             || transport.linkCloseEpoch(route.deviceId) !== linkEpoch) throw new Error('Request no longer active');
         } }).catch(() => undefined);
-      // The local wait is authoritative; the host also sees the cancel envelope.
     };
     signal.addEventListener('abort', cancel, { once: true });
     try {

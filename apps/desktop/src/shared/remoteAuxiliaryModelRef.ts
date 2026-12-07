@@ -4,7 +4,6 @@ import {
   type CatalogModelPinRoute,
 } from './catalogModelPin.js';
 
-/** Reserved provider namespace inside the backwards-compatible catalog pin. */
 export const REMOTE_AUXILIARY_PROVIDER_PREFIX = 'cindy-remote-aux:';
 const V1_PREFIX = `${REMOTE_AUXILIARY_PROVIDER_PREFIX}//v1/`;
 
@@ -12,7 +11,6 @@ export interface RemoteAuxiliaryRoute extends CatalogModelPinRoute {
   deviceId: string;
 }
 
-/** Includes unknown versions and damaged reserved routes: never resolve these locally. */
 export function isReservedRemoteAuxiliaryModelRef(ref: string): boolean {
   if (!ref.startsWith('cat:')) return false;
   const end = ref.indexOf(':', 4);
@@ -28,7 +26,6 @@ function hasControlCharacters(value: string): boolean {
   return [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 }
 
-/** Reserved-namespace predicate, including unsupported versions. */
 export const isRemoteAuxiliaryModelRef = isReservedRemoteAuxiliaryModelRef;
 
 export function encodeRemoteAuxiliaryModelRef(route: RemoteAuxiliaryRoute): string {
@@ -46,7 +43,6 @@ export function encodeRemoteAuxiliaryModelRef(route: RemoteAuxiliaryRoute): stri
   });
 }
 
-/** Only supported v1 identities decode; reserved unknown versions remain unavailable. */
 export function decodeRemoteAuxiliaryModelRef(ref: string): RemoteAuxiliaryRoute | null {
   const route = decodeCatalogModelPin(ref);
   if (!route?.providerId.startsWith(V1_PREFIX)) return null;
@@ -59,7 +55,6 @@ export function decodeRemoteAuxiliaryModelRef(ref: string): RemoteAuxiliaryRoute
       agentKind: route.agentKind,
       model: route.model,
     };
-    // Use the same structural validation for both entry points.
     encodeRemoteAuxiliaryModelRef(result);
     return result;
   } catch {

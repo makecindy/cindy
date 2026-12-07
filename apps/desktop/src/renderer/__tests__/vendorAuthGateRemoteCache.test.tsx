@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * device-link 新建任务的就绪门禁复用模型选择器已读到的来源快照:快照显示已就绪时不再经隧道
- * 重拉 provider:list(实测 1–5 秒,整段挡在远程新建任务第一步);快照缺失或未就绪仍实时探测,
- * 旧快照只能放行、不能误弹「未连接」。
- */
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +14,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
 }));
-// Most cases isolate the gate; `realReadiness` runs the production readiness hook.
 let realReadiness = false;
 vi.mock('@/hooks/useVendorReadiness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/hooks/useVendorReadiness')>();
@@ -88,9 +82,6 @@ afterEach(() => {
 });
 
 describe('useVendorAuthGate device-link 来源快照复用', () => {
-  // #8010 / unit: run the real send gate through the real B catalog reader.
-  // Earlier tests mocked only direct reads; a working picker could still fail at send time.
-  // Minimum input: source A (or B-only share), task B, no cached provider snapshot.
   it.each([
     ['cc', 'claude-code', 'self-a'],
     ['codex', 'codex', 'self-a'],
@@ -243,10 +234,6 @@ describe('useVendorAuthGate 本机恢复引导', () => {
 });
 
 describe('useVendorAuthGate 本机运行时轴', () => {
-  // PR #9983 Greptile P1 / unit: an offline install may lack local Claude Code.
-  // SSH tasks run the remote runtime, so only local tasks may be blocked by it.
-  // Also verifies useVendorAuthGate does not eagerly probe 3x on mount and uses
-  // binaryOnly status + local providers snapshot reuse on the send hot path.
   it('SSH 任务不被本机缺失的 Claude Code 拦截，本机任务引导到关于页', async () => {
     realReadiness = true;
     const getStatus = vi.fn(async () => ({ binaryReady: false, authReady: true }));
@@ -256,7 +243,6 @@ describe('useVendorAuthGate 本机运行时轴', () => {
       maker: { agent: { getStatus }, listProviders },
     });
     const { result } = renderHook(() => useVendorAuthGate());
-    // Mounting the gate must not fan out eager mount IPCs.
     expect(getStatus).not.toHaveBeenCalled();
     expect(listProviders).not.toHaveBeenCalled();
 
@@ -271,9 +257,6 @@ describe('useVendorAuthGate 本机运行时轴', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
   });
 
-  // Unit regression: reuse live local providersSnapshotStore when it already confirms
-  // a connected source (avoiding heavy maker:provider:list on every send), while still
-  // live-probing when the snapshot is missing or unauthenticated.
   it('本机快照已就绪时复用来源并仅做 binaryOnly 检查，快照未就绪时仍实时探测', async () => {
     realReadiness = true;
     const getStatus = vi.fn(async () => ({ binaryReady: true, authReady: false }));
@@ -295,7 +278,6 @@ describe('useVendorAuthGate 本机运行时轴', () => {
     expect(getStatus).toHaveBeenCalledExactlyOnceWith('claude-code', { binaryOnly: true });
     expect(listProviders).not.toHaveBeenCalled();
 
-    // Unauthenticated cached snapshot must still live-probe so a newly connected source is never blocked.
     const staleToken = beginProvidersRefresh();
     commitProvidersSnapshot(staleToken, {
       dataOwnerId: null,
@@ -309,10 +291,6 @@ describe('useVendorAuthGate 本机运行时轴', () => {
   });
 });
 
-// #9952 / unit: the real inline gate must explain the failed voice service and
-// navigate to its recovery page. Existing tests cover auth/settingsTab alone,
-// and the overlay resolver tests never exercise this hook's confirmation path.
-// Minimum regression: BYOK custom ASR, missing config/key, legacy providers tab.
 describe('useVendorAuthGate voice input recovery', () => {
   type VoiceReadiness = Awaited<ReturnType<typeof window.electronAPI.voiceInput.getReadiness>>;
   const missingCustomConfig: VoiceReadiness = {

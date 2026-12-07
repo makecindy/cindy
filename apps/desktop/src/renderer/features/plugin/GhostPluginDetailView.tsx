@@ -6,14 +6,6 @@ import { PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
 import { Button } from '@/components/ui/button';
 import { GithubAccountCard } from '@/features/cc-agent/GithubAccountCard';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-/**
- * Plugin detail presentation for configuration, Tools, permissions, and factual metadata.
- *
- * Inputs: the renderer-safe Plugin detail model plus the installed Ghost when available.
- * Outputs: a list-aligned detail frame, responsive identity and actions, Host-owned configuration,
- * and the accordion with source, publisher information, tools and permissions.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
 
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -103,12 +95,10 @@ import './plugin-motion.css';
 import './plugin-detail-layout.css';
 
 interface GhostPluginDetailViewProps {
-  /** Remote configuration section, including its heading or disabled notice. */
   remoteConfiguration?: ReactNode;
   remote?: boolean;
   remoteFileUpdate?: boolean;
   ghost: InstalledGhost | null;
-  /** Only a verified server-market association can offer public sharing. */
   sharePluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
@@ -122,29 +112,18 @@ interface GhostPluginDetailViewProps {
   onOpenRelated?: (item: PluginMarketItem) => void;
   publishingSection?: ReactNode;
   onToggle: (enabled: boolean) => void;
-  /** 主动作:面板型「使用」/ 指令或 Host 能力型「对话」;纯工具型不渲染主按钮。 */
   onUse: () => void;
-  /** main-view 入口偏好只影响侧边栏，不改变插件启用态或路由资格。 */
   mainViewSidebarVisible?: boolean;
   onMainViewSidebarVisibleChange?: (visible: boolean) => void;
-  /** 头部更新 CTA:市场有新版本时走市场更新确认流。 */
   onUpdate: () => void;
-  /**
-   * 安装记录缺失或损坏时的恢复入口。可选:仅插件页宿主注入；未注入时按钮不出现，
-   * 门控见下方 `needsReapproval && !detail.builtin && onReapprove`。
-   */
   onReapprove?: () => void;
-  /** ⋮ 菜单的兜底路径:从本地 .cindy 文件更新。 */
   onUpdateFromFile: () => void;
-  /** 市场存在新版本时的目标版本号;设置后头部展示显著的更新按钮。 */
   updateVersion?: string;
   updateNotes?: string;
   releaseUpdates?: readonly PluginMarketUpdate[];
   updateBusy?: boolean;
   onUninstall: () => void;
-  /** 导出 .cindy;当前详情非已装插件(纯市场视图)时缺省,菜单项不渲染。 */
   onExport?: () => void;
-  /** Opens publishing; package preparation and submission belong to the dialog. */
   onContribute?: () => void;
   contributionBusy?: boolean;
   publishingPreview?: PreparedPluginContribution;
@@ -160,7 +139,6 @@ const TOOL_SURFACE_CLASS =
 const DETAIL_SURFACE_INTERACTIVE_CLASS =
   'transition-[background-color,border-color,transform] duration-150 hover:border-[var(--border-default)] hover:bg-[color-mix(in_srgb,var(--surface-elevated)_96%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.99]';
 
-/** Installed Ghost detail surface, ordered around configuration and capability review. */
 export function GhostPluginDetailView({
   remote = false,
   remoteFileUpdate = false,
@@ -206,7 +184,6 @@ export function GhostPluginDetailView({
   const installationLabel = detail.installationLabelKey
     ? t(`settings.ghosts.detail.${detail.installationLabelKey}`, { name: detail.installationNamespace })
     : undefined;
-  // 只有本窗口发起的更新才有进度;远程设备上的插件仍按回执显示。
   const updateProgress = usePluginInstallProgress(remote ? null : marketItem?.pluginId);
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateLabel =
@@ -220,7 +197,6 @@ export function GhostPluginDetailView({
   const [githubConnectionVersion, setGithubConnectionVersion] = useState(0);
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
-  // 未批准的安装不可运行；恢复入口与普通停用区分。
   const needsReapproval = detail.approvalState !== 'approved';
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
@@ -229,12 +205,9 @@ export function GhostPluginDetailView({
     enabled &&
     (primaryAction === 'panel' ||
       (primaryAction === 'command' && detail.canUse));
-  // The shared GitHub login is available to any approved declaration.
   const hasGithubConnection =
     !remote && !needsReapproval &&
     ghost?.manifest.network?.secrets?.some(secret => secret.source === 'gh-cli') === true;
-  // 这个插件在本机提供的执行引擎：每个引擎一张「允许被远程调用」的卡片(远程查看别的电脑的插件时不显示，
-  // 开关只能在装着插件的那台电脑上改)。
   const remoteUseEngines = usePluginRemoteUseEngines(!remote && ghost ? detail.id : null);
   const remoteControlEnabled = useRemoteControlEnabled();
   const [shareManageSelection, setShareManageSelection] = useState<{ ghostId: string; engineKey: string } | null>(null);
@@ -250,10 +223,8 @@ export function GhostPluginDetailView({
     detail.hasTaskPreferences ||
     remoteUseEngines.length > 0;
   const summary = ghostPluginSummary(detail.description, detail.ghostId);
-  // 远程文件更新按目标 Host 能力判断，不能使用控制端的 DEV 状态。
   const localUpdateAvailable = (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
   const hasAdditionalActions = localUpdateAvailable || onExport !== undefined;
-  // 远程设备的插件目录不在本机，详细介绍只在本机详情页读取。
   const { readme } = usePluginReadme(
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
@@ -380,7 +351,6 @@ export function GhostPluginDetailView({
           author={detail.author}
           version={detail.version}
           marketItem={marketItem}
-          showAuthorUsage={!remote}
           origin={presentationOrigin}
           publisherKind={publisherKind}
           installationPending={installationPending}
@@ -406,7 +376,6 @@ export function GhostPluginDetailView({
                 </Button>
               ) : (
                 <>
-                  {/* 更新进行中:圆环原位替换更新按钮;失败时圆环停在原处,按钮回来供重试。 */}
                   {updateProgress && (!updateFailed || updateVersion) ? (
                     <PluginInstallRing
                       label={updateLabel}
@@ -417,7 +386,6 @@ export function GhostPluginDetailView({
                     />
                   ) : null}
                   {updateVersion && (!updateProgress || updateFailed) ? (
-                    // 更新提级(设计定稿):有新版本时黑色主 CTA 直达市场更新确认流。
                     <Button
                       variant="cta"
                       size="lg"
@@ -737,7 +705,6 @@ export function GhostPluginDetailView({
   );
 }
 
-/** 宿主侧非阻塞角标；重新连接动作继续复用插件设置区已有入口。 */
 export function OauthScopeStaleBadge({ expired = false }: { expired?: boolean } = {}) {
   const { t } = useTranslation();
   return (
@@ -830,7 +797,6 @@ export function PluginDetailDescription({ description, readme }: {
   );
 }
 
-/** Compact factual metadata with one shared color and stable product order. */
 export function ToolsSection({ tools }: { tools: readonly (Pick<GhostToolDecl, 'name' | 'description'> & Partial<GhostToolDecl>)[] }) {
   const { t } = useTranslation();
   if (!tools.length) return null;
@@ -862,7 +828,6 @@ function ToolDescriptionRow({ tool }: { tool: Pick<GhostToolDecl, 'name' | 'desc
     return () => observer.disconnect();
   }, [expanded, tool.description]);
   return (
-    // 窄屏单列也要显式 minmax(0,1fr)：隐式 auto 列按最长不可断的工具名撑宽，内容会越出卡片。
     <li className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-1 py-3 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)_auto]">
       <code className="break-words text-13 text-[var(--text-primary)]">{tool.name}</code>
       <p ref={ref} className={cn('whitespace-pre-line break-words text-13 leading-[1.54] text-[var(--text-secondary)]', !expanded && 'line-clamp-2')}>
@@ -876,7 +841,6 @@ function ToolDescriptionRow({ tool }: { tool: Pick<GhostToolDecl, 'name' | 'desc
   );
 }
 
-/** A Tool exposes only its author-provided description after explicit activation. */
 export function ToolDescriptionChip({ tool }: { tool: Pick<GhostToolDecl, 'name' | 'description'> & Partial<GhostToolDecl> }) {
   const { t } = useTranslation();
   return (
@@ -972,7 +936,6 @@ export function DetailsSection({
   const inSidebar = globalTabs.some(
     (tab) => (tab.state as { instanceId?: string } | null)?.instanceId === detail.id,
   );
-  // 用户拖过 / 弹过 / 已套过默认边:给「恢复默认位置」。
   const canResetPlacement = hasPluginPlacementMemory(detail.id);
   const facts: Array<{
     key: string;
@@ -1033,9 +996,6 @@ export function DetailsSection({
         detail.panelMinWidth === null
           ? t('settings.ghosts.detail.panelNone')
           : panelStatus || t('settings.ghosts.detail.panelDismissed'),
-      // 停靠形态面板关掉页签后,这里是除右侧栏「+」菜单外的另一个重开入口
-      // (这类插件没有左侧栏入口)。已在侧栏、停用、tab 形态或无面板时不渲染。
-      // 「恢复默认位置」:清掉用户的放置记忆(拖到的边 / 弹过窗口),回到插件声明的默认边。
       ...(detail.panelMinWidth !== null && !detail.tabPanel
         ? {
             action: (
@@ -1162,7 +1122,6 @@ export function PluginDetailFactsSection({
   );
 }
 
-/** One-line fact value that reveals its complete text in place only when it overflows. */
 function ExpandableDetailValue({
   label,
   value,

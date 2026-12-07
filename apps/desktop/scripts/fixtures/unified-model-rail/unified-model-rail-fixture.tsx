@@ -10,8 +10,6 @@ import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
 import { useTranslation } from 'react-i18next';
 import { cindyAiAccountName } from '../../../src/shared/cindyAiPresentation';
 
-// 与 unifiedModelPanelRendering.test.tsx 同一套供应商夹具:归一化行 gpt-5.6 在 codex 上
-// 是 root 条目、在 cc 上是 `chatgpt/` bridge 壳;Opus 5 在 anthropic 上只有 cc。
 const providers = [
   {
     id: 'anthropic',
@@ -53,8 +51,6 @@ const providers = [
           contextWindow: 400000,
           efforts: ['low', 'medium', 'high'],
           defaultEffort: 'medium',
-          // 承载「最近」里 fast:'ultrafast' 的条目:Fast 与 Ultrafast 都要显式声明,
-          // 否则解析(unifiedModelSelection)会把速度折成 false,后缀消失。
           supportsFastMode: true,
           supportsUltrafastMode: true,
         },
@@ -68,7 +64,6 @@ const providers = [
           contextWindow: 400000,
           efforts: ['low', 'medium', 'high'],
           defaultEffort: 'medium',
-          // 承载「最近」里 fast:true 的条目。
           supportsFastMode: true,
         },
       ],
@@ -87,8 +82,6 @@ const customProviders = [{
   ].map(model => ({ ...model, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' })) },
 }] as ProviderView[];
 
-// Cindy AI 一家里有十几家厂商的模型：这份清单是 2026-11-30 从一台正在运行的 Cindy 读到的可用模型(id 与显示名)，
-// 用来看列表顶上按厂商分的那一层(PickerSubTabs)在真实数量下的样子。
 const CINDY_AI_MODELS: [string, string][] = [
   ["auto", "Auto"],
   ["claude-haiku-4-5", "Haiku 4.5"],
@@ -168,8 +161,6 @@ const CINDY_AI_MODELS: [string, string][] = [
   ["stepfun/step-5-preview", "Step 5 Preview"],
 ];
 
-// 「最近」与 ★ 在组件挂载前落库:这些正是 PR 语义所在的三态 Fast 载体
-// (`true` / `'ultrafast'` 必须原样保留,不能都折成 true)。
 recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'high', fast: 'ultrafast' }, Date.now() - 60_000);
 recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'cc', effort: 'medium', fast: true }, Date.now() - 30_000);
 recordRecentModel({ providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc', effort: 'high' }, Date.now() - 10_000);
@@ -282,8 +273,6 @@ void mountPage({
         },
       }),
     } : {}),
-    // agent 级 Fast 能力:useAgentCapabilities → electronAPI.maker.getCapabilities;
-    // 缺了它 unifiedAgentFastCapable 恒 false,行速度同样会被折掉。
     getCapabilities: async () => ({
       hasFastMode: true,
       availableModels: [],

@@ -70,11 +70,6 @@ export type MobileCheckoutReply = MobileCheckoutResult | { pending: true; operat
 
 type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-/**
- * Generates a lowercase RFC 4122 v4 UUID accepted by Desktop's
- * `worktree:checkout` handler (`/^[a-f0-9-]{36}$/`), including on
- * React Native Hermes where `globalThis.crypto.randomUUID` is unavailable.
- */
 export function createMobileCheckoutOperationId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID().toLowerCase();
@@ -190,16 +185,11 @@ export interface MobileCheckoutController {
   usedWorktree: () => void;
 }
 
-/**
- * Mobile branch checkout hook (`worktree:checkout`), scoped to (deviceId, baseRepo).
- * Supports status read, clean switch, carry/stash dirty switch, undo, and stash restore.
- */
 export function useMobileCheckout(input: {
   invoke: DeviceInvoke;
   deviceId: string;
   baseRepo: string | null;
   supported: boolean;
-  /** Skip automatic status probing when the user is in Worktree mode (never mutates main checkout). */
   autoRefresh?: boolean;
   onBranchSwitched?: (branch: string) => void;
 }): MobileCheckoutController {
@@ -337,7 +327,6 @@ export function useMobileCheckout(input: {
                   break;
                 }
               } catch {
-                // Retry recovering result once more.
               }
             }
           }
@@ -380,7 +369,6 @@ export function useMobileCheckout(input: {
             const fresh = await call({ action: 'status', baseRepo });
             if ('status' in fresh) update({ status: fresh.status });
           } catch {
-            // Keep existing uncertainty visible.
           }
         }
         return undefined;

@@ -1,4 +1,3 @@
-/** Node ports for the same profile, workspace and canonical-task writers Desktop uses. */
 import { eq } from 'drizzle-orm';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -29,7 +28,7 @@ import { restoreCloudAvatar } from '../../../desktop/src/main/companion-cloud/av
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
-import type { createHostMemoryManager } from './memory.mjs';
+import type { createHostMemoryManager } from './memory.ts';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 import type { HostCompanionHome } from './companion-entry.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
@@ -135,11 +134,10 @@ export function createHostCompanionProfileWriter(ports: HostCompanionProfilePort
     withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>
       sessionId ? withSessionPermissionChange(sessionId, commit) : commit()),
     async onPermissionChanged(_id, canonical, assertCurrent) {
-      // A parked runtime must not keep the old permission, including on its first resumed input.
       assertCurrent();
       if (canonical) await ports.closeSession(canonical.sessionId);
     },
-    requestRuntimeRefresh: () => {}, // Data restoration rebuilds the canonical task before it is admitted.
+    requestRuntimeRefresh: () => {},
     onChanged: ports.onChanged,
     warn: ports.log.warn,
   });
@@ -247,7 +245,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     commitImages: (sessionId, urls, fence) => hostChatAttachments.commitChatImageUrls({ sessionId, urls,
       assertStillValid: async () => { fence.assertCurrent(); } }),
     insertHistory: ports.insertHistory,
-    flushAssistantSamplingMetadata: async () => true, // Node writes visible messages with the queue's normal durability.
+    flushAssistantSamplingMetadata: async () => true,
     getAssistantSamplingRuntimeId: () => null,
     onProfileChanged: ports.onChanged,
     onLocalChange: ports.localChanges,

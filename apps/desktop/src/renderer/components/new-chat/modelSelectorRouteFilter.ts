@@ -1,6 +1,5 @@
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
-/** Exact catalog identity; null identifies the local computer. */
 export type ModelSelectorRouteFilter = (route: {
   deviceId: string | null;
   providerId: string;
@@ -8,7 +7,6 @@ export type ModelSelectorRouteFilter = (route: {
   model: string;
 }) => boolean;
 
-/** Filter the catalog itself so rail, groups, favorites and selection share the same boundary. */
 export function filterModelSelectorRoutes(
   providers: ProviderView[], deviceId: string | null, filter?: ModelSelectorRouteFilter,
 ): ProviderView[] {

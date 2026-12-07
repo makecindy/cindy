@@ -19,7 +19,6 @@ function failureStatus(error: unknown): CapabilityStatus {
   return 'unavailable';
 }
 
-/** One caps snapshot per visible device, shared by all three slots. Catalogs remain in the existing cache. */
 export function useRemoteAuxiliaryRoutes(open: boolean) {
   const { devices } = useSelectableDevices();
   const idsKey = open ? devices.filter((device) => device.online).map((device) => device.deviceId).join('\n') : '';
@@ -28,7 +27,6 @@ export function useRemoteAuxiliaryRoutes(open: boolean) {
   const snapshots = useRef(new Map<string, Snapshot>());
   const [, setRevision] = useState(0);
 
-  // The map is scoped to this visible picker session; clearing it also invalidates in-flight replies.
   useEffect(() => () => { snapshots.current.clear(); }, []);
   useEffect(() => {
     const current = snapshots.current;

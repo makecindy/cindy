@@ -49,6 +49,7 @@ vi.mock("@/theme", async () => {
   };
 });
 
+import { lightColors } from '@/theme/tokens';
 import { SimpleStackHeader } from "@/platform/chrome/SimpleStackHeader";
 
 describe("SimpleStackHeader follows the iOS single-line title on Android", () => {
@@ -83,6 +84,15 @@ describe("SimpleStackHeader follows the iOS single-line title on Android", () =>
     });
     expect(props.eyebrow).toBeUndefined();
     expect(props.subtitle).toBeUndefined();
+  });
+
+  it("retains the existing solid native background outside scroll-edge mode", () => {
+    captured.os = "ios";
+    renderToStaticMarkup(createElement(SimpleStackHeader, { title: "Settings", wallpaper: {
+      selected: "cindy-whisper", dynamic: false, custom: null, appearance: { visibility: 100, blur: 0 },
+    } }));
+    expect(captured.stackOptions[0]).toMatchObject({ headerTransparent: false, headerStyle: { backgroundColor: lightColors.surface } });
+    expect(captured.stackOptions[0]?.headerBlurEffect).toBeUndefined();
   });
 
   it("keeps iOS on the system navigation bar", () => {

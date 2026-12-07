@@ -1,4 +1,3 @@
-/** Optional same-account utility text RPC over the existing invoke envelope. */
 export const REMOTE_UTILITY_TEXT_CHANNEL = 'maker:utility-text:v1';
 export const REMOTE_UTILITY_TEXT_MAX_INPUT_BYTES = 96 * 1024;
 export const REMOTE_UTILITY_TEXT_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -86,7 +85,6 @@ function options(raw: unknown): RemoteUtilityOptions {
   }
   return result;
 }
-/** Reject unknown fields and non-serializable options before any authorization or execution. */
 export function parseRemoteUtilityRequest(raw: unknown): RemoteUtilityRequest {
   const v = record(raw);
   if (v.version !== 1) return invalid();
@@ -133,7 +131,6 @@ function parseResult(raw: unknown): RemoteUtilityResult {
   return { ok: false, reason: v.reason, attempts };
 }
 const errors: readonly RemoteUtilityError[] = ['INVALID_REQUEST', 'UNAUTHORIZED', 'STALE_HOST', 'ROUTE_UNAVAILABLE', 'CANCELLED', 'TIMEOUT', 'BUSY', 'EXECUTION_FAILED', 'INVALID_RESPONSE'];
-/** Validate even authenticated peer responses: text and route lists remain bounded. */
 export function parseRemoteUtilityResponse(raw: unknown): RemoteUtilityResponse {
   const v = record(raw);
   if (v.version !== 1) return invalid();

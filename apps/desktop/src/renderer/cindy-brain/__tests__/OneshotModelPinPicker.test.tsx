@@ -80,7 +80,6 @@ describe('OneshotModelPinPicker shared A adapter', () => {
   const mount = (extra = {}) => render(<OneshotModelPinPicker defaultOptionLabel="Automatic"
     options={options} onChange={vi.fn()} ariaLabel="Auxiliary model" {...extra} />);
 
-  // Unit: identical provider/model names on different computers must retain their exact route.
   it('filters identical catalog entries independently by device and agent', () => {
     const providers = oneshotPickerProviders(options);
     const filter = ({ deviceId, agentKind }: { deviceId: string | null; agentKind: string }) =>
@@ -123,7 +122,7 @@ describe('OneshotModelPinPicker shared A adapter', () => {
     mount({ 'data-setting-id': 'settings.auxiliaryModels.preferred.label' });
     expect(picker['data-setting-id']).toBe('settings.auxiliaryModels.preferred.label');
     expect(screen.getByTestId('shared-picker')).toBeTruthy();
-    expect(picker.unifiedPanel).toBeUndefined(); // shared default, no opt-in needed
+    expect(picker.unifiedPanel).toBeUndefined();
     expect(picker.configurationEnabled).toBe(false);
     expect(picker.providersOverride?.every(p => Object.values(p.models).every(models => models?.every(m => m.efforts.length === 0 && !m.supportsFastMode)))).toBe(true);
     expect(picker.providersOverride?.map(p => p.id)).toEqual(['openrouter', 'anthropic']);
@@ -138,8 +137,6 @@ describe('OneshotModelPinPicker shared A adapter', () => {
     expect(onChange).toHaveBeenCalledWith(ANTHROPIC_PIN);
   });
 
-  // PR #7744: provider grouping must preserve the host's identity name rather than
-  // replace it with the generic translated brand before reaching ModelSelector.
   it('preserves an updated Cindy AI identity in the real picker adapter', () => {
     const view = mount({ options: [{ ...xdOption, group: 'Cindy AI · 个人' }], groupByProvider: true });
     expect(picker.providersOverride?.[0].name).toBe('Cindy AI · 个人');

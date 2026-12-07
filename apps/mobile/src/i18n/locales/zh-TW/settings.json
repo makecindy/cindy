@@ -73,6 +73,8 @@
       "saveFailed": "無法儲存桌布設定。",
       "static": "靜態",
       "dynamic": "動態",
+      "visibilityLabel": "桌布可見度",
+      "blurLabel": "桌布模糊",
       "motionLabel": "展示方式",
       "options": {
         "none": "無",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "輸入回覆",
     "actionNotDelivered": "沒有送到電腦，請打開 Cindy 處理。",
     "actionReplyNotDelivered": "回覆沒有送出，請打開 Cindy 重新傳送：{{text}}",
-    "actionRequestEnded": "這項請求已被處理或已過期。"
+    "actionRequestEnded": "這項請求已被處理或已過期。",
+    "liveActivity": "動態島與即時動態",
+    "liveActivityHint": "在鎖定畫面和動態島上顯示進行中的任務。它和訊息通知分開設定，互不影響。",
+    "liveActivitySystemOff": "iOS 設定裡關閉了 {{appName}} 的「即時動態」，需要在系統設定中開啟後才會顯示。",
+    "liveActivityOpenSystem": "打開系統設定",
+    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。"
   },
   "about": {
     "sectionTitle": "關於這臺手機",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "選擇 Cindy AI 或自行設定的相容即時語音模型",
     "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分鐘",
     "realtimeCustomModelTitle": "自訂即時語音模型"
+  },
+  "connection": {
+    "title": "連線"
+  },
+  "aboutCindy": {
+    "title": "關於 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享與禮品卡"
   }
 }

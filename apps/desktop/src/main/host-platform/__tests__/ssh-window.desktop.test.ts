@@ -11,6 +11,7 @@ const native = vi.hoisted(() => ({
   ready: vi.fn(),
   reset: vi.fn(async () => undefined),
   constructed: vi.fn(),
+  isolated: vi.fn(),
   window: vi.fn<(window: { hide(): void; show(): void; emit(event: string): boolean }) => void>(),
 }));
 vi.mock('electron', () => ({
@@ -46,6 +47,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../lifecycle.js', () => ({ trackIsolatedRenderer: native.isolated }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean } | null) => window?.trusted === true,
@@ -69,8 +71,6 @@ function windowFixture() {
   return { source, window: source as unknown as BrowserWindow };
 }
 
-// Unit: exercise the production Main adapter with native widgets replaced.
-// Minimal failures are a single decision with no parent, then an answer after navigation.
 describe('Host SSH window authorization', () => {
   it('requires a visible trusted window and defaults to declining a fingerprint', async () => {
     const { source, window } = windowFixture();
@@ -119,6 +119,8 @@ describe('Host SSH window authorization', () => {
       parent: window, modal: true, show: false,
       webPreferences: expect.objectContaining({ sandbox: true, nodeIntegration: false, devTools: false }),
     }));
+    const modal = native.window.mock.lastCall![0] as unknown as { webContents: unknown };
+    expect(native.isolated).toHaveBeenCalledWith(modal.webContents, expect.any(String));
     expect(native.hidden).toHaveBeenCalled();
     const started = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<string>();

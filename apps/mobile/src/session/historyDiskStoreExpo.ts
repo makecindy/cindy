@@ -4,19 +4,11 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { HistoryDiskIO } from './historyDiskStore';
 
 export interface NativeHistoryStorage {
-  /** Ensures the target directory under Documents/files is excluded from iCloud / Android backup. */
   excludeFromBackup(directoryUri: string): Promise<boolean>;
 }
 
 export interface HistoryDiskIOOptions {
-  /**
-   * `document` stores bounded user-viewed history in `Paths.document` ONLY after native backup
-   * exclusion (`CindyHistoryStorage.excludeFromBackup`) is confirmed, falling back to `Paths.cache`
-   * on older native binaries so un-excluded caches never enter iCloud or Android backup.
-   * `cache` keeps unbounded/fallback stores strictly in `Paths.cache`.
-   */
   storage?: 'document' | 'cache';
-  /** Test seam overriding the native backup-exclusion probe. */
   excludeFromBackup?: ((directoryUri: string) => Promise<boolean>) | null;
 }
 
@@ -27,17 +19,10 @@ function defaultNativeExcludeFromBackup(): ((directoryUri: string) => Promise<bo
       return (uri) => native.excludeFromBackup(uri);
     }
   } catch {
-    // Old native binary or non-native test host: fall back to cache storage.
   }
   return null;
 }
 
-/**
- * Private app file storage for conversation caches. When `storage: 'document'` (default for
- * `history-views-v1`), writes land in backup-excluded `Paths.document` on native builds that ship
- * `CindyHistoryStorage` while transparently reading and cleaning legacy files stored under
- * `Paths.cache`; older native binaries receiving a JS OTA stay on `Paths.cache`.
- */
 const pathUriOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : (value as { uri?: string } | null | undefined)?.uri;
 
@@ -131,25 +116,19 @@ export function createHistoryDiskIO(
       const temporary = new File(targetDirectory, `${name}.tmp`);
       const temporaryUri = temporary.uri;
       try {
-        // Native asynchronous write avoids a synchronous filesystem write on the UI thread.
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
         temporary.moveSync(new File(targetDirectory, name), { overwrite: true });
       } finally {
-        // moveSync changes temporary.uri to the destination. Only clean the original
-        // staging path; deleting temporary here would delete the committed snapshot.
         const leftover = new File(temporaryUri);
         if (leftover.exists) leftover.delete();
       }
-      // Remove any superseded file in the inactive layer so an older copy (e.g. a stale
-      // Documents/index.json after a transient fallback to cache) never shadows this write.
       const shadowDirectory = useDocument ? cacheDirectory : documentDirectory;
       if (shadowDirectory) {
         try {
           const shadowFile = new File(shadowDirectory, name);
           if (shadowFile.exists) shadowFile.delete();
         } catch {
-          // Primary commit succeeded; inactive-layer cleanup is best-effort.
         }
       }
     },

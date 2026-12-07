@@ -12,9 +12,6 @@ const requestRemoteUtilityText = createRemoteUtilityTextClient({
   linkCloseEpoch: (deviceId) => mocks.linkEpoch(deviceId),
 }).request;
 
-// 测试价值：公开入口 requestRemoteUtilityText 的设备路由、验证和取消结果；依据 remote utility
-// 同账号设备路由与取消契约；host 测试不覆盖 client；最小输入为同名路由、无效响应和运行中取消。
-// tier: unit（内存 RPC fake）；单文件实测墙钟 1.605s。新文件是独立 client 环境，不能并入 host。
 const route = { deviceId: 'device-b', providerId: 'provider', agentKind: 'codex' as const, model: 'model' };
 const exact = { providerId: route.providerId, agentKind: route.agentKind, model: route.model };
 const caps = (allowedRoutes = [exact]) => ({ ok: true, result: { version: 1, op: 'caps', ok: true, hostEpoch: 'epoch', allowedRoutes } });
@@ -57,8 +54,6 @@ describe('remote utility client', () => {
     let queuedPreSend!: () => void;
     let failRun!: (error: Error) => void;
     let sent = false;
-    // 测试价值：公开入口 requestRemoteUtilityText 在链路排队后复核辅助链快照；依据链编辑不得派发旧选择；
-    // 现有用例不覆盖等待期间链变化；最小输入为 preSend 延迟到快照变化后；tier: unit。
     const queued = new Promise<void>((ready) => {
       mocks.invoke.mockImplementation((_device, _channel, [request], options) => {
         if (request.op === 'caps') return Promise.resolve(caps());

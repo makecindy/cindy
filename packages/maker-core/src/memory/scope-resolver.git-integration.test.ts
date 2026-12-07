@@ -1,12 +1,3 @@
-/**
- * resolveMemoryScopeKey — worktree 归一化 (#2379) 的真实 Git 组合矩阵。
- *
- * 属于 git-integration tier (`pnpm test:git-integration`), 不在默认 unit
- * tier 运行 (engineering-conventions §3.1: 每个用例都要建临时仓库 / linked
- * worktree / separate-git-dir clone, 反复 spawn git 子进程)。默认层的
- * fake probe 覆盖与唯一 smoke 见 scope-resolver.test.ts。
- */
-
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
@@ -58,7 +49,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     };
     return { tmpRoot, repoRoot, wt1, wt2, git, cleanup };
@@ -124,7 +114,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
     try {
       const storage = path.join(f.tmpRoot, 'storage', '.git');
       const checkout = path.join(f.tmpRoot, 'separate-checkout');
-      // git 不会创建 --separate-git-dir 的父目录
       await fs.mkdir(path.dirname(storage), { recursive: true });
       f.git(['clone', '--separate-git-dir', storage, f.repoRoot, checkout], f.tmpRoot);
       const sub = path.join(checkout, 'apps', 'a');
@@ -147,10 +136,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       f.git(['worktree', 'add', '-b', 'wt3-branch', wt3], main);
       const sub = path.join(wt3, 'apps', 'a');
       await fs.mkdir(sub, { recursive: true });
-      // clone --separate-git-dir 不写 core.worktree, git 自身也无法反推真实
-      // checkout: `git worktree list` 把 gitdir 父目录报为主工作树 (连从真实
-      // checkout 里跑都一样)。resolver 跟随 git 的 canonical 答案, 该布局下
-      // 所有 worktree 共享同一 scope; 主 checkout 会话按契约不归一化。
       const canonical = path.dirname(storage);
       expect(await resolveMemoryScopeKey(wt3)).toBe(canonical);
       expect(await resolveMemoryScopeKey(sub)).toBe(path.join(canonical, 'apps', 'a'));
@@ -196,7 +181,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
   });
@@ -246,7 +230,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
   });
@@ -259,7 +242,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上偶发 EBUSY — temp 目录交给 OS 清理 */
       }
     }
   });

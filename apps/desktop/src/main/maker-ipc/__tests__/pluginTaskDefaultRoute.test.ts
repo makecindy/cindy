@@ -10,8 +10,6 @@ import {
 } from '../pluginTaskDefaultRoute.js';
 
 describe('auxiliaryChainSessionCandidates', () => {
-  // Rule: a plugin's own persistent task (no originating session) follows the
-  // auxiliary chain instead of the new-task composer selection. tier: unit.
   it('maps catalog pins and lightweight profiles to session routes in chain order', () => {
     const refs = [
       encodeCatalogModelPin({ providerId: 'xd', agentKind: 'codex', model: 'deepseek/deepseek-v4-flash' }),
@@ -19,7 +17,6 @@ describe('auxiliaryChainSessionCandidates', () => {
       'litellm-gpt-5.4-mini',
       encodeCatalogModelPin({ providerId: 'xd', agentKind: 'codex', model: 'deepseek/deepseek-v4-flash' }),
       'not-a-ref',
-      // Retained remote settings cannot become a local plugin task route.
       'remote-cat:other:cat:xd:codex:remote-only',
     ];
     expect(auxiliaryChainSessionCandidates(refs)).toEqual([
@@ -29,9 +26,6 @@ describe('auxiliaryChainSessionCandidates', () => {
     ]);
   });
 
-  // Rule (2026-10-28): plugin tasks run on Pi when the model is offered there; a
-  // chain head without a light effort level yields to a later candidate that has
-  // one; default efforts are only a last pass. tier: unit.
   it('tries each candidate on Pi first, every candidate at a light effort before any default', () => {
     const a = { agentKind: 'codex' as const, providerId: 'xd', model: 'a' };
     const b = { agentKind: 'pi' as const, providerId: 'xd', model: 'b' };
@@ -44,9 +38,6 @@ describe('auxiliaryChainSessionCandidates', () => {
     ]);
   });
 
-  // 测试价值：auxiliaryChainSessionCandidates 输出保留设备身份，未知远程版本不得变成本机候选；
-  // 依据远程模型设备隔离契约；现有测试只有本机；最小输入为同模型两台设备及未知版本。
-  // tier: unit；单文件实测墙钟 1.920s。
   it('preserves remote device identity and never treats unknown remote refs as local', () => {
     const base = { providerId: 'provider', agentKind: 'codex' as const, model: 'model' };
     const a = encodeRemoteAuxiliaryModelRef({ ...base, deviceId: 'device-a' });
@@ -68,10 +59,6 @@ describe('auxiliaryChainSessionCandidates', () => {
 });
 
 describe('resolveLightestPluginTaskFallback', () => {
-  // Rule (docs/product-rules/auxiliary-model-health.md, 2026-11-23): when no
-  // auxiliary candidate can run a plugin task, the new-task model is used at its
-  // lightest accepted effort instead of the user's coding effort (xhigh made
-  // subtitle passages 3x slower). tier: unit.
   const defaultRoute = { agentKind: 'codex', model: 'gpt-6.2-astra', providerId: 'openai-1', effort: 'xhigh', fastMode: 'ultrafast' as const };
   it.each([
     ['accepts low', ['low', 'medium', 'xhigh'], 'low'],

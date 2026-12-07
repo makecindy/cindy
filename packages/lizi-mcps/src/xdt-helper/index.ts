@@ -1,13 +1,3 @@
-/**
- * xdt-helper/index.ts
- *
- * Bundle export for the xdt-helper tool family. lizi_xdtHelperMcpServer.ts imports
- * from here and registers everything in one go (mirrors scheduler/index.ts).
- *
- * Note: handoff 工具 send_to_session 注册在 cindy_helper 的 handoff 类目(走 call_tool,essential 常开)。
- * 协同 team 工具由 cindy_orca server(src/orca/)托管,通过本目录的 register*Tool 注册。
- */
-
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
 export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
@@ -63,7 +53,6 @@ export {
   type SessionImportDeps,
 } from './session_import.js';
 export type { SessionShareCallbacks } from './session_share.js';
-// multi-worker Phase 1 control tools
 export {
   registerStartTeamTool,
   type StartTeamDeps,
@@ -145,7 +134,6 @@ export {
   type ListAvailableModelsDeps,
   type ModelDescriptor,
 } from './list_available_models.js';
-// history tools (split out from xdt-helper but kept exports here)
 export { registerHistoryDevicesTool, historyPayload } from './_history_devices.js';
 export type { HistoryRemoteDeps, HistoryDevice, HistoryQueryTool } from './_history_devices.js';
 export {

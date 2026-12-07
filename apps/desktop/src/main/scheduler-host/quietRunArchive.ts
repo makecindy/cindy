@@ -1,13 +1,3 @@
-/**
- * A quiet round (skipped by its pre-run check or silenced by the agent) leaves nothing for
- * the user, so it must not leave an open task behind:
- * - a bound target that was archived and only restored for this round goes back to archived;
- * - an automation that creates a new task per round archives that new task;
- * - if a per-round automation defers, aborts or is skipped before dispatching a prompt,
- *   its unused zero-message session is discarded instead of appearing in the inbox.
- * Notified, failed, deferred bound targets and resumed rounds keep their task, and so does
- * any user activity in it meanwhile. Rules: docs/product-rules/archive-pauses-automations.md.
- */
 import type { FireContext, ScheduleRunner } from '@cindy/maker-scheduler';
 
 function isQueueInterruptedError(error: unknown): boolean {
@@ -18,16 +8,11 @@ function isQueueInterruptedError(error: unknown): boolean {
 }
 
 export interface QuietRunArchiveDeps {
-  /** Status of the target before the round restores it; null when it cannot be read. */
   targetStatus(sessionId: string): Promise<string | null>;
-  /** Explicit archive timestamp captured before the round restores an archived target. */
   targetArchivedAt?(sessionId: string): Promise<number | null>;
   isRunSilenced(runId: string): boolean;
-  /** True only for transient precheck failures kept quiet within their grace window. */
   isRunQuietFailure?(runId: string): boolean;
-  /** Archive again unless the user touched the task since `sinceMs` (rechecked under the route lock). */
   archiveIfUntouched(sessionId: string, sinceMs: number, archivedAt?: number | null): Promise<void>;
-  /** Soft-delete an unused zero-message per-round session if untouched (atomic `unusedOnly` guard). */
   deleteUnusedIfUntouched?(sessionId: string, sinceMs: number): Promise<void>;
   warn(message: string, meta: Record<string, unknown>): void;
 }
@@ -86,10 +71,6 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         throw error;
       }
       if (result.deferred || ctx.signal.aborted) {
-        // An unbound per-round run deferred or aborted before dispatch leaves no schedule_runs
-        // record (or never started a turn); discard its empty session via the atomic unusedOnly
-        // guard, skipping `usage-limit-wait` (sessionId belongs to an earlier waiting run) and
-        // `profile-held` (shared DB is held by another launcher).
         const unusedPerRoundTask =
           isPerRound &&
           result.deferReason !== 'usage-limit-wait' &&
@@ -104,7 +85,6 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         return result;
       }
       if (!result.skipped && !deps.isRunSilenced(ctx.runId)) return result;
-      // Per-round task: created by this round of an unbound, non-persistent automation.
       const perRoundTask = isPerRound
         ? result.sessionId || undefined
         : undefined;

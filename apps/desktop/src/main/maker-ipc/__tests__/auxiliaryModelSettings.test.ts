@@ -132,9 +132,6 @@ function builtinCodexCatalog() {
   } as never;
 }
 
-// 测试价值：设置 IPC 保存远程模型时按设备能力验证并持久化；依据远程辅助模型身份隔离契约；
-// 原 helper 测试没有覆盖远端保存 IPC；最小输入为获准、未获准和能力读取期间切换账号的远程路由。
-// tier: unit（内存配置和 RPC fake）；单文件实测墙钟 2.010s。
 describe('remote auxiliary settings save', () => {
   const route = { deviceId: 'device-b', providerId: 'provider', agentKind: 'codex' as const, model: 'model' };
   const ref = encodeRemoteAuxiliaryModelRef(route);
@@ -144,7 +141,6 @@ describe('remote auxiliary settings save', () => {
     remoteMocks.read.mockReturnValue({ models: [] });
     remoteMocks.state.mockReturnValue({ value: { models: [] }, isCustomized: false, customizedKeys: [], defaults: { models: [] } });
     remoteMocks.write.mockResolvedValue(undefined);
-    // Saving tests each route first; the mocked request answers like a live route.
     vi.mocked(requestUtilityText).mockResolvedValue({ ok: true, text: 'Title', providerId: 'provider',
       model: 'model', transport: 'codex-responses' });
     setRemoteUtilityTextClient({
@@ -169,8 +165,6 @@ describe('remote auxiliary settings save', () => {
     expect(remoteMocks.write).not.toHaveBeenCalled();
   });
 
-  // Unit, owner isolation: a capability response arriving after an owner switch must
-  // not let the old settings request test a route or save it under the new owner.
   it('drops a save when the owner changes during the remote capability read', async () => {
     remoteMocks.caps.mockImplementationOnce(async () => {
       remoteMocks.owner.mockReturnValue('next-owner');
@@ -191,8 +185,6 @@ describe('auxiliary model settings IPC helpers', () => {
     requestText.mockReset();
     writeSettings.mockReset();
   });
-  // Unit: a native Settings save must clear the observed config problem without
-  // a later health read or model request (auxiliary-model-health.md, recovery).
   it('announces recovery when saving a usable replacement for a missing model', async () => {
     const missing = 'cat:missing:codex:old-model';
     const store = vi.mocked(readAuxiliaryModelSettings);
@@ -230,8 +222,6 @@ describe('auxiliary model settings IPC helpers', () => {
     }
   });
 
-  // Unit: a settings save based on an earlier read is checked before the write and again inside
-  // the store lock, so a chain the settings window saved in the meantime is kept.
   it('checks a settings save against its read where the chain is written', async () => {
     const write = vi.mocked(writeAuxiliaryModelSettingsPatch);
     const store = vi.mocked(readAuxiliaryModelSettings);
@@ -251,8 +241,6 @@ describe('auxiliary model settings IPC helpers', () => {
     }
   });
 
-  // Unit: retain experimental remote settings for removal, but reject new selections.
-  // Existing persisted-route cases do not distinguish execution computers.
   it('keeps a remote selection unavailable even when the local route is usable', () => {
     const pin = 'remote-cat:other:' + PIN;
     const choices = buildAuxiliaryModelOptions({ settings: { models: [pin] }, catalog: catalog(),
@@ -359,7 +347,6 @@ describe('auxiliary model settings IPC helpers', () => {
       ],
     } as never;
     const pin = 'cat:opencode-go:pi:step-5-preview-free';
-    // 用户尚未选中 pi 档(空自定义链)时,设置读取同样要能活着列出可用 pi 选项。
     const unselected = buildAuxiliaryModelOptions({
       settings: { models: [] },
       catalog: piCatalog,

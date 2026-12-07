@@ -24,23 +24,16 @@ import { remoteBackgroundInvoke, remoteInvoke, getRemoteLinkCloseEpoch } from '.
 
 let dispose: (() => void) | undefined;
 
-/**
- * Desktop assembly for the same-account short-text RPC. It reuses the provider
- * catalog, remote-use grants, disable axis and the local explicit-route executor;
- * it adds no session, tool, memory or provider directory of its own.
- */
 export function installRemoteUtilityTextHost(execute: RemoteUtilityHostDeps['execute']): void {
   disposeRemoteUtilityTextHost();
   const owner = activeOwnerScopeKey();
   const hostEpoch = randomUUID();
 
-  /** The live authorization identity of one caller, optionally for one exact route. */
   const current: RemoteUtilityHostDeps['current'] = (caller, route) => {
     const settings = readDeviceLinkSettings();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
       || isProviderSharePeer(caller) || isSharedTaskPeer(caller)
       || !settings.remoteControlEnabled || !isControllerAccessAllowed(caller)) return null;
-    // A route is valid only while it is still offered everywhere it was offered before.
     let routeState: unknown = null;
     if (route) {
       const provider = getActiveCatalog().providers.find((item) => item.id === route.providerId);
@@ -66,8 +59,6 @@ export function installRemoteUtilityTextHost(execute: RemoteUtilityHostDeps['exe
     current,
     allowedRoutes: async (caller) => {
       if (!current(caller)) return [];
-      // The executor's own admission decides which catalog routes can really run;
-      // remote-use grants and provider groups are applied before that check.
       const catalog = getActiveCatalog();
       return buildTextOneshotPinOptions({
         version: catalog.version,
@@ -79,15 +70,12 @@ export function installRemoteUtilityTextHost(execute: RemoteUtilityHostDeps['exe
     execute,
   });
   setRemoteUtilityTextHandler(host);
-  // The short-text client lives behind a port so the widely imported auxiliary
-  // facade never pulls the Device Link entry into unrelated modules.
   setRemoteUtilityTextClient(createRemoteUtilityTextClient({
     backgroundInvoke: (deviceId, channel, args, options) => remoteBackgroundInvoke(deviceId, channel, args, options),
     invokeOnExistingLink: (deviceId, channel, args, options) => remoteInvoke(deviceId, channel, args, options),
     linkCloseEpoch: getRemoteLinkCloseEpoch,
   }));
 
-  // Reuse the existing permission generations and change notifications instead of polling.
   const stopAccess = onRemoteControlAccessChanged((scope) => {
     if (activeOwnerScopeKey() !== owner) return;
     if (scope === 'all') host.abortAll({ owner, hostEpoch });

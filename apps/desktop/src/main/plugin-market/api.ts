@@ -12,16 +12,20 @@ import {
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
+  parsePluginUsageOperationsAck,
   parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
   PLUGIN_USAGE_BUCKET_FORMAT_V2,
   PLUGIN_USAGE_KINDS,
+  PLUGIN_INSTALL_SOURCES,
+  PLUGIN_USAGE_OPERATIONS_FORMAT,
   PLUGIN_USAGE_SOURCES,
   type PluginUsageBucket,
   type PluginUsageBucketFormat,
   type PluginUsageBucketV2,
   type PluginUsageCapabilities,
   type PluginUsageEventInput,
+  type PluginUsageOperationInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
   PluginProtocolError,
@@ -62,7 +66,6 @@ export interface PluginReviewRequestContext { token: string | null; assertCurren
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
 
-/** 固定业务码，不含插件身份，可以穿过市场请求的脱敏边界。 */
 export const PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES = [
   'PLUGIN_NAMESPACE_CLIENT_REQUIRED',
   'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
@@ -87,11 +90,6 @@ function isPluginListChangedError(error: unknown): boolean {
   );
 }
 
-/**
- * 当前服务端还没有 v7.5 按需读取接口（`catalog` / `defaults` / `resolve` / `recommendations`）。
- * 客户端可能先于 plugin-server 上线：旧服务端把 `GET /api/plugins/<name>` 当成插件 ID
- * 校验（400），且没有 `POST /api/plugins/resolve`（404）。调用方据此回退到旧的整份目录读取。
- */
 export class PluginMarketEndpointUnsupportedError extends Error {
   readonly code = 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED';
   constructor() {
@@ -100,11 +98,9 @@ export class PluginMarketEndpointUnsupportedError extends Error {
   }
 }
 
-/** 记住「服务端不支持」的时长；过期后重新探测，服务端部署后无需重启客户端。 */
 const LEGACY_SERVER_MEMO_MS = 10 * 60_000;
 const LEGACY_CURSOR_PREFIX = 'legacy:';
 
-/** HTTP 状态来自 serverApiFetch 抛出的 ServerApiError；网络错误为 0，解析错误没有状态。 */
 function httpStatus(error: unknown): number | null {
   const status = typeof error === 'object' && error !== null ? (error as { statusCode?: unknown }).statusCode : undefined;
   return typeof status === 'number' ? status : null;
@@ -128,19 +124,15 @@ interface UsageCapabilityContext extends UsageRequestContext {
 
 type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFields & {
   plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
-  /** Main-only, request-scoped query results for legacy installed-count deduction. */
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
 
-/** plugin-server 普通客户端 API；每个响应都经过共享 v2 parser fail-closed。 */
 export class PluginMarketApi {
-  /** 按市场地址记住旧服务端，值为到期时间。 */
   private readonly legacyServerUntil = new Map<string, number>();
   private usageProbe?: {
     key: string;
     expiresAt: number;
     pending: Promise<PluginUsageCapabilities | undefined>;
-    /** 共享探针自己的取消信号：调用方各自退出，最后一个离开才中止物理请求。 */
     controller: AbortController;
     waiters: Set<symbol>;
     settled: boolean;
@@ -152,7 +144,6 @@ export class PluginMarketApi {
     private readonly getBaseUrl: () => string = () => '',
     private readonly now: () => number = Date.now,
     private readonly rateLimitHooks?: PluginMarketRateLimitHooks,
-    /** Local Plugin object-URL policy of the hosting process (desktop dev HTTP origins only). */
     private readonly objectUrlOptions: () => PluginObjectUrlOptions | undefined = () => undefined,
   ) {}
 
@@ -228,10 +219,6 @@ export class PluginMarketApi {
     this.legacyServerUntil.set(this.getBaseUrl(), this.now() + LEGACY_SERVER_MEMO_MS);
   }
 
-  /**
-   * 只把「接口不存在」认定为旧服务端：404 / 405，或固定参数的 defaults 首页被旧路由当成
-   * 插件 ID 拒绝（400）。网络、鉴权、5xx、组织变更等错误原样抛出。
-   */
   private async readDefaultsPage(cursor: string | null) {
     const search = new URLSearchParams({ limit: '100', usage: 'none' });
     if (cursor) search.set('cursor', cursor);
@@ -247,7 +234,6 @@ export class PluginMarketApi {
     }
   }
 
-  /** catalog / recommendations 的参数可能被新服务端合法地拒绝（400），用固定参数的 defaults 首页确认。 */
   private async confirmLegacyServer(error: unknown, allowBadRequest: boolean): Promise<boolean> {
     const status = httpStatus(error);
     if (status === 404 || status === 405) {
@@ -330,7 +316,6 @@ export class PluginMarketApi {
     const sortFields = parsePluginMarketSortFields(response);
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
     if (!metric) return { ...page, ...sortFields };
-    // The protocol parser validates each row in order and drops unknown fields.
     const { plugins: rawPlugins } = response as { plugins: Array<{ sortValue?: unknown }> };
     const plugins = page.plugins.map((plugin, index) => {
       const sortValue = parsePluginMarketSortValue(rawPlugins[index]?.sortValue, metric.kind);
@@ -339,7 +324,6 @@ export class PluginMarketApi {
     return { ...page, ...sortFields, plugins };
   }
 
-  /** 旧服务端：读整份目录后在本地分页，游标是本地偏移量。 */
   private async legacyCatalog(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
     cursor?: string | null; counts?: boolean; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const scope = options.scope ?? 'all';
@@ -394,7 +378,6 @@ export class PluginMarketApi {
         ...this.requestOptions(), method: 'POST', body,
       }), targets, this.objectUrlOptions());
     } catch (error) {
-      // 旧服务端没有 POST 路由；请求体由客户端 parser 生成，400 不能当成接口缺失。
       const status = httpStatus(error);
       if (status !== 404 && status !== 405) throw error;
       this.rememberLegacyServer();
@@ -402,12 +385,10 @@ export class PluginMarketApi {
     }
   }
 
-  /** 旧服务端：在整份目录里按插件 ID 或 ghostId + namespace 核对目标。 */
   private async legacyResolve(targets: PluginResolveTarget[], query?: string): Promise<PluginResolveResponse> {
     const catalog = await this.listAll();
     const matching = query?.trim() ? new Set((await this.listAll(query.trim())).plugins.map(plugin => plugin.id)) : null;
     const orgSlug = catalog.currentOrganization?.orgSlug ?? null;
-    // `undefined` = unknown organization namespace (old server sent neither): never match it to a public (`null`) target.
     const namespaceOf = (plugin: { scope: PluginScope; namespace?: string | null }): string | null | undefined =>
       plugin.namespace !== undefined ? plugin.namespace : plugin.scope === 'organization' ? (orgSlug ?? undefined) : null;
     const owns = (target: PluginResolveTarget, identity: { pluginId: string; ghostId: string; scope: PluginScope; namespace?: string | null }) =>
@@ -429,7 +410,6 @@ export class PluginMarketApi {
     };
   }
 
-  /** 旧服务端抛 {@link PluginMarketEndpointUnsupportedError}，由调用方改读整份目录。 */
   async defaults(cursor: string | null = null) {
     if (this.isKnownLegacyServer()) throw new PluginMarketEndpointUnsupportedError();
     return this.readDefaultsPage(cursor);
@@ -482,10 +462,6 @@ export class PluginMarketApi {
           removalsByPluginId.set(removal.pluginId, removal);
         }
       }
-      // 取**第一个非 null** 的值，不要每页覆盖。服务端是否每页都重复下发
-      // `currentOrganization` 并没有写进契约(PLAN §6 没有这一条),若它只在首页带，
-      // 逐页覆盖会让第二页的 null 把身份事实抹掉——多页目录的组织就永远缓存不到前缀。
-      // 两种服务端行为下这个写法都对，且结果确定。
       if (currentOrganization && response.currentOrganization &&
           (currentOrganization.organizationId !== response.currentOrganization.organizationId ||
             currentOrganization.orgSlug !== response.currentOrganization.orgSlug)) {
@@ -510,9 +486,6 @@ export class PluginMarketApi {
         throw new Error('Plugin 市场分页 organizationAccessError 不一致');
       }
       if (!response.nextCursor) {
-        // 在架优先(契约:通告与**任一页** plugins 有交集即作废)的作用域是
-        // 未经 owner 过滤的完整目录,必须留在聚合层;挪到 service 的 owner
-        // 视角之后,owner 不可见但在架的插件会被错误放行清理。
         const removals = [...removalsByPluginId.values()].filter((removal) => {
           if (!seen.has(removal.pluginId)) return true;
           log.warn('market removal ignored because plugin is active', {
@@ -534,7 +507,6 @@ export class PluginMarketApi {
     throw new Error('Plugin 市场分页超过安全上限');
   }
 
-  /** `readmeLocale` 让服务端按该语言选详细介绍；旧服务端忽略这个参数。 */
   async detail(
     pluginId: string,
     options?: { readmeLocale?: string; includeUpdates?: boolean; usage?: 'none' | 'week' },
@@ -601,7 +573,6 @@ export class PluginMarketApi {
           entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS;
         }),
       };
-      // 每个等待者都可能先取消；共享探针的失败不能变成未处理的拒绝。
       void entry.pending.catch(() => {});
       probe = this.usageProbe = entry;
     }
@@ -610,10 +581,6 @@ export class PluginMarketApi {
     return result;
   }
 
-  /**
-   * 等待共享的 capabilities 探针，同时让每个调用方独立放弃自己的请求。
-   * 取消不会互相传染：只有最后一个等待者离开时才中止物理请求。
-   */
   private async awaitUsageProbe(
     entry: NonNullable<PluginMarketApi['usageProbe']>,
     signal?: AbortSignal,
@@ -670,10 +637,14 @@ export class PluginMarketApi {
       const { eventId, releaseId, bucketStart, count } = bucket;
       const base = { eventId, releaseId, bucketStart, count };
       if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
-      const { kind, source } = bucket as PluginUsageBucketV2;
+      const { kind, source, failedCount } = bucket as PluginUsageBucketV2;
       if (!PLUGIN_USAGE_KINDS.includes(kind) || !PLUGIN_USAGE_SOURCES.includes(source))
         throw new Error('Invalid plugin usage bucket dimensions');
-      return { ...base, kind, source };
+      if (failedCount !== undefined && (
+        (kind !== 'tool' && kind !== 'execution') ||
+        !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
+      )) throw new Error('Invalid plugin usage failure count');
+      return { ...base, kind, source, ...(failedCount !== undefined ? { failedCount } : {}) };
     });
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
@@ -688,6 +659,26 @@ export class PluginMarketApi {
     );
     context.assertCurrent();
     return parsePluginUsageBucketAck(response, buckets, format);
+  }
+
+  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
+    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource }) => {
+      const identity = { eventId, pluginId, releaseId, day };
+      if (kind !== 'install') return { ...identity, kind };
+      if (!PLUGIN_INSTALL_SOURCES.includes(installSource))
+        throw new Error('Invalid plugin install source');
+      return { ...identity, kind, installSource };
+    });
+    const response = await this.fetcher<unknown>('/api/plugins/usage/operations', {
+      ...this.usageRequestOptions(context),
+      method: 'POST',
+      bodyFactory: () => {
+        context.assertCurrent();
+        return { format: PLUGIN_USAGE_OPERATIONS_FORMAT, events: payload };
+      },
+    });
+    context.assertCurrent();
+    return parsePluginUsageOperationsAck(response, events);
   }
 
   async reportUsage(

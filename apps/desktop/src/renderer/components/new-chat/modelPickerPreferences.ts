@@ -14,7 +14,6 @@ export interface ModelPickerPreferenceStore {
   };
   enginesForLocation?: (agentDeviceId: string | null) => ModelPickerPreferenceStore['engines'];
   favorites: { items: readonly ModelFavoriteItem[]; store: FavoriteStore };
-  /** 仅留在本弹窗/选模草稿里的智能路由收藏副本；不写入全局 localStorage。 */
   modelGroupFavorites?: {
     items: readonly string[];
     toggle(id: string): void;
@@ -25,7 +24,6 @@ export interface ModelPickerPreferenceStore {
 
 const MAX_TRANSIENT_MODEL_GROUP_FAVORITES = 64;
 
-/** A picker request may read favorites, but every edit stays in its own draft. */
 export function useTransientModelPickerPreferences(
   deviceId?: string, { inheritEngines = true }: { inheritEngines?: boolean } = {},
 ): ModelPickerPreferenceStore {

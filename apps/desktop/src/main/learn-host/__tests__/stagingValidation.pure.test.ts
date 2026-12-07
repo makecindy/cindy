@@ -110,7 +110,6 @@ describe('computeProposalFingerprint', () => {
     const binB = [base, { relPath: 'assets/logo.png', size: 8, text: null, contentHash: 'bbb' }];
     expect(computeProposalFingerprint(binA)).not.toBe(computeProposalFingerprint(binB));
     expect(computeProposalFingerprint(binA)).toBe(computeProposalFingerprint([...binA].reverse()));
-    // 文本内容变化同样反映
     expect(computeProposalFingerprint([{ ...base, text: 'hello2', size: 6 }])).not.toBe(
       computeProposalFingerprint([base]),
     );

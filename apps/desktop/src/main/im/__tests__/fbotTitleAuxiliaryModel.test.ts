@@ -31,8 +31,6 @@ beforeEach(() => {
   registerSessionAutoTitleHooks();
 });
 
-// Unit. A fallback formatter used to request a second completion, and unconditional writes
-// could override the user's rename. Exercise the IM entry with just the DB and model replaced.
 describe('IM task titles', () => {
   it('uses one completion for the clean subject and keeps the channel when composition falls back', async () => {
     h.generate.mockResolvedValue('修复登录');

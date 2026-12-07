@@ -222,8 +222,6 @@ describe('Credential protocol wiring through actual index callbacks', () => {
   });
 });
 
-// The production callback and real account manager must keep a phone-owned exchange
-// on the remote path even when its controller rejects or cancels authorization.
 describe('Original settings OAuth remote routing', () => {
   it.each(['denied', 'cancelled'] as const)('never opens the Host browser after remote %s', async (outcome) => {
     const openExternal = vi.fn();

@@ -28,12 +28,6 @@ export interface RemoteUtilityHost {
   abortController(caller: string, scope?: RemoteUtilityScope): void;
   abortAll(scope?: RemoteUtilityScope): void;
   revalidateModelAccess(): Promise<void>;
-  /**
-   * Outbox-resend gate only: apply to queued results, never to the first live send.
-   * A false answer means the caller no longer holds the captured owner/epoch/permission
-   * (or cancelled the operation), so the stored payload must not be replayed. It reads
-   * only the injected synchronous snapshot; it is not a second authorization store.
-   */
   resultIsCurrent(caller: string, result: RemoteUtilityResponse): boolean;
 }
 type Active = { caller: string; snapshot: RemoteUtilitySnapshot; route: RemoteUtilityRoute; controller: AbortController };
@@ -46,11 +40,9 @@ const sameRoute = (a: RemoteUtilityRoute, b: RemoteUtilityRoute) => a.providerId
 const keyFor = (scope: RemoteUtilityScope, caller: string, requestId: string) => JSON.stringify([scope.owner, scope.hostEpoch, caller, requestId]);
 const error = (code: RemoteUtilityError): RemoteUtilityResponse => ({ version: 1, op: 'error', ok: false, code });
 
-/** Executes only explicit routes. The transport owns deduplication and result retention. */
 export function createRemoteUtilityHost(deps: RemoteUtilityHostDeps): RemoteUtilityHost {
   const active = new Map<string, Set<Active>>();
   const cancelled = new Map<string, { scope: RemoteUtilityScope; caller: string; timer: ReturnType<typeof setTimeout> }>();
-  // Proof lifetime follows the outbox's response object, not a second result cache.
   const proofs = new WeakMap<RemoteUtilityResponse, Proof>();
   let generation = 0;
   const current = (caller: string, snapshot: RemoteUtilitySnapshot, route?: RemoteUtilityRoute) => sameSnapshot(deps.current(caller, route), snapshot);
@@ -85,7 +77,6 @@ export function createRemoteUtilityHost(deps: RemoteUtilityHostDeps): RemoteUtil
       let snapshot: RemoteUtilitySnapshot | null;
       try { snapshot = deps.current(caller, request.op === 'run' ? request.route : undefined); } catch { return error('UNAUTHORIZED'); }
       if (!snapshot) return error('UNAUTHORIZED');
-      // Copy ports' snapshots: a mutable external object must not rewrite our captured identity.
       snapshot = { ...snapshot };
       const proof: Proof = { caller, snapshot, generation };
       if (request.op !== 'caps' && request.hostEpoch !== snapshot.hostEpoch) return register(error('STALE_HOST'), proof);
@@ -162,7 +153,6 @@ export function createRemoteUtilityHost(deps: RemoteUtilityHostDeps): RemoteUtil
     },
     resultIsCurrent(caller, result) {
       const proof = proofs.get(result);
-      // Deny by default: only responses this host produced carry live ownership metadata.
       if (!proof) return false;
       try {
         if (proof.caller !== caller || proof.generation !== generation || !current(caller, proof.snapshot, proof.route)) return false;

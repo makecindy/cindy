@@ -400,8 +400,6 @@ describe('claude generation pause boundaries', () => {
       getFastMode: () => fastMode,
     };
     const queue = createAsyncQueue<AgentEvent>();
-    // The first request was accepted on standard before its message_start
-    // arrived; the user toggles Fast while that response is still in flight.
     ctx.turn.nextRequestPriceVariant = 'standard';
     fastMode = true;
     translateSdkMessage(
@@ -432,9 +430,6 @@ describe('claude generation pause boundaries', () => {
       ctx,
     );
 
-    // The first response requests a tool. Fast is toggled while the tool is
-    // running, and the SDK's tool-result echo is the boundary at which the
-    // next provider request's variant is captured.
     fastMode = false;
     translateSdkMessage(
       {
@@ -458,8 +453,6 @@ describe('claude generation pause boundaries', () => {
       ctx,
     );
 
-    // The next provider request is dispatched after the tool result and gets
-    // its own priority segment.
     translateSdkMessage(
       {
         type: 'stream_event',
@@ -527,9 +520,6 @@ describe('claude generation pause boundaries', () => {
         total_cost_usd: 2,
         num_turns: 1,
         usage: {
-          // First result after resume can include historical usage, and some
-          // providers only reveal cache tokens here. Request count alone must
-          // not turn the streamed subset into an exact priced total.
           input_tokens: 1_100,
           output_tokens: 225,
           cache_read_input_tokens: 500,
@@ -1477,11 +1467,6 @@ describe('claude generation pause boundaries', () => {
     vi.useRealTimers();
   });
 
-  // Real Claude turns: a quarter finished without their speed chart. When the result aggregate
-  // and the request segments disagree (subagent output counted on one side only), the legacy
-  // counters fail closed, and the chart went with them although the meter only ever timed the
-  // parent's own requests. Unit tier through translateSdkMessage; smallest input: one parent
-  // request, one child request, and a result that leaves the child out.
   it('keeps the parent speed chart when subagent output makes the turn aggregate disagree', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -1582,9 +1567,7 @@ describe('claude generation pause boundaries', () => {
     const doneStatus = events.find(
       (event) => event.type === 'status' && (event.data as { status?: string }).status === 'Done',
     );
-    // The legacy usage-paired timing still fails closed...
     expect(doneStatus?.data).toMatchObject({ generationReliable: false });
-    // ...but the finished turn keeps the chart of the parent's own request.
     const done = events.find((event) => event.type === 'done');
     expect((done?.data as { generationTrace?: { requests: number } })?.generationTrace).toMatchObject({ requests: 1 });
     resetClaudeGenerationTiming(ctx.rt.generation);
@@ -1738,8 +1721,6 @@ describe('claude generation pause boundaries', () => {
       queue,
       ctx,
     );
-    // The assistant envelope precedes its request's message_delta; only the
-    // request boundary proves the usage never came.
     expect(ctx.rt.generation.parentStreamedOutputIncomplete).toBe(false);
     translateSdkMessage(
       { type: 'stream_event', event: { type: 'message_stop' } },
@@ -1806,8 +1787,6 @@ describe('claude generation pause boundaries', () => {
     const child = (event: Record<string, unknown>) =>
       send({ type: 'stream_event', parent_tool_use_id: 'toolu-bg', event });
 
-    // Claude Code yields one assistant envelope per finished content block,
-    // carrying message_start usage; the request's output usage arrives later.
     main({ type: 'message_start', message: { id: 'msg_p1', model: 'claude-sonnet-4.5', usage: { input_tokens: 10, output_tokens: 3 } } });
     main({
       type: 'content_block_start',
@@ -1818,7 +1797,6 @@ describe('claude generation pause boundaries', () => {
       type: 'assistant',
       message: { id: 'msg_p1', content: [{ type: 'thinking', thinking: 'plan' }], usage: { output_tokens: 3 } },
     });
-    // The tool_use block is last; its envelope lands right before message_delta.
     vi.setSystemTime(1_500);
     send({
       type: 'assistant',
@@ -1868,8 +1846,6 @@ describe('claude generation pause boundaries', () => {
     expect(generating.every((event) => (event.data as { generationReliable?: boolean }).generationReliable)).toBe(true);
     expect(generating.at(-1)?.data).toMatchObject({
       outputTokens: 250,
-      // 1000→1500 first request; the clock resumes at the async-launch
-      // tool_result (1500) and runs to the second message_delta (2100).
       generationDurationMs: 1_100,
       generationReliable: true,
     });
@@ -1906,9 +1882,6 @@ describe('claude generation pause boundaries', () => {
     const ctx = createTranslatorCtx();
     const queue = createAsyncQueue<AgentEvent>();
 
-    // Turn 1: a tool_use streams but its tool_result echo never arrives
-    // (SDK-internal tools like ToolSearch resolve without an echo), then the
-    // turn ends.
     translateSdkMessage(
       {
         type: 'stream_event',
@@ -1955,9 +1928,6 @@ describe('claude generation pause boundaries', () => {
     );
     expect(ctx.rt.generation.pendingToolIds.size).toBe(0);
 
-    // Turn 2: the stale id must not re-enter pending, and the clock must
-    // restart once this turn's only real tool resolves. Otherwise the
-    // denominator freezes while output keeps accruing → runaway live tok/s.
     vi.setSystemTime(10_000);
     translateSdkMessage(
       {
@@ -2057,10 +2027,6 @@ describe('claude generation pause boundaries', () => {
     expect(ctx.rt.generation.pendingToolIds.has('toolu_search')).toBe(true);
     expect(ctx.rt.generation.durationMs).toBe(500);
 
-    // The SDK resolved the tool internally without echoing a tool_result. A
-    // new parent request proves every tool of the previous message settled —
-    // the clock must restart instead of staying frozen for the rest of the
-    // turn.
     vi.setSystemTime(4_000);
     translateSdkMessage(
       {
@@ -2077,7 +2043,6 @@ describe('claude generation pause boundaries', () => {
     expect(ctx.rt.generation.startedAt).toBe(4_000);
     expect(ctx.rt.generation.reliable).toBe(true);
 
-    // A late echo for the internally settled id stays a no-op.
     vi.setSystemTime(4_100);
     translateSdkMessage(
       {
@@ -2154,9 +2119,7 @@ describe('claude live token speed', () => {
     stream({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"command":"ls -la"}' } }, 1_700);
     stream({ type: 'content_block_stop', index: 1 }, 2_000);
     stream({ type: 'message_delta', usage: { output_tokens: 12 } }, 2_000);
-    // Subagent output is not the main thread's speed.
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'x y z' } }, 5_000, 'toolu_1');
-    // The request's real output replaces the stream estimate as soon as it is reported.
     expect(ctx.rt.generation.tokenSpeed.snapshot(5_000)).toMatchObject({ tokens: 12, elapsedMs: 1_000 });
     stream({ type: 'message_start', message: { model: 'claude-sonnet-4.5', usage: { input_tokens: 10 } } }, 12_000);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 12_000);
@@ -2169,7 +2132,6 @@ describe('claude live token speed', () => {
         stop_reason: 'end_turn',
         total_cost_usd: 0,
         num_turns: 2,
-        // A session aggregate turned into a wrong turn delta must not drive the snap.
         usage: { input_tokens: 20, output_tokens: 5 },
       },
       queue,
@@ -2185,8 +2147,6 @@ describe('claude live token speed', () => {
     expect(liveSpeed).toMatchObject({ streaming: true, elapsedMs: 500 });
     expect((liveSpeed as { tokens: number }).tokens).toBeGreaterThan(0);
     const done = statuses.find((event) => (event.data as { status?: string }).status === 'Done');
-    // The streamed 12 + 18 real tokens. The 10s tool pause is not generation time, and the
-    // second request is too short to time, so it counts at the 12 tok/s measured before it.
     expect((done?.data as { tokenSpeed?: unknown }).tokenSpeed).toMatchObject({
       streaming: false,
       tokens: 30,
@@ -2211,7 +2171,6 @@ describe('claude live token speed', () => {
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 1_000);
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'one two three four' } }, 1_500);
     send({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 10_000, error_status: 529, error: 'overloaded' }, 1_500);
-    // 10s backoff, then the retried request streams again.
     stream({ type: 'message_start', message: { model: 'claude-sonnet-4.5', usage: { input_tokens: 10 } } }, 11_500);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 11_500);
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'five six seven eight' } }, 12_000);
@@ -2232,7 +2191,6 @@ describe('claude live token speed', () => {
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 1_000);
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'one two three four five' } }, 1_500);
     expect(ctx.rt.generation.tokenSpeed.snapshot(1_500)?.tokens).toBeGreaterThan(0);
-    // The lid closes for five minutes: no heartbeat fires until the stream resumes.
     stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'six seven' } }, 301_500);
     stream({ type: 'message_delta', usage: { output_tokens: 7 } }, 302_000);
     vi.setSystemTime(302_000);
@@ -2269,9 +2227,6 @@ describe('claude live token speed', () => {
     queue.end();
   });
 
-  // The tests below pin what recorded turns showed (scripts/token-speed-replay.ts):
-  // while a turn ran, the panel counted 20–50% of the real output and drew readings near
-  // zero after every stretch of thinking.
   function speedHarness() {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -2279,13 +2234,11 @@ describe('claude live token speed', () => {
     const queue = createAsyncQueue<AgentEvent>();
     const readings: number[] = [];
     const send = (msg: Record<string, unknown>, at: number) => {
-      // Advance rather than jump: the suspend heartbeat has to see time pass.
       vi.advanceTimersByTime(Math.max(0, at - Date.now()));
       translateSdkMessage(msg as never, queue, ctx);
     };
     const stream = (event: Record<string, unknown>, at: number) => send({ type: 'stream_event', event }, at);
     const speed = (at: number) => ctx.rt.generation.tokenSpeed.snapshot(at);
-    /** Deltas of `chars` characters every `everyMs`, from `from` (exclusive) to `to`. */
     const flow = (index: number, delta: (text: string) => Record<string, unknown>, chars: number, from: number, to: number, everyMs = 50) => {
       for (let at = from + everyMs; at <= to; at += everyMs) {
         stream({ type: 'content_block_delta', index, delta: delta('a'.repeat(chars)) }, at);
@@ -2306,13 +2259,11 @@ describe('claude live token speed', () => {
 
   it('reads summarized thinking at the pace the finished request reported', () => {
     const { stream, speed, flow, thinking, start, finish, readings } = speedHarness();
-    // 20s of thinking whose summary carries 107 characters (50 estimated tokens) every 500ms.
     start(0);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 0);
     flow(0, thinking, 107, 0, 20_000, 500);
     stream({ type: 'content_block_stop', index: 0 }, 20_000);
     expect(speed(20_000)?.measurement).toEqual({ latest: null, average: null });
-    // The request really thought three tokens for every estimated one: 300 tok/s.
     stream({ type: 'message_delta', usage: { output_tokens: 6_000, output_tokens_details: { thinking_tokens: 6_000 } } }, 20_000);
     expect(speed(20_000)).toMatchObject({ tokens: 6_000, elapsedMs: 20_000, average: 300 });
 
@@ -2320,7 +2271,6 @@ describe('claude live token speed', () => {
     start(25_000);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 25_000);
     flow(0, thinking, 107, 25_000, 45_000, 500);
-    // The same summary now counts for what it stood for last time, while it is still streaming.
     const live = speed(45_000);
     expect(live?.measurement).toMatchObject({ average: 300, latest: { kind: 'request', rate: 300, measuredAt: 20_000 } });
     expect(live?.tokens).toBeGreaterThan(11_000);
@@ -2330,14 +2280,11 @@ describe('claude live token speed', () => {
     finish();
   });
 
-  // Review of PR 9597: a held-back burst inside an otherwise steady window read as a spike
-  // (the window stayed below the ceiling) and kept the peak for the whole turn.
   it('keeps a burst released at once out of the readings and the peak', () => {
     const { stream, speed, flow, text, start, finish, readings } = speedHarness();
     start(0);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 0);
     flow(0, text, 11, 0, 4_000);
-    // 12 000 estimated tokens released within a few milliseconds.
     stream({ type: 'content_block_delta', index: 0, delta: text('a'.repeat(25_700)) }, 4_005);
     flow(0, text, 11, 4_005, 8_000);
     expect(Math.max(...readings)).toBeLessThan(115);
@@ -2348,14 +2295,11 @@ describe('claude live token speed', () => {
   it('takes no reading from the silence before visible output', () => {
     const { stream, flow, text, start, finish, readings } = speedHarness();
     start(0);
-    // Redacted thinking: 20s in which the model generates and nothing streams.
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 0);
     stream({ type: 'content_block_stop', index: 0 }, 20_000);
     stream({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }, 20_000);
-    // 11 characters every 50ms is about 103 tok/s.
     flow(1, text, 11, 20_000, 26_000);
     expect(readings.length).toBeGreaterThan(0);
-    // Dividing the first output by the 20s before it read below 1 tok/s.
     expect(Math.min(...readings)).toBeGreaterThan(95);
     expect(Math.max(...readings)).toBeLessThan(110);
     finish();
@@ -2365,18 +2309,15 @@ describe('claude live token speed', () => {
     const { stream, speed, flow, text, start, finish } = speedHarness();
     start(0);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 0);
-    // 428 characters over 2s: 200 real tokens at 100 tok/s.
     flow(0, text, 107, 0, 2_000, 500);
     stream({ type: 'content_block_stop', index: 0 }, 2_000);
     stream({ type: 'message_delta', usage: { output_tokens: 200 } }, 2_000);
     expect(speed(2_000)).toMatchObject({ tokens: 200, elapsedMs: 2_000, average: 100 });
-    // A short reply held back by the provider arrives whole with its first byte.
     start(5_000);
     stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, 5_000);
     stream({ type: 'content_block_delta', index: 0, delta: text('a'.repeat(214)) }, 5_000);
     stream({ type: 'content_block_stop', index: 0 }, 5_001);
     stream({ type: 'message_delta', usage: { output_tokens: 100 } }, 5_001);
-    // Its 100 tokens took a second somewhere; counting them over 1ms read 150 tok/s.
     const settled = speed(5_001);
     expect(settled?.tokens).toBe(300);
     expect(settled?.average).toBeGreaterThan(98);
@@ -2399,7 +2340,6 @@ describe('claude live token speed', () => {
       if (event?.type === 'message_delta') {
         realOutput += event.usage?.output_tokens ?? 0;
         streamMs += t - requestStart;
-        // Right before a request reports its usage the panel still shows the stream's own count.
         const shown = speed(t)?.tokens ?? 0;
         if ((event.usage?.output_tokens ?? 0) >= 1_000) {
           expect(shown / realOutput).toBeGreaterThan(0.85);
@@ -2424,7 +2364,6 @@ describe('claude live token speed', () => {
     expect(final).toMatchObject({ streaming: false, tokens: realOutput });
     expect(final!.average / realTps).toBeGreaterThan(0.97);
     expect(final!.average / realTps).toBeLessThan(1.01);
-    // No reading may collapse towards zero after thinking or spike on a flushed burst.
     expect(Math.min(...readings) / realTps).toBeGreaterThan(0.4);
     expect(Math.max(...readings) / realTps).toBeLessThan(2.2);
   });
@@ -2528,8 +2467,6 @@ describe('claude proxied response usage segments', () => {
   }
 
   it('merges provider cycles that reuse one message id into a single request segment', async () => {
-    // A proxied response is split into a thinking cycle and a text cycle. Both carry
-    // the same provider message id; the first message_delta reports no output yet.
     const done = await run(
       ...completedRequest({ usage: { input_tokens: 1000, cache_read_input_tokens: 50000 } }),
       ...completedRequest({
@@ -2579,8 +2516,6 @@ describe('claude proxied response usage segments', () => {
   });
 
   it('does not drop a concurrent stream split-cycle record when another parent reports a tool result', async () => {
-    // Stream A's two cycles straddle a tool result belonging to stream B. Clearing
-    // split-cycle bookkeeping globally would split A's response and bill it twice.
     const done = await run(
       ...completedRequest({
         usage: { input_tokens: 1000, cache_read_input_tokens: 50000 },
@@ -2627,7 +2562,6 @@ describe('claude proxied response usage segments', () => {
       resultEvent({ input_tokens: 2200, cache_read_input_tokens: 110000, output_tokens: 80 }),
     );
 
-    // The failed attempt stays billable; the retry and its own split cycles merge once.
     expect(done?.usageSegments).toHaveLength(2);
     expect(done?.usageSegments?.[0]).toMatchObject({
       inputTokens: 1000,
@@ -2641,18 +2575,6 @@ describe('claude proxied response usage segments', () => {
   });
 });
 
-/**
- * 测试价值(properties from fix history)
- * - 生产入口与可观察结果:translateSdkMessage 处理任意交错的主线程 / 子代理请求流后,done 事件里的
- *   usageSegments——它决定每次请求的计费与用量记录,重复计入或漏记都会直接错账。
- * - Bug 依据:e627ad3d99a(代理网关把一次响应拆成多个 message_start/message_delta 循环时重复记账)、
- *   0e04903796a(某个子流的 tool_result 清掉了另一条并发流的拆段记录,把它的响应再拆开)、
- *   6e64d756c1e(API 重试复用占位 message.id 时失败尝试被并进重试的那一段)。
- * - 现有覆盖缺口:上方 describe 各自只回放一条固定事件序列;这里随机生成请求数、拆段数、占位 id 复用、
- *   请求边界(tool_result / api_retry)与多条流的交错顺序,对照「每次请求恰好一段、用量逐项相等」的参考模型。
- * - 最小失败输入:见性质注释(在修复前版本上实测得到的收缩反例)。
- * - tier:unit(纯内存翻译,无真实时钟依赖)。实测耗时:本性质 200 次约 0.1s,整个文件单独运行约 2s。
- */
 describe('claude usage segments properties from fix history', () => {
   const PARENTS = ['__main__', 'agent-a', 'agent-b'] as const;
   type Parent = typeof PARENTS[number];
@@ -2676,17 +2598,12 @@ describe('claude usage segments properties from fix history', () => {
     return parent === '__main__' ? {} : { parent_tool_use_id: parent };
   }
 
-  /**
-   * One parent's event list: every request split into `cycles` provider cycles sharing one message id.
-   * A placeholder gateway reuses one id for every request of the stream; otherwise ids are distinct.
-   */
   function streamFor(parent: Parent, requests: readonly RequestSpec[], placeholderGateway: boolean): Array<Record<string, unknown>> {
     const events: Array<Record<string, unknown>> = [];
     requests.forEach((request, index) => {
       const id = placeholderGateway ? 'placeholder-id' : `msg-${parent}-${index}`;
       if (index > 0) {
         const sameId = placeholderGateway;
-        // A reused id needs a real request boundary; retries are only reported for the main thread.
         const boundary = request.boundary === 'api_retry' && parent !== '__main__' ? 'tool_result'
           : request.boundary === 'none' && sameId ? 'tool_result' : request.boundary;
         if (boundary === 'tool_result') {
@@ -2724,10 +2641,6 @@ describe('claude usage segments properties from fix history', () => {
     return done?.usageSegments ?? [];
   }
 
-  // 每次请求恰好一个 usage 段,输入 / 输出 / 缓存读与该请求逐项相等——无论拆成几个循环、是否复用占位 id、
-  // 以哪种边界分隔、各条流怎样交错。修复前收缩反例(整包快照回放):e627ad3d99a^ 上 agent-a 一个请求拆成
-  // 2 个循环即记成 [1,0,0]、[1,1,0] 两段;0e04903796a^ 上并发流的 tool_result 清掉了别的流的拆段记录,同样拆成
-  // 两段;6e64d756c1e^ 上主线程 api_retry 前后两次复用占位 id 的请求被并成一段。
   it('every request is exactly one usage segment, whatever the split, ids, boundaries and interleaving', async () => {
     await fc.assert(fc.asyncProperty(
       fc.record({
