@@ -35,17 +35,28 @@ vi.mock('react-native', () => ({
   },
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
-  useDeviceLink: () => ({
-    ...h.context,
-    invoke: h.invoke,
-    getPresenceAvailability: (id: string) => !h.offline.has(id),
-  }),
   subscribeRemoteProjectAliasesChanged: (cb: typeof h.push) => {
     h.push = cb;
     return () => {
       h.push = null;
     };
   },
+}));
+vi.mock('@/device-link/useDeviceLinkActions', () => ({
+  useDeviceLinkActions: () => ({
+    invoke: h.invoke,
+    subscribe: h.context.subscribe,
+    unsubscribe: h.context.unsubscribe,
+  }),
+}));
+vi.mock('@/device-link/deviceLinkStateStore', () => ({
+  useDeviceLinkTargetsAvailability: (deviceIds: readonly string[]) => ({
+    status: h.context.status,
+    connectionEpoch: h.context.connectionEpoch,
+    availabilityKey: deviceIds
+      .map((id) => `${id}:${String(!h.offline.has(id))}:${h.context.recoveringDeviceIds.has(id) ? 1 : 0}`)
+      .join('|'),
+  }),
 }));
 import { useRemoteProjectAliases, useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
