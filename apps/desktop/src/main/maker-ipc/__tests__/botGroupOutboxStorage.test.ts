@@ -95,8 +95,6 @@ it('drops a rejected confirmed settlement in recoverConfirmed instead of project
   let allowConfirm = false;
   await storage.send(sender, row.input as unknown as BotGroupSendInput, execution, {
     send: async (_saved, authority) => {
-      // Simulate acknowledge where initial confirm fails (e.g., transient boundary/disk refusal)
-      // and on later recovery the journal intent no longer matches (confirm returns false).
       authority.acknowledge('msg-stale', () => {
         if (!allowConfirm) throw new Error('DEFERRED');
         return false;
@@ -115,7 +113,7 @@ it('drops a rejected confirmed settlement in recoverConfirmed instead of project
   expect(retried.entry?.deliveryPending).toBeUndefined();
 });
 
-it('reports an unknown send result when the Host rejects the receipt before replying', async () => {
+it('reports an unknown send result and requires manual retry after an embedded handoff', async () => {
   const storage = make(undefined, 'preserve');
   const { sender } = windowSender();
   const row = draft('rejected-before-reply');
@@ -129,7 +127,19 @@ it('reports an unknown send result when the Host rejects the receipt before repl
     },
   })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
   const snapshot = await command(storage, sender, { action: 'snapshot' });
-  expect(snapshot.entries).toMatchObject([{ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' }]);
+  const unconfirmed = { status: 'failed', retryable: true, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' };
+  expect(snapshot.entries).toMatchObject([unconfirmed]);
+
+  const embedded = make();
+  const { sender: window } = windowSender();
+  expect((await command(embedded, window, { action: 'snapshot' })).entries).toMatchObject([unconfirmed]);
+  await expect(claim(embedded, window, row)).rejects.toThrow('OUTBOX_NOT_CLAIMABLE');
+  const later = draft('later-in-same-room');
+  await enqueue(embedded, window, later);
+  await expect(claim(embedded, window, later)).resolves.toMatchObject({ clientId: later.input.clientId });
+  const retried = await command(embedded, window, { action: 'retry', ...row.input, entryRevision: snapshot.entries[0]!.entryRevision });
+  expect(retried.entry).toMatchObject({ status: 'sending' });
+  await expect(claim(embedded, window, row)).resolves.toMatchObject({ clientId: row.input.clientId });
 });
 
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
