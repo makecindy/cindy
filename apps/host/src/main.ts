@@ -233,6 +233,7 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
+import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext } from './assembly/context.js';
@@ -3007,12 +3008,20 @@ const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
 });
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
-const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
+const hostAssemblyContext = createHostAssemblyContext({
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  github: {
+    owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
+    profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
+    realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
+  },
+});
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration),
+  captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
+    ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {
@@ -3417,6 +3426,7 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
+  requiresNativeOwnerEvent: isGithubConnectedEvent,
   readSessionOwnerStamp: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
