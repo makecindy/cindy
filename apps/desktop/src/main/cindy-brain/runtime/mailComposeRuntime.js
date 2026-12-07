@@ -277,32 +277,92 @@ var cindyMail = (function () {
             formatNotRetained: "The mail plugin did not retain the formatted content. The draft is saved; ask the assistant to check the plugin before sending.",
           };
     }
-    async function mailRecords(change) {
+    const MAIL_RECORDS_MAX_ENTRIES = 60;
+    const MAIL_RECORDS_MAX_KV_BYTES = 48 * 1024;
+    const mailEdits = new Map();
+    function utf8ByteLength(text) {
+      if (typeof TextEncoder === "function") return new TextEncoder().encode(text).length;
+      return text.length * 3;
+    }
+    function pruneMailRecords(data, protectedKey) {
+      const records = data.mailDraftCards;
+      if (!records || typeof records !== "object") return;
+      const keys = Object.keys(records);
+      let count = keys.length;
+      if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
+        return;
+      }
+      // Never evict uncertain (pending) writes, the record being written now,
+      // or any live unsent/undeleted draft held in this sandbox's memory.
+      const isProtected = (id, rec) =>
+        id === protectedKey ||
+        !rec ||
+        rec.state === "pending" ||
+        (mailEdits.has(id) && !mailEdits.get(id)?.sent && !mailEdits.get(id)?.deleting);
+      // Evict oldest settled (sent/deleted) records first, then oldest idle
+      // non-live drafts only if still above the entry cap or KV byte budget.
+      const settled = [];
+      const idleDrafts = [];
+      for (let i = 0; i < keys.length; i++) {
+        const id = keys[i];
+        const rec = records[id];
+        if (isProtected(id, rec)) continue;
+        const ts = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+        const entry = { id, ts, order: i };
+        if (rec.state === "sent" || rec.state === "deleted") settled.push(entry);
+        else idleDrafts.push(entry);
+      }
+      const byAge = (a, b) => (a.ts - b.ts) || (a.order - b.order);
+      settled.sort(byAge);
+      idleDrafts.sort(byAge);
+      for (const bucket of [settled, idleDrafts]) {
+        for (const item of bucket) {
+          if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
+            return;
+          }
+          delete records[item.id];
+          count--;
+        }
+      }
+    }
+    function validBaseValues(candidate) {
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+      const entries = Object.entries(candidate);
+      if (!entries.length || entries.length > 16) return false;
+      if (!["to", "cc", "bcc", "subject", "body"].every((name) => Object.prototype.hasOwnProperty.call(candidate, name))) return false;
+      if (entries.some(([name, value]) => typeof value !== "string" || value.length > (name === "bodyHtml" || name === "quoteHtml" ? 64000 : 16000))) return false;
+      return JSON.stringify(candidate).length <= 200000;
+    }
+    async function mailRecords(change, protectedKey) {
       return navigator.locks.request(
         adapter.storageLock || "mail-compose-records",
         async function () {
           var response = await fetch("/kv");
           if (!response.ok)
-            throw new Error("草稿卡片状态无法读取，请检查邮箱。");
+            throw Object.assign(new Error("草稿卡片状态无法读取，请检查邮箱。"), { code: "MAIL_KV_READ_FAILED" });
           var data = await response.json();
           var records = data.mailDraftCards || {};
           if (!change) return records;
           var result = change(records);
+          if (protectedKey && records[protectedKey] && typeof records[protectedKey] === "object") {
+            records[protectedKey].updatedAt = Date.now();
+          }
           data.mailDraftCards = records;
+          pruneMailRecords(data, protectedKey);
           var saved = await fetch("/kv", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(data),
           });
           if (!saved.ok)
-            throw new Error(
-              "草稿卡片状态无法保存，邮件未再次发送，请先检查邮箱。",
+            throw Object.assign(
+              new Error("草稿卡片状态无法保存，邮件未再次发送，请先检查邮箱。"),
+              { code: "MAIL_KV_WRITE_FAILED" },
             );
           return result;
         },
       );
     }
-    const mailEdits = new Map();
     function findEditByCallId(callId) {
       for (const edit of mailEdits.values()) if (edit.callId === callId) return edit;
     }
@@ -429,7 +489,7 @@ var cindyMail = (function () {
           current.locator = readBack.locator;
           current.fingerprint = readBack.fingerprint;
           return true;
-        });
+        }, key);
         if (!active) return false;
         mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) ? 0 : 1,
           savedRevision: 0, callId, readBack, error: await conflictError(merged.conflicts),
@@ -520,8 +580,10 @@ var cindyMail = (function () {
           ? copy.senderQuote.replace('{sender}', () => sender) : copy.quoteIncluded;
       } else if (parent || previousQuote) quoteField.label = editor.quoteInBody ? copy.quoteInBody : copy.quoteOmitted;
       else fields = fields.filter(f => f !== quoteField);
+      const candidateBase = activeEdit?.error?.stale && !activeEdit.conflictBase ? undefined : (activeEdit?.conflictBase || originalValues);
+      const safeBaseValues = validBaseValues(candidateBase) ? candidateBase : undefined;
       var draft = { accountId: account.accountId, draftId: readBack.draftId, key,
-        ...(activeEdit?.error?.stale && !activeEdit.conflictBase ? {} : { baseValues: activeEdit?.conflictBase || originalValues }),
+        ...(safeBaseValues ? { baseValues: safeBaseValues } : {}),
         from: readBack.headers.from || account.accountEmail, fields,
         attachments: readBack.attachments.map(a => a.filename || a.mimeType || ""),
         ...(readBack.images ? { images: readBack.images } : {}),
@@ -543,7 +605,7 @@ var cindyMail = (function () {
               );
             })
           ) {
-            throw new Error("此草稿有待核对的操作，请先检查邮箱。");
+            throw Object.assign(new Error("此草稿有待核对的操作，请先检查邮箱。"), { code: "MAIL_DRAFT_PENDING" });
           }
           // A newly read version supersedes older buttons for this saved draft.
           Object.keys(records).forEach(function (id) {
@@ -565,7 +627,7 @@ var cindyMail = (function () {
             callId: message.callId,
             state: "draft",
           };
-        });
+        }, key);
       if (!renderOnly)
         mailEdits.set(key, {
           fields: values,
@@ -717,7 +779,7 @@ var cindyMail = (function () {
           record.state = "pending";
           await mailRecords(function (records) {
             records[key] = record;
-          });
+          }, key);
           if (sending) {
             await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, undefined, key, fields, true, false, undefined, () => canPublishActive() && edit.sending);
             await mailStatus(
@@ -797,7 +859,7 @@ var cindyMail = (function () {
                 record.fingerprint = latest.fingerprint;
                 record.locator = latest.locator;
                 record.state = 'draft';
-                await mailRecords(records => { records[key] = record; });
+                await mailRecords(records => { records[key] = record; }, key);
                 edit.error = await conflictError(merged.conflicts);
                 if (!edit.error) {
                   rebased = true;
@@ -824,7 +886,7 @@ var cindyMail = (function () {
               record.state = "draft";
               await mailRecords(function (records) {
                 records[key] = record;
-              });
+              }, key);
             }
             await showMailDraft(
               { callId: record.callId, sourceCallId: sourceCallId },
@@ -846,7 +908,7 @@ var cindyMail = (function () {
             try {
               await mailRecords(function (records) {
                 records[key] = record;
-              });
+              }, key);
             } catch (_) {
               /* A known send is never retried. */
             }
@@ -882,7 +944,7 @@ var cindyMail = (function () {
             record.fingerprint = edit.readBack.fingerprint;
             record.locator = edit.readBack.locator;
             record.state = 'draft';
-            await mailRecords(records => { records[key] = record; });
+            await mailRecords(records => { records[key] = record; }, key);
             if (!quoteRepaired && sameParent && !edit.readBack.editor.quoteInBody && comparable('body', fields.body) === comparable('body', observed.body) &&
                 (!adapter.richText || comparable('bodyHtml', fields.bodyHtml) === comparable('bodyHtml', observed.bodyHtml))) {
               quoteRepaired = true;
@@ -912,7 +974,7 @@ var cindyMail = (function () {
           record.state = "draft";
           await mailRecords(function (records) {
             records[key] = record;
-          });
+          }, key);
           if (adapter.richText) {
             const actual = draftValues(edit.readBack), verified = formatMailFields(actual, undefined, edit.readBack.editor.format);
             if (verified.issue || !sameFields(verified.fields, actual)) {
@@ -985,7 +1047,7 @@ var cindyMail = (function () {
               record.locator = latest.data.readBack.locator;
               record.fingerprint = latest.data.readBack.fingerprint;
               record.state = "pending";
-              await mailRecords(records => { records[key] = record; });
+              await mailRecords(records => { records[key] = record; }, key);
               deleteStarted = true;
               result = await adapter.deleteDraft({ record: { ...record }, account, sourceCallId });
               if (result?.ok && result.data?.deleted !== true) result = undefined;
@@ -1003,7 +1065,7 @@ var cindyMail = (function () {
           if (!result.ok) edit.error = result;
           if (result.ok) edit.additions = [];
         }
-        await mailRecords(records => { records[key] = record; });
+        await mailRecords(records => { records[key] = record; }, key);
         await mailStatus(record.callId, result.ok ? copy.deleted : result.message || copy.failed,
           "", false, sourceCallId, result.ok ? "deleted" : record.state === "draft" ? "error" : "unconfirmed");
         return result;
@@ -1436,7 +1498,7 @@ var cindyMail = (function () {
               if (records[key]?.fingerprint !== record.fingerprint) return;
               records[key].fingerprint = latest.data.readBack.fingerprint;
               records[key].locator = latest.data.readBack.locator;
-            });
+            }, key);
             return latest;
           }
           var selected = await adapter.selectAccount(account);

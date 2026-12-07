@@ -6,6 +6,7 @@ import { createContext, runInContext } from "node:vm";
 import { test } from "vitest";
 import { JSDOM } from 'jsdom';
 import { isSyntheticTriggerText, syntheticTriggerKind } from "@cindy/maker-shared/synthetic-trigger";
+import { parseMailCard } from "@cindy/maker-shared/ghost-card-form";
 
 const source = fs.readFileSync(new URL("../src/main/cindy-brain/runtime/mailComposeRuntime.js", import.meta.url), "utf8");
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -29,8 +30,10 @@ function fixture({
   acceptCard = true,
   richText = false,
   allowCardRead = true,
+  initialKv = {},
+  kvMaxBytes = Number.POSITIVE_INFINITY,
 } = {}) {
-  let kv = {},
+  let kv = copy(initialKv),
     revision = 1,
     timerId = 0,
     clock = 100000,
@@ -101,7 +104,12 @@ function fixture({
         };
       }
       assert.equal(url, "/kv");
-      if (options.method === "PUT") kv = JSON.parse(options.body);
+      if (options.method === "PUT") {
+        if (Buffer.byteLength(options.body, "utf8") > kvMaxBytes) {
+          return { ok: false, status: 413, json: async () => ({ error: "KV_TOO_LARGE" }) };
+        }
+        kv = JSON.parse(options.body);
+      }
       return { ok: true, json: async () => copy(kv) };
     },
     cindy: {
@@ -1443,4 +1451,75 @@ test('delayed mailCopy inside showMailDraft never overwrites a live send countdo
   assert.equal(f2.cards.length, countAfterCancel);
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   assert.equal(f2.writes.filter(w => w.send).length, 0);
+});
+
+// §3.2 unit/boundary regression: mailDraftCards previously grew unbounded inside
+// the 64 KiB plugin /kv store, causing PUT /kv 413 and silent draftCard: false.
+test('prunes settled and idle records before /kv hits the 64 KiB cap while preserving pending writes and live edits', async () => {
+  const prefilled = {
+    accountNicknames: { gmail_account: { 'account-a': 'Work' } },
+    mailDraftCards: {},
+  };
+  // Seed 270 legacy sent records (no updatedAt) > 64 KiB, plus 1 pending record
+  // that must survive pruning so an uncertain write can never be replayed.
+  for (let i = 0; i < 270; i++) {
+    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    prefilled.mailDraftCards[id] = {
+      account: 'account-a',
+      draftId: `r-legacy-sent-${i}`,
+      fingerprint: 'f'.repeat(64),
+      callId: `call-legacy-${i}`,
+      state: 'sent',
+      receipt: { messageId: `msg-${i}`, threadId: `thr-${i}` },
+    };
+  }
+  const pendingKey = '11111111-1111-4111-8111-111111111111';
+  prefilled.mailDraftCards[pendingKey] = {
+    account: 'account-a',
+    draftId: 'r-pending-write',
+    fingerprint: 'p'.repeat(64),
+    callId: 'call-pending',
+    state: 'pending',
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(prefilled), 'utf8') > 64 * 1024);
+
+  const f = fixture({ initialKv: prefilled, kvMaxBytes: 64 * 1024, shape: 'native' });
+  const ok1 = await f.present({ draftId: 'r-live-1', fingerprint: 'live-1' });
+  assert.equal(ok1, true);
+  const liveKey1 = f.cards.at(-1).draft.key;
+
+  const ok2 = await f.present({ draftId: 'r-live-2', fingerprint: 'live-2' });
+  assert.equal(ok2, true);
+  const liveKey2 = f.cards.at(-1).draft.key;
+
+  const after = f.kv();
+  const afterBytes = Buffer.byteLength(JSON.stringify(after), 'utf8');
+  assert.ok(afterBytes <= 48 * 1024, `expected pruned KV <= 48 KiB, got ${afterBytes}`);
+  assert.ok(Object.keys(after.mailDraftCards).length <= 60);
+  assert.deepEqual(after.accountNicknames, prefilled.accountNicknames, 'unrelated KV keys must remain intact');
+  assert.equal(after.mailDraftCards[pendingKey]?.state, 'pending', 'pending writes must never be evicted');
+  assert.equal(after.mailDraftCards[liveKey1]?.draftId, 'r-live-1', 'live in-memory drafts must not be evicted');
+  assert.equal(after.mailDraftCards[liveKey2]?.draftId, 'r-live-2', 'newly written draft must be kept');
+  assert.equal(after.mailDraftCards['00000000-0000-4000-8000-000000000000'], undefined, 'oldest sent records evicted first');
+  assert.ok(typeof after.mailDraftCards[liveKey2].updatedAt === 'number');
+});
+
+// §3.2 boundary regression: formatMailFields can strip a full-document wrapper
+// so fields.bodyHtml fits within 64000 chars while originalValues.bodyHtml still
+// exceeds 64000. Sending originalValues as baseValues caused parseMailCard to
+// silently reject the whole card.
+test('omits oversized originalValues from baseValues when rich formatting shrinks bodyHtml under the 64000 limit', async () => {
+  const f = fixture({ richText: true, shape: 'native' });
+  const padding = 'x'.repeat(63850);
+  const metaHeader = '<meta name="generator" content="' + 'm'.repeat(300) + '">';
+  const fullDoc = `<!DOCTYPE html><html><head><title>Newsletter</title>${metaHeader}</head><body><p>${padding}</p></body></html>`;
+  assert.ok(fullDoc.length > 64000);
+  f.externalEdit({ body: 'Summary', bodyHtml: fullDoc });
+
+  const presented = await f.present();
+  assert.equal(presented, true);
+  const draft = f.cards.at(-1).draft;
+  assert.equal(draft.baseValues, undefined, 'oversized originalValues must be omitted rather than failing parseMailCard');
+  assert.ok(draft.fields.find((field) => field.name === 'bodyHtml').value.length <= 64000);
+  assert.ok(parseMailCard(draft), 'published draft payload must pass real host parseMailCard validation');
 });

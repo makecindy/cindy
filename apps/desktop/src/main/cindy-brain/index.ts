@@ -3553,6 +3553,7 @@ function getMailCardService(): MailCardService {
     cards: getGhostCardService(), read: getGhostCard, list: listGhostCardsBySession,
     persist: persistGhostCardWithRemoteChange,
     broadcast: payload => broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload),
+    log,
   });
 }
 

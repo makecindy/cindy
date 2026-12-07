@@ -13,12 +13,13 @@ function fixture() {
   const rows = new Map<string, GhostCardRow>();
   const persist = vi.fn(async (row: GhostCardRow) => { rows.set(row.callId, row); });
   const broadcast = vi.fn();
+  const warn = vi.fn();
   const cards = new GhostCardService({ hasCardSlot: () => false, sanitize: sanitizeGhostCardHtml, persist, broadcast });
   const service = new MailCardService({ cards, read: async id => rows.get(id) ?? null,
-    list: async session => [...rows.values()].filter(r => r.sessionId === session), persist, broadcast });
+    list: async session => [...rows.values()].filter(r => r.sessionId === session), persist, broadcast, log: { warn } });
   const register = (id: string, ghostId = 'gmail', sessionId = 'session') => cards.registerCall(id, { ghostId, sessionId, toolUseId: null });
   const publish = (id: string, draft = snapshot(), sender = 'gmail') => service.handle(sender, { callId: id, draft }, () => true);
-  return { rows, cards, service, register, publish, broadcast };
+  return { rows, cards, service, register, publish, broadcast, warn };
 }
 it('updates autosaves in place; a new view collapses old snapshots and rejects late updates', async () => {
   const f = fixture(); f.register('old'); f.register('new');
@@ -156,4 +157,25 @@ it('publishes undo/send-now only while waiting and removes the deadline after ca
   expect((await f.service.handle('gmail', { callId: 'card', statusOnly: { state: 'draft', status: 'Cancelled' } }, () => true)).ok).toBe(true);
   expect(readMailCard(f.rows.get('card')!.html)?.pendingSend).toBeUndefined();
   expect(f.rows.get('card')!.html).not.toContain('mail:now:');
+});
+
+it('logs sanitized rejection reasons while preserving silent { ok: false } responses', async () => {
+  const f = fixture();
+  f.register('card');
+
+  expect(await f.publish('unregistered')).toEqual({ ok: false });
+  const badDraft = snapshot({ from: 'secret-sender@example.test', draftId: 'secret-draft-id' });
+  badDraft.fields[3].value = 'PRIVATE_SECRET_SUBJECT';
+  badDraft.fields[4].value = 'x'.repeat(16001);
+  expect(await f.publish('card', badDraft)).toEqual({ ok: false });
+  expect(await f.service.restore('gmail', { callId: 'missing-card' }, () => true)).toEqual({ ok: false });
+
+  const messages = f.warn.mock.calls.map(([msg]) => msg);
+  expect(messages).toContain('mail-draft-update rejected: unknown-call');
+  expect(messages).toContain('mail-draft-update rejected: invalid-mail-card');
+  expect(messages).toContain('mail-draft-read rejected: missing-card');
+  const serialized = JSON.stringify(f.warn.mock.calls);
+  expect(serialized).not.toContain('PRIVATE_SECRET_SUBJECT');
+  expect(serialized).not.toContain('secret-sender@example.test');
+  expect(serialized).not.toContain('secret-draft-id');
 });

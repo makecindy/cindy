@@ -1,6 +1,6 @@
 import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction, MAIL_CARD_MAX_BYTES, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
-import type { GhostCardRecord } from './cardStoreDb';
-import type { GhostCardService, GhostCardPush, GhostCardRow } from './cardService';
+import type { GhostCardRecord } from './cardStoreDb.js';
+import type { GhostCardService, GhostCardPush, GhostCardRow } from './cardService.js';
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -42,6 +42,7 @@ export class MailCardService {
     list(sessionId: string): Promise<GhostCardRecord[]>;
     persist(row: GhostCardRow): Promise<void>;
     broadcast(payload: GhostCardPush): void;
+    log?: { warn(message: string, meta?: Record<string, unknown>): void };
   }) {}
 
   handle(sender: string, payload: unknown, current: () => boolean): Promise<{ ok: boolean }> {
@@ -65,52 +66,81 @@ export class MailCardService {
   /** Recovery reads the existing host-owned row, under the same call/owner scope
    * as updates. No mailbox bodies are copied into the plugin's small routing KV. */
   async restore(sender: string, payload: unknown, current: () => boolean): Promise<{ ok: boolean; draft?: MailCardData }> {
-    if (!payload || typeof payload !== 'object') return { ok: false };
+    const reject = (reason: string, meta?: Record<string, unknown>) => {
+      this.deps.log?.warn(`mail-draft-read rejected: ${reason}`, { sender, ...meta });
+      return { ok: false };
+    };
+    if (!payload || typeof payload !== 'object') return reject('invalid-payload');
     const p = payload as Record<string, unknown>;
-    if (typeof p.callId !== 'string' || p.callId.length > 128) return { ok: false };
+    if (typeof p.callId !== 'string' || p.callId.length > 128) return reject('invalid-call-id');
     await this.pending.catch(() => {});
     const row = await this.deps.read(p.callId);
     const mail = row && readMailCard(row.html);
-    if (!row || row.ghostId !== sender || !mail || mail.supersededBy || !current()) return { ok: false };
+    if (!current()) return reject('stale-owner', { callId: p.callId });
+    if (!row || row.ghostId !== sender || !mail || mail.supersededBy) {
+      return reject(!row ? 'missing-card' : row.ghostId !== sender ? 'foreign-card' : !mail ? 'unreadable-card' : 'superseded', { callId: p.callId });
+    }
     if (p.sourceCallId !== undefined && (typeof p.sourceCallId !== 'string' ||
-        !this.deps.cards.reopenForTool(sender, p.callId, p.sourceCallId, row))) return { ok: false };
+        !this.deps.cards.reopenForTool(sender, p.callId, p.sourceCallId, row))) {
+      return reject('reopen-failed', { callId: p.callId });
+    }
     const info = this.deps.cards.callInfoOf(p.callId);
-    if (!info || info.ghostId !== sender || !info.sessionId || info.sessionId !== row.sessionId ||
-        !['draft', 'syncing', 'error', 'sending'].includes(mail.state) || !current()) return { ok: false };
+    if (!current()) return reject('stale-owner', { callId: p.callId });
+    if (!info || info.ghostId !== sender || !info.sessionId || info.sessionId !== row.sessionId) {
+      return reject('unknown-call', { callId: p.callId });
+    }
+    if (!['draft', 'syncing', 'error', 'sending'].includes(mail.state)) {
+      return reject('terminal-state', { callId: p.callId, state: mail.state });
+    }
     return { ok: true, draft: mail };
   }
   private async publish(sender: string, payload: unknown, current: () => boolean): Promise<{ ok: boolean }> {
-    if (!payload || typeof payload !== 'object') return { ok: false };
+    const reject = (reason: string, meta?: Record<string, unknown>) => {
+      this.deps.log?.warn(`mail-draft-update rejected: ${reason}`, { sender, ...meta });
+      return { ok: false };
+    };
+    if (!payload || typeof payload !== 'object') return reject('invalid-payload');
     const p = payload as Record<string, unknown>;
-    if (typeof p.callId !== 'string' || p.callId.length > 128) return { ok: false };
+    if (typeof p.callId !== 'string' || p.callId.length > 128) return reject('invalid-call-id');
     const previous = await this.deps.read(p.callId);
     const priorMail = previous && readMailCard(previous.html);
-    if (priorMail?.supersededBy || (previous && previous.ghostId !== sender)) return { ok: false };
+    if (priorMail?.supersededBy) return reject('superseded', { callId: p.callId });
+    if (previous && previous.ghostId !== sender) return reject('foreign-card', { callId: p.callId });
     if (p.sourceCallId !== undefined) {
-      if (typeof p.sourceCallId !== 'string' || !previous || !this.deps.cards.reopenForTool(sender, p.callId, p.sourceCallId, previous)) return { ok: false };
+      if (typeof p.sourceCallId !== 'string' || !previous || !this.deps.cards.reopenForTool(sender, p.callId, p.sourceCallId, previous)) {
+        return reject('reopen-failed', { callId: p.callId });
+      }
     }
     const info = this.deps.cards.callInfoOf(p.callId);
-    if (!info || info.ghostId !== sender || !info.sessionId || !current()) return { ok: false };
+    if (!current()) return reject('stale-owner', { callId: p.callId });
+    if (!info || info.ghostId !== sender || !info.sessionId) return reject('unknown-call', { callId: p.callId });
     let mail = parseMailCard(p.draft);
     if (!mail && priorMail && p.statusOnly && typeof p.statusOnly === 'object') {
       const status = p.statusOnly as Record<string, unknown>;
       mail = parseMailCard({ ...priorMail, status: status.status, state: status.state,
         continueLabel: status.continueLabel, pendingSend: status.pendingSend, cancelLabel: status.cancelLabel });
     }
-    if (!mail || mail.supersededBy || (priorMail && (priorMail.accountId !== mail.accountId || priorMail.draftId !== mail.draftId))) return { ok: false };
-    if (priorMail && ['sent', 'deleted'].includes(priorMail.state) && mail.state !== priorMail.state) return { ok: false };
+    if (!mail) return reject('invalid-mail-card', { callId: p.callId });
+    if (mail.supersededBy) return reject('superseded-payload', { callId: p.callId });
+    if (priorMail && (priorMail.accountId !== mail.accountId || priorMail.draftId !== mail.draftId)) {
+      return reject('identity-mismatch', { callId: p.callId });
+    }
+    if (priorMail && ['sent', 'deleted'].includes(priorMail.state) && mail.state !== priorMail.state) {
+      return reject('terminal-state', { callId: p.callId, priorState: priorMail.state, nextState: mail.state });
+    }
     const rows = await this.deps.list(info.sessionId);
-    if (!current()) return { ok: false };
+    if (!current()) return reject('stale-owner', { callId: p.callId });
     const html = renderMailCard(mail);
-    if (Buffer.byteLength(html) > MAIL_CARD_MAX_BYTES) return { ok: false };
+    const htmlBytes = Buffer.byteLength(html);
+    if (htmlBytes > MAIL_CARD_MAX_BYTES) return reject('html-too-large', { callId: p.callId, bytes: htmlBytes });
     const result = this.deps.cards.handleCardUpdate(sender, {
       type: 'card-update', callId: p.callId, html, height: 100, v: 2,
       state: ['syncing', 'sending', 'deleting'].includes(mail.state) ? 'working' : 'done',
     }, true);
-    if (!result.accepted) return { ok: false };
+    if (!result.accepted) return reject('card-service-rejected', { callId: p.callId, cardReason: result.reason });
     await this.deps.cards.flushWrites();
     for (const row of rows) {
-      if (!current()) return { ok: false };
+      if (!current()) return reject('stale-owner', { callId: p.callId });
       if (row.callId === p.callId || row.ghostId !== sender) continue;
       const old = readMailCard(row.html);
       if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
@@ -119,6 +149,7 @@ export class MailCardService {
       await this.deps.persist({ ...row, html, updatedAt: Date.now() });
       if (current()) this.deps.broadcast({ ...row, html, toolUseId: null, animatedHtml: null, state: 'done' });
     }
-    return { ok: current() };
+    if (!current()) return reject('stale-owner', { callId: p.callId });
+    return { ok: true };
   }
 }
