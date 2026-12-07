@@ -1827,6 +1827,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hardwareKeys.clear();
     commandKeys.clear();
   }
+  function queueHostPaste() {
+    if (!pasteOnHost || !control) return;
+    queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+    flush();
+  }
   // Desktop only. Cmd/Ctrl+V holds the queue until the controller has pushed
   // the local clipboard (or `inputGate` / the deadline releases it); Cmd/Ctrl+C
   // and +X ask it to pull the computer's new copy soon after. Both are intents:
@@ -1839,10 +1844,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
     if (!config.desktop || e.altKey || !chord) return false;
     if (code === "KeyV" && pasteOnHost) {
-      if (!e.repeat) {
-        queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
-        flush();
-      }
+      if (!e.repeat) queueHostPaste();
       return true;
     }
     if (e.repeat) return false;
@@ -2559,6 +2561,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "releaseInput":
         release();
+        break;
+      case "hostPaste":
+        queueHostPaste();
         break;
       case "hostPasteDone":
         if (hostPaste && message.pasteId === hostPaste.id) {

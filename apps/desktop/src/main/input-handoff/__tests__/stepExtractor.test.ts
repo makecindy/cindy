@@ -157,6 +157,23 @@ describe('extractStep', () => {
     expect(primary(extractStep(snapshot([base[0], base[1], base[3]])))).toEqual(['Send code']);
   });
 
+  it.each(['Verify phone number', 'Verify', 'Continue', 'Next', 'Send code'])(
+    'keeps offscreen fields across the intermediate action %s',
+    (action) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Phone', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: action }),
+        node('0.3', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: 'Sign in', frame: [100, 900, 100, 0] }),
+        node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Password']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    },
+  );
+
   it('never exposes a silently truncated form as a complete step', () => {
     const nodes = Array.from({ length: 41 }, (_, i) => node(String(i), 'AXTextField', { title: `Key ${i}` }));
     for (const input of [snapshot(nodes, { bundleId: 'x' }), snapshot(nodes.slice(0, 2), { bundleId: 'x', truncated: true })]) {

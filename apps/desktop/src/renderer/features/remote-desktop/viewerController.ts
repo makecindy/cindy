@@ -981,7 +981,18 @@ export class DesktopViewerController {
     if (!lease || !this.state.controlling) return;
     await this.request({ op: 'windowAction', action, lease: lease.lease });
   }
-  async clipboard(action: 'copy' | 'paste', releaseInput = true): Promise<void> {
+  async clipboard(action: 'copy' | 'paste'): Promise<void> {
+    if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste') throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      // The panel enters the same ordered input queue as the shortcut. Its
+      // asynchronous outcome is reported by clipboardIntent/pasteFailure.
+      this.runtime.receive({ type: 'hostPaste' });
+      return;
+    }
+    return this.transferClipboard(action, true);
+  }
+  private async transferClipboard(action: 'copy' | 'paste', releaseInput: boolean): Promise<void> {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (this.clipboardQueued >= 8) throw new Error('CLIPBOARD_BUSY');
     const epoch = this.epoch;
@@ -1484,7 +1495,7 @@ export class DesktopViewerController {
       if (this.state.pasteFailure) this.publish({ pasteFailure: null });
       // The picture holds an ordered barrier; do not release its input queue.
       // The host already releases its native keys before the injected chord.
-      void this.clipboard('paste', false).catch((error: unknown) => {
+      void this.transferClipboard('paste', false).catch((error: unknown) => {
         const code = error instanceof Error ? error.message : '';
         if (epoch !== this.epoch || this.disposed) return;
         // A timeout is an unknown outcome, not proof the native paste is done.

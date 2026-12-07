@@ -357,6 +357,49 @@ it('orders host paste before later input and restores held modifiers across the 
   ]);
 });
 
+it('orders panel and shortcut paste intents with intervening input in the same queue', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  const input = document.getElementById('keyboard-input')!;
+  input.blur(); // Opening the panel releases the held keys.
+  vi.advanceTimersByTime(34);
+  messages = [];
+  viewer.receive({ type: 'hostPaste' }); // Panel button.
+  const first = messages.find(m => m.type === 'clipboardIntent')!;
+  expect(first).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
+  pointer('pointerdown');
+  pointer('pointerup'); // Dismiss the panel and return focus to the picture.
+  const key = (type: 'keydown' | 'keyup', code: string, metaKey = false) =>
+    input.dispatchEvent(new KeyboardEvent(type, { code, metaKey, bubbles: true, cancelable: true }));
+  key('keydown', 'Tab');
+  key('keyup', 'Tab');
+  key('keydown', 'MetaLeft', true);
+  key('keydown', 'KeyV', true);
+  key('keyup', 'KeyV', true);
+  key('keyup', 'MetaLeft');
+  // The hidden textarea forwards Enter through beforeinput, not keydown.
+  input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(2000);
+  expect(events()).toEqual([]);
+  expect(messages.filter(m => m.type === 'clipboardIntent')).toHaveLength(1);
+  viewer.receive({ type: 'hostPasteDone', pasteId: first.pasteId });
+  vi.advanceTimersByTime(34);
+  const second = messages.filter(m => m.type === 'clipboardIntent')[1];
+  expect(second).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
+  expect(second.pasteId).not.toBe(first.pasteId);
+  expect(events().filter(event => event.kind === 'key').map(event => event.code)).toEqual(['Tab', 'Tab', 'MetaLeft']);
+  // A late completion from the first paste cannot open the second barrier.
+  viewer.receive({ type: 'hostPasteDone', pasteId: first.pasteId });
+  vi.advanceTimersByTime(34);
+  expect(events().some(event => event.code === 'Enter')).toBe(false);
+  viewer.receive({ type: 'hostPasteDone', pasteId: second.pasteId });
+  expect(events().filter(event => event.kind === 'key').map(event => event.code)).toEqual([
+    'Tab', 'Tab', 'MetaLeft', 'MetaLeft', 'MetaLeft', 'Enter', 'Enter',
+  ]);
+});
+
 it('does not replay queued post-paste input or restore released modifiers after picture blur', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
   viewer.receive({ type: 'control', enabled: true });

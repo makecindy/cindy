@@ -548,7 +548,11 @@ function isSubmitAction(control: ScreenControl): control is Extract<ScreenContro
 }
 
 function isFormEndAction(control: ScreenControl): boolean {
-  return isSubmitAction(control) && !/^(?:send\s+|发送.+)/i.test(control.label);
+  // A submit-like prefix makes a button an action candidate, not proof that
+  // the following fields belong to another form. Only an unqualified terminal
+  // action is a boundary; advancing/verifying may be an intermediate step.
+  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
 }
 
 /**

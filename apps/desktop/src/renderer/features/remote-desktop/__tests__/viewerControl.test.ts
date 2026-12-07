@@ -240,6 +240,12 @@ it('releases the handoff paste barrier only when its explicit clipboard RPC sett
   });
   present();
   runtime.receive.mockClear();
+  // The panel does not invoke the clipboard RPC independently; it enqueues
+  // into the picture, which emits the same intent as a keyboard shortcut.
+  await controller.clipboard('paste');
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPaste' });
+  expect(clipboard).not.toHaveBeenCalled();
+  await expect(controller.clipboard('copy')).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
   await vi.advanceTimersByTimeAsync(2000);
   expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'paste');
