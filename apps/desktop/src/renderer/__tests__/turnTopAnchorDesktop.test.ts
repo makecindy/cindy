@@ -190,6 +190,22 @@ describe('turnTopAnchorDesktop', () => {
       expect(result.scrollTop).toBe(100);
     });
 
+    it('short reply with tall footer/queue stays at bottom when replyHeightPx is measured', () => {
+      // scrollHeight = 2500, clientHeight = 600, maxScrollTop = 1900.
+      // Reply starts at 400px, but its measured height is only 50px (fits easily in 600 - 16 = 584px).
+      // A tall queued message / footer / MCP notification follows it.
+      const result = computePinnedScrollTop({
+        scrollHeight: 2500,
+        clientHeight: 600,
+        anchorTopInContent: 400,
+        replyHeightPx: 50,
+        allowTopAnchor: true,
+      });
+
+      expect(result.anchoredAtTop).toBe(false);
+      expect(result.scrollTop).toBe(1900);
+    });
+
     it('long reply exceeding viewport clamps at line 1 with 16px top padding', () => {
       // scrollHeight = 2500, clientHeight = 600, maxScrollTop = 1900.
       // Reply starts at 400px and extends to 2500px (> viewport).

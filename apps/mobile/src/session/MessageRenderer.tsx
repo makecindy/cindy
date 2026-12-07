@@ -2088,7 +2088,19 @@ export function MessageRenderer({
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
     const reply = findMobileLatestTurnReply(currentItems);
-    if (!reply) return 'follow-bottom';
+    if (!reply) {
+      if (anchoredTurnTopKeyRef.current !== null) {
+        anchoredTurnTopKeyRef.current = null;
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+      }
+      return 'follow-bottom';
+    }
+
+    if (anchoredTurnTopKeyRef.current !== null && anchoredTurnTopKeyRef.current !== reply.key) {
+      anchoredTurnTopKeyRef.current = null;
+      nearBottomRef.current = true;
+    }
 
     if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
       explicitBottomOverrideKeyRef.current = null;

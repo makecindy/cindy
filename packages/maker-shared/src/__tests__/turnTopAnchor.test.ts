@@ -238,6 +238,38 @@ describe('turnTopAnchor', () => {
       });
     });
 
+    it('falls back to maxScrollTop when replyHeightPx fits inside viewport (short reply with tall footer)', () => {
+      // scrollHeight = 2000, clientHeight = 700, anchorTopInContent = 1200
+      // maxScrollTop = 1300, anchorScrollTop = 1200 - 16 = 1184 (maxScrollTop > anchorScrollTop)
+      // but replyHeightPx = 60 <= 700 - 16 = 684 -> stays anchoredAtTop: false
+      const shortResult = computePinnedScrollTop({
+        scrollHeight: 2000,
+        clientHeight: 700,
+        anchorTopInContent: 1200,
+        replyHeightPx: 60,
+        allowTopAnchor: true,
+      });
+
+      expect(shortResult).toEqual({
+        scrollTop: 1300,
+        anchoredAtTop: false,
+      });
+
+      // tall reply (replyHeightPx: 900 > 684) -> anchoredAtTop: true
+      const tallResult = computePinnedScrollTop({
+        scrollHeight: 2000,
+        clientHeight: 700,
+        anchorTopInContent: 1200,
+        replyHeightPx: 900,
+        allowTopAnchor: true,
+      });
+
+      expect(tallResult).toEqual({
+        scrollTop: 1184,
+        anchoredAtTop: true,
+      });
+    });
+
     it('clamps anchorScrollTop to at least 0 when anchorTopInContent is smaller than padding', () => {
       const result = computePinnedScrollTop({
         scrollHeight: 2000,

@@ -58,6 +58,8 @@ export interface PinnedScrollTopInput {
   anchorTopInContent: number | null;
   /** Visual breathing room above the reply top (default DEFAULT_TURN_TOP_PADDING_PX = 16). */
   topPaddingPx?: number;
+  /** Measured or estimated height of the reply item itself (px). */
+  replyHeightPx?: number | null;
   /** True when clamping at reply top is allowed (false when user explicitly overrode to follow bottom for this reply). */
   allowTopAnchor?: boolean;
 }
@@ -89,6 +91,17 @@ export function computePinnedScrollTop(input: PinnedScrollTopInput): PinnedScrol
 
   const rawPadding = input.topPaddingPx ?? DEFAULT_TURN_TOP_PADDING_PX;
   const padding = Number.isFinite(rawPadding) ? rawPadding : DEFAULT_TURN_TOP_PADDING_PX;
+
+  if (
+    typeof input.replyHeightPx === 'number' &&
+    Number.isFinite(input.replyHeightPx) &&
+    input.replyHeightPx > 0
+  ) {
+    if (input.replyHeightPx <= safeClientHeight - padding) {
+      return { scrollTop: maxScrollTop, anchoredAtTop: false };
+    }
+  }
+
   const anchorScrollTop = Math.max(0, Math.round(input.anchorTopInContent - padding));
 
   if (maxScrollTop > anchorScrollTop) {

@@ -3456,6 +3456,7 @@ export function MessageStream({
   );
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
@@ -4014,6 +4015,12 @@ export function MessageStream({
         if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
           explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
         }
+        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+          turnTopAnchoredKeyRef.current = null;
+        }
+        if (typeof setIsTurnTopAnchored !== 'undefined') {
+          setIsTurnTopAnchored(false);
+        }
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
@@ -4382,6 +4389,12 @@ export function MessageStream({
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
     restoringRef.current = false;
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (!isNearBottomRef.current) return;
     bumpSendFollowCancelGeneration(sessionId);
     isNearBottomRef.current = false;
@@ -4394,6 +4407,12 @@ export function MessageStream({
     if (isNearBottomRef.current) return;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
     }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
@@ -4832,27 +4851,38 @@ export function MessageStream({
       explicitBottomOverrideKeyRef.current !== latestReplyKey &&
       el.clientHeight > 0;
     let anchorTopInContent: number | null = null;
+    let replyHeightPx: number | null = null;
     if (allowTopAnchor && itemsRef.current) {
       const targetEl = findRenderItemElement(itemsRef.current, latestReplyKey!);
-      if (targetEl && targetEl.getBoundingClientRect().height > 0) {
-        anchorTopInContent =
-          targetEl.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      if (targetEl) {
+        const targetRect = targetEl.getBoundingClientRect();
+        if (targetRect.height > 0) {
+          replyHeightPx = targetRect.height;
+          anchorTopInContent =
+            targetRect.top - el.getBoundingClientRect().top + el.scrollTop;
+        }
       }
     }
     const pinned = computePinnedScrollTop({
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
       anchorTopInContent,
+      replyHeightPx,
       allowTopAnchor,
     });
 
     if (pinned.anchoredAtTop) {
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = latestReplyKey;
+      }
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
-      setIsTurnTopAnchored(true);
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(true);
+      }
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
       refreshViewportAnchor();
@@ -4864,7 +4894,12 @@ export function MessageStream({
       return;
     }
 
-    setIsTurnTopAnchored(false);
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     if (messageViewportRef.current) {
@@ -4883,10 +4918,27 @@ export function MessageStream({
   pinToBottomRef.current = pinToBottom;
 
   useLayoutEffect(() => {
+    if (
+      turnTopAnchoredKeyRef.current !== null &&
+      latestTurnReplyKey !== turnTopAnchoredKeyRef.current
+    ) {
+      turnTopAnchoredKeyRef.current = null;
+      setIsTurnTopAnchored(false);
+      isNearBottomRef.current = true;
+      setIsNearBottom(true);
+      pinToBottom(true);
+    }
+  }, [latestTurnReplyKey, pinToBottom]);
+  useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
-    setIsTurnTopAnchored(false);
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -4920,7 +4972,12 @@ export function MessageStream({
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     }
-    setIsTurnTopAnchored(false);
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
@@ -5574,6 +5631,12 @@ export function MessageStream({
         if (effectiveNearBottom) {
           if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
             explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+          }
+          if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+            turnTopAnchoredKeyRef.current = null;
+          }
+          if (typeof setIsTurnTopAnchored !== 'undefined') {
+            setIsTurnTopAnchored(false);
           }
         }
         isNearBottomRef.current = effectiveNearBottom;

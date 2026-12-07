@@ -9,6 +9,7 @@ import {
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
   shouldResetTurnTopOverride,
+  visibleMarkdownTextForHeightEstimate,
   type MobileTurnReplyLike,
 } from '@/session/messageScroll';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
@@ -211,6 +212,33 @@ describe('turnTopAnchorMobile', () => {
     });
   });
 
+  describe('visibleMarkdownTextForHeightEstimate', () => {
+    it('strips Markdown reference link definitions', () => {
+      const input = 'Here is text\n[1]: https://example.com/very/long/url "Title"\nMore text';
+      const visible = visibleMarkdownTextForHeightEstimate(input);
+      expect(visible).toBe('Here is text\n\nMore text');
+    });
+
+    it('replaces image syntax with alt text or empty', () => {
+      const input = 'Image: ![a cute dog](https://example.com/dog.png) and ![](https://example.com/anon.png)';
+      const visible = visibleMarkdownTextForHeightEstimate(input);
+      expect(visible).toBe('Image: a cute dog and ');
+    });
+
+    it('replaces inline link syntax with label', () => {
+      const input = `[ok](https://example.com/${'a'.repeat(600)})`;
+      const visible = visibleMarkdownTextForHeightEstimate(input);
+      expect(visible).toBe('ok');
+    });
+
+    it('collapses bare long URLs conservatively', () => {
+      const input = `Visit https://example.com/${'b'.repeat(200)} today`;
+      const visible = visibleMarkdownTextForHeightEstimate(input);
+      expect(visible.length).toBeLessThan(100);
+      expect(visible.startsWith('Visit https://example.com/')).toBe(true);
+    });
+  });
+
   describe('doesMobileReplyOverflowViewport', () => {
     it('returns false when viewportHeight <= 0, contentHeight <= viewportHeight, or unobscuredHeight <= 0', () => {
       expect(doesMobileReplyOverflowViewport({
@@ -313,6 +341,55 @@ describe('turnTopAnchorMobile', () => {
         viewportHeight: 130,
         contentHeight: 1000,
         replyGrowthDeltaPx: 110,
+      })).toBe(false);
+    });
+
+    it('does not trigger top-anchor for compact markdown link with 600-char URL', () => {
+      const longUrlReply = `[ok](https://example.com/${'a'.repeat(600)})`;
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Status check?'),
+        makeMessageItem('a1', 'assistant', longUrlReply),
+      ];
+
+      const reply = findMobileLatestTurnReply(items)!;
+      expect(reply).not.toBeNull();
+      expect(reply.textLength).toBe(2); // 'ok'
+      expect(reply.lineCount).toBe(1);
+
+      // On 800px viewport with 96/132 insets (unobscured = 572, threshold = 556)
+      const overflows = doesMobileReplyOverflowViewport({
+        textLength: reply.textLength,
+        lineCount: reply.lineCount,
+        viewportHeight: 800,
+        contentHeight: 2500,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
+      });
+
+      expect(overflows).toBe(false);
+    });
+
+    it('respects measuredReplyHeightPx overriding character estimate cleanly', () => {
+      // Short text (2 lines) but measured height is large (600px > 556 threshold)
+      expect(doesMobileReplyOverflowViewport({
+        textLength: 40,
+        lineCount: 2,
+        viewportHeight: 800,
+        contentHeight: 2500,
+        measuredReplyHeightPx: 600,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
+      })).toBe(true);
+
+      // Long text (80 lines) but measured height is small (100px <= 556 threshold)
+      expect(doesMobileReplyOverflowViewport({
+        textLength: 2000,
+        lineCount: 80,
+        viewportHeight: 800,
+        contentHeight: 2500,
+        measuredReplyHeightPx: 100,
+        topInsetPx: 96,
+        bottomInsetPx: 132,
       })).toBe(false);
     });
   });
@@ -506,6 +583,8 @@ function productionHarness(options: {
   const acknowledgeCompanionReadRef = ref(vi.fn());
   const reopeningAnchorRef = ref(null);
   const itemsForStructureRef = ref<unknown[]>([]);
+  const entryBookmarkRef = ref(null);
+  const readingTailRef = ref<{ clientId: string } | undefined>(undefined);
   const readingPositionActiveRef = ref(() => true);
   const initialAnchorDoneRef = ref(true);
 
@@ -612,8 +691,13 @@ function productionHarness(options: {
     },
     richContent: { onScroll: vi.fn() },
     readingPosition: { write: vi.fn() },
+    saveCurrentReadingPosition: vi.fn(),
+    refreshReadingPositionAfterResize: vi.fn(),
+    takeOverEntryPosition: vi.fn(),
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
+    entryBookmarkRef,
+    readingTailRef,
     MOBILE_ANCHOR_VERIFY_TOLERANCE: 4,
     checkTurnTopAnchorRef,
   };
@@ -740,6 +824,51 @@ function productionHarness(options: {
       expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.mockTailFollower.requestEnd).toHaveBeenCalledWith(true, true);
+    });
+
+    it('releases stale pre-tool top-anchor when tool arrives and follows bottom on subsequent short reply', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const preambleBody = Array.from({ length: 30 }, (_, i) => `Preamble paragraph ${i + 1}`).join('\n');
+
+      // 1. User message + pre-tool preamble
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      // Content grows -> preamble is auto-anchored at top
+      h.callbacks.handleContentSize(400, 1500);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a-preamble');
+      expect(h.nearBottomRef.current).toBe(false);
+
+      // 2. Tool / work rows arrive (making reply === null)
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+        makeWorkGroupItem('wg1'),
+      ];
+
+      // Content size updates: stale anchor is released, nearBottom restored, follows bottom
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.setIsAwayFromBottom).toHaveBeenCalledWith(false);
+
+      // 3. Subsequent short final reply arrives
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+        makeWorkGroupItem('wg1'),
+        makeMessageItem('a-final', 'assistant', 'Analysis complete. All 3 tests passed.'),
+      ];
+
+      // Final reply is short -> naturally follows bottom cleanly without staying stuck on old anchor
+      h.callbacks.handleContentSize(400, 1650);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.mockTailFollower.contentChanged).toHaveBeenCalled();
     });
   });
 });

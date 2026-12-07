@@ -437,8 +437,9 @@ export function findMobileLatestTurnReply(
           ? ((item.message as unknown as { content: string }).content)
           : ''
       : '';
-  const textLength = body.length;
-  const lineCount = body ? body.split('\n').length : 0;
+  const visibleText = visibleMarkdownTextForHeightEstimate(body);
+  const textLength = visibleText.length;
+  const lineCount = visibleText ? visibleText.split('\n').length : 0;
 
   return {
     key: replyKey,
@@ -448,12 +449,30 @@ export function findMobileLatestTurnReply(
   };
 }
 
+/**
+ * Strips non-rendered Markdown link URLs, reference definitions, and image syntax
+ * so height estimation for turn-top anchoring is based on actual visible rendered text.
+ */
+export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
+  if (!markdown) return '';
+  return markdown
+    // 1. Strip Markdown reference link definitions (e.g. `[1]: https://example.com "title"`)
+    .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, '')
+    // 2. Replace image syntax `![alt](url)` with `alt` (or empty if no alt)
+    .replace(/!\[([^\]\n]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    // 3. Replace inline link syntax `[label](url)` with `label`
+    .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
+    // 4. Collapse bare long URLs (https?://\S+) conservatively to visible display length
+    .replace(/https?:\/\/\S+/g, (url) => (url.length > 60 ? url.slice(0, 60) : url));
+}
+
 export function doesMobileReplyOverflowViewport(input: {
   textLength: number;
   lineCount: number;
   viewportHeight: number;
   contentHeight: number;
   replyGrowthDeltaPx?: number;
+  measuredReplyHeightPx?: number | null;
   topInsetPx?: number;
   bottomInsetPx?: number;
 }): boolean {
@@ -465,6 +484,15 @@ export function doesMobileReplyOverflowViewport(input: {
     return false;
   }
   const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
+
+  if (
+    typeof input.measuredReplyHeightPx === 'number'
+    && Number.isFinite(input.measuredReplyHeightPx)
+    && input.measuredReplyHeightPx > 0
+  ) {
+    return input.measuredReplyHeightPx > threshold;
+  }
+
   if (
     typeof input.replyGrowthDeltaPx === 'number'
     && Number.isFinite(input.replyGrowthDeltaPx)
