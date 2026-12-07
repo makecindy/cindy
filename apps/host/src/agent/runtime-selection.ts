@@ -1031,18 +1031,24 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     return (await deps.modelGroups.readAutoSwitchMode(sessionId)) === 'enabled';
   };
-  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback<Session>({
+  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback,
     isSessionBusy: (sessionId) => deps.inputQueue.isTurnRunning(sessionId) || maker().getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
-    readPreSwitchToken: readPendingBotProfileBaseline,
-    onSwitched: async (sessionId, expectedPendingBotProfileBaseline) => {
-      if (pendingSwitches.get(sessionId)?.configStaged) {
+    readPreSwitchToken: async (sessionId) => {
+      const staged = pendingSwitches.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && pendingSwitches.get(sessionId) === preSwitch.configStagedIntent) {
         pendingSwitches.clear(sessionId);
       }
-      if (expectedPendingBotProfileBaseline) {
-        await updateScheduledPreference(sessionId, null, expectedPendingBotProfileBaseline).catch(() => false);
+      if (preSwitch.pendingBotProfileBaseline) {
+        await updateScheduledPreference(sessionId, null, preSwitch.pendingBotProfileBaseline).catch(() => false);
       }
     },
     log: deps.log,

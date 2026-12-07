@@ -109,7 +109,7 @@ export function isQuotaExhaustionFailure(data: unknown): boolean {
 /** Localize the existing turn decisions using this host’s locale. */
 export function createTurnRetryNotices(
   imText: ReturnType<typeof createImText>,
-  getLocale?: () => string | undefined,
+  getLocale: () => string | undefined,
 ) {
   /**
    * Auto 档「自动审批不可用」-> 渠道说明。
@@ -285,7 +285,7 @@ export function createTurnRetryNotices(
     return localizeSubscriptionAccountError(
       message,
       (key, vars) => imText(key, vars),
-      getLocale?.(),
+      getLocale(),
     );
   }
 

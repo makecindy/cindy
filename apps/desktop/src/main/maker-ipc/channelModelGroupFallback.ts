@@ -28,7 +28,7 @@ export interface ChannelModelGroupOverloadFallbackResult {
   sourceSwitch?: { from: string; to: string };
 }
 
-export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
+export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitchToken = string | null> {
   canUseModelGroupOverloadFallback(sessionId: string): Promise<boolean>;
   canUseBotFallback?(sessionId: string): Promise<boolean>;
   isSessionBusy(sessionId: string): boolean;
@@ -44,18 +44,18 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   /**
-   * Optional pre-switch snapshot hook captured immediately before applying fallback so
-   * `onSwitched` can compare-and-set durable markers (such as `pendingBotProfileVersion`)
-   * without clobbering a newer concurrent profile save or automation baseline.
+   * Required pre-switch snapshot hook captured immediately before applying fallback so
+   * `onSwitched` can compare-and-set durable markers (such as `pendingBotProfileVersion`
+   * and config-staged switch intents) without clobbering newer concurrent edits.
    */
-  readPreSwitchToken?(sessionId: string): Promise<string | null>;
+  readPreSwitchToken(sessionId: string): Promise<PreSwitchToken>;
   /**
-   * Called once after a fallback switch commits (`outcome === 'switched'`) so the host can
-   * acknowledge the current companion route configuration, CAS-clear any matching pending
-   * profile marker, and clear any stale config-staged switch intent before the immediate
+   * Required post-switch handoff called once after a fallback switch commits (`outcome === 'switched'`)
+   * so the host acknowledges the current companion route configuration, CAS-clears any matching
+   * pending profile marker, and clears any stale config-staged switch intent before the immediate
    * follow-up send guard / lock runs.
    */
-  onSwitched?(sessionId: string, preSwitchToken?: string | null): Promise<void>;
+  onSwitched(sessionId: string, preSwitchToken: PreSwitchToken): Promise<void>;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
   /**
    * 终态 error 事件可能比底层 `Session` 的 drain grace（250ms）早到一步：
@@ -83,8 +83,8 @@ function sleepUnref(ms: number): Promise<void> {
  * 注意：`maybeApplySessionRuntimeFallback` 内部会按需获取 `withSendToSessionLock`，
  * 调用方必须在未持有 send 锁时调用本函数，否则会死锁。
  */
-export function createChannelModelGroupOverloadFallback<RuntimeSession>(
-  ports: ChannelModelGroupOverloadFallbackPorts<RuntimeSession>,
+export function createChannelModelGroupOverloadFallback<RuntimeSession, PreSwitchToken = string | null>(
+  ports: ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitchToken>,
 ) {
   const settleTimeoutMs = ports.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
   const settlePollMs = ports.settlePollMs ?? DEFAULT_SETTLE_POLL_MS;
@@ -122,7 +122,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     const attemptToken = nextFallbackAttemptToken++;
     let fallbackSession: RuntimeSession | null = null;
     try {
-      const preSwitchToken = await ports.readPreSwitchToken?.(sessionId).catch(() => null) ?? null;
+      const preSwitchToken = await ports.readPreSwitchToken(sessionId);
       const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
         ? {
             retrySameSource: false,
@@ -144,7 +144,14 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
       );
       fallbackSession = fallback.session;
       if (fallback.outcome === 'switched') {
-        await ports.onSwitched?.(sessionId, preSwitchToken).catch(() => undefined);
+        try {
+          await ports.onSwitched(sessionId, preSwitchToken);
+        } catch (onSwitchedError) {
+          ports.log.warn('channel model-group overload fallback onSwitched handoff failed', {
+            sessionId,
+            error: onSwitchedError instanceof Error ? onSwitchedError.message : String(onSwitchedError),
+          });
+        }
       }
       return {
         outcome: fallback.outcome,

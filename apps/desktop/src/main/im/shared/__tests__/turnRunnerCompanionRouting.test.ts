@@ -1482,6 +1482,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
           return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
         },
         pendingSessionRuntimeFallbackRebuilds: new Map(),
+        readPreSwitchToken: async () => null,
         onSwitched: async (sid) => {
           await reconcile.acceptTaskChoice(sid);
         },

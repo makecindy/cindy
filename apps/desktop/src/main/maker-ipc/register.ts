@@ -22365,22 +22365,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(link);
   };
 
-  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback<Session>({
+  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId),
     canUseBotFallback: (sessionId) => canUseBotRuntimeFallback(sessionId),
     isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
-    readPreSwitchToken: readPendingBotProfileBaseline,
-    onSwitched: async (sessionId, expectedPendingBotProfileBaseline) => {
-      if (agentSwitchPending.get(sessionId)?.configStaged) {
+    readPreSwitchToken: async (sessionId) => {
+      const staged = agentSwitchPending.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && agentSwitchPending.get(sessionId) === preSwitch.configStagedIntent) {
         await cancelPendingAgentSwitchHolder?.(sessionId);
       }
-      if (expectedPendingBotProfileBaseline) {
+      if (preSwitch.pendingBotProfileBaseline) {
         const cleared = await updateScheduledPreference(
           sessionId,
           null,
-          expectedPendingBotProfileBaseline,
+          preSwitch.pendingBotProfileBaseline,
         ).catch(() => false);
         if (cleared === false) return;
       }
