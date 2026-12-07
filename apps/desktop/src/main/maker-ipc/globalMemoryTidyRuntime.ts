@@ -412,6 +412,7 @@ async function executeGlobalTidyPrompt(input: {
     makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
+    consumesStartupUserPrompt: false,
   });
   await hideTidySessionInDb(session.id).catch((error) => {
     log.warn('failed to hide ephemeral global tidy session', { sessionId: session.id, error: String(error) });

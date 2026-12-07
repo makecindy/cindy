@@ -148,6 +148,7 @@ export interface SessionOptions {
   logger: Logger;
   permissionMode?: PermissionMode;
   resumedFromNativeSession?: boolean;
+  startupUserPromptGeneration?: number | null;
   remoteHostId?: string | null;
   agentDeviceId?: string | null;
   turnStallMs?: number;
@@ -414,6 +415,7 @@ export class Session {
   readonly remoteHostId: string | null;
   readonly agentDeviceId: string | null;
   readonly resumedFromNativeSession: boolean;
+  readonly startupUserPromptGeneration: number | null;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
@@ -518,6 +520,7 @@ export class Session {
     this.remoteHostId = opts.remoteHostId ?? null;
     this.agentDeviceId = opts.agentDeviceId ?? null;
     this.resumedFromNativeSession = opts.resumedFromNativeSession === true;
+    this.startupUserPromptGeneration = opts.startupUserPromptGeneration ?? null;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,

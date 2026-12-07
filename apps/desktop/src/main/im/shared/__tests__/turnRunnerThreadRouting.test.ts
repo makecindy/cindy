@@ -309,6 +309,10 @@ beforeEach(() => {
   }));
   mocks.getMaker.mockReturnValue({
     getSession: vi.fn((id: string) => harnesses.get(id)?.session),
+    readLatestStartupUserPrompt: vi.fn(async () => ({ status: 'ok' as const, userPrompt: undefined, generation: 0 })),
+    readLocalStartupUserPromptGeneration: vi.fn(async () => null),
+    hasPendingSoftRetirement: vi.fn(() => false),
+    isIsolatedBotSession: vi.fn(() => false),
     on: vi.fn(() => () => undefined),
     createSession: vi.fn(async (args: { id?: string }) => {
       const id = args.id ?? 'anon';

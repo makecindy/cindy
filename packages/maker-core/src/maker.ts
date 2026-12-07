@@ -622,7 +622,9 @@ export class Maker {
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
     const localUserPromptGeneration = (
-      consumesStartupUserPrompt(opts.agentKind) && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+      consumesStartupUserPrompt(opts.agentKind)
+      && opts.consumesStartupUserPrompt !== false
+      && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? (typeof opts.startupUserPromptGeneration === 'number'
       ? opts.startupUserPromptGeneration
       : this.localUserPromptRuntimeGeneration)
@@ -1095,6 +1097,7 @@ export class Maker {
       agentDeviceId: startOpts.agentDeviceId || null,
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
+      startupUserPromptGeneration: localUserPromptGeneration,
     });
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =

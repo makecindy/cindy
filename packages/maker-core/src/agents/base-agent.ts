@@ -1279,6 +1279,7 @@ export interface StartSessionOptions {
   makerMemoryProjectDir?: string;
   ghostRosterSnapshot?: string;
   reviewMode?: true;
+  consumesStartupUserPrompt?: false;
   readOnlyTools?: true;
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;

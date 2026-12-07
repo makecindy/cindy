@@ -60,7 +60,8 @@ async function runUserPromptInvalidation(
   maker.advanceLocalUserPromptRuntimeGeneration();
   const candidates = maker
     .listActiveSessions()
-    .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind));
+    .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind))
+    .filter((session) => session.startupUserPromptGeneration !== null);
   const markerFailures = new Set<string>();
   let liveIds = new Set<string>();
   let eligibilityResolve!: (ids: Set<string>) => void;
@@ -114,6 +115,7 @@ async function runUserPromptInvalidation(
           && !meta.remoteHostId
           && !meta.agentDeviceId
           && !meta.reviewMode
+          && session.startupUserPromptGeneration !== null
           && maker.isIsolatedBotSession?.(session.id) !== true,
         );
       } catch (error) {

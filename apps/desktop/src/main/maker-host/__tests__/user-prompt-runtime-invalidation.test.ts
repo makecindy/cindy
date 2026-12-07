@@ -32,12 +32,14 @@ function fakeSession(
   id: string,
   agentKind: Session['agentKind'],
   pending: { backgroundTasks?: number; wakeContinuations?: number } = {},
+  extras: Partial<Session> = {},
 ): Session {
   return {
     id,
     agentKind,
     listBackgroundTasks: () => Array.from({ length: pending.backgroundTasks ?? 0 }, () => ({})),
     countPendingWakeContinuations: () => pending.wakeContinuations ?? 0,
+    ...extras,
   } as unknown as Session;
 }
 
@@ -68,6 +70,16 @@ describe('invalidateLocalUserPromptRuntimes', () => {
   beforeEach(() => {
     writeCodexMarker.mockClear();
     listCodexMarker.mockClear();
+  });
+
+  it('excludes internal runtimes marked startupUserPromptGeneration null from retirement candidates', async () => {
+    const maker = fakeMaker([
+      fakeSession('learn-1', 'pi', {}, { startupUserPromptGeneration: null }),
+      fakeSession('tidy-1', 'codex', {}, { startupUserPromptGeneration: null }),
+      fakeSession('plain-1', 'pi'),
+    ]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.requestedSessionIds).toEqual(['plain-1']);
   });
 
   it('closes eligible local ordinary runtimes of every user-prompt harness with deferred-after-turn semantics', async () => {
