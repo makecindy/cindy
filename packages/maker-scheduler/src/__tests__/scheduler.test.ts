@@ -10349,6 +10349,90 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     await h.scheduler.stop();
   });
 
+  it('reserves webhook prechecks from storage and holds no Agent slot after refused promotion', async () => {
+    const agent = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const agentStarted = Promise.withResolvers<void>();
+    const gateStarting = Promise.withResolvers<void>();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 1,
+      runnerImpl: async (schedule, ctx) => {
+        if (!schedule.preRunHook) {
+          agentStarted.resolve();
+          await agent.promise;
+          return { sessionId: 'agent' };
+        }
+        gateStarting.resolve();
+        await gate.promise;
+        return ctx.acquireExecutionSlot?.()
+          ? { sessionId: 'promoted' }
+          : { sessionId: '', deferred: true, deferReason: 'concurrency-gate' };
+      },
+    });
+    const agentSchedule = await h.scheduler.create(baseInput);
+    const first = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const second = await h.scheduler.create({ ...baseInput, preRunHook: { command: 'gate' } });
+    const webhook = { events: [{ deliveryId: 'delivery', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const agentRun = h.scheduler.runNow(agentSchedule.id);
+    await agentStarted.promise;
+    const firstRun = h.scheduler.runNow(first.id, { webhook, deferToCaller: true });
+    try {
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(1));
+      await gateStarting.promise;
+      const secondRun = await h.scheduler.runNow(second.id, { webhook, deferToCaller: true });
+      expect(secondRun.deferred).toBe(true);
+      expect(await h.scheduler.listRuns(second.id)).toEqual([]);
+      const slotCounts: number[] = [];
+      const deleteRun = h.storage.deleteRun.bind(h.storage);
+      vi.spyOn(h.storage, 'deleteRun').mockImplementation((...args) => {
+        slotCounts.push(h.scheduler.getRuntimeSnapshot().slotsInUse);
+        return deleteRun(...args);
+      });
+      gate.resolve();
+      expect(await firstRun).toMatchObject({ deferred: true });
+      expect(slotCounts).toEqual([1]);
+    } finally {
+      gate.resolve();
+      agent.resolve();
+      await Promise.all([firstRun, agentRun]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it('does not extend the fallback timer when webhook delivery degrades during a precheck', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = makeHarness({
+      runnerImpl: async () => {
+        started.resolve();
+        await gate.promise;
+        return { sessionId: '', skipped: true, nextCheckAt: h.clock.now() + 4 * 3_600_000 };
+      },
+    });
+    await h.scheduler.start();
+    const url = 'https://github.com/example/project/pull/1';
+    const schedule = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      prTrigger: { url, change: 'any' },
+      preRunHook: { command: 'gate' },
+    });
+    h.clock.setTo(schedule.nextFireAt!);
+    const ticking = h.scheduler.tick();
+    try {
+      await started.promise;
+      expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
+      gate.resolve();
+      await ticking;
+      expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(h.clock.now() + 300_000);
+    } finally {
+      gate.resolve();
+      await ticking;
+      await h.scheduler.stop();
+    }
+  });
+
   it('honors dynamic getMaxConcurrentRuns, nextCheckAt skip replanning, and rearmDeferredPrSchedules', async () => {
     const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
     let dynamicCap = 12;

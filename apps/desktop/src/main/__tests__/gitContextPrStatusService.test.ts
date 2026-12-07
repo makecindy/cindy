@@ -2846,6 +2846,11 @@ describe('PR follow watch', () => {
         mergedNumber: 86,
       });
       watch.reset();
+      refreshSiblingOpenPrs.mockClear();
+      watch.observe(qB, { ok: true, status: 'merged', headSha: 'h2', mergeState: 'CLEAN', conflicts: false, metadata: { merged_at: new Date(now).toISOString() } } as never);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(refreshSiblingOpenPrs).toHaveBeenCalledExactlyOnceWith({ owner: 'makecindy', repo: 'cindy', mergedNumber: 86 });
+      watch.reset();
     } finally {
       vi.useRealTimers();
     }

@@ -201,14 +201,15 @@ let githubReadService: GithubReadService | null = null;
 // parks a wakeup on an actual turn, whose completion can wake it immediately.
 const isPrWatchTargetInTurn = (sessionId: string) =>
   isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId);
+const prWatchAutoRunAllowed = () => {
+  const scheduler = getSchedulerIfInitialized();
+  return scheduler?.isPassive() === false && !scheduler.isStopping();
+};
 /** Runs the schedules that follow a PR as soon as a status refresh sees that PR change. */
 const prFollowWatch = new PrFollowWatch({
   // A passive instance (dev beside a release build on the same data) never starts runs by itself,
   // and a stopping scheduler (app quit / account switch) must not take status events as new runs.
-  autoRunAllowed: () => {
-    const scheduler = getSchedulerIfInitialized();
-    return scheduler?.isPassive() === false && !scheduler.isStopping();
-  },
+  autoRunAllowed: prWatchAutoRunAllowed,
   listActive: async () => (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [],
   hasSuccessfulPrRunSince: async (id, since) => (await getScheduleStorageIfInitialized()?.hasSuccessfulPrRunSince(id, since)) ?? false,
   lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,
@@ -222,7 +223,9 @@ const prFollowWatch = new PrFollowWatch({
   },
   isSessionBusy: isPrWatchTargetInTurn,
   refreshSiblingOpenPrs: async ({ owner, repo, mergedNumber }) => {
-    if (!prStatusService) return;
+    const service = prStatusService;
+    if (!service) return;
+    const scope = await githubReadScope();
     const active = (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [];
     const ownerLower = owner.toLowerCase();
     const repoLower = repo.toLowerCase();
@@ -244,7 +247,12 @@ const prFollowWatch = new PrFollowWatch({
       mergedNumber,
       siblingCount: queries.length,
     });
-    await prStatusService.getStatuses(queries, { waitForFresh: true, refresh: true });
+    for (let offset = 0; offset < queries.length; offset += PR_STATUS_BATCH) {
+      if (scope !== await githubReadScope() || prStatusService !== service || !prWatchAutoRunAllowed()) return;
+      await service.getStatuses(queries.slice(offset, offset + PR_STATUS_BATCH), {
+        waitForFresh: true, refresh: true,
+      });
+    }
   },
   runNow: async (id, trigger, expectedSchedule, mrObservation) => {
     const scheduler = getSchedulerIfInitialized();

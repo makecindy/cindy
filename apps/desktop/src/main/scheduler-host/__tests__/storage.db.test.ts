@@ -1345,6 +1345,11 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRestartCheck.find((r) => r.runId === 'restart-script')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-post-check')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-in-session')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      await insert('latest-backoff-b', 'recovery-b', 12, 'skipped');
+      expect(await harness.storage.pruneOldSkippedRuns(13, 1)).toBe(2);
+      const afterPrune = await harness.storage.listRuns('recovery-b', 50);
+      expect(afterPrune.find((run) => run.id === 'check-b')).toMatchObject({ failureRecovered: true });
+      expect(afterPrune.find((run) => run.id === 'restart-pre-session')).toMatchObject({ failureRecovered: true });
     } finally { harness.close(); }
   });
 

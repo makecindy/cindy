@@ -96,8 +96,7 @@ const DEFERRED_FIELDS = {
 
 const RUNTIME_FIELDS = {
   schedulerInstanceId: 'required', inFlight: 'required', slotsInUse: 'required',
-  maxConcurrentRuns: 'required', prechecksInUse: 'optional', maxConcurrentPrechecks: 'optional',
-  inFlightRuns: 'required', waitingSchedules: 'required',
+  maxConcurrentRuns: 'required', inFlightRuns: 'required', waitingSchedules: 'required',
   processId: 'optional', deferredSchedules: 'optional',
 } as const;
 

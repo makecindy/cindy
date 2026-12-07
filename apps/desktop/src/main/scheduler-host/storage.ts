@@ -1503,7 +1503,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   /**
    * Prune old skipped runs (`fired_at < olderThanMs`) while retaining the latest
-   * `keepPerSchedule` skipped runs per schedule and preserving every non-skipped run.
+   * `keepPerSchedule` skipped runs and the newest recovery marker per schedule,
+   * and preserving every non-skipped run.
    */
   async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 10): Promise<number> {
     const db = this.getDb();
@@ -1515,6 +1516,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         and(
           eq(scheduleRuns.status, 'skipped'),
           lt(scheduleRuns.firedAt, olderThanMs),
+          sql`${scheduleRuns.id} IS NOT (
+            SELECT healthy.id FROM schedule_runs AS healthy
+            WHERE healthy.schedule_id = ${scheduleRuns.scheduleId}
+              AND healthy.status = 'skipped'
+              AND CASE WHEN json_valid(healthy.pre_run_hook_result)
+                THEN json_extract(healthy.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
+            ORDER BY healthy.fired_at DESC, healthy.id DESC LIMIT 1
+          )`,
           sql`${scheduleRuns.id} NOT IN (
             SELECT id FROM (
               SELECT ${scheduleRuns.id} AS id,

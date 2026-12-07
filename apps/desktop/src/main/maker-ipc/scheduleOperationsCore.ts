@@ -314,7 +314,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
 
     // Renderer 首次进入页面时补取一次运行快照，避免错过更早广播的 runtime-state。
     [MAKER_INVOKE.SCHEDULE_GET_RUNTIME_STATE]: async () =>
-      withScheduler(({ scheduler }) => Promise.resolve(scheduler.getRuntimeSnapshot())),
+      withScheduler(async ({ scheduler }) => {
+        const { prechecksInUse: _prechecks, maxConcurrentPrechecks: _precheckLimit, ...snapshot } = scheduler.getRuntimeSnapshot();
+        return {
+          ...snapshot,
+          inFlightRuns: snapshot.inFlightRuns.map((run) =>
+            run.phase === 'precheck' ? { ...run, phase: 'persisting' as const } : run),
+        };
+      }),
 
     [MAKER_INVOKE.SCHEDULE_GET_UNREAD_COUNT]: async () =>
       withScheduler(({ storage }) => storage.getUnreadRunCount()),

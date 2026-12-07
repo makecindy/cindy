@@ -333,6 +333,10 @@ export class PrFollowWatch {
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
     const changes = changesBetween(previous, signature, query.provider);
+    if (query.provider === 'github' && (changes.includes('merged') ||
+      (previous === undefined && result.ok && result.status === 'merged'))) {
+      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
+    }
     if (!changes.length) {
       // Seed reconciledUpdatedAt on the initial baseline read so later overflow sweeps
       // do not emit redundant `reconcile` triggers for PRs whose updated_at never moved.
@@ -365,12 +369,6 @@ export class PrFollowWatch {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    // GitHub App PR webhooks exclude `push` to default branch; when a followed PR merges,
-    // batch-refresh sibling open followed PRs in the same repo after a short debounce so
-    // newly conflicting (`DIRTY`) PRs wake promptly even under long webhook fallback intervals.
-    if (query.provider === 'github' && changes.includes('merged') && this.deps.refreshSiblingOpenPrs) {
-      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
-    }
   }
 
   private scheduleSiblingConflictRefresh(owner: string, repo: string, mergedNumber: number): void {
