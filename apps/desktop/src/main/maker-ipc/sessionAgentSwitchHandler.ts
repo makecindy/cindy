@@ -1462,7 +1462,7 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
-  if (intent.runtimeSource === 'agent' || intent.configStaged === true) {
+  if (intent.runtimeSource === 'agent' || (intent.configStaged === true && intent.cindyAutoRelocation === undefined)) {
     try {
       await deps.onAgentRouteSelectionLanded?.(sessionId);
     } catch (err) {

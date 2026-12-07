@@ -333,6 +333,82 @@ describe('complete selection commit boundaries', () => {
     }
   });
 
+  it('keeps the owner baseline when a temporary Cindy Auto source is relocated', async () => {
+    const sessionId = 'temporary-auto-relocation';
+    const pending = createPendingAgentSwitchRegistry();
+    const owner: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'owner-model', providerId: 'owner-provider', effort: null, fastMode: false,
+    };
+    const temporaryAuto: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'auto/group', providerId: 'new-auto-provider', effort: null, fastMode: false,
+    };
+    const ownerBaseline = { ...owner, scopeId: 'existing-owner-baseline' };
+    let profile: ScheduledModelSelection = owner;
+    let baseline: string | null = JSON.stringify(ownerBaseline);
+    const updateScheduledPreference = vi.fn(async (_id: string, next: unknown) => {
+      baseline = next ? JSON.stringify(next) : null;
+      return true;
+    });
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+      cindyAutoRelocation: { fromProviderId: 'old-auto-provider', targetProviderId: 'new-auto-provider' },
+      targetAgentKind: 'pi', model: 'auto/group', providerId: 'new-auto-provider',
+    };
+    pending.set(sessionId, intent);
+    const scope = createScheduledModelScope({
+      createId: () => 'unexpected-new-baseline', isBusy: () => false,
+      read: async () => ({ profile, baseline }),
+      write: async (_id, next) => { baseline = next ? JSON.stringify(next) : null; return true; },
+      apply: async (_id, next) => { profile = next; },
+    });
+    const onAgentRouteSelectionLanded = compile(agentRouteSelectionLandedAdapter, {
+      updateScheduledPreference, markImSessionManualRouteOverride: vi.fn(),
+    }) as (id: string) => Promise<void>;
+    const selectSameAgentModel = vi.fn(async (_id: string, selection: PendingAgentSwitchIntent) => {
+      profile = {
+        ...profile, agentKind: selection.targetAgentKind, model: selection.model!,
+        providerId: selection.providerId ?? null,
+      };
+      return { deferred: false };
+    });
+    const agentSwitchDeps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, selectSameAgentModel,
+      onAgentRouteSelectionLanded, log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const adapter = compile(directSendAdapter, {
+      takeOverLocalAgentVisibleSession, acquireSendToSessionLock, scheduledModelScope: scope,
+      agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
+      restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
+      applyPendingAgentSwitchIfIdle, agentSwitchDeps,
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      applyScheduledProfile: async (_id: string, selection: ScheduledModelSelection) => {
+        profile = selection;
+        return selection;
+      },
+      contextOverflowRolloverHolder: null,
+    });
+    const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
+
+    const scheduledLease = await directSend(sessionId, undefined, temporaryAuto, true);
+    try {
+      expect(profile).toMatchObject({ model: 'auto/group', providerId: 'new-auto-provider' });
+      expect(baseline).toBe(JSON.stringify(ownerBaseline));
+      expect(updateScheduledPreference).not.toHaveBeenCalled();
+    } finally {
+      if (typeof scheduledLease === 'function') scheduledLease();
+      else scheduledLease.release();
+    }
+
+    const ordinaryLease = await directSend(sessionId);
+    try {
+      expect(profile).toMatchObject({ model: 'owner-model', providerId: 'owner-provider' });
+      expect(baseline).toBeNull();
+    } finally {
+      if (typeof ordinaryLease === 'function') ordinaryLease();
+      else ordinaryLease.release();
+    }
+  });
+
   it('reads a picker intent staged while the direct send waits for the real route lock', async () => {
     const pending = createPendingAgentSwitchRegistry();
     let status = 'archived';
