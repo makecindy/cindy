@@ -71,6 +71,20 @@ describe('expandHome', () => {
     }
     expect(expandHome('~\\\\projects', winOpts)).toBe('C:\\Users\\alice\\projects');
   });
+
+  // Unit: unexpandable leading-~ paths (control chars or empty homeDir) must fail closed instead of leaking raw ~/ to fs APIs.
+  it('无法展开的前导 ~ 路径（含控制字符或空 homeDir）→ throwIpcError(INVALID_PARAMS) 且不触及 fs', async () => {
+    expect(() => expandHome('~/foo\nbar')).toThrow('[INVALID_PARAMS]');
+    expect(() => expandHome('~/foo\0bar')).toThrow('[INVALID_PARAMS]');
+    expect(() => expandHome('~/projects', { homeDir: '' })).toThrow('[INVALID_PARAMS]');
+
+    await expect(statPath('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(listDir('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(mkdirP('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    expect(h.stat).not.toHaveBeenCalled();
+    expect(h.readdir).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+  });
 });
 
 describe('listDir', () => {

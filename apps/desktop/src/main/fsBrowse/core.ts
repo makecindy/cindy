@@ -82,7 +82,11 @@ export function expandHome(
   const raw = (input ?? '').trim();
   if (raw === '') return home;
   if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return expandLocalHomeWorkingDir(raw, { homeDir: home, pathApi });
+    const expanded = expandLocalHomeWorkingDir(raw, { homeDir: home, pathApi });
+    if (!pathApi.isAbsolute(expanded)) {
+      throwIpcError('INVALID_PARAMS', 'invalid home-relative path');
+    }
+    return expanded;
   }
   if (pathApi.isAbsolute(raw)) return pathApi.resolve(raw);
   // 项目选择器里不该出现相对路径,兜底归到 home 下(而非 process.cwd,后者在被控端无意义)。
