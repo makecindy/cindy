@@ -1023,6 +1023,7 @@ describe('clearing Pending', () => {
     const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
     const row = task('cross-bucket', {
       agentKind: 'cc', model: 'test', workingDir: null, status: initial,
+      pinnedAt: initial === 'active' ? saved.snoozedAt : null,
       createdAt: saved.snoozedAt, updatedAt: saved.snoozedAt, snoozedUntil: null, snoozedAt: null,
     });
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row], initial);
@@ -1056,9 +1057,10 @@ describe('clearing Pending', () => {
       expect(mirror()).toMatchObject({ ...saved, status: initial });
       expect(reads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
       const archivedAt = confirmed === 'archived' ? saved.snoozedAt : null;
-      await act(async () => { detail.resolve({ ...row, ...saved, status: confirmed, archivedAt }); });
+      const pinnedAt = confirmed === 'archived' ? null : row.pinnedAt;
+      await act(async () => { detail.resolve({ ...row, ...saved, status: confirmed, archivedAt, pinnedAt }); });
       expect(remoteProjectsStore.getDeviceSessions('studio')).toEqual([
-        expect.objectContaining({ ...saved, id: row.id, status: confirmed, ...(confirmed !== initial && { archivedAt }) }),
+        expect.objectContaining({ ...saved, id: row.id, status: confirmed, pinnedAt, ...(confirmed !== initial && { archivedAt }) }),
       ]);
       expect(reads()).toHaveLength(1);
     } finally {
@@ -1330,6 +1332,57 @@ describe('clearing Pending', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['wake', 'unchanged host value', 'matching reply', 'failed write'] as const)(
+    'shares a confirming read with a snooze started after it was dispatched (%s)', async (outcome) => {
+      const awake = { snoozedUntil: null, snoozedAt: null };
+      const first = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+      const second = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
+      const row = task('snooze-during-confirmation', {
+        model: 'test', agentKind: 'cc', workingDir: null,
+        createdAt: first.snoozedAt, updatedAt: first.snoozedAt, ...awake,
+      });
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+      const mirror = () => remoteProjectsStore.getDeviceSessions('studio')[0];
+      const header = renderHook(() => useSessionSnooze(mirror())).result;
+      const sidebar = renderHook(() => useSessionSnooze(mirror())).result;
+      const firstDetail = Promise.withResolvers<Session>();
+      const nextDetail = Promise.withResolvers<Session>();
+      const readDetail = vi.fn<() => Promise<Session>>()
+        .mockReturnValueOnce(firstDetail.promise).mockReturnValueOnce(nextDetail.promise);
+      vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn((_device: string, channel: string) => {
+        if (channel === 'local-db:sessions:list') return Promise.resolve([row]);
+        if (channel === 'local-db:sessions:get') return readDetail();
+        return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      }) } });
+      const earlier = Promise.withResolvers<typeof first>();
+      const later = Promise.withResolvers<typeof second>();
+      patchMeta.mockImplementationOnce(() => earlier.promise).mockImplementationOnce(() => later.promise);
+      try {
+        let firstWrite!: Promise<void>;
+        let secondWrite!: Promise<void>;
+        act(() => { firstWrite = header.current.snooze(first.snoozedUntil); });
+        expect(await refreshRemoteDeviceSessions('studio')).toBe('ok');
+        await act(async () => { earlier.resolve(first); await firstWrite; });
+        expect(readDetail).toHaveBeenCalledTimes(1);
+        act(() => { secondWrite = sidebar.current.snooze(second.snoozedUntil); });
+        const host = outcome === 'matching reply' ? second : outcome === 'unchanged host value' ? first : awake;
+        await act(async () => { firstDetail.resolve({ ...row, ...host }); });
+        expect(mirror()).toMatchObject(host);
+        await act(async () => {
+          if (outcome === 'failed write') later.reject(new Error('NOT_CONNECTED'));
+          else later.resolve(second);
+          await secondWrite;
+        });
+        const conflict = outcome === 'wake' || outcome === 'unchanged host value';
+        expect(readDetail).toHaveBeenCalledTimes(conflict ? 2 : 1);
+        if (conflict) await act(async () => { nextDetail.resolve({ ...row, ...host }); });
+        expect(mirror()).toMatchObject(host);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   // Unit regression (PR #15428, r4819489342): the first write is pushed but
   // the second succeeds without a push. A later wake still wins during the GET.

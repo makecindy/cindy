@@ -450,7 +450,7 @@ async function probeMissingSessionStatuses(
         remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
           status: session.status,
           updatedAt: session.updatedAt,
-        });
+        }, 'snapshot');
         removeRemoteSessionActivityEntry(result.sessionId, deviceId);
         continue;
       }

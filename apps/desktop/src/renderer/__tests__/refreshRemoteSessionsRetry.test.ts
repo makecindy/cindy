@@ -882,7 +882,9 @@ describe('refreshRemoteDeviceSessions retry', () => {
   it('周期满窗口用既有 sessions:get 有界补查并把已归档的窗口外行迁入归档桶', async () => {
     const d = did();
     const recent = Array.from({ length: 200 }, (_, index) => session(`recent-${index}`));
-    remoteProjectsStore.setDeviceSessions(d, 'Mac B', [session('stale-archived')]);
+    remoteProjectsStore.setDeviceSessions(d, 'Mac B', [
+      session('stale-archived', { pinnedAt: '2026-01-01T00:00:00.000Z' }),
+    ]);
     applyRemoteSessionActivity(d, {
       sessionId: 'stale-archived',
       phase: 'running',
@@ -902,7 +904,7 @@ describe('refreshRemoteDeviceSessions retry', () => {
       'stale-archived',
     );
     expect(remoteProjectsStore.getDeviceSessions(d, 'archived')).toEqual([
-      expect.objectContaining({ id: 'stale-archived', status: 'archived' }),
+      expect.objectContaining({ id: 'stale-archived', status: 'archived', pinnedAt: null }),
     ]);
     expect(getRemoteSessionActivity('stale-archived', d)).toBeUndefined();
   });
