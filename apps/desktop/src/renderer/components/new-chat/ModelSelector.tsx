@@ -1690,10 +1690,10 @@ function ModelSelectorContentView({
     () =>
       filterRemoteInvocationOnly
         ? remoteAgentProviders(remoteProviders.providers).filter(provider =>
-          !catalogDeviceId || !remoteDisable.isDisabled(catalogDeviceId, provider.id)
+          !catalogTargetDeviceId || !remoteDisable.isDisabled(catalogTargetDeviceId, provider.id)
             || (activeRemoteAgentDeviceId === catalogTargetDeviceId && currentProviderIdProp === provider.id))
         : remoteProviders.providers.map(withEffectiveModelContextWindows),
-    [filterRemoteInvocationOnly, remoteProviders.providers, catalogDeviceId, remoteDisable, activeRemoteAgentDeviceId, catalogTargetDeviceId, currentProviderIdProp],
+    [filterRemoteInvocationOnly, remoteProviders.providers, remoteDisable, activeRemoteAgentDeviceId, catalogTargetDeviceId, currentProviderIdProp],
   );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
