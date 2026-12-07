@@ -557,10 +557,12 @@ function derivePiSubagentRouteToken(parentToken: string, sourceProviderId: strin
 }
 
 function slugifyForMemory(input: string, maxLen: number): string {
-  const s = input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  const raw = input.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 45) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 45) end -= 1;
+  const s = raw.slice(start, end);
   return (s || 'anon').slice(0, maxLen);
 }
 

@@ -10,7 +10,7 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -5769,6 +5769,7 @@ const createWindow = () => {
     },
   });
   markAppContentWindow(mainWindow);
+  bindPluginUsageForegroundInput(mainWindow);
   if (process.platform === 'win32' && windowTransparent) markWindowsTransparentWindow(mainWindow);
   if (process.platform === 'darwin' && windowTransparent) markMacTransparentWindow(mainWindow);
   installWindowsTransparentTitleBar(mainWindow, () => {
@@ -6599,6 +6600,7 @@ const registerIpcHandlers = () => {
 
   // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
   registerSecondaryWindowIpc({
+    bindForegroundInput: bindPluginUsageForegroundInput,
     getMainWindow: () => mainWindowRef,
     getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
     closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
@@ -13167,7 +13169,7 @@ onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
-  await flushPluginUsageLifecycle();
+  await flushPluginUsageLifecycle({ quitting: true });
   await flushSessionPiTurnUsage();
   await lifecycleDbClientManager.dispose('quit');
 }, 'post-async');

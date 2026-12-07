@@ -35,6 +35,7 @@ export const worktreeRecycleCardSettings = defineSettings({
     titleKey: 'settings.worktreeRecycle.title',
     sectionKey: 'settings.tabs.storage',
     keywordKeys: [
+      'settings.worktreeRecycle.attentionTitle',
       'settings.worktreeRecycle.remote.title',
       'settings.worktreeRecycle.remote.description',
       'settings.worktreeRecycle.remote.confirmKeepTitle',

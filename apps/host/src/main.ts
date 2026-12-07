@@ -50,6 +50,8 @@ import { listActiveClaudeBackgroundActivitySessions } from '../../desktop/src/ma
 import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
+import { createHostProviderSync } from './agent/provider-sync.js';
+import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
@@ -1139,6 +1141,7 @@ let offOrcaLedgerSessionClosed: (() => void) | null = null;
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
 const companionLog = createLogger('host-companion');
+const providerSyncLog = createLogger('host-provider-sync');
 const groupLog = createLogger('host-group');
 const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
@@ -3058,8 +3061,10 @@ const imBindingReads = createHostImBindingReads({
 });
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  canPublishSkillhub,
   imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -3179,7 +3184,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
         }),
         memberId: () => accountUser?.id ?? null,
         ownerType: () => accountUser?.membershipKind === 'org' ? 'organization' : 'personal',
-        canPublish: () => account.authenticated && !!accountUser && !!currentSessionToken,
+        canPublish: canPublishSkillhub,
         policy: () => deriveSkillhubIdentityPolicy(accountUser),
         upload: createSkillhubPackageUpload(hostOutbound.guardedOutboundFetch, assertHostIpcWritable),
         onProfileHold: profileHolds.subscribe,
@@ -5155,6 +5160,21 @@ function startDeviceLink(): void {
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
   const chatRequest = createHostGroupChatRequest({ endpoint: chatEndpoint, serverApi });
+  // 账号私有的设置项有变(这台或同账号其他设备写的):分发给登记过的使用方,各自只重读自己的键。
+  const accountPreferenceChanges = createAccountPreferenceChanges({
+    onListenerError: () => hostLog.warn('account preference change listener failed'),
+  });
+  // 供应商清单与使用方式表的同步:这一版只接好,不启动(不发请求、不写文件)。
+  const providerSync = createHostProviderSync({
+    facts: () => ({
+      owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), deviceId: currentDeviceId,
+      signedIn: remoteIdentityReady && account.authenticated && !authClosed && !isAppSessionBoundaryPending(),
+    }),
+    request: (...args) => chatRequest(...args),
+    assertWritable: () => assertHostIpcWritable(),
+    log: providerSyncLog,
+  });
+  accountPreferenceChanges.subscribe(key => providerSync.notifyPreferenceChanged(key));
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
@@ -5245,6 +5265,7 @@ function startDeviceLink(): void {
       eventHub.publish({ type: 'companion_roster_changed' });
       groupEntry?.refreshExecution();
     },
+    accountPreferenceChanged: key => accountPreferenceChanges.notify(key),
     log: companionLog,
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {

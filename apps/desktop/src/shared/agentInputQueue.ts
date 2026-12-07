@@ -588,7 +588,7 @@ export type AgentInputDelivery = 'turn' | 'steer';
 export type ReconnectHandoff = 'disabled' | 'exhausted';
 
 export type AgentInputRecovery =
-  | { kind: 'queue-head'; clientId: string }
+  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 

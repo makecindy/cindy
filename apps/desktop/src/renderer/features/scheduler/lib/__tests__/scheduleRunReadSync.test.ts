@@ -20,6 +20,7 @@ import {
   markAllScheduleRunsReadAndSync,
   markScheduleRunReadAndSync,
   markScheduleRunsReadAndSync,
+  subscribeDeviceScheduleRunReadSync,
   subscribeScheduleRunReadSync,
 } from '../scheduleRunReadSync';
 
@@ -207,4 +208,30 @@ it('reports a rejected refresh without losing a prior write error', async () => 
   await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
     processed: [], failed: ['remote-run'], firstError: 'write failed',
   });
+});
+
+it('notifies device-scoped subscribers with owning deviceId without waking local listeners on remote reads', async () => {
+  stubScheduleApi({});
+  const invoke = vi.fn(async (_device: string, channel: string) =>
+    channel === 'maker:schedule:list' ? [] : { runs: [] },
+  );
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  const localListener = vi.fn();
+  const deviceListener = vi.fn();
+  const offLocal = subscribeScheduleRunReadSync(localListener);
+  const offDevice = subscribeDeviceScheduleRunReadSync(deviceListener);
+  try {
+    await markScheduleRunsReadAndSync(['remote-run'], 'studio');
+    expect(localListener).not.toHaveBeenCalled();
+    expect(deviceListener).toHaveBeenCalledTimes(1);
+    expect(deviceListener).toHaveBeenCalledWith('studio');
+
+    await markScheduleRunsReadAndSync(['local-run']);
+    expect(localListener).toHaveBeenCalledTimes(1);
+    expect(deviceListener).toHaveBeenCalledTimes(2);
+    expect(deviceListener).toHaveBeenLastCalledWith(null);
+  } finally {
+    offLocal();
+    offDevice();
+  }
 });

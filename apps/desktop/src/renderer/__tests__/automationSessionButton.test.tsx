@@ -46,20 +46,13 @@ function setup(deviceLinkDeviceId?: string) {
   return parentClick;
 }
 describe('automation task navigation', () => {
-  it('opens the remote device automation settings without reading local runs or selecting the row', () => {
-    const previousUrl = window.location.href;
-    window.history.replaceState(null, '', '#/cc-agent/example?view=task');
-    try {
-      const parentClick = setup('peer&one');
-      fireEvent.click(screen.getByRole('button'));
-      const location = screen.getByTestId('location');
-      expect(location.textContent).toBe('/device-settings?deviceId=peer%26one&tab=schedules');
-      expect(location.getAttribute('data-return-to')).toBe('/cc-agent/example?view=task');
-      expect(loadScheduleSidebarIndexRuns).not.toHaveBeenCalled();
-      expect(parentClick).not.toHaveBeenCalled();
-    } finally {
-      window.history.replaceState(null, '', previousUrl);
-    }
+  it('opens the unified automations page scoped to the remote device without reading local runs or selecting the row', () => {
+    const parentClick = setup('peer&one');
+    fireEvent.click(screen.getByRole('button'));
+    const location = screen.getByTestId('location');
+    expect(location.textContent).toBe('/cc-agent/scheduled?device=peer%26one');
+    expect(loadScheduleSidebarIndexRuns).not.toHaveBeenCalled();
+    expect(parentClick).not.toHaveBeenCalled();
   });
   it('loads on demand, opens the latest matching schedule, and does not select the row', async () => {
     vi.mocked(loadScheduleSidebarIndexRuns).mockResolvedValue([

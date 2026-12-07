@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils';
 interface Props {
   value: ScriptCapability[];
   onChange: (next: ScriptCapability[]) => void;
+  deviceId?: string | null;
 }
 
 type CapabilityRuntimeState = 'ok' | 'ghost-missing' | 'ghost-asleep';
@@ -30,7 +31,7 @@ interface CapabilityRuntimeStatus {
   ghostName?: string;
 }
 
-export function ScriptCapabilityMultiSelect({ value, onChange }: Props) {
+export function ScriptCapabilityMultiSelect({ value, onChange, deviceId = null }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -39,19 +40,33 @@ export function ScriptCapabilityMultiSelect({ value, onChange }: Props) {
   const [runtimeStatuses, setRuntimeStatuses] = useState<Record<string, CapabilityRuntimeStatus>>({});
   useEffect(() => {
     let cancelled = false;
-    window.electronAPI.maker.schedule
-      .scriptCapabilityStatus()
+    const read = deviceId
+      ? (window.electronAPI?.deviceLink?.invoke?.(
+          deviceId,
+          'maker:schedule:script-capability-status',
+          [],
+        ) as Promise<{ statuses: Array<{ capability: string; state: CapabilityRuntimeState; ghostName?: string }> }> | undefined)
+      : window.electronAPI.maker.schedule.scriptCapabilityStatus();
+    if (!read) {
+      setRuntimeStatuses({});
+      return;
+    }
+    read
       .then((result) => {
         if (cancelled) return;
         const next: Record<string, CapabilityRuntimeStatus> = {};
-        for (const s of result.statuses) next[s.capability] = { state: s.state, ghostName: s.ghostName };
+        for (const s of result?.statuses ?? []) {
+          next[s.capability] = { state: s.state, ghostName: s.ghostName };
+        }
         setRuntimeStatuses(next);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setRuntimeStatuses({});
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [deviceId]);
 
   // 选项表按语言解析一次(label/desc 各一次 t 查表),搜索/勾选触发的重渲不再逐项重查
   const options = useMemo(

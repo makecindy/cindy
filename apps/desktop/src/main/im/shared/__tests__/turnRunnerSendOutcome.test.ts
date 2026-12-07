@@ -102,6 +102,7 @@ const mocks = vi.hoisted(() => ({
   desktopSessionRows: vi.fn(),
   materializeLocalMarkdownImages: vi.fn(),
   peekGoalInactiveNote: vi.fn(async (): Promise<string | null> => null),
+  readRemoteProviderRoute: vi.fn(async () => ({ provider: { id: 'anthropic', name: 'Anthropic' } })),
 }));
 
 const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
@@ -226,6 +227,7 @@ bindImRuntimeFixture({
   readGatewayKey: readXdGatewayApiKey,
   interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
   pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+  readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
   resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
 });
 
@@ -8076,6 +8078,230 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(feishuFinalStream.addExtraImageAbsPath).toHaveBeenCalledBefore(feishuFinalStream.finalize);
       } finally {
         await feishuRunner.disposeAllSessions();
+      }
+    });
+
+    // Production entry: createTurnRunner().runAgentTurn cold-wiring (ensureSessionWired) and warm session.prepare.
+    // Gap: (1) pinned offline remote sessions threw raw [REMOTE_AGENT_OFFLINE] errors out of ensureSessionWired;
+    // (2) Smart Routing sessions failed without releasing the cold lock and switching off the offline computer. Tier: unit.
+    it('localizes pinned offline remote wiring errors and auto-switches Smart Routing sessions off offline computers', async () => {
+      setMainLocale('zh-CN');
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+        resolveDeviceName: (id) => (id === 'peer-mac-mini' ? 'Cindy’s Mac mini' : null),
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      mocks.readRemoteProviderRoute.mockResolvedValue({ provider: { id: 'anthropic', name: 'Anthropic' } });
+      try {
+      const offlineErr = new Error(
+        '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1',
+      );
+      const baseOfflineRow: ImSessionRow = {
+        id: 'sess-im-offline-pinned',
+        agentKind: 'claude-code',
+        workingDir: 'F:\\XDMaker',
+        model: 'claude-opus-4-6',
+        effort: '',
+        permissionMode: 'bypassPermissions',
+        fastMode: false,
+        sdkSessionId: null,
+        providerId: 'anthropic',
+        agentDeviceId: 'peer-mac-mini',
+      };
+      const pinnedRepo: ImSessionRepo = {
+        ...fakeRepo,
+        findActiveSession: vi.fn(async () => baseOfflineRow),
+        peekSessionById: vi.fn(async () => baseOfflineRow),
+      };
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => undefined),
+        createSession: vi.fn(async () => { throw offlineErr; }),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn(() => () => {}),
+      });
+      const pinnedRunner = createTurnRunner(fakeAdapter, pinnedRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await pinnedRunner.runAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '帮我搞',
+          attachments: [],
+          userMessageId: 'msg-im-offline-pinned',
+          onTurnComplete,
+        });
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-im-offline-pinned', 'reaction-1');
+        expect(onTurnComplete).toHaveBeenCalledOnce();
+        const sentText = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+        expect(sentText).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+        expect(sentText).toContain('/model');
+        expect(sentText).not.toContain('REMOTE_AGENT_OFFLINE');
+        expect(sentText).not.toContain('requestedTarget=');
+
+        const externalDispatch = await pinnedRunner.dispatchAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '帮我搞',
+          attachments: [],
+          userMessageId: 'msg-im-offline-pinned-ext',
+          queueMode: 'external',
+          beforeProviderStart: async () => undefined,
+          onTurnComplete,
+        });
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-im-offline-pinned-ext', 'reaction-1');
+        expect(onTurnComplete).toHaveBeenCalledTimes(2);
+        expect(externalDispatch.kind).toBe('rejected');
+        if (externalDispatch.kind === 'rejected') {
+          expect(externalDispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          expect(externalDispatch.notice).toContain('/model');
+          expect(externalDispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
+        }
+      } finally {
+        await pinnedRunner.disposeAllSessions();
+      }
+
+      // Smart Routing cold wiring: releases cold send lock before switching off the offline computer.
+      let coldLockHeld = false;
+      let currentRow: ImSessionRow = {
+        ...baseOfflineRow,
+        id: 'sess-im-offline-switch',
+      };
+      const switchedHarness = createSessionHarness(async () => ({ accepted: true }), 'sess-im-offline-switch');
+      const createSessionSpy = vi.fn(async () => {
+        expect(coldLockHeld).toBe(true);
+        if (currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+        return switchedHarness.session;
+      });
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => (currentRow.agentDeviceId ? undefined : switchedHarness.session)),
+        createSession: createSessionSpy,
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const switchRepo: ImSessionRepo = {
+        ...fakeRepo,
+        findActiveSession: vi.fn(async () => currentRow),
+        peekSessionById: vi.fn(async () => currentRow),
+      };
+      const tryModelGroupOverloadFallback = vi.fn(async (_sessionId: string, { isCurrent }: { isCurrent?: () => boolean }) => {
+        expect(coldLockHeld).toBe(false);
+        expect(isCurrent?.()).toBe(true);
+        currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' },
+        };
+      });
+      const switchRunner = createTurnRunner(fakeAdapter, switchRepo, fakeCards, {
+        prepareUnhealthySession: vi.fn(async () => false),
+        acquirePendingAgentSwitch: vi.fn(async () => {
+          coldLockHeld = true;
+          return () => { coldLockHeld = false; };
+        }),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      try {
+        const dispatch = await switchRunner.dispatchAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '切到在线电脑',
+          attachments: [],
+          userMessageId: 'msg-im-offline-switch',
+          queueMode: 'external',
+          beforeProviderStart: async () => undefined,
+        });
+        expect(dispatch.kind).toBe('accepted');
+        expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(
+          'sess-im-offline-switch',
+          expect.objectContaining({
+            accountUnavailable: true,
+            locationUnavailable: true,
+            fallbackReason: 'unavailable',
+          }),
+        );
+        expect(createSessionSpy).toHaveBeenCalledTimes(2);
+        expect(switchedHarness.send).toHaveBeenCalledTimes(1);
+        expect(coldLockHeld).toBe(false);
+
+        currentRow = { ...baseOfflineRow, id: 'sess-im-offline-switch' };
+        tryModelGroupOverloadFallback.mockImplementationOnce(async (_sessionId, { isCurrent }) => {
+          expect(coldLockHeld).toBe(false);
+          expect(await switchRunner.stopActiveTurn({ botContextId: 'bot-offline', userId: 'ou_offline_user' }))
+            .toEqual({ stopped: true, droppedQueued: 0 });
+          expect(isCurrent?.()).toBe(false);
+          return { outcome: 'switched', sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' } };
+        });
+        await switchRunner.disposeAllSessions();
+        const aborted = await switchRunner.dispatchAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '取消切换',
+          attachments: [],
+          userMessageId: 'msg-im-offline-switch-cancel',
+          queueMode: 'external',
+          beforeProviderStart: async () => undefined,
+        });
+        expect(aborted).toEqual({ kind: 'rejected', reason: 'aborted' });
+        expect(createSessionSpy).toHaveBeenCalledTimes(3);
+        expect(switchedHarness.send).toHaveBeenCalledTimes(1);
+        expect(coldLockHeld).toBe(false);
+      } finally {
+        await switchRunner.disposeAllSessions();
+      }
+
+      // Pre-wire remote auth probe throwing [REMOTE_AGENT_OFFLINE]: pinned session reports offline (not missing_auth).
+      mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
+      const authOfflineRunner = createTurnRunner(fakeAdapter, pinnedRepo, fakeCards, {
+        prepareUnhealthySession: vi.fn(async () => false),
+        acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+      });
+      try {
+        const dispatch = await authOfflineRunner.dispatchAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '帮我搞',
+          attachments: [],
+          userMessageId: 'msg-im-auth-offline',
+          queueMode: 'external',
+          beforeProviderStart: async () => undefined,
+        });
+        expect(dispatch.kind).toBe('rejected');
+        if (dispatch.kind === 'rejected') {
+          expect(dispatch.reason).toBe('remote_agent_offline');
+          expect(dispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          expect(dispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
+        }
+      } finally {
+        await authOfflineRunner.disposeAllSessions();
+      }
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
       }
     });
   });
