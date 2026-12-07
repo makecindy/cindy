@@ -60,9 +60,10 @@ export function createGithubAppAuthorization(deps: {
         deps.changed();
       });
     },
-    clear(): Promise<void> {
+    clear(beforeRemove?: () => Promise<void>): Promise<void> {
       pending = undefined;
       return serialized(async () => {
+        if (beforeRemove) await beforeRemove();
         if (!deps.remove()) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
         deps.changed();
       });

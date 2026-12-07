@@ -415,6 +415,84 @@ const emptyInstallations = {
   },
 };
 
+async function disconnectFixture(t: TestContext, expiresAt?: number) {
+  const refreshAccepted = Promise.withResolvers<void>();
+  const releaseRefresh = Promise.withResolvers<void>();
+  const disconnectStarted = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let raw: string | null = JSON.stringify(fixtureGrant(expiresAt));
+  let openings = 0;
+  t.after(() => releaseRefresh.resolve());
+  const host = await fixture(t, {
+    async upstream(req, res) {
+      if (req.method === 'DELETE') {
+        events.push('delete');
+        res.writeHead(204).end();
+      } else if (req.method === 'POST' && req.url === '/api/v1/github/user-token/refresh') {
+        refreshAccepted.resolve();
+        await releaseRefresh.promise;
+        events.push('refresh-reply');
+        res.end(JSON.stringify(fixtureGrant()));
+      } else {
+        assert.equal(req.method, 'GET');
+        res.end(JSON.stringify({ available: true }));
+      }
+    },
+    github: {
+      async credentials() {
+        if (++openings === 2) disconnectStarted.resolve();
+        return {
+          read: () => raw,
+          write(_key, value) { events.push('write'); raw = value; },
+          remove() { events.push('clear'); raw = null; },
+        };
+      },
+      outbound: emptyInstallations,
+    },
+  });
+  return { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record: () => raw };
+}
+
+test('disconnect sends no DELETE when refresh holds the credential lock and succeeds on retry', deadline, async t => {
+  const { host, refreshAccepted, releaseRefresh, events, record } = await disconnectFixture(t, 1);
+  const refresh = host.invoke(appAccess);
+  await refreshAccepted.promise;
+  try {
+    const busy = await host.invoke(channel('app:disconnect'));
+    assert.equal(busy.status, 409);
+    assert.equal(busy.error.code, 'PRECONDITION_FAILED');
+    assert.match(busy.error.message, /GitHub credentials are busy/);
+    assert.deepEqual([...events], ['write']);
+  } finally {
+    releaseRefresh.resolve();
+    await refresh;
+  }
+  assert.equal((await host.invoke(channel('app:disconnect'))).status, 200);
+  assert.deepEqual(events, ['write', 'refresh-reply', 'write', 'delete', 'clear']);
+  assert.equal(record(), null);
+});
+
+test('disconnect deletes upstream once before removing the local grant', deadline, async t => {
+  const { host, events, record } = await disconnectFixture(t);
+  assert.equal((await host.invoke(channel('app:disconnect'))).status, 200);
+  assert.deepEqual(events, ['delete', 'clear']);
+  assert.equal(record(), null);
+});
+
+test('disconnect queues behind a delayed refresh reply so it cannot restore cleared authorization', deadline, async t => {
+  const { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record } = await disconnectFixture(t, 1);
+  const refresh = host.invoke(appAccess);
+  await refreshAccepted.promise;
+  const disconnect = host.invoke(channel('app:disconnect'));
+  await disconnectStarted.promise;
+  releaseRefresh.resolve();
+  assert.equal((await disconnect).status, 200);
+  await refresh;
+  assert.deepEqual(events, ['write', 'refresh-reply', 'write', 'delete', 'clear']);
+  assert.equal((await host.invoke(appAccess)).result.status, 'missing');
+  assert.equal(record(), null);
+});
+
 test('an accepted refresh settles its locked record across hold and is recoverable after restart', deadline, async t => {
   const accepted = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();

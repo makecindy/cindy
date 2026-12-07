@@ -380,8 +380,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
       pending?.close();
       pending = undefined;
       const { store } = await op.authorization();
-      await op.webhook('DELETE', '/github');
-      await store.clear();
+      // DELETE shares the credential lock; webhook's 12s fetch timeout bounds the locked network call.
+      await store.clear(() => op.webhook<void>('DELETE', '/github'));
       return op.status();
     },
     setupStatus(ctx: Context) {
