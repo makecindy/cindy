@@ -10,13 +10,14 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { observePluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
 import type { AppSettingsWriteGuard } from './app-settings/service.js';
 import { z as settingsSchema } from 'zod';
 import { flushPluginUsageLifecycle } from './plugin-usage/current.js';
+import { installPluginUsageForegroundInput } from './plugin-usage/foregroundInput.js';
 import { flushProviderShareUsageStore } from './device-link/providerShareUsageStore.js';
 import { scheduleNativeHistoryBackupCleanup } from './remote-agent/controller/nativeHistoryBackup.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from './maker-ipc/piUsageReceipts.js';
@@ -5725,6 +5726,7 @@ const createWindow = () => {
     },
   });
   markAppContentWindow(mainWindow);
+  installPluginUsageForegroundInput(mainWindow, observePluginUsageForegroundInput);
   if (process.platform === 'win32' && windowTransparent) markWindowsTransparentWindow(mainWindow);
   if (process.platform === 'darwin' && windowTransparent) markMacTransparentWindow(mainWindow);
   installWindowsTransparentTitleBar(mainWindow, () => {
@@ -13123,7 +13125,7 @@ onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
-  await flushPluginUsageLifecycle();
+  await flushPluginUsageLifecycle({ quitting: true });
   await flushSessionPiTurnUsage();
   await lifecycleDbClientManager.dispose('quit');
 }, 'post-async');

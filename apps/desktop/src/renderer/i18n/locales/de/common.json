@@ -3214,7 +3214,7 @@
       "autoUpdateDisabledToast": "Updateinstallation im Leerlauf deaktiviert",
       "autoUpdateSaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
       "analyticsLabel": "Nutzungsstatistiken",
-      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID, um wiederkehrende Besuche und die Gesamtnutzung von Modellen zur Verbesserung des Produkts auszuwerten. Deine Chats, Dateien und Prompts sind ausgeschlossen, und nicht öffentliche Modellnamen, Anbieterbezeichnungen sowie Dienstadressen werden nicht hochgeladen.",
+      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID, um wiederkehrende Besuche und die Gesamtnutzung von Modellen zur Verbesserung des Produkts auszuwerten. Wir erfassen auch zusammengefasste Zahlen zu Installationsquellen, Deinstallationen, Deaktivierungen, aktivierten Plugins, deren Nutzung und fehlgeschlagenen Aufrufen. Kurzlebige Konto-Pseudonyme vermeiden Doppelzählungen. Chats, Dateien, Prompts, Suchbegriffe, Fehlerdetails sowie nicht öffentliche Modellnamen, Anbieterbezeichnungen und Dienstadressen werden für diese Statistik nicht hochgeladen.",
       "analyticsEnabledToast": "Nutzungsstatistiken aktiviert",
       "analyticsDisabledToast": "Nutzungsstatistiken deaktiviert",
       "analyticsSaveFailed": "Einstellungen für Nutzungsstatistiken konnten nicht gespeichert werden",

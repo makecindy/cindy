@@ -31,7 +31,10 @@ import {
   type VisiblePluginDetail,
   type VisiblePluginSummary,
   type PluginResolveTarget,
+  type PluginInstallSource,
 } from '@cindy/plugin-protocol';
+import { capturePluginUsageOperationReporter } from '../plugin-usage/current.js';
+import { pluginUsageIdentity } from '../plugin-usage/identity.js';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { readGhostReadmeFromDir } from '../cindy-brain/ghostReadme.js';
 import { isRetainedSeedMarketTarget } from '../cindy-brain/builtinSeedStoreInstall.js';
@@ -914,6 +917,8 @@ export interface PluginMarketSnapshotOptions {
  */
 export interface PluginMarketInstallContext {
   consent: { prompt: GhostInstallConsentPrompt; initiator: GhostInstallConsentInitiator };
+  /** Host-only attribution for Agent and migration callers. */
+  installSource?: 'agent_recommendation' | 'migration_restore';
   /**
    * Main-only：这次安装由远程管理的哪一次操作、哪个控制端（设备身份）发起（契约 V2.9）。提交成功时写进安装记录
    * 作为操作级证据；Renderer 的 IPC 永远不传。
@@ -3465,6 +3470,8 @@ export class PluginMarketService {
         assertCurrent: assertScope,
         expectedInstalled: Boolean(existing),
         acquireMutation: true,
+        installSource: context.installSource ?? options.installSource ??
+          (context.remoteOperation ? 'remote_management' : 'unknown'),
         ...(options.expectedInstalledApproval !== undefined
           ? { expectedInstalledApproval: options.expectedInstalledApproval }
           : {}),
@@ -4475,6 +4482,7 @@ export class PluginMarketService {
        * 必填,下载并检查真实包后按它求确认,再交给装入出口在锁内复核。
        */
       consent: GhostInstallConsentPolicy;
+      installSource?: PluginInstallSource;
       /** receipt 模型的并发护栏:比对 receipt 派生 token,状态变更即拒(与 main 硬化叠加)。 */
       expectedInstalledApproval?: string;
       /** 是否保留现有来源，或按明确意图切换来源。 */
@@ -4671,6 +4679,7 @@ export class PluginMarketService {
           {
             consent,
             explicitInstall: options.consent.mode === 'prompt',
+            installSource: options.installSource,
             ...(reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
             expectedInstalled: options.expectedInstalled,
             verifiedServerRoot,
@@ -4744,6 +4753,7 @@ export class PluginMarketService {
        * 落位成功即视为用户重新订阅默认下发，与安装记录同一次账本写入清除其退订。
        */
       explicitInstall: boolean;
+      installSource?: PluginInstallSource;
       /** The user agreed to reattach the library left under the bare id. */
       reclaimLegacyBareInstance?: boolean;
       expectedInstalledApproval?: string;
@@ -4830,6 +4840,7 @@ export class PluginMarketService {
         );
         routeDetached = true;
       };
+      const reportCommit = capturePluginUsageOperationReporter();
       const installed = await installOrUpdateMarketGhostPackage(tempPath, {
         ghostId: plugin.ghostId,
         ...(simulatorMigration && currentRecordNow
@@ -4868,18 +4879,20 @@ export class PluginMarketService {
               },
             }
           : {}),
-        afterCommitInLock: async (_committed, evidence) => {
+        afterCommitInLock: async (committed, evidence) => {
+          const manifestIdentity = {
+            manifest: evidence.canonicalManifest,
+            rawManifestSha256: evidence.rawManifestSha256,
+            legacyManifestDigest: evidence.legacyManifestDigest,
+            legacyManifestDigests: [],
+          };
           // 包已落位且仍持原 owner mutation lease；即使切号终止等待超时推进了
           // 当前 generation，也必须把来源写进操作开始时捕获的旧 owner 账本。
-          await this.withCapturedLedgerMutation(ledger, () => {
-            const next = { ...recordFrom(plugin, 'market', {
-              manifest: evidence.canonicalManifest,
-              rawManifestSha256: evidence.rawManifestSha256,
-              legacyManifestDigest: evidence.legacyManifestDigest,
-              legacyManifestDigests: [],
-            }), ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
+          const next = await this.withCapturedLedgerMutation(ledger, () => {
+            const next = { ...recordFrom(plugin, 'market', manifestIdentity),
+              ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
             // 契约 V2.10：操作证据等整次安装成功收尾再写（见 installReviewed）；迁移与普通提交都先写不含证据的记录。
-            stageRemoteOperationBinding(options.remoteOperation, ledger, next, _committed);
+            stageRemoteOperationBinding(options.remoteOperation, ledger, next, committed);
             if (simulatorMigration) {
               if (!currentRecordNow || !ledger.migrateSimulatorInstallation(currentRecordNow, next)) {
                 throwIpcError('PRECONDITION_FAILED', 'Simulator market route changed during migration');
@@ -4892,7 +4905,27 @@ export class PluginMarketService {
                 });
               }
             } else ledger.upsertInstallation(next);
+            return next;
           });
+          if (!reportCommit) return;
+          let installSource = options.installSource;
+          if (sourceChanged) installSource = 'source_replacement';
+          else if (installedNow) {
+            if (currentRecordNow?.releaseId !== next.releaseId || installedNow.manifest.version !== next.version)
+              installSource = 'update';
+            else installSource = options.explicitInstall ? 'reinstall' : undefined;
+          } else if (currentRecordNow?.installed === false && currentRecordNow.pluginId === next.pluginId &&
+              currentRecordNow.serverRoot && currentRecordNow.serverRoot === next.serverRoot &&
+              currentRecordNow.scope === next.scope && currentRecordNow.organizationId === next.organizationId &&
+              (currentRecordNow.source === 'market' || currentRecordNow.source === 'legacy-adopted')) {
+            installSource = 'reinstall';
+          }
+          try {
+            if (installSource && next.serverRoot) {
+              const identity = pluginUsageIdentity(committed, next, manifestIdentity, next.serverRoot);
+              if (identity) reportCommit(identity, { kind: 'install', installSource });
+            }
+          } catch { /* The installation has already committed. */ }
         },
       }).catch((error) => {
         if (routeDetached && !packageLanded && currentRecordNow) {
@@ -5888,6 +5921,7 @@ export class PluginMarketService {
               {
                 // 服务端为当前身份下发的默认插件由下发方决定，首装与接管都不向用户确认。
                 consent: { mode: 'exempt', reason: 'server-default-install' },
+                installSource: detail.scope === 'organization' ? 'organization_assignment' : 'default_install',
                 expectedInstalled: freshState === 'conflict',
                 ...(expectedInstalledApproval ? { expectedInstalledApproval } : {}),
                 sourceReplacementMode:

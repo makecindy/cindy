@@ -12,16 +12,20 @@ import {
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
+  parsePluginUsageOperationsAck,
   parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
   PLUGIN_USAGE_BUCKET_FORMAT_V2,
   PLUGIN_USAGE_KINDS,
+  PLUGIN_INSTALL_SOURCES,
+  PLUGIN_USAGE_OPERATIONS_FORMAT,
   PLUGIN_USAGE_SOURCES,
   type PluginUsageBucket,
   type PluginUsageBucketFormat,
   type PluginUsageBucketV2,
   type PluginUsageCapabilities,
   type PluginUsageEventInput,
+  type PluginUsageOperationInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
   PluginProtocolError,
@@ -716,10 +720,14 @@ export class PluginMarketApi {
       const { eventId, releaseId, bucketStart, count } = bucket;
       const base = { eventId, releaseId, bucketStart, count };
       if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
-      const { kind, source } = bucket as PluginUsageBucketV2;
+      const { kind, source, failedCount } = bucket as PluginUsageBucketV2;
       if (!PLUGIN_USAGE_KINDS.includes(kind) || !PLUGIN_USAGE_SOURCES.includes(source))
         throw new Error('Invalid plugin usage bucket dimensions');
-      return { ...base, kind, source };
+      if (failedCount !== undefined && (
+        (kind !== 'tool' && kind !== 'execution') ||
+        !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
+      )) throw new Error('Invalid plugin usage failure count');
+      return { ...base, kind, source, ...(failedCount !== undefined ? { failedCount } : {}) };
     });
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
@@ -734,6 +742,26 @@ export class PluginMarketApi {
     );
     context.assertCurrent();
     return parsePluginUsageBucketAck(response, buckets, format);
+  }
+
+  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
+    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource }) => {
+      const identity = { eventId, pluginId, releaseId, day };
+      if (kind !== 'install') return { ...identity, kind };
+      if (!PLUGIN_INSTALL_SOURCES.includes(installSource))
+        throw new Error('Invalid plugin install source');
+      return { ...identity, kind, installSource };
+    });
+    const response = await this.fetcher<unknown>('/api/plugins/usage/operations', {
+      ...this.usageRequestOptions(context),
+      method: 'POST',
+      bodyFactory: () => {
+        context.assertCurrent();
+        return { format: PLUGIN_USAGE_OPERATIONS_FORMAT, events: payload };
+      },
+    });
+    context.assertCurrent();
+    return parsePluginUsageOperationsAck(response, events);
   }
 
   async reportUsage(

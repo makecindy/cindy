@@ -24,7 +24,7 @@ import { ghostPermissionItems } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
-import { isGhostHostUiSettingValue, type PluginUsageSource } from '@cindy/plugin-protocol';
+import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
@@ -791,7 +791,12 @@ import {
   resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
-import { currentPluginUsageService } from '../plugin-usage/current.js';
+import {
+  capturePluginUsageOperationReporter,
+  currentPluginUsageService,
+  invalidatePluginUsageEnabledSample,
+  sampleEnabledPluginsOnForegroundInput,
+} from '../plugin-usage/current.js';
 import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { PluginInvocations, type InvocationSource, type PluginInvocationObserver } from '../plugin-usage/invocations.js';
@@ -2627,7 +2632,7 @@ function createPluginUsageObserver(
     },
     accepted: (callId: string, kind: PluginUsageEntryKind, at: number) =>
       service.accept(handle, callId, source.operation ?? kind, source.sessionId ?? null, at, kind,
-        undefined, source.origin),
+        undefined, source.origin, kind === 'tool'),
     settled: (callId: string, outcome: PluginUsageOutcome) =>
       service.settle(handle, callId, outcome),
   };
@@ -2698,7 +2703,7 @@ function observePluginUsageForTarget(
       try {
         if (event.kind === 'accepted')
           service.accept(current, event.callId, source.operation ?? event.eventKind,
-            source.sessionId ?? null, event.at, event.eventKind, event.admission, source.origin);
+            source.sessionId ?? null, event.at, event.eventKind, event.admission, source.origin, event.eventKind === 'tool');
         else service.settle(current, event.callId, event.outcome);
       } catch { /* usage reporting is best-effort */ }
     }
@@ -4607,6 +4612,32 @@ function readPluginUsageIdentity(ghost: InstalledGhost) {
       result.ok ? installedMarketManifestIdentity(result.snapshot) : null,
       pluginUsageServerRoot());
   } catch { return null; }
+}
+
+function captureManagedPluginOperation(ghost: InstalledGhost) {
+  const report = capturePluginUsageOperationReporter();
+  const identity = report && readPluginUsageIdentity(ghost);
+  if (!report || !identity) return undefined;
+  return (fact: PluginUsageOperationFact) => report(identity, fact);
+}
+
+export function observePluginUsageForegroundInput(): void {
+  sampleEnabledPluginsOnForegroundInput(async current => {
+    const ghosts = await listAvailableGhostsAsync();
+    if (!current()) return [];
+    const ledger = getPluginMarketLedger().createListingLookup();
+    const root = pluginUsageServerRoot();
+    return ghosts.flatMap(ghost => {
+      if (!ghost.enabled || ghost.approval.state !== 'approved' || findFeatureRetirement(ghost.manifest) ||
+          ghost.namespaceState === 'pending' || ghost.namespaceState === 'unconfirmed') return [];
+      const lookup = ledger.lookup({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
+      if (lookup.kind !== 'found' || !lookup.record.installed || lookup.record.serverRoot !== root ||
+          (lookup.record.source !== 'market' && lookup.record.source !== 'legacy-adopted')) return [];
+      const result = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      const identity = result.ok && pluginUsageIdentity(ghost, lookup.record, installedMarketManifestIdentity(result.snapshot), root);
+      return identity ? [identity] : [];
+    });
+  });
 }
 
 function pluginUsageServerRoot(): string {
@@ -9941,6 +9972,7 @@ async function uninstallGhostAndCleanupLocked(
     // must follow that directory, not the namespaced logical identity.
     const relId = installedGhostPhysicalRelId(ghost);
     const storagePart = installedGhostStoragePart(ghost);
+    const reportRemoval = captureManagedPluginOperation(ghost);
     getBotAuthorizationService()?.invalidatePlugin(storagePart);
     const completeLedger =
       options?.skipMarketLedger === true
@@ -9964,6 +9996,7 @@ async function uninstallGhostAndCleanupLocked(
       options?.assertCurrent?.();
       const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
       if ('rejection' in result) throwUninstallError(result.rejection);
+      reportRemoval?.({ kind: 'uninstall' });
     }, pageSourceKey));
     try { await currentPluginUsageService()?.detach(storagePart); }
     catch { log.warn('plugin usage uninstall binding unavailable'); }
@@ -10169,7 +10202,26 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       await getGhostLibrarySlot().disposeGhost(storagePart);
     },
     persist: async (relId, next, approval, check) => {
-      const result = await getGhostManager().setEnabled(relId, next, approval, check, async () => {
+      const manager = getGhostManager();
+      let checked = false;
+      let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
+      const checkBeforeWrite = () => {
+        check?.();
+        // Called inside the manager's exclusive mutation lane. Concurrent no-op
+        // disables must observe the new disabled state, not the earlier UI read.
+        if (next || checked) return;
+        checked = true;
+        try {
+          const ghost = findGhostForPhysicalStoragePart(id);
+          if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
+        } catch { /* Telemetry must not interrupt the receipt write. */ }
+      };
+      const result = await manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
+        try {
+          if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
+            reportDisable({ kind: 'disable' });
+          }
+        } catch { /* The feature remains disabled if telemetry is unavailable. */ }
         try {
           const ghost = findGhostForPhysicalStoragePart(id);
           if (!ghost) return;
@@ -10478,6 +10530,7 @@ export function registerGhostIpc(
       return () => { const settings = readDeviceLinkSettings(); return !isSharedTaskPeer(peer) && !isProviderSharePeer(peer) && settings.remoteControlEnabled && !settings.revokedControllers.includes(peer) && isDataOwnerBroadcastScopeCurrent(scope); };
     },
     market: {
+      installSource: true,
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
@@ -13411,6 +13464,7 @@ function broadcastGhostsChanged(
   },
 ): void {
   if (!opts?.projectionOnly) {
+    invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);
     if (hasPluginHostTools()) reconcilePluginHostTools(new Map(ghosts.filter(ghost => hasPluginHostToolGroupApproval(ghost, 'computer'))
       .map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval)])));

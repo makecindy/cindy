@@ -13,6 +13,7 @@ import type { PluginUsageReporting } from '../reporting';
 import { registerPluginUsageIpc } from '../ipc';
 import { withGhostInstallLock } from '../../cindy-brain/ghostInstallLock';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import type { PluginUsageBucketV2 } from '@cindy/plugin-protocol';
 
 const identity: PluginUsageIdentity = {
   ghostId: 'test-plugin',
@@ -125,7 +126,7 @@ it('keeps one SQLite subject when a detail request overlaps the committed local 
   expect(db.prepare('SELECT COUNT(*) AS n FROM plugin_usage_subjects').get()).toEqual({ n: 1 });
 });
 
-async function withReporting() {
+async function withReporting(extra: Pick<PluginUsageReporting, 'resolveEncoding'> = {}) {
   await service.close();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   const target = {
@@ -143,6 +144,7 @@ async function withReporting() {
       duplicate: [],
       rejected: [],
     })),
+    ...extra,
   };
   service = new PluginUsageService({
     client,
@@ -157,6 +159,39 @@ async function withReporting() {
 }
 
 const reportedIdentity = { ...identity, releaseId: 'release' };
+
+it('counts only observed tool terminals in their original time bucket and keeps cancellations unobserved', async () => {
+  const reporting = await withReporting({
+    resolveEncoding: async () => ({ format: 'usage-buckets-v2', failedCount: true }),
+  });
+  await service.bind(reportedIdentity);
+  const handle = service.capture(reportedIdentity)!;
+  for (const [id, outcome] of [
+    ['success', 'succeeded'], ['failure', 'failed'], ['timeout', 'timed-out'], ['cancel', 'cancelled'],
+  ] as const) {
+    service.accept(handle, id, 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
+    service.settle(handle, id, outcome);
+  }
+  service.settle(handle, 'failure', 'failed');
+  service.accept(handle, 'execution', 'private-operation', 'private-session', now - 1, 'execution');
+  service.accept(handle, 'lost', 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
+  await service.summary(handle.subjectId);
+  await vi.advanceTimersByTimeAsync(630_001);
+  const project = () => reporting.send.mock.calls.flatMap(([, rows]) => rows as PluginUsageBucketV2[])
+    .map(({ eventId: _, ...row }) => row);
+  const expectedStart = new Date(now - 600_000).toISOString();
+  expect(project()).toEqual([
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 3, failedCount: 2 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'execution', source: 'unspecified', count: 1 },
+  ]);
+  await vi.advanceTimersByTimeAsync(1_900_000);
+  service.settle(handle, 'lost', 'failed');
+  await service.summary(handle.subjectId);
+  expect(project().slice(3)).toEqual([
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
+  ]);
+});
 
 it('coalesces tool and execution facts once without uploading the personal ledger', async () => {
   const reporting = await withReporting();

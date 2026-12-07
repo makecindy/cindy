@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   PLUGIN_USAGE_BATCH_MAX_BYTES, PLUGIN_USAGE_BATCH_MAX_ITEMS, PLUGIN_USAGE_BUCKET_FORMAT,
-  PLUGIN_USAGE_BUCKET_FORMAT_V2, PLUGIN_USAGE_BUCKET_MAX_COUNT, PLUGIN_USAGE_BUCKET_MS, PLUGIN_USAGE_REJECTION_CODES,
+  PLUGIN_USAGE_BUCKET_MAX_COUNT, PLUGIN_USAGE_BUCKET_MS, PLUGIN_USAGE_REJECTION_CODES,
   type PluginUsageBucket, type PluginUsageBucketAck, type PluginUsageBucketFormat, type PluginUsageBucketV2,
   type PluginUsageKind, type PluginUsageSource,
 } from '@cindy/plugin-protocol';
@@ -20,17 +20,25 @@ interface Lane {
   sealed: Map<string, PluginUsageBucket>;
 }
 
-function legacyBuckets(rows: readonly PluginUsageBucketV2[]): PluginUsageBucket[] {
+export interface PluginUsageBucketEncoding {
+  format: PluginUsageBucketFormat;
+  failedCount?: boolean;
+}
+
+function projectBuckets(rows: readonly PluginUsageBucketV2[], encoding: PluginUsageBucketEncoding): PluginUsageBucket[] {
+  const legacy = encoding.format === PLUGIN_USAGE_BUCKET_FORMAT;
+  if (!legacy && encoding.failedCount) return [...rows];
   const buckets: PluginUsageBucket[] = [];
   const byTime = new Map<string, PluginUsageBucket>();
-  for (const { eventId, releaseId, bucketStart, count, kind } of rows) {
-    if (kind !== 'tool' && kind !== 'execution') continue;
-    const key = JSON.stringify([releaseId, bucketStart]);
+  for (const { eventId, releaseId, bucketStart, count, kind, source } of rows) {
+    if (legacy && kind !== 'tool' && kind !== 'execution') continue;
+    const key = legacy ? JSON.stringify([releaseId, bucketStart]) : JSON.stringify([releaseId, bucketStart, kind, source]);
     const prior = byTime.get(key);
     const merged = prior ? Math.min(PLUGIN_USAGE_BUCKET_MAX_COUNT - prior.count, count) : 0;
     if (prior) prior.count += merged;
     if (merged === count) continue;
-    const row = { eventId, releaseId, bucketStart, count: count - merged };
+    const base = { eventId, releaseId, bucketStart, count: count - merged };
+    const row = legacy ? base : { ...base, kind, source };
     buckets.push(row);
     byTime.set(key, row);
   }
@@ -53,7 +61,7 @@ export class PluginUsageBuckets {
 
   constructor(private readonly deps: {
     scope(): string | null;
-    resolveFormat?(...context: SendContext): Promise<PluginUsageBucketFormat>;
+    resolveEncoding?(...context: SendContext): Promise<PluginUsageBucketEncoding>;
     send(target: PluginUsageReportTarget, rows: PluginUsageBucket[], signal: AbortSignal, guard: () => void,
       format?: PluginUsageBucketFormat): Promise<PluginUsageBucketAck>;
     jitter?: () => number;
@@ -69,7 +77,7 @@ export class PluginUsageBuckets {
   }
 
   add(admission: number | null, subjectId: string, target: PluginUsageReportTarget, releaseId: string, occurredAt: number,
-    kind: PluginUsageKind = 'tool', source: PluginUsageSource = 'unspecified'): void {
+    kind: PluginUsageKind = 'tool', source: PluginUsageSource = 'unspecified', failed?: 0 | 1): void {
     if (admission === null || this.admit() !== admission) return;
     const laneKey = JSON.stringify([subjectId, target]);
     let lane = this.lanes.get(laneKey);
@@ -78,11 +86,14 @@ export class PluginUsageBuckets {
       this.lanes.set(laneKey, lane);
     }
     const bucketStart = new Date(Math.floor(occurredAt / PLUGIN_USAGE_BUCKET_MS) * PLUGIN_USAGE_BUCKET_MS).toISOString();
-    const key = JSON.stringify([releaseId, bucketStart, kind, source]);
+    const key = JSON.stringify([releaseId, bucketStart, kind, source, failed !== undefined]);
     const pending = lane.open.get(key);
     if (pending?.count === PLUGIN_USAGE_BUCKET_MAX_COUNT) lane.ready.push(pending);
-    if (pending && pending.count < PLUGIN_USAGE_BUCKET_MAX_COUNT) pending.count++;
-    else lane.open.set(key, { eventId: randomUUID(), releaseId, bucketStart, count: 1, kind, source });
+    if (pending && pending.count < PLUGIN_USAGE_BUCKET_MAX_COUNT) {
+      pending.count++;
+      if (failed !== undefined) pending.failedCount = (pending.failedCount ?? 0) + failed;
+    } else lane.open.set(key, { eventId: randomUUID(), releaseId, bucketStart, count: 1, kind, source,
+      ...(failed !== undefined ? { failedCount: failed } : {}) });
     if (this.flushAt === Infinity) {
       this.flushAt = performance.now() + PLUGIN_USAGE_BUCKET_MS + (this.deps.jitter?.() ?? Math.floor(Math.random() * 30_000));
     }
@@ -153,12 +164,12 @@ export class PluginUsageBuckets {
     let retry = false;
     try {
       if (!lane.sealed.size) {
-        lane.format = this.deps.resolveFormat
-          ? await this.deps.resolveFormat(lane.target, controller.signal, guard)
-          : PLUGIN_USAGE_BUCKET_FORMAT;
+        const encoding: PluginUsageBucketEncoding = this.deps.resolveEncoding
+          ? await this.deps.resolveEncoding(lane.target, controller.signal, guard)
+          : { format: PLUGIN_USAGE_BUCKET_FORMAT };
         guard();
-        const ready = lane.ready.splice(0);
-        const buckets = lane.format === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? ready : legacyBuckets(ready);
+        lane.format = encoding.format;
+        const buckets = projectBuckets(lane.ready.splice(0), encoding);
         for (const bucket of buckets) lane.sealed.set(bucket.eventId, bucket);
       }
       const rows: PluginUsageBucket[] = [];

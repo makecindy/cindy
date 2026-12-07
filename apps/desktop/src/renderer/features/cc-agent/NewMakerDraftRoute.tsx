@@ -9969,6 +9969,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           await runPluginInPlace(
             {
               ghostId: identity?.ghostId ?? suggestion.pluginId ?? '',
+              installSource: 'composer_plugin_suggestion',
               ...(identity ? { namespace: identity.namespace } : {}),
               workingDir: request.workingDir,
             },

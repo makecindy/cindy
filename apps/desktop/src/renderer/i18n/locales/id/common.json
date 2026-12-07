@@ -3211,7 +3211,7 @@
       "autoUpdateDisabledToast": "Instalasi pembaruan otomatis ketika idle dinonaktifkan",
       "autoUpdateSaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis",
       "analyticsLabel": "Statistik penggunaan",
-      "analyticsDescription": "Membantu kami memahami seberapa sering Cindy dijalankan dan terus digunakan. Melaporkan informasi perangkat dan lingkungan penggunaan, seperti model perangkat, versi sistem, versi aplikasi, dan pengenal perangkat, serta ID akunmu setelah login; tidak mencakup isi percakapan, berkas, atau prompt. Menonaktifkannya langsung menghentikan pelaporan.",
+      "analyticsDescription": "Jika diaktifkan, kami menggunakan alias sebagai pengganti ID akun dan perangkat untuk memahami kunjungan kembali serta total penggunaan model guna meningkatkan produk. Kami juga merangkum sumber instalasi plugin, penghapusan, penonaktifan, plugin yang aktif, penggunaan, dan kegagalan panggilan. Alias akun berumur pendek mencegah penghitungan ganda. Kami tidak mengunggah percakapan, berkas, prompt, kata pencarian, detail kesalahan, atau nama model, nama penyedia, dan alamat layanan yang tidak publik untuk statistik ini.",
       "analyticsEnabledToast": "Statistik penggunaan diaktifkan",
       "analyticsDisabledToast": "Statistik penggunaan dinonaktifkan",
       "analyticsSaveFailed": "Gagal menyimpan pengaturan statistik penggunaan",

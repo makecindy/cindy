@@ -161,6 +161,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     ledger: { removeRefs: async () => 0 }, forgetGhostRecentUsage: () => null,
     forgetGhostRecommendations: noop, extinguishGhostUnread: noop, badgeSlotSingleton: null,
     broadcastGhostsChanged: noop,
+    captureManagedPluginOperation: () => () => { events.push('uninstall-reported'); },
   });
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
@@ -168,7 +169,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   expect(fs.existsSync(privateDir)).toBe(true);
   finish(); await result;
   expect(fs.existsSync(privateDir)).toBe(failed);
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed']);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
 });
 
 const createDesktopUninstall = createGhostProductionCallbacks<{

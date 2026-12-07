@@ -52,6 +52,7 @@ const runtime = vi.hoisted(() => ({
     trust?: GhostTrustInfo;
   }>,
   install: vi.fn(),
+  reportOperation: undefined as ReturnType<typeof vi.fn> | undefined,
   inspect: vi.fn(),
   inspectedManifest: null as Record<string, unknown> | null,
   uninstall: vi.fn(),
@@ -266,6 +267,9 @@ vi.mock('../../cindy-brain/index.js', () => ({
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
 }));
+vi.mock('../../plugin-usage/current.js', () => ({
+  capturePluginUsageOperationReporter: () => runtime.reportOperation,
+}));
 
 import {
   parseGetPluginResponse,
@@ -378,6 +382,7 @@ afterEach(() => {
   runtime.confirmLegacyLibraryReattach.mockReset();
   runtime.confirmLegacyLibraryReattach.mockImplementation(async () => false);
   runtime.install.mockReset();
+  runtime.reportOperation = undefined;
   runtime.inspect.mockReset();
   runtime.inspectedManifest = null;
   runtime.uninstall.mockReset();
@@ -6207,6 +6212,51 @@ function recordForTest(
   };
 }
 
+it.each([
+  ['first', 'market_search'],
+  ['update', 'update'],
+  ['reinstall', 'reinstall'],
+  ['replacement', 'source_replacement'],
+  ['cancelled', null],
+  ['failed', null],
+] as const)('reports exactly the committed install source for %s', async (scenario, source) => {
+  const item = summary({ namespace: null });
+  const h = harness([item]);
+  const report = runtime.reportOperation = vi.fn(() => {
+    expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({
+      installed: true, serverRoot: runtime.pluginApiBaseUrl, pluginId: item.id, releaseId: item.currentRelease.id,
+    });
+  });
+  if (scenario === 'update' || scenario === 'reinstall' || scenario === 'replacement') {
+    const previous = manifest(item.ghostId, '0.9.0');
+    if (scenario !== 'reinstall') {
+      installRuntimeGhost(previous, { approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } });
+      runtime.ghosts[0]!.namespace = null;
+    }
+    h.ledger.upsertInstallation(recordForTest(item, {
+      namespace: null, pluginId: scenario === 'replacement' ? `c${'c'.repeat(24)}` : item.id,
+      installed: scenario !== 'reinstall', serverRoot: runtime.pluginApiBaseUrl!,
+      manifestDigest: ghostManifestDigest(previous), version: '0.9.0', releaseId: 'previous-release',
+    }));
+  }
+  runtime.install.mockResolvedValue({ manifest: normalizedManifest(manifest(item.ghostId)), dir: '/installed', namespace: null, enabled: true });
+  if (scenario === 'failed') runtime.install.mockRejectedValueOnce(new Error('package placement failed'));
+  const pending = h.service.install(item.id, {
+    ...reviewedInstallOptions(item, scenario === 'replacement'), installSource: 'market_search',
+    ...(runtime.ghosts.length ? { expectedInstalledApproval: APPROVED_INSTALL_TOKEN } : {}),
+  }, scenario === 'cancelled' ? { consent: { prompt: async () => false, initiator: 'user' } } : TEST_INSTALL_CONTEXT);
+  if (!source) {
+    await expect(pending).rejects.toThrow();
+    expect(report).not.toHaveBeenCalled();
+  } else {
+    await pending;
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pluginId: item.id, releaseId: item.currentRelease.id, verifiedServerRoot: runtime.pluginApiBaseUrl }),
+      { kind: 'install', installSource: source },
+    );
+  }
+});
+
 // 生产入口：PluginMarketService 评价方法。实施契约 §4.3 的安装/来源/owner 边界；
 // 现有 service fixture 只覆盖安装与市场读取。最小失败输入：同名异源记录、停用旧版本、
 // 等待目录时切账号或同一账号续期。tier: unit，复用已有 harness，不新增模块初始化。
@@ -6411,6 +6461,7 @@ describe('organization default Plugin takeover', () => {
 
   it('installs a namespaced organization default despite a root tombstone and public same-id listing', async () => {
     setCurrentOrganization();
+    const report = runtime.reportOperation = vi.fn();
     const item = organizationDefaultSummary({ namespace: 'acme' });
     const publicItem = summary({ id: 'c' + 'f'.repeat(24), ghostId: item.ghostId });
     runtime.builtinRemoved.add(item.ghostId);
@@ -6422,6 +6473,10 @@ describe('organization default Plugin takeover', () => {
     await h.service.snapshot();
     expect(runtime.install).toHaveBeenCalledWith(
       expect.any(String), expect.objectContaining({ namespace: 'acme', ghostId: item.ghostId }),
+    );
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pluginId: item.id, organizationId: item.organizationId }),
+      { kind: 'install', installSource: 'organization_assignment' },
     );
   });
 
@@ -8306,9 +8361,12 @@ describe('server default UI approval receipts', () => {
 
   it('grants first default delivery in its installed receipt without any prompt', async () => {
     const h = await setup();
+    const report = runtime.reportOperation = vi.fn();
     await h.service.snapshot();
     expect(h.read()).toMatchObject({ enabled: true, uiCapabilityApproved: true });
     expect(runtime.install.mock.calls[0]?.[1].consent.mode).toBe('exempt');
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: h.item.id }),
+      { kind: 'install', installSource: 'default_install' });
   });
 
   // Unit with a temporary package: old install cases did not start with a community
@@ -8438,6 +8496,7 @@ describe('server default UI approval receipts', () => {
       list: () => h.manager.list(), capture: current, captureReceipt: current,
       setEnabled: async () => {}, uninstall: async () => {},
       market: {
+        ...(outcome === 'legacy' ? {} : { installSource: true }),
         snapshot: () => h.service.snapshot({ discoveryOnly: true }),
         detail: id => h.service.detail(id),
         install: (id, options, prompt, assertCurrent, assertScope) =>
@@ -8476,9 +8535,11 @@ describe('server default UI approval receipts', () => {
       }
       expect(confirm).toHaveBeenCalledOnce();
       expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual([
-        'management:ui-consent', 'management:begin', 'management:answer',
+        'management:ui-consent', 'management:snapshot', 'management:begin', 'management:answer',
       ]);
-      expect(invoke.mock.calls[1][2][0].input?.uiConsentVersion).toBe(outcome === 'legacy' ? undefined : 1);
+      const begin = invoke.mock.calls[2][2][0].input;
+      expect(begin?.uiConsentVersion).toBe(outcome === 'legacy' ? undefined : 1);
+      expect(begin?.installSource).toBe(outcome === 'legacy' ? undefined : 'task_scene_recommendation');
     } finally {
       vi.unstubAllGlobals();
     }

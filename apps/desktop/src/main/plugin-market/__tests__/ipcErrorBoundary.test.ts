@@ -116,6 +116,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).not.toContain('allowHostIncompatible');
     expect(body).toContain('requireObject(obj.expectedManifest)');
     expect(body).toContain('...(expectedManifest !== undefined ? { expectedManifest } : {})');
+    expect(body).toContain('isPluginMarketInstallEntry(obj?.installSource)');
   });
 
   it('guards removal notice consumption and signals trusted app windows only', () => {

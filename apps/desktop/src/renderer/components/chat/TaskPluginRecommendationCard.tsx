@@ -170,6 +170,7 @@ export function TaskPluginRecommendationCard({ items, mute }: {
           await window.electronAPI.pluginMarket.install(item.pluginId, {
             expectedReleaseId: item.releaseId,
             allowSourceReplacement: false,
+            installSource: 'task_scene_recommendation',
           });
         }
       } else {

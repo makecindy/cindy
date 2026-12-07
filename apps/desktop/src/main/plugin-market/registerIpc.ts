@@ -13,6 +13,7 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
+  isPluginMarketInstallEntry,
   PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
@@ -456,6 +457,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
               expectedInstalledApproval?: unknown;
               expectedManifest?: unknown;
               allowSourceReplacement?: unknown;
+              installSource?: unknown;
             })
           : null;
       const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
@@ -493,6 +495,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
             expectedReleaseId,
             ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
             ...(expectedManifest !== undefined ? { expectedManifest } : {}),
+            ...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {}),
             allowSourceReplacement,
           },
           // 首装与扩权更新的确认框投给发起安装的这个窗口。

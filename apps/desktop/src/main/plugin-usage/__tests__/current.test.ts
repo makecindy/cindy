@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { PluginUsageIdentity, PluginUsageTransaction } from '../../../shared/pluginUsage';
 import { applyAdditionalSettings } from '../../host-settings/additionalApplication';
-import { currentPluginUsageService, flushPluginUsageLifecycle } from '../current';
+import { capturePluginUsageOperationReporter, currentPluginUsageService, flushPluginUsageLifecycle } from '../current';
 import type { PluginUsageReporting } from '../reporting';
 const state = vi.hoisted(() => ({
   snapshot: null as { client: DbClient; userId: string; clientEpoch: number } | null,
@@ -11,14 +11,17 @@ const state = vi.hoisted(() => ({
   boundary: false,
   analyticsAllowed: true,
   send: vi.fn<PluginUsageReporting['send']>(),
+  sendOperations: vi.fn<NonNullable<PluginUsageReporting['operations']>['send']>(),
 }));
 vi.mock('../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => state.snapshot,
 }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => state.key,
-  getActiveAppSession: () => ({ dataOwnerId: state.owner }),
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: state.owner }),
   isAppSessionBoundaryPending: () => state.boundary,
+  onAppSessionInvalidated: vi.fn(),
+  ownerScopedUserDataPath: (...parts: string[]) => parts.join('/'),
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../authManager', () => ({ onAuthStateChange: vi.fn(), isLocalMode: () => false }));
@@ -33,10 +36,11 @@ vi.mock('../reporting', () => ({
   createPluginUsageReporting: (): PluginUsageReporting => ({
     scope: () => state.analyticsAllowed ? 'owner1' : null,
     target: () => ({
-      serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: 'plugin',
+      serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: `c${'a'.repeat(24)}`,
       scope: 'public', organizationId: null,
     }),
     send: state.send,
+    operations: { supports: async () => true, send: state.sendOperations },
   }),
 }));
 const identity: PluginUsageIdentity = {
@@ -58,6 +62,7 @@ beforeEach(async () => {
   state.boundary = false;
   state.analyticsAllowed = true;
   state.send.mockReset();
+  state.sendOperations.mockReset();
   state.snapshot = null;
   await flushPluginUsageLifecycle();
 });
@@ -103,6 +108,28 @@ it('does not bind a DB during a boundary or to a different account', async () =>
   state.snapshot.userId = state.owner;
   state.boundary = true;
   expect(currentPluginUsageService()).toBeNull();
+});
+
+it('captures one committed default install during startup before the owner database is attached', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  state.sendOperations.mockImplementation(async (_target, events) => ({
+    format: 'usage-operations-v1', accepted: events.map(event => event.eventId), duplicate: [], rejected: [],
+  }));
+  try {
+    expect(currentPluginUsageService()).toBeNull();
+    const report = capturePluginUsageOperationReporter();
+    expect(report).toBeTypeOf('function');
+    report?.({ ...identity, releaseId: 'startup-release' }, { kind: 'install', installSource: 'default_install' });
+    state.snapshot = { client: client(), userId: state.owner, clientEpoch: 1 };
+    expect(currentPluginUsageService()).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.sendOperations).toHaveBeenCalledExactlyOnceWith(expect.anything(),
+      [expect.objectContaining({ releaseId: 'startup-release', kind: 'install', installSource: 'default_install' })],
+      expect.anything(), expect.any(Function));
+  } finally {
+    await flushPluginUsageLifecycle();
+    vi.useRealTimers();
+  }
 });
 
 // Unit (2.0 s standalone): exercise the production Host privacy notification path.

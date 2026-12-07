@@ -32,11 +32,15 @@ export async function installRemoteTaskPluginRecommendation(
   try {
     current.throwIfAborted();
     // A target that cannot advertise page consent can still use ordinary install.
-    const pageConsent = await invokePluginManagement(deviceId, 'ui-consent').catch(() => null) as PluginUiConsentSnapshot | null;
+    const [pageConsent, capabilities] = await Promise.all([
+      invokePluginManagement(deviceId, 'ui-consent').catch(() => null) as Promise<PluginUiConsentSnapshot | null>,
+      invokePluginManagement(deviceId, 'snapshot', { read: 'capabilities' }).catch(() => null) as Promise<{ installSource?: unknown } | null>,
+    ]);
     current.throwIfAborted();
     needsCancel = true;
     const begin = await invoke('begin', {
       kind: 'install', pluginId: item.pluginId, expectedReleaseId: item.releaseId,
+      ...(capabilities?.installSource === true ? { installSource: 'task_scene_recommendation' } : {}),
       ...(pageConsent?.version === 1 && pageConsent.uiCapabilityApproval === true ? { uiConsentVersion: 1 } : {}),
     });
     let next = parsePluginManagementReceipt(begin, operationId);
