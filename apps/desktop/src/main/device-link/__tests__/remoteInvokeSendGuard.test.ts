@@ -130,15 +130,15 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
   const off = onRemoteLinkClosed('owner', cancel);
   closeRemoteLink('unrelated');
   expect(cancel).not.toHaveBeenCalled();
-  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated' });
-  closeRemoteLink('owner', 'win-a:c:1');
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated', closeEpoch: 1 });
+  expect(closeRemoteLink('owner', 'win-a:c:1')).toBe(1);
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(observedEpochs).toEqual([1]);
-  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeToken: 'win-a:c:1' });
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeEpoch: 1, closeToken: 'win-a:c:1' });
   expect(closeLink).toHaveBeenLastCalledWith('owner', 'user');
   off();
   expect(listeners.size).toBe(0);
-  closeRemoteLink('owner');
+  expect(closeRemoteLink('owner')).toBe(2);
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 

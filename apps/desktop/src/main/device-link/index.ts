@@ -2452,10 +2452,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') {
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        const closeEpoch = getRemoteLinkCloseEpoch(env.src) + 1;
+        openLinkCloseEpochs.set(env.src, closeEpoch);
         invalidateProviderMetadataContinuity(env.src);
         if (reason !== 'revoked') {
-          broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src });
+          broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src, closeEpoch });
         }
       }
       if (reason === 'revoked') {
@@ -3874,7 +3875,7 @@ export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIde
 }
 
 /** 控制端:解除控制链路 */
-export function closeRemoteLink(deviceId: string, closeToken?: string): void {
+export function closeRemoteLink(deviceId: string, closeToken?: string): number {
   orcaCatalogAuthority.noteChanged(deviceId);
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
@@ -3898,9 +3899,10 @@ export function closeRemoteLink(deviceId: string, closeToken?: string): void {
   cancelSubscriptionReplay(deviceId);
   // 在途建链可能正 park 在上线等待里(map 删除挡不住它):翻代,让它在等待
   // 结束后的复验处自我取消。
-  openLinkCloseEpochs.set(deviceId, (openLinkCloseEpochs.get(deviceId) ?? 0) + 1);
+  const closeEpoch = getRemoteLinkCloseEpoch(deviceId) + 1;
+  openLinkCloseEpochs.set(deviceId, closeEpoch);
   openLinkInFlight.delete(deviceId);
-  broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, closeToken ? { deviceId, closeToken } : { deviceId });
+  broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId, closeEpoch, ...(closeToken && { closeToken }) });
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { /* A consumer must not prevent the explicit close. */ }
   }
@@ -3909,6 +3911,7 @@ export function closeRemoteLink(deviceId: string, closeToken?: string): void {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
   }
   client?.closeLink(deviceId, 'user');
+  return closeEpoch;
 }
 
 /** 重开期间本地撤权时，撤销已成功建立的临时控制链路，保持 fail-closed。 */

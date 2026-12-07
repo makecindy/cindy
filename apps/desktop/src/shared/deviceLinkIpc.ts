@@ -105,7 +105,7 @@ export const DEVICE_LINK_PUSH = {
   PEER_LINK_RESET: 'device-link:peer-link-reset',
   /** Local recovery succeeded; payload: { deviceId }. Not a wire push. */
   PEER_LINK_REOPENED: 'device-link:peer-link-reopened',
-  /** Explicit or permanent peer link close bumped openLinkCloseEpochs; payload: { deviceId }. Not a wire push. */
+  /** Explicit or permanent peer close; payload: { deviceId, closeEpoch, closeToken? }. Not a wire push. */
   PEER_LINK_CLOSED: 'device-link:peer-link-closed',
   /** 对端链路拓扑变化(建链 / 断链 / 直连↔relay),payload: DeviceLinkPeerLinksSnapshot(全量)。Not a wire push. */
   PEER_LINKS_CHANGED: 'device-link:peer-links-changed',

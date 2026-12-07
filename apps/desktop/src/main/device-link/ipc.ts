@@ -260,7 +260,7 @@ export interface DeviceLinkIpcDeps {
   /** `signal` 是调用方的期限信号:目录读用它把「fetch + 刷新等待 + 重试」一起框住。 */
   apiFetch<T>(path: string, opts?: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal }): Promise<T>;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
-  closeLink(deviceId: string, closeToken?: string): void;
+  closeLink(deviceId: string, closeToken?: string): number;
   /** 读取目标设备的显式断开取消代次，用于校验 preload 可选只读探测跟随者未跨越 closeLink 边界。 */
   getCloseEpoch?(deviceId: string): number;
   /** 仅限本机主进程按窗口校验并登记可选只读单飞探测的 closeEpoch 围栏，绝不外发到网络。 */
@@ -1240,7 +1240,7 @@ export async function handleOpenLink(
   }
 }
 
-export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown, closeToken?: unknown): { ok: true } {
+export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown, closeToken?: unknown): { ok: true; closeEpoch: number } {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
@@ -1256,9 +1256,10 @@ export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown, clos
   // (setDeviceControlEnabled(false))的既有三连一致(review P2)。
   resetSubscriptionRefcountForDevice(normalizedDeviceId);
   deps.clearDeviceResponsiveness?.(normalizedDeviceId);
-  if (normalizedCloseToken) deps.closeLink(normalizedDeviceId, normalizedCloseToken);
-  else deps.closeLink(normalizedDeviceId);
-  return { ok: true };
+  const closeEpoch = normalizedCloseToken
+    ? deps.closeLink(normalizedDeviceId, normalizedCloseToken)
+    : deps.closeLink(normalizedDeviceId);
+  return { ok: true, closeEpoch };
 }
 
 export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {

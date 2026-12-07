@@ -4,7 +4,6 @@ import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../shared/deviceLinkIpc';
 import { extractRemoteOptionalReadMiss } from '../shared/ipcError';
 
 const MAX_CACHED_PEERS = 256;
-const MAX_UNMATCHED_OWN_CLOSE_TOKENS = 256;
 
 const missingHandlerReads = new Set([
   'maker:remote-resources:list', 'local-db:history:query',
@@ -79,6 +78,12 @@ interface Waiter {
 
 type OptionalReadProbeHint = { token?: string; followToken?: string };
 
+interface PendingClose {
+  tokens: Set<string>;
+  localEpoch: number;
+  observedEpoch: number;
+}
+
 interface OpenLinkEntry {
   readonly seq: number;
   readonly deviceId: string;
@@ -109,9 +114,9 @@ function normalizeDeviceId(deviceId: string): string {
 }
 
 export function createRemoteReadBridge(ipc: BridgeIpc) {
-  // Layer 1: 256-slot LRU caches holding ONLY settled capability state and versions.
   const peers = new Map<string, PeerReads>();
   const knownVersions = new Map<string, string>();
+  const handledCloseEpochs = new Map<string, number>();
 
   // Layer 2: Active in-flight registries strictly cleaned up on settle/finally.
   // Decoupled from Layer 1 LRU eviction so in-flight probes, waiters, and closeLink
@@ -120,12 +125,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   const activeOps = new Map<string, Set<ActiveOp>>();
   const activeWaiters = new Map<string, Set<Waiter>>();
   const activeOpenLinks = new Map<string, Set<OpenLinkEntry>>();
-  const pendingLocalCloseTokens = new Map<string, Set<string>>();
-  // Bounded LRU of our own CLOSE_LINK tokens whose webContents.send echo has not yet arrived.
-  // Electron delivers invoke replies and webContents.send pushes on separate Mojo pipes, so our own
-  // echo may arrive after closeLink() resolves; matching exact tokens avoids cancelling post-close
-  // reads without ever swallowing foreign PEER_LINK_CLOSED broadcasts from other windows or main.
-  const unmatchedOwnCloseTokens = new Map<string, string>();
+  const pendingCloses = new Map<string, PendingClose>();
   const bridgeId =
     typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID()
@@ -134,10 +134,10 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   let probeSeq = 0;
   let closeSeq = 0;
 
-  function setLru<V>(cache: Map<string, V>, key: string, value: V, maxEntries = MAX_CACHED_PEERS): void {
+  function setLru<V>(cache: Map<string, V>, key: string, value: V): void {
     if (cache.has(key)) {
       cache.delete(key);
-    } else if (cache.size >= maxEntries) {
+    } else if (cache.size >= MAX_CACHED_PEERS) {
       cache.delete(cache.keys().next().value!);
     }
     cache.set(key, value);
@@ -296,6 +296,30 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     invalidateOpsAndWaitersForDevice(deviceId, () => true, () => true);
   }
 
+  function rememberCloseEpoch(deviceId: string, closeEpoch: number): boolean {
+    if (closeEpoch <= (handledCloseEpochs.get(deviceId) ?? 0)) return false;
+    setLru(handledCloseEpochs, deviceId, closeEpoch);
+    return true;
+  }
+
+  function applyClose(deviceId: string, closeEpoch: number): void {
+    if (!rememberCloseEpoch(deviceId, closeEpoch)) return;
+    cancelWaitersForDevice(
+      deviceId,
+      new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting for capability probe'),
+    );
+    forgetPeer(deviceId);
+  }
+
+  function finishLocalClose(deviceId: string, pending: PendingClose, token: string, closeEpoch?: number): void {
+    if (!pending.tokens.delete(token)) return;
+    if (closeEpoch !== undefined) pending.localEpoch = Math.max(pending.localEpoch, closeEpoch);
+    if (pending.tokens.size > 0) return;
+    pendingCloses.delete(deviceId);
+    rememberCloseEpoch(deviceId, pending.localEpoch);
+    applyClose(deviceId, pending.observedEpoch);
+  }
+
   function forgetAll(): void {
     peers.clear();
     knownVersions.clear();
@@ -409,25 +433,16 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     }
     ipc.on(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, (_event, payload) => {
       const key = normalizeDeviceId(payload?.deviceId);
-      if (!key) return;
-      const closeToken = typeof payload?.closeToken === 'string' ? payload.closeToken : undefined;
-      if (closeToken && unmatchedOwnCloseTokens.get(closeToken) === key) {
-        unmatchedOwnCloseTokens.delete(closeToken);
-        removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
-        return;
+      const closeEpoch: unknown = payload?.closeEpoch;
+      if (!key || typeof closeEpoch !== 'number' || !Number.isSafeInteger(closeEpoch) || closeEpoch <= 0) return;
+      const pending = pendingCloses.get(key);
+      if (!pending) {
+        applyClose(key, closeEpoch);
+      } else if (pending.tokens.has(payload.closeToken)) {
+        finishLocalClose(key, pending, payload.closeToken, closeEpoch);
+      } else {
+        pending.observedEpoch = Math.max(pending.observedEpoch, closeEpoch);
       }
-      const pending = pendingLocalCloseTokens.get(key);
-      if (pending && pending.size > 0) {
-        // Main -> renderer push IPC is FIFO: any non-matching PEER_LINK_CLOSED arriving while
-        // our own CLOSE_LINK RPC is still in flight occurred strictly before our local closeLink
-        // (which already cancelled all pre-close waiters synchronously) and must not cancel post-close reads.
-        return;
-      }
-      cancelWaitersForDevice(
-        key,
-        new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting for capability probe'),
-      );
-      forgetPeer(key);
     });
     ipc.on(DEVICE_LINK_PUSH.ACCESS_REVOKED, (_event, payload) => {
       const key = normalizeDeviceId(payload?.deviceId);
@@ -548,7 +563,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
         removeFromDeviceSet(activeOpenLinks, key, openEntry);
       }
     },
-    closeLink(deviceId: string): Promise<{ ok: true }> {
+    async closeLink(deviceId: string): Promise<{ ok: true }> {
       const key = normalizeDeviceId(deviceId);
       if (!key) return ipc.invoke(DEVICE_LINK_INVOKE.CLOSE_LINK, { deviceId });
       cancelWaitersForDevice(
@@ -557,24 +572,19 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
       );
       forgetPeer(key);
       const closeToken = `${bridgeId}:c:${++closeSeq}`;
-      addToDeviceSet(pendingLocalCloseTokens, key, closeToken);
-      setLru(unmatchedOwnCloseTokens, closeToken, key, MAX_UNMATCHED_OWN_CLOSE_TOKENS);
-      let result: Promise<unknown>;
+      const pending = pendingCloses.get(key) ?? {
+        tokens: new Set<string>(), localEpoch: handledCloseEpochs.get(key) ?? 0, observedEpoch: 0,
+      };
+      pending.tokens.add(closeToken);
+      pendingCloses.set(key, pending);
+      let closeEpoch: number | undefined;
       try {
-        result = ipc.invoke(DEVICE_LINK_INVOKE.CLOSE_LINK, { deviceId, closeToken });
-      } catch (error) {
-        unmatchedOwnCloseTokens.delete(closeToken);
-        removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
-        return Promise.reject(error);
+        const result: { ok: true; closeEpoch: number } = await ipc.invoke(DEVICE_LINK_INVOKE.CLOSE_LINK, { deviceId, closeToken });
+        closeEpoch = result?.closeEpoch;
+        return { ok: true };
+      } finally {
+        finishLocalClose(key, pending, closeToken, closeEpoch);
       }
-      return Promise.resolve(result)
-        .catch((error) => {
-          unmatchedOwnCloseTokens.delete(closeToken);
-          throw error;
-        })
-        .finally(() => {
-          removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
-        }) as Promise<{ ok: true }>;
     },
     async invoke(
       deviceId: string,

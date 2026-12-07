@@ -82,7 +82,7 @@ function createTwoWindowHarness(options?: { delayPeerLinkClosedToB?: boolean }) 
     epochs.set(deviceId, next);
     broadcast(
       DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
-      closeToken ? { deviceId, closeToken } : { deviceId },
+      { deviceId, closeEpoch: next, ...(closeToken && { closeToken }) },
     );
     for (const [key, pending] of [...pendingInvokes.entries()]) {
       if (pending.epoch !== next) {
@@ -90,7 +90,7 @@ function createTwoWindowHarness(options?: { delayPeerLinkClosedToB?: boolean }) 
         pending.reject(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting to reconnect'));
       }
     }
-    return { ok: true as const };
+    return { ok: true as const, closeEpoch: next };
   };
 
   const makeBridge = (windowKey: number, events: EventEmitter) =>

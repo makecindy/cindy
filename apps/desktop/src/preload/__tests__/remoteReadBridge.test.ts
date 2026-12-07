@@ -716,10 +716,10 @@ describe('remote optional reads at the desktop IPC boundary', () => {
           epochs.set(payload.deviceId, next);
           broadcast(
             DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
-            payload.closeToken ? { deviceId: payload.deviceId, closeToken: payload.closeToken } : { deviceId: payload.deviceId },
+            { deviceId: payload.deviceId, closeEpoch: next, closeToken: payload.closeToken },
           );
           rejectWindowBLeader?.(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting to reconnect'));
-          return { ok: true };
+          return { ok: true, closeEpoch: next };
         }
         const epoch = epochs.get(payload.deviceId) ?? 0;
         sentEpochs.push(epoch);
@@ -751,10 +751,10 @@ describe('remote optional reads at the desktop IPC boundary', () => {
       epochs.set(payload.deviceId, next);
       broadcast(
         DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
-        payload.closeToken ? { deviceId: payload.deviceId, closeToken: payload.closeToken } : { deviceId: payload.deviceId },
+        { deviceId: payload.deviceId, closeEpoch: next, closeToken: payload.closeToken },
       );
       rejectWindowBLeader?.(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting to reconnect'));
-      return { ok: true };
+      return { ok: true, closeEpoch: next };
     });
 
     const closeA = bridgeA.closeLink('peer-x');
@@ -778,7 +778,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     invokeB.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectMainCloseLeader = reject; }));
     const b2Leader = bridgeB.invoke('peer-y', history, ['leader']);
     const b2Follower = bridgeB.invoke('peer-y', history, ['follower']);
-    broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'peer-y' });
+    broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'peer-y', closeEpoch: 1 });
     await expect(b2Follower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     rejectMainCloseLeader(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed'));
     await expect(b2Leader).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
@@ -796,9 +796,9 @@ describe('remote optional reads at the desktop IPC boundary', () => {
         capturedCloseToken = payload.closeToken;
         await deferredClose.promise;
         // FIFO main->renderer order: Window B's older close notification arrives BEFORE Window A's own echo.
-        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: 'foreign-b:c:1' });
-        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: capturedCloseToken });
-        return { ok: true };
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeEpoch: 1, closeToken: 'foreign-b:c:1' });
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeEpoch: 2, closeToken: capturedCloseToken });
+        return { ok: true, closeEpoch: 2 };
       }
       if (payload.args?.[0] === 'new-leader') {
         return new Promise((resolve) => { resolveNewLeader = resolve; });
@@ -826,7 +826,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     events.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'peer-fifo' });
     const thirdLeader = bridge.invoke('peer-fifo', history, ['third-leader']);
     const thirdFollower = bridge.invoke('peer-fifo', history, ['third-follower']);
-    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: 'foreign-b:c:2' });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeEpoch: 3, closeToken: 'foreign-b:c:2' });
     await expect(thirdFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     resolveThirdLeader({ ok: true });
     await expect(thirdLeader).resolves.toEqual({ ok: true });
@@ -837,8 +837,8 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     invoke
       .mockImplementationOnce(() => new Promise((resolve) => { resolveOldP = resolve; }))
       .mockImplementationOnce(async (_method: string, payload: { closeToken?: string }) => {
-        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'p', closeToken: payload.closeToken });
-        return { ok: true };
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'p', closeEpoch: 1, closeToken: payload.closeToken });
+        return { ok: true, closeEpoch: 1 };
       })
       .mockResolvedValueOnce({ ok: true, arg: 'fresh-p' });
 
@@ -852,13 +852,13 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveOldQ = resolve; }));
     const qLeader = bridge.invoke(' q ', history, ['q-leader']);
     const qFollower = bridge.invoke(' q ', history, ['q-follower']);
-    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'q' });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'q', closeEpoch: 1 });
     await expect(qFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     resolveOldQ({ ok: true, arg: 'q-leader' });
     await expect(qLeader).resolves.toEqual({ ok: true, arg: 'q-leader' });
   });
 
-  it('ignores a late self-echo PEER_LINK_CLOSED arriving after closeLink resolves without swallowing foreign closes', async () => {
+  it('ignores stale foreign and own PEER_LINK_CLOSED arriving after closeLink resolves without swallowing newer closes', async () => {
     const events = new EventEmitter();
     let capturedCloseToken: string | undefined;
     let resolvePostCloseLeader!: (value: unknown) => void;
@@ -874,7 +874,7 @@ describe('remote optional reads at the desktop IPC boundary', () => {
           throw new Error('[PERMISSION_DENIED] closeLink rejected');
         }
         // Simulate Electron separate Mojo pipes: invoke(CLOSE_LINK) resolves BEFORE webContents.send delivers the echo.
-        return { ok: true };
+        return { ok: true, closeEpoch: 2 };
       }
       if (payload.args?.[0] === 'post-close-leader') {
         return new Promise((resolve) => { resolvePostCloseLeader = resolve; });
@@ -898,8 +898,8 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     const postLeader = bridge.invoke('peer-late-echo', history, ['post-close-leader']);
     const postFollower = bridge.invoke('peer-late-echo', history, ['post-close-follower']);
 
-    // 3. The late self-echo arrives on the push pipe: must NOT cancel the new post-close follower.
-    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeToken: capturedCloseToken });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeEpoch: 1 });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeEpoch: 2, closeToken: capturedCloseToken });
     resolvePostCloseLeader({ ok: true, arg: 'post-close-leader' });
     await expect(postLeader).resolves.toEqual({ ok: true, arg: 'post-close-leader' });
     await expect(postFollower).resolves.toEqual({ ok: true, arg: 'post-close-follower' });
@@ -908,13 +908,11 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     events.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'peer-late-echo' });
     const afterLeader = bridge.invoke('peer-late-echo', history, ['after-echo-leader']);
     const afterFollower = bridge.invoke('peer-late-echo', history, ['after-echo-follower']);
-    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo' });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeEpoch: 3 });
     await expect(afterFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     resolveAfterEchoLeader({ ok: true, arg: 'after-echo-leader' });
     await expect(afterLeader).resolves.toEqual({ ok: true, arg: 'after-echo-leader' });
 
-    // 5. Even while an unmatched own closeToken is still awaiting its push echo, a foreign PEER_LINK_CLOSED
-    //    from another window (different closeToken) must NOT be swallowed and must cancel queued followers.
     await bridge.closeLink('peer-foreign-while-unmatched');
     let resolveForeignRaceLeader!: (value: unknown) => void;
     invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveForeignRaceLeader = resolve; }));
@@ -923,21 +921,71 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     events.emit(
       DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
       {},
-      { deviceId: 'peer-foreign-while-unmatched', closeToken: 'other-window:c:1' },
+      { deviceId: 'peer-foreign-while-unmatched', closeEpoch: 3, closeToken: 'other-window:c:1' },
     );
     await expect(foreignRaceFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     resolveForeignRaceLeader({ ok: true, arg: 'foreign-race-leader' });
     await expect(foreignRaceLeader).resolves.toEqual({ ok: true, arg: 'foreign-race-leader' });
 
-    // 6. If CLOSE_LINK throws, its token is evicted immediately so neither pending nor unmatched tokens linger.
     failNextClose = true;
     await expect(bridge.closeLink('peer-late-echo')).rejects.toThrow('[PERMISSION_DENIED]');
     const rejectedCloseToken = capturedCloseToken;
     const afterRejectLeader = bridge.invoke('peer-late-echo', history, ['after-reject-leader']);
     const afterRejectFollower = bridge.invoke('peer-late-echo', history, ['after-reject-follower']);
-    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeToken: rejectedCloseToken });
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeEpoch: 4, closeToken: rejectedCloseToken });
     await expect(afterRejectFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
     resolveAfterRejectLeader({ ok: true, arg: 'after-reject-leader' });
     await expect(afterRejectLeader).resolves.toEqual({ ok: true, arg: 'after-reject-leader' });
+  });
+
+  it.each(['succeeded', 'rejected'] as const)(
+    'applies a newer foreign close already received when the local close %s',
+    async (result) => {
+      const { bridge, invoke, read, push } = fixture();
+      const closeReply = Promise.withResolvers<{ ok: true; closeEpoch: number }>();
+      const readReply = Promise.withResolvers<string>();
+      invoke.mockReturnValueOnce(closeReply.promise).mockReturnValueOnce(readReply.promise);
+
+      const localClose = bridge.closeLink('old');
+      const leader = read();
+      const follower = read();
+      const cancelled = expect(follower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+      push(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'old', closeEpoch: 2 });
+
+      if (result === 'succeeded') {
+        closeReply.resolve({ ok: true, closeEpoch: 1 });
+        await expect(localClose).resolves.toEqual({ ok: true });
+      } else {
+        closeReply.reject(new Error('[PERMISSION_DENIED] closeLink rejected'));
+        await expect(localClose).rejects.toThrow('[PERMISSION_DENIED]');
+      }
+      await cancelled;
+      readReply.resolve('leader');
+      await expect(leader).resolves.toBe('leader');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('keeps the higher local close epoch when two close replies settle out of order', async () => {
+    const { bridge, invoke, read, push } = fixture();
+    const first = Promise.withResolvers<{ ok: true; closeEpoch: number }>();
+    const second = Promise.withResolvers<{ ok: true; closeEpoch: number }>();
+    const readReply = Promise.withResolvers<string>();
+    invoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(readReply.promise).mockResolvedValueOnce('follower');
+
+    const firstClose = bridge.closeLink('old');
+    const secondClose = bridge.closeLink('old');
+    second.resolve({ ok: true, closeEpoch: 3 });
+    await secondClose;
+    const leader = read();
+    const follower = read();
+    push(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'old', closeEpoch: 2 });
+    first.resolve({ ok: true, closeEpoch: 1 });
+    await firstClose;
+
+    readReply.resolve('leader');
+    await expect(leader).resolves.toBe('leader');
+    await expect(follower).resolves.toBe('follower');
   });
 });
