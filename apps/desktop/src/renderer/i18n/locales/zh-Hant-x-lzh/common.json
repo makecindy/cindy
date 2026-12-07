@@ -23346,6 +23346,7 @@
       "missingDirectory": "目錄已不存，請重擇。",
       "label": "案",
       "current": "今之案",
+      "leadDialogue": "Lead 的言談目錄",
       "shared": "與 Lead 共用：{{project}} · {{branch}}",
       "direct": "將逕於 {{project}} 之 {{branch}} 分支修之",
       "inferred": "依 Lead 近來之舉辨之",

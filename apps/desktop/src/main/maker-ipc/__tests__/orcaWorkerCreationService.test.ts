@@ -1080,6 +1080,41 @@ describe('Orca worker working directory', () => {
     initialTask: 'Run in the assigned project',
   };
 
+  it.each(['project', 'dialogue'] as const)('allocates an independent dialogue for a %s Lead and preserves the old default', async workspaceKind => {
+    const newDirectory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => newDirectory);
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workspaceKind, workingDir: path.resolve('lead-directory') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+    await expect(service.createWorker(params)).resolves.toMatchObject({ ok: true, workingDir: lead.workingDir });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({ workingDir: lead.workingDir, workspaceKind }));
+    await expect(service.createWorker({ ...params, label: 'isolated-worker', workerDialogue: true })).resolves.toMatchObject({ ok: true, workingDir: newDirectory });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, workingDir: newDirectory, workspaceKind: 'dialogue',
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workingDir: path.resolve('project') },
+    { worktree: { sourceBranch: 'main' } },
+    { executionDeviceId: 'remote' },
+  ])('rejects conflicting dialogue options before allocation: %j', async fields => {
+    const allocate = vi.fn(() => path.resolve('dialogues', WORKER_SESSION_ID));
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    await expect(service.createWorker({ ...params, workerDialogue: true, ...fields })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicit dialogue when the host lacks an allocator', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({ ...params, workerDialogue: true })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('binds the resolved directory before bootstrap (dispatch belongs to lifecycle)', async () => {
     const requested = path.resolve('candidate link ');
     const resolved = path.resolve('candidate real ');

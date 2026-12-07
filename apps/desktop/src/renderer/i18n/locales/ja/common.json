@@ -23346,6 +23346,7 @@
       "missingDirectory": "このディレクトリは存在しません。別のディレクトリを選択してください。",
       "label": "プロジェクト",
       "current": "現在のプロジェクト",
+      "leadDialogue": "Lead のチャットフォルダー",
       "shared": "Lead と共有：{{project}} · {{branch}}",
       "direct": "{{project}} の {{branch}} ブランチで直接変更します",
       "inferred": "Lead の最近の操作から特定しました",

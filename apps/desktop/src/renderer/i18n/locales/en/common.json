@@ -23475,6 +23475,7 @@
       "missingDirectory": "This directory no longer exists. Choose another directory.",
       "label": "Project",
       "current": "Current project",
+      "leadDialogue": "Lead’s dialogue folder",
       "shared": "Shared with Lead: {{project}} · {{branch}}",
       "direct": "Changes will be made directly in {{project}} on {{branch}}",
       "inferred": "Identified from Lead’s recent actions",

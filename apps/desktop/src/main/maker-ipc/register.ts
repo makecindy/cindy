@@ -4800,6 +4800,7 @@ interface EnableOrcaOptions {
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
   worktree?: WorkerWorktreeRequest;
+  workerDialogue?: true;
 }
 
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
@@ -9415,6 +9416,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsOrcaWorkerModelGroup: true,
       // 旧端会忽略/拒绝 Worker 项目字段；只有声明支持的被控端才能接收。
       supportsOrcaWorkerProject: true,
+      // Old receivers silently inherit Lead cwd when this new intent is ignored.
+      supportsOrcaWorkerDialogue: true,
       supportsSideChatChildId: true,
       // 新控制端只有看到此位，才对本机上的协同 Lead / 本机 Worker 列出其他电脑与分享、允许换 Agent
       // 所在电脑。v0.1.104–v0.1.110 的 host 会以 UNSUPPORTED_CAPABILITY 拒绝这类换位置，缺省 false
@@ -15243,6 +15246,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         : {}),
       ...(opts.workingDir !== undefined ? { workingDir: opts.workingDir } : {}),
+      ...(opts.workerDialogue !== undefined ? { workerDialogue: opts.workerDialogue } : {}),
       ...(opts.worktree ? { worktree: opts.worktree } : {}),
       ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
       ...(opts.sourceContextHandoff ? { sourceContextHandoff: opts.sourceContextHandoff } : {}),
@@ -21181,6 +21185,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     releaseWorkerCreationReservation,
     createId,
     createSessionId: createBusinessSessionId,
+    allocateDialogueWorkspace: ensureDialogueWorkspaceDir,
     buildCreateOptsWithStderr,
     ensureRemoteReadyForSessionStart: async (params) => {
       await ensureRemoteReadyForSessionStart({ createOpts: params.createOpts });

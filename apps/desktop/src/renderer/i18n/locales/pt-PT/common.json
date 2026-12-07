@@ -23741,6 +23741,7 @@
       "missingDirectory": "Este diretório já não existe. Escolha outro diretório.",
       "label": "Projeto",
       "current": "Projeto atual",
+      "leadDialogue": "Pasta de conversa do Lead",
       "shared": "Partilhado com o Lead: {{project}} · {{branch}}",
       "direct": "As alterações serão feitas diretamente em {{project}} na branch {{branch}}",
       "inferred": "Identificado a partir das ações recentes do Lead",

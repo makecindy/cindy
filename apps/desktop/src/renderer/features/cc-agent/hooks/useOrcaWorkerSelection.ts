@@ -336,6 +336,7 @@ export function useOrcaWorkerSelection({
             ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
             ...(form.worktree ? {worktree: form.worktree} : {}),
             ...(form.projectPath ? {projectPath: form.projectPath} : {}),
+            ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
             // Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
             ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
             label,

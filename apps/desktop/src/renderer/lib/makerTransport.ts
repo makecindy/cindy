@@ -379,12 +379,14 @@ export function agentCapabilitiesForDevice(
   supportsDeferredOrcaUiAssignment?: boolean;
   supportsOrcaWorkerUpdate?: boolean;
   supportsOrcaWorkerProject?: boolean;
+  supportsOrcaWorkerDialogue?: boolean;
 }> {
   return invokeRemote(deviceId, 'maker:get-capabilities', [agentKind]) as Promise<{
     supportsOrcaWorkerPermissionMode?: boolean;
     supportsDeferredOrcaUiAssignment?: boolean;
     supportsOrcaWorkerUpdate?: boolean;
     supportsOrcaWorkerProject?: boolean;
+    supportsOrcaWorkerDialogue?: boolean;
   }>;
 }
 

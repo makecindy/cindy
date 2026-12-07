@@ -23346,6 +23346,7 @@
       "missingDirectory": "目录已不存在，请重新选择。",
       "label": "项目",
       "current": "当前项目",
+      "leadDialogue": "Lead 的对话目录",
       "shared": "与 Lead 共用：{{project}} · {{branch}}",
       "direct": "将直接在 {{project}} 的 {{branch}} 分支上修改",
       "inferred": "根据 Lead 最近的操作识别",

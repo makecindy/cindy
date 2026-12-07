@@ -184,6 +184,7 @@ export interface CreateWorkerForm {
   workingDir?: string;
   worktree?: WorkerWorktreeRequest;
   projectPath?: string;
+  workerDialogue?: true;
   /**
    * Worker 的 Agent 所在电脑(远程供应商)：string = 那台电脑或分享，null = 任务所在电脑。
    * 缺省 = 不指定(任务所在电脑不支持选择时)，Worker 跟 Lead。
@@ -616,13 +617,14 @@ function CreateWorkerPopoverForm({
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
   const projectEnabled = projectTargetEnabled && (!leadDeviceId
     || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
+  const dialogueAllowed = projectEnabled && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerDialogue === true);
   const project = useWorkerProjectSelection(open, leadSessionId, projectEnabled, {
     deviceId: leadDeviceId,
     active: projectTargetEnabled,
     windows: leadComputer?.platform === 'win32',
   });
   // If a selected project loses its host capability, don't silently create in a different directory.
-  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && !projectEnabled && project.explicitSelection;
+  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && ((!projectEnabled && project.explicitSelection) || (project.dialogueSelected && !dialogueAllowed));
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
@@ -2297,9 +2299,11 @@ function CreateWorkerPopoverForm({
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
     projectEnabled && project.context
-      ? project.sameProject
-        ? t('orca.workerProject.current')
-        : workerProjectName(project.context)
+      ? project.dialogueSelected
+        ? t('newChat.folderPicker.dialogue')
+        : project.sameProject
+          ? t(project.context.dialogue && dialogueAllowed ? 'orca.workerProject.leadDialogue' : 'orca.workerProject.current')
+          : workerProjectName(project.context)
       : executionDevice
         ? remoteDirMode === 'dialogue'
           ? t('newChat.folderPicker.dialogue')
@@ -2825,6 +2829,7 @@ function CreateWorkerPopoverForm({
                 {projectEnabled && <WorkerProjectField
                   selection={project}
                   disabled={isSubmitting}
+                  dialogueAllowed={dialogueAllowed}
                   remoteDevice={leadDeviceId ? { deviceId: leadDeviceId, deviceName: leadComputer?.name ?? leadDeviceId } : undefined}
                 />}
 

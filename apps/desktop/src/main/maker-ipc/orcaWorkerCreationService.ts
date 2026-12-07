@@ -331,6 +331,8 @@ export interface OrcaWorkerCreateParams {
    * 指定运行设备时是那台电脑上的目录，缺省由那台按自身设置分配任务目录。
    */
   workingDir?: string;
+  /** Explicit isolated dialogue on the Lead computer; omission retains legacy inheritance. */
+  workerDialogue?: true;
   /** Local creation only; tools may omit the source revision to use the target HEAD. */
   worktree?: Partial<WorkerWorktreeRequest>;
   /** 显式值用于本次创建；缺省读取全局 Worker 创建偏好。 */
@@ -444,6 +446,7 @@ export interface OrcaWorkerCreationDeps {
   ensureRemoteReadyForSessionStart?: (params: {
     createOpts: MakerSessionCreateOpts;
   }) => Promise<void>;
+  allocateDialogueWorkspace?(sessionId: string, nowMs: number): string;
   bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
     session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
@@ -1312,6 +1315,13 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         ),
       };
     }
+    if (workingParams.workerDialogue !== undefined && (
+      workingParams.workerDialogue !== true || workingParams.workingDir !== undefined
+      || workingParams.worktree !== undefined || workingParams.executionDeviceId !== undefined
+      || lead.remoteHostId || !deps.allocateDialogueWorkspace
+    )) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker dialogue requires local execution without project or worktree options' };
+    }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
@@ -1939,6 +1949,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       try {
         await assertCurrent?.();
         const workerSessionId = deps.createSessionId();
+        if (params.workerDialogue === true) {
+          workingDir = deps.allocateDialogueWorkspace!(workerSessionId, Date.now());
+        }
         if (params.worktree) {
           createdWorktreeSessionId = workerSessionId;
           workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
@@ -1966,9 +1979,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           id: workerSessionId,
           ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
           agentKind: params.agent,
-          // 未指定目录时保留 Lead 的 workspace 语义（包括 dialogue 托管目录）。
-          // 显式选择目录才使用 project，并在 bootstrap 前完成校验。
-          workspaceKind: params.workingDir === undefined ? workerLead.workspaceKind : 'project',
+          // 独立对话使用自己的托管目录；未指定意图时保留 Lead 的 workspace 语义。
+          // 显式选择项目目录仍在 bootstrap 前完成校验。
+          workspaceKind: params.workerDialogue === true ? 'dialogue' : params.workingDir === undefined ? workerLead.workspaceKind : 'project',
           workingDir,
           // remote workerLead 的 worker 继承 remoteHostId:在同一台远端主机上 spawn,
           // workingDir 在该远端校验；本地 workerLead 不带此字段（本地 worker）。

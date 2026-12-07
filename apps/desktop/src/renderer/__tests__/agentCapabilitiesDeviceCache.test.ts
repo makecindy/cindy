@@ -406,6 +406,15 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     else expect(mod.getCachedCapabilities('claude-code', 'dev-project')?.supportsOrcaWorkerProject).toBe(capability);
   });
 
+  it.each([true, false, undefined, 'true'])('validates the optional Worker dialogue capability: %s', async capability => {
+    const invoke = vi.fn(async () => ({ ...caps('worker-dialogue'), supportsOrcaWorkerDialogue: capability }));
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const mod = await import('@/hooks/useAgentCapabilities');
+    await mod.prefetchDeviceCapabilities('dev-dialogue');
+    if (capability === 'true') expect(mod.getCachedCapabilities('claude-code', 'dev-dialogue')).toBeNull();
+    else expect(mod.getCachedCapabilities('claude-code', 'dev-dialogue')?.supportsOrcaWorkerDialogue).toBe(capability);
+  });
+
   it('非法 capabilities 响应进入 error，不得发布 ready 或落缓存', async () => {
     const invoke = vi.fn(async () => null);
     const getCapabilities = vi.fn(async (k: string) => caps(`local:${k}`));

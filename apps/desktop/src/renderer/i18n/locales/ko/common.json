@@ -23346,6 +23346,7 @@
       "missingDirectory": "이 디렉터리가 더 이상 존재하지 않습니다. 다른 디렉터리를 선택해 주세요.",
       "label": "프로젝트",
       "current": "현재 프로젝트",
+      "leadDialogue": "Lead의 대화 폴더",
       "shared": "Lead와 공유: {{project}} · {{branch}}",
       "direct": "{{project}}의 {{branch}} 브랜치에서 직접 수정합니다",
       "inferred": "Lead의 최근 작업을 바탕으로 확인했습니다",

@@ -12,11 +12,11 @@ export class RemoteWorkerProjectCapabilityError extends Error {
   }
 }
 
-type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree' | 'workerDialogue'>;
 
 export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
   return !options.executionDeviceId && (
-    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined || options.workerDialogue === true
   );
 }
 
