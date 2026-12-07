@@ -1528,13 +1528,14 @@ export function loadControlledPluginEngines(
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const existing = controlledInFlight.get(key);
   if (existing) return existing;
-  const now = Date.now();
-  const lastRead = controlledLastReadAt.get(key) ?? 0;
+  // Both timestamps are process-local intervals; wall-clock adjustments must not extend them.
+  const now = performance.now();
+  const lastRead = controlledLastReadAt.get(key);
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
   if (!options?.force && isWithinTransientFailureBackoff(controlledFailureBackoff, key, now)) {
     return Promise.resolve();
   }
-  if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
+  if (!options?.force && !stale && controlledCache.has(key) && lastRead !== undefined && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve();
   }
   const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
@@ -1550,7 +1551,7 @@ export function loadControlledPluginEngines(
       controlledFailureBackoff.delete(key);
       const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
       controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
-      if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
+      if (currentGen === startGen) controlledLastReadAt.set(key, performance.now());
       const offered = normalizeOfferedRemotePluginEngines(raw, {
         deviceId: agentDeviceId,
         deviceName: options?.deviceName,
@@ -1563,7 +1564,7 @@ export function loadControlledPluginEngines(
       if (shouldEvictControlledCatalogError(error)) {
         controlledFailureBackoff.delete(key);
         if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
-          controlledLastReadAt.set(key, Date.now());
+          controlledLastReadAt.set(key, performance.now());
         }
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
       } else {
@@ -1574,7 +1575,7 @@ export function loadControlledPluginEngines(
           controlledReadGen(controlledDeviceId, agentDeviceId) === startGen
           && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
         ) {
-          recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
+          recordTransientFailureBackoff(controlledFailureBackoff, key, performance.now());
         }
       }
     })
@@ -1635,13 +1636,13 @@ export function loadControlledPluginEngineLocations(
   }
   const existing = controlledLocationsInFlight.get(controlledDeviceId);
   if (existing) return existing;
-  const now = Date.now();
-  const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
+  const now = performance.now();
+  const lastRead = controlledLocationsReadAt.get(controlledDeviceId);
   const stale = isControlledLocationsCacheStale(controlledDeviceId);
   if (!force && isWithinTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, now)) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
-  if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
+  if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && lastRead !== undefined && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
   const startGen = controlledLocationsReadGen(controlledDeviceId);
@@ -1657,7 +1658,7 @@ export function loadControlledPluginEngineLocations(
       );
       const currentGen = controlledLocationsReadGen(controlledDeviceId);
       controlledLocationsLoadedGen.set(controlledDeviceId, Math.max(controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0, startGen));
-      if (currentGen === startGen) controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+      if (currentGen === startGen) controlledLocationsReadAt.set(controlledDeviceId, performance.now());
       const previous = controlledLocationsCache.get(controlledDeviceId);
       const changed = !previous || JSON.stringify(previous) !== JSON.stringify(parsed);
       if (changed) controlledLocationsCache.set(controlledDeviceId, parsed);
@@ -1672,7 +1673,7 @@ export function loadControlledPluginEngineLocations(
       if (shouldEvictControlledCatalogError(error)) {
         controlledLocationsFailureBackoff.delete(controlledDeviceId);
         if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
-          controlledLocationsReadAt.set(controlledDeviceId, Date.now());
+          controlledLocationsReadAt.set(controlledDeviceId, performance.now());
         }
         const previous = controlledLocationsCache.get(controlledDeviceId);
         const changed = !previous || previous.length > 0;
@@ -1688,7 +1689,7 @@ export function loadControlledPluginEngineLocations(
         controlledLocationsReadGen(controlledDeviceId) === startGen
         && controlledLocationsBackoffEpochOf(controlledDeviceId) === startBackoffEpoch
       ) {
-        recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, Date.now());
+        recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, performance.now());
       }
       return controlledLocationsCache.get(controlledDeviceId) ?? [];
     })

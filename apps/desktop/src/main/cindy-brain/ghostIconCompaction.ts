@@ -12,6 +12,8 @@ const MAX_DATA_URL_PREFIX_CHARS = 'data:image/jpeg;base64,'.length;
 const COMPACT_ICON_MAX_INPUT_PIXELS = 16_777_216;
 const COMPACT_ICON_TIMEOUT_SECONDS = 3;
 const COMPACT_CACHE_MAX_ENTRIES = 96;
+const LIST_FRAME_PROBE_MAX_PAGES = 8;
+const LIST_FRAME_PROBE_EDGE = 32;
 
 /**
  * 远程插件列表（`maker:remote-resources:list`）单条图标缩略图预算：
@@ -75,6 +77,35 @@ export interface CompactedIconResult {
   mimeType: 'image/png' | 'image/webp';
 }
 
+async function listPreviewPage(sharp: SharpModule, rawBytes: Buffer, timeoutSeconds: number): Promise<number | null> {
+  const inputOptions = { failOn: 'error', limitInputPixels: COMPACT_ICON_MAX_INPUT_PIXELS } as const;
+  const { pages, width, height, pageHeight, hasAlpha } = await sharp(rawBytes, inputOptions).metadata();
+  if (!pages || pages <= 1 || !hasAlpha) return 0;
+
+  // Decode pages separately: shrinking a stacked strip can bleed across frame boundaries.
+  const framePixels = width * (pageHeight ?? height);
+  const maxPages = Math.min(pages, LIST_FRAME_PROBE_MAX_PAGES);
+  const deadline = performance.now() + timeoutSeconds * 1_000;
+  // Later frames may be composited from earlier frames. Bound cumulative decode work.
+  let decodedPixels = 0;
+  for (let page = 0; page < maxPages; page += 1) {
+    decodedPixels += framePixels * (page + 1);
+    const remainingMs = deadline - performance.now();
+    if (decodedPixels > COMPACT_ICON_MAX_INPUT_PIXELS || remainingMs <= 0) break;
+    const { data, info } = await sharp(rawBytes, { ...inputOptions, page })
+      .resize(LIST_FRAME_PROBE_EDGE, LIST_FRAME_PROBE_EDGE, { fit: 'inside', withoutEnlargement: true })
+      .toColourspace('srgb')
+      .ensureAlpha()
+      .raw()
+      .timeout({ seconds: Math.ceil(remainingMs / 1_000) })
+      .toBuffer({ resolveWithObject: true });
+    for (let offset = info.channels - 1; offset < data.length; offset += info.channels) {
+      if (data[offset] !== 0) return page;
+    }
+  }
+  return null;
+}
+
 /**
  * 将超出跨端预算的插件图标压缩/缩放到指定字节上限内（默认 180 KiB），保留透明通道。
  * 优先输出带调色板量化的 PNG，仍超限时降级为 WebP；sharp 不可用或解码失败返回 null。
@@ -92,10 +123,13 @@ export async function compactIconBuffer(
 
   try {
     if (options?.preferWebp) {
+      const page = await listPreviewPage(sharp, rawBytes, timeoutSeconds);
+      if (page === null) return null;
       for (const attempt of LIST_WEBP_ATTEMPTS) {
         const encoded = await sharp(rawBytes, {
           failOn: 'error',
           limitInputPixels: COMPACT_ICON_MAX_INPUT_PIXELS,
+          page,
         })
           .rotate()
           .resize(attempt.maxEdge, attempt.maxEdge, {
