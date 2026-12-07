@@ -24,7 +24,8 @@ export function autoReviewUnavailablePromptLine(
   if (request.kind !== 'permission') return null;
   const reason = autoReviewReasonFromMetadata(request.metadata);
   if (isAutoReviewUnavailableMetadata(request.metadata)) {
-    if (reason && isQuotaExhaustedErrorMessage(reason)) {
+    if (request.metadata?.autoReviewUnavailableReason === 'quota_exhausted'
+      || (reason && isQuotaExhaustedErrorMessage(reason))) {
       return '自动审批模型网关额度已耗尽，请检查用量或计费后再确认这次操作。';
     }
     return IM_AUTO_REVIEW_UNAVAILABLE_PROMPT;
