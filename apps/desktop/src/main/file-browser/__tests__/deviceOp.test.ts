@@ -21,6 +21,7 @@ import {
   type RemoteFileTreeEvent,
 } from '@cindy/remote-file-service';
 import { FILE_BROWSER_EVENT_CHANNEL } from '@cindy/device-link';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import type { RemoteWorkingDirCheckResult } from '../../device-link/remote-workdir-guard.js';
 
 const pushSpy = vi.fn();
@@ -1494,7 +1495,9 @@ describe('file-browser device-op', () => {
       }>;
       expect(entries.map((e) => e.name)).toContain('src');
       expect(dbWhereMock).toHaveBeenCalled();
-      expect(hasDeepValue(dbWhereMock.mock.calls.at(-1)?.[0], workdir)).toBe(true);
+      expect(
+        hasDeepValue(dbWhereMock.mock.calls.at(-1)?.[0], normalizeWorkingDirForStorage(workdir)),
+      ).toBe(true);
 
       dbRowsMock.mockReturnValueOnce([{ remoteHostId: 'host-a' }]);
       await expect(
