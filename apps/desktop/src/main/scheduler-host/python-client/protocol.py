@@ -21,12 +21,9 @@ PROTOCOL = "cindy-script/1"
 LEGACY_PROTOCOL = "xdt-maker-script/1"
 SUPPORTED_PROTOCOLS = {PROTOCOL, LEGACY_PROTOCOL}
 
-# start 帧建议的心跳缺省值;ready 帧回显脚本实际采用的间隔。低于下限自动
-# 取下限,上限不设(宿主侧有自己的判活窗口)。
 DEFAULT_HEARTBEAT_INTERVAL_MS = 30000
 MIN_HEARTBEAT_INTERVAL_MS = 1000
 
-# stop/EOF 收尾时等待在途事件的最长时间;超时后残留工作线程随进程退出终止。
 EVENT_DRAIN_TIMEOUT_S = 5.0
 
 
@@ -38,7 +35,6 @@ class RpcError(Exception):
 
 
 def _warn(message: str) -> None:
-    # 诊断一律走 stderr;stdout 属于协议通道。
     try:
         sys.stderr.write(f"[maker-client] {message}\n")
     except Exception:
@@ -64,7 +60,6 @@ class _Transport:
         self._pending_lock = threading.Lock()
         self._reader_thread: threading.Thread | None = None
         self._closed = False
-        # EOF(半关闭):宿主不再发帧;挂起表立即失败,但写侧保持可用(stop 后仍须发 complete)。
         self._eof = False
 
     def _start_reader(self) -> None:
@@ -100,7 +95,6 @@ class _Transport:
                         continue
                     waiter.put(frame)
                     continue
-                # event / cancel / stop 交给事件循环处理。
                 self._frames.put(frame)
 
         self._reader_thread = threading.Thread(
@@ -112,7 +106,6 @@ class _Transport:
         waiter: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=1)
         with self._pending_lock:
             if self._closed or self._eof:
-                # EOF/complete 后的新 call:预填失败应答,不写帧不等待。
                 waiter.put({
                     "ok": False,
                     "error": {
@@ -168,9 +161,6 @@ class DuplexClient:
     def __init__(self, reader: IO[str] | None = None, writer: IO[str] | None = None):
         self._raw_reader = reader if reader is not None else sys.stdin
         if reader is None and hasattr(self._raw_reader, "reconfigure"):
-            # 宿主两个方向都写 UTF-8,但中文 Windows 上 pipe stdin 默认按 locale
-            # (cp936)解码:GBK 双字节解码会把中文字节后面的 JSON 转义符 0x5C 吞进
-            # 乱码字符,帧随之解析失败(BAD_FRAME)。必须显式改回 UTF-8。
             self._raw_reader.reconfigure(encoding="utf-8")
         self._ids = itertools.count(1)
         self.context: dict[str, Any] = {}
@@ -183,25 +173,16 @@ class DuplexClient:
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
         self._stop_requested = False
-        # 收尾闸:stop/EOF 后置位,迟到的事件结果不再写帧。
         self._completed = False
-        # 常驻事件派发:单工作线程按到达顺序处理(事件之间不并发,
-        # 与宿主"来一件事处理一件"的语义一致),stop/EOF 时有界收尾。
         self._event_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._event_worker: threading.Thread | None = None
         if writer is not None:
-            # 测试 / 显式注入模式：不碰全局 fd。
             self._writer = writer
             self._owns_stdout = False
         else:
             self._writer = sys.stdout
             self._owns_stdout = True
-        # 传输层先于 stdout 接管构建：接管需要把新写入端同步回传输层。
         self._transport = _Transport(self._raw_reader, self._writer)
-        # Cindy script runner spawn 时带此标记 -> import 即接管，越早越好
-        # (后续 import 的三方库在 import 期的 print 也一并改道)。无标记时
-        # (老宿主 / 手工调试)推迟到首次协议交互前接管，避免"仅 import 本模块"
-        # 就产生全局 fd 副作用。
         if (
             writer is None
             and (
@@ -232,8 +213,6 @@ class DuplexClient:
             frame = self._transport.next_frame()
             if frame is None:
                 raise RpcError("TRANSPORT_CLOSED", "host closed the script channel")
-            # 新 host 的首帧仍使用旧名称，以便已部署的旧客户端可以启动；新客户端
-            # 接受两者，但自己的出站帧一律使用 Cindy 名称完成迁移。
             if frame.get("protocol") not in SUPPORTED_PROTOCOLS:
                 raise RpcError("BAD_PROTOCOL", "unsupported script protocol version")
             return frame
@@ -245,8 +224,6 @@ class DuplexClient:
         frame = self._read_frame()
         if frame.get("type") != "start" or not isinstance(frame.get("context"), dict):
             raise RpcError("BAD_FRAME", "expected the host start frame")
-        # 当前 host 用 CINDY_SCRIPT_PROTOCOL 明示支持新名称；只有旧标记或手工
-        # 接入时跟随 start 帧，保证新版客户端复制到旧版 host 也仍可工作。
         self._write_protocol = (
             PROTOCOL
             if os.environ.get("CINDY_SCRIPT_PROTOCOL") == "1"
@@ -257,16 +234,11 @@ class DuplexClient:
         self.lifecycle = lifecycle if isinstance(lifecycle, str) else "one-shot"
         interval = frame.get("heartbeatIntervalMs")
         if isinstance(interval, (int, float)):
-            # 低于下限的提示值取下限,不静默忽略。
             self.heartbeat_interval_ms = max(int(interval), MIN_HEARTBEAT_INTERVAL_MS)
         self._started = True
 
-    # ------------------------------------------------------------------
-    # 一次性脚本 API(行为与旧版一致)
-    # ------------------------------------------------------------------
-
     def call(self, method: str, params: dict, timeout: int = 30) -> Any:
-        del timeout  # Whole-run and host-call timeouts are enforced by Cindy.
+        del timeout
         self._ensure_started()
         request_id = f"py-{next(self._ids)}"
         waiter = self._transport.register_pending(request_id)
@@ -276,8 +248,6 @@ class DuplexClient:
             "method": method,
             "params": params,
         })
-        # 中断式等待:应答由读线程按挂起表投递;宿主关闭输入时挂起表被
-        # 清空并立即失败(TRANSPORT_CLOSED),不会永久阻塞。
         response = waiter.get()
         if response.get("ok") is True:
             return response.get("result")
@@ -285,8 +255,6 @@ class DuplexClient:
         raise RpcError(error.get("code", "INTERNAL"), error.get("message", "host call failed"))
 
     def emit_complete(self, result_text: str, primary_session_id: str | None = None) -> None:
-        # 常驻拦截在首个动作也必须生效:emit_complete 可能是脚本的第一帧动作,
-        # 此时尚未读取 start(_started=False),先行的短路会让它漏成合法 complete。
         self._ensure_started()
         if self.lifecycle == "resident":
             raise RpcError(
@@ -298,12 +266,7 @@ class DuplexClient:
             "resultText": result_text,
             "primarySessionId": primary_session_id,
         })
-        # complete 是终帧:关写侧,迟到的工作线程/后收代码不再写帧。
         self._transport.close_write()
-
-    # ------------------------------------------------------------------
-    # 持续运行(resident)API
-    # ------------------------------------------------------------------
 
     def run_events(
         self,
@@ -327,8 +290,6 @@ class DuplexClient:
         if interval is None:
             interval = DEFAULT_HEARTBEAT_INTERVAL_MS
         self.heartbeat_interval_ms = interval
-        # ready:声明常驻 + 心跳节奏;每帧 protocol 字段已是版本锁定,
-        # 不再单独回显版本号(协议加法扩展,无版本号提升)。
         self._write_frame({
             "type": "ready",
             "lifecycle": "resident",
@@ -340,8 +301,6 @@ class DuplexClient:
             while True:
                 frame = self._transport.next_frame(timeout=0.05)
                 if frame is None:
-                    # None 既是超时也是 EOF 哨兵;EOF 时队列里不会再有帧,
-                    # 用轻量探测区分:reader 线程已结束且队列为空 => 输入结束。
                     if self._reader_finished():
                         self._shutdown_event_loop()
                         return
@@ -349,11 +308,8 @@ class DuplexClient:
                 frame_type = frame.get("type")
                 if frame_type == "stop":
                     reason = frame.get("reason")
-                    self._completed = True  # 迟到的 event_result 不再写帧
+                    self._completed = True
                     self._shutdown_event_loop()
-                    # 协议契约:收到 stop 后必须发 complete 并退出;在途事件
-                    # 已在 _shutdown_event_loop 有界收尾。这里直接写终帧
-                    # (emit_complete 在 resident 生命周期下被禁止调用)。
                     self._write_frame({
                         "type": "complete",
                         "resultText": (
@@ -373,13 +329,12 @@ class DuplexClient:
                     self._event_queue.put(frame)
                     continue
                 if frame_type in ("call_result",):
-                    continue  # 挂起表之外的迟到应答:丢弃并记日志。
+                    continue
                 if frame_type == "start":
                     _warn("unexpected duplicate start frame; ignored")
                     continue
                 _warn(f"unexpected frame type {frame_type!r}; ignored")
         except BaseException:
-            # 心跳线程必须有人停:异常退出同样收尾,不让残留线程写帧。
             self._shutdown_event_loop()
             raise
 
@@ -429,7 +384,6 @@ class DuplexClient:
 
         def beat() -> None:
             while not self._stop_requested:
-                # Event.wait 可被收尾立即唤醒,不用干等满间隔。
                 if self._heartbeat_stop.wait(interval_s):
                     return
                 try:
@@ -455,7 +409,6 @@ class DuplexClient:
         if not isinstance(seq, int):
             _warn("event frame without integer seq; dropped")
             return
-        # 已在开始前被取消:不调 handler,直接回执。
         if self._cancelled(seq):
             self._reply_event(seq, ok=False, error={"code": "CANCELLED", "message": "host cancelled this event"})
             self._release_cancel(seq)
@@ -475,7 +428,6 @@ class DuplexClient:
             self._reply_event(seq, ok=False, error={"code": "HANDLER_ERROR", "message": str(error)})
             self._release_cancel(seq)
             return
-        # 协作式取消:handler 副作用完成后作废,回 CANCELLED。
         if self._cancelled(seq):
             self._reply_event(seq, ok=False, error={"code": "CANCELLED", "message": "host cancelled this event"})
             self._release_cancel(seq)
@@ -490,14 +442,11 @@ class DuplexClient:
         elif isinstance(outcome, str):
             self._reply_event(seq, ok=True, summary=outcome)
         else:
-            # None = 安静成功：显式带 quiet，否则宿主会把这次跑完当成「无摘要结果」
-            # 计入未读，空事件刷出一堆未读提示（review P2）。
             self._reply_event(seq, ok=True, quiet=True)
         self._release_cancel(seq)
 
     def _reply_event(self, seq: int, ok: bool, **extra: Any) -> None:
         if self._completed:
-            # stop/EOF 收尾后迟到的工作线程结果:静默丢弃,不再写帧。
             return
         frame: dict[str, Any] = {"type": "event_result", "seq": seq, "ok": ok}
         frame.update(extra)
@@ -505,8 +454,6 @@ class DuplexClient:
             self._write_frame(frame)
         except (OSError, ValueError):
             return
-
-    # ------------------------------------------------------------------
 
     def _write_frame(self, frame: dict[str, Any]) -> None:
         self._transport.write_frame({"protocol": self._write_protocol, **frame})

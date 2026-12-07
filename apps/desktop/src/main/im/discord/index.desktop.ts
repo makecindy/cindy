@@ -5,7 +5,6 @@ import { wireDiscordOrchestrator as wireSharedDiscordOrchestrator, type WireDisc
 import { registerDiscordSessionAuthIpc } from './sessionAuth';
 
 interface DesktopDiscordOrchestratorOptions extends Omit<WireDiscordOrchestratorOptions, 'adapterPorts'> {
-  /** 伙伴连接不注册设置卡的 session-auth IPC。 */
   sessionAuthIpc?: boolean;
 }
 

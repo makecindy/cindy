@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível guardar a definição da imagem de fundo.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade da imagem de fundo",
+      "blurLabel": "Desfoque da imagem de fundo",
       "motionLabel": "Apresentação",
       "options": {
         "none": "Nenhum",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "Escreva uma resposta",
     "actionNotDelivered": "Isto não chegou ao seu computador. Abra a Cindy para responder.",
     "actionReplyNotDelivered": "A sua resposta não foi enviada. Abra a Cindy para a enviar novamente: {{text}}",
-    "actionRequestEnded": "Este pedido já foi respondido ou expirou."
+    "actionRequestEnded": "Este pedido já foi respondido ou expirou.",
+    "liveActivity": "Atividades em direto",
+    "liveActivityHint": "Mostra as tarefas em curso no ecrã bloqueado e na Dynamic Island. É independente das notificações; desativar um não afeta o outro.",
+    "liveActivitySystemOff": "As Atividades em direto do {{appName}} estão desativadas nas Definições do iOS. Ative-as lá para ver as tarefas.",
+    "liveActivityOpenSystem": "Abrir Definições",
+    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la."
   },
   "about": {
     "sectionTitle": "Acerca deste telemóvel",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
     "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
     "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
+  },
+  "connection": {
+    "title": "Ligação"
+  },
+  "aboutCindy": {
+    "title": "Acerca do {{appName}}"
+  },
+  "sharing": {
+    "title": "Partilha e cartões-oferta"
   }
 }

@@ -1,15 +1,3 @@
-/**
- * usePluginEngines — task engines provided by plugins on this computer
- * (docs/plans/acp-plugin-bridge.md).
- *
- * One module-level store shared by every consumer (model picker, task view, sidebar rows):
- * the first subscriber reads the list once and listens to the main-process push, which always
- * carries the complete list. There is no polling and no per-row request; the last unsubscribe
- * drops the listener but keeps the last list so a remount renders it immediately.
- *
- * Device Link has a separate catalogue for each computer in the current account. Task pickers
- * read it on demand, and task rows reuse the result without making their own requests.
- */
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -53,11 +41,6 @@ function pluginEnginesApi(): PluginEnginesApi | null {
   return (window as unknown as { electronAPI?: { maker?: PluginEnginesApi } }).electronAPI?.maker ?? null;
 }
 
-/**
- * The model picker opened with plugin engines in it: ask their plugins to republish their models,
- * like the provider model refresh at the same moment. Main applies a per-plugin cooldown; new
- * models arrive through the change push. Fire-and-forget.
- */
 export function requestPluginEnginesRefresh(targetGhostId?: string): void {
   void pluginEnginesApi()?.refreshPluginEngines?.(targetGhostId).catch((err: unknown) => log.warn('plugin engine refresh failed', err));
 }
@@ -67,13 +50,7 @@ const listeners = new Set<() => void>();
 let detachPush: (() => void) | null = null;
 let detachOwner: (() => void) | null = null;
 let snapshotOwner = getDataOwnerGeneration();
-/** Bumped by every push, so a slower initial read never overwrites a newer pushed list. */
 let generation = 0;
-/**
- * Whether `engines` is what this computer offers now: true once a push or the read of the current
- * subscription has arrived (or that read has failed, so nothing more is coming). The list kept from
- * an earlier subscription is shown meanwhile, but it may miss an engine enabled since.
- */
 let settled = false;
 
 function settle(): void {
@@ -109,7 +86,6 @@ function sanitize(raw: unknown): readonly PluginEngineView[] {
 function attach(): void {
   const api = pluginEnginesApi();
   if (!api?.listPluginEngines || !api.onPluginEnginesChanged) {
-    // No engines can ever arrive here: an empty list is the answer, not a pending read.
     settled = true;
     return;
   }
@@ -154,7 +130,6 @@ function subscribe(listener: () => void): () => void {
       detachOwner = null;
       detachPush?.();
       detachPush = null;
-      // Changes are no longer heard: the kept list is a cache until the next subscription reads again.
       settled = false;
     }
   };
@@ -180,11 +155,6 @@ function unsettledSnapshot(): boolean {
   return false;
 }
 
-/**
- * Whether `usePluginEngines()` already shows this computer's current engines. False while it still
- * shows the list of an earlier visit: wait for it before concluding that an engine does not exist.
- * Pass `enabled = false` when the caller does not read local engines, avoiding an active subscription.
- */
 export function usePluginEnginesSettled(enabled = true): boolean {
   return useSyncExternalStore(
     enabled ? subscribe : subscribeDisabled,
@@ -193,7 +163,6 @@ export function usePluginEnginesSettled(enabled = true): boolean {
   );
 }
 
-/** The engines this computer offers; empty when `enabled` is false or no plugin declares one. */
 export function usePluginEngines(enabled = true): readonly PluginEngineView[] {
   return useSyncExternalStore(
     enabled ? subscribe : subscribeDisabled,
@@ -237,13 +206,11 @@ function isWindowVisible(): boolean {
   return !nativeWindowHidden && (typeof document === 'undefined' || document.visibilityState !== 'hidden');
 }
 
-/** Whether the desktop window is currently visible according to both DOM and Electron hide/minimize signals. */
 export function isPluginEngineWindowVisible(): boolean {
   ensureVisibilityRevalidation();
   return isWindowVisible();
 }
 
-/** Whether an open model picker currently displays catalogs served by or routed through `taskDeviceId`. */
 export function hasActiveControlledPluginEnginePicker(taskDeviceId: string): boolean {
   for (const [key, count] of openPickerKeys) {
     if (count <= 0) continue;
@@ -252,7 +219,6 @@ export function hasActiveControlledPluginEnginePicker(taskDeviceId: string): boo
   return false;
 }
 
-/** Subscribe to window-visibility restoration and open-picker demand changes. */
 export function subscribePluginEnginePickerDemand(listener: () => void): () => void {
   ensureVisibilityRevalidation();
   pickerDemandListeners.add(listener);
@@ -276,8 +242,6 @@ function ensureVisibilityRevalidation(): void {
     document.addEventListener('visibilitychange', revalidateVisibleStaleCatalogues);
   }
   if (!detachNativeWindowHidden && typeof window !== 'undefined') {
-    // Seed from hiddenAnimationGate so catalogues first created while the window is
-    // already hidden/minimized (with backgroundThrottling disabled) do not miss the prior event.
     if (typeof document !== 'undefined') nativeWindowHidden = isWindowHidden();
     const off = (window as unknown as {
       electronAPI?: { onWindowHiddenChange?: (cb: (hidden: boolean) => void) => () => void };
@@ -289,11 +253,6 @@ function ensureVisibilityRevalidation(): void {
   }
 }
 
-/**
- * Invoke a picker's `readCatalogue` callback while capturing the exact remote/routed catalog
- * keys it owns, so only catalogs displayed by an open picker refresh live on
- * `maker:plugin-engines:changed` (no cross-talk across closed split-view pickers).
- */
 export function retainActivePluginEnginePicker(read?: () => void): () => void {
   const captured = new Set<string>();
   const previous = activePickerCaptureSet;
@@ -320,10 +279,8 @@ export function retainActivePluginEnginePicker(read?: () => void): () => void {
   };
 }
 
-/** Cooldown and follow-up read when a picker asks another computer's engine plugins to republish models. */
 export const DEVICE_PLUGIN_ENGINES_REFRESH_MS = 60_000;
 export const DEVICE_PLUGIN_ENGINES_REFRESH_REREAD_MS = 2_500;
-/** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
 export const DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 
 function sameEngineViews(
@@ -337,7 +294,6 @@ function sameEngineViews(
 function isUnsupportedRemoteListError(error: unknown, deviceId: string): boolean {
   const code = extractIpcError(error)?.code;
   if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
-  // A task computer that cannot read plugin engines for its sources yet refuses the read itself.
   if (code === 'INVALID_PARAMS' && parseModelCatalogKey(deviceId)) return true;
   const message = error instanceof Error ? error.message : String(error ?? '');
   return message.includes('CHANNEL_NOT_ALLOWED');
@@ -385,7 +341,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     pushCoalesceTimer = undefined;
   };
   const schedulePushCoalescedRead = () => {
-    // Keep the first coalescing deadline so continuous push bursts never stall or bypass coalescing.
     if (pushCoalesceTimer !== undefined) return;
     const scheduledGeneration = deviceGeneration;
     const timer = setTimeout(() => {
@@ -451,7 +406,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       const link = window.electronAPI?.deviceLink;
       const run = Promise.resolve()
         .then(() => isDataOwnerGenerationCurrent(owner) && readGeneration === deviceGeneration && link
-          // A source read through the task computer (remote control) is keyed by modelCatalogKey.
           ? invokeModelCatalog(link, deviceId, PLUGIN_ENGINES_INVOKE.LIST, [])
           : undefined)
         .then((reply) => {
@@ -480,7 +434,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           current = next;
           for (const subscriber of subscribers.keys()) subscriber();
         })
-        // Old or unreachable hosts leave the catalogue unknown or retain their last result.
         .catch((error: unknown) => {
           if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== deviceGeneration) return;
           const wasSettled = current !== null || unsupported || lastFailedAt > 0;
@@ -511,8 +464,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     },
     ensureLoaded() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
-      // Once the full catalogue for this computer has been read (and not since invalidated),
-      // reuse it instead of re-downloading on scroll or additional rows.
       if ((current !== null && !stale) || pending || unsupported) return;
       if (lastFailedAt > 0 && Date.now() - lastFailedAt < DEVICE_PLUGIN_ENGINES_REREAD_MS) return;
       void catalogue.read();
@@ -589,7 +540,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     },
     notifyChanged() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
-      // Invalidate read freshness without resetting the 60s picker refresh cooldown.
       pickerReadAt.delete(catalogue);
       lastReadAt = 0;
       lastFailedAt = 0;
@@ -597,8 +547,6 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       stale = true;
       if (pending) {
         invalidatedWhilePending = true;
-        // Retain trailing-read intent unconditionally; `finally` re-checks current visibility and
-        // demand when the in-flight read settles so consumers that remount before completion still refresh.
         rereadAfterPending = true;
         return;
       }
@@ -672,32 +620,23 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   return catalogue;
 }
 
-/** Whether mounted task UI needs this catalogue during device bootstrap/reconnect. */
 export function hasRemotePluginEngineSubscribers(deviceId: string): boolean {
   return existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.hasPrefetchSubscribers() ?? false;
 }
 
-/** Whether mounted UI (including an open picker that already loaded this catalogue) is consuming this device's engines. */
 export function hasRemotePluginEngineInterest(deviceId: string): boolean {
   return existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.hasLoadedConsumers() ?? false;
 }
 
-/** One coalesced background catalogue read for a remote computer (used on bootstrap/reconnect). */
 export function prefetchRemotePluginEngines(deviceId: string): Promise<void> {
   if (!deviceId || isSharedTaskPeer(deviceId)) return Promise.resolve();
   return deviceCatalogue(getDataOwnerGeneration(), deviceId).prefetch();
 }
 
-/** Keep cached icons while a remote computer is transiently offline, but refresh on reconnect. */
 export function markRemotePluginEnginesStale(deviceId: string): void {
   existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.markStale();
 }
 
-/**
- * Handle a remote `maker:plugin-engines:changed` push: immediately mark the device's direct
- * catalogue and any existing routed catalogues referencing this source stale, and schedule a
- * bounded coalesced refresh only for catalogues with visible active demand.
- */
 export function notifyRemotePluginEnginesChanged(deviceId: string): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   if (!catalogues) return;
@@ -709,12 +648,6 @@ export function notifyRemotePluginEnginesChanged(deviceId: string): void {
   }
 }
 
-/**
- * Handle a task host's non-forwardable `maker:controlled-plugin-engines:changed` push:
- * mark the affected routed plugin catalogue (or all routed catalogues served through
- * `taskDeviceId` when `sourceDeviceId` is omitted) stale even when pickers are closed,
- * and schedule a coalesced refresh only where visible demand exists.
- */
 export function notifyControlledPluginEnginesChanged(taskDeviceId: string, sourceDeviceId?: string): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   if (!catalogues) return;
@@ -726,12 +659,10 @@ export function notifyControlledPluginEnginesChanged(taskDeviceId: string, sourc
   }
 }
 
-/** Drop cached engines and discard in-flight reads when a computer is revoked, removed or disabled. */
 export function evictRemotePluginEngines(deviceId: string): void {
   existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.evict();
 }
 
-/** Drop data and in-flight reads routed through this task computer. */
 export function evictControlledPluginEngines(taskDeviceId: string): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   for (const [key, catalogue] of catalogues ?? []) {
@@ -739,7 +670,6 @@ export function evictControlledPluginEngines(taskDeviceId: string): void {
   }
 }
 
-/** Only active task headers reload after the host confirms which sources are still available. */
 export function refreshControlledPluginEngines(taskDeviceId: string, sourceIds: ReadonlySet<string>): void {
   const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
   for (const [key, catalogue] of catalogues ?? []) {
@@ -753,7 +683,6 @@ function unreadSnapshot(): null {
   return null;
 }
 
-/** Reads on entry/reconnect when requested. `'once'` reuses an existing catalogue; `refresh` asks plugins to republish models. */
 export function useRemotePluginEngines(
   deviceId?: string,
   readOnEntry: boolean | 'once' = false,
@@ -797,20 +726,9 @@ export function useRemotePluginEngines(
   return { engines: remoteEngines, settled: remoteSettled, read, refresh };
 }
 
-/**
- * A picker that lists other computers' engines asks each of them when it opens. Opening it again
- * right away reuses the answer instead of asking every computer once more.
- */
 export const DEVICE_PLUGIN_ENGINES_REREAD_MS = 15_000;
 const pickerReadAt = new WeakMap<DeviceCatalogue, number>();
 
-/**
- * The engine lists of several other computers of this account, for a picker that offers their
- * engines next to this computer's (new-task draft). Nothing is read until `read()` is called — the
- * picker calls it when it opens: one read-only request per computer, at most once per
- * DEVICE_PLUGIN_ENGINES_REREAD_MS; a computer keeps its last answer in between.
- * `null` = that computer has not answered yet (or could not be reached).
- */
 export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOnReconnect = false): {
   catalogues: ReadonlyMap<string, readonly PluginEngineView[] | null>;
   settled: ReadonlyMap<string, boolean>;
@@ -834,13 +752,11 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOn
     }
   }, [sources]);
   const subscribe = useCallback((listener: () => void) => {
-    // Picker candidates read on demand. A visible settings list can also recover on reconnect.
     const offs = sources.map((source) => source.catalogue.subscribe(listener, prefetchOnReconnect));
     return () => {
       for (const off of offs) off();
     };
   }, [sources, prefetchOnReconnect]);
-  // One map per distinct set of answers, so consumers re-render only when a computer's list changed.
   const cache = useRef<{
     sources: typeof sources;
     parts: Array<readonly PluginEngineView[] | null>;
@@ -876,7 +792,6 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOn
   return { catalogues, settled, read };
 }
 
-/** Engine behind a task's `providerId` (`acp-plugin:<ghostId>:<harnessId>`), or null when it is gone. */
 export function findPluginEngine(
   list: readonly PluginEngineView[],
   providerId: string | null | undefined,
@@ -886,38 +801,21 @@ export function findPluginEngine(
   return list.find((engine) => engine.key === key || engine.providerId === providerId) ?? null;
 }
 
-/**
- * Name to show for a plugin-engine task: the engine's name, or the generic 「插件引擎」 label
- * once the plugin is turned off or removed (never a built-in Harness name).
- */
 export function usePluginEngineName(providerId: string | null | undefined): string {
   return usePluginEngineIdentity(providerId).name;
 }
 
-/**
- * Name and mark for a plugin-engine task: the engine's name and its plugin's icon, or the generic
- * label and no icon (the caller draws the generic engine mark) once the plugin is gone.
- *
- * For a remote computer (`deviceId`), shares one initial catalogue read across every mounted task
- * row for that computer so sidebar icons resolve without opening a task first.
- */
 export function usePluginEngineIdentity(
   providerId: string | null | undefined,
   deviceId?: string,
   options?: {
-    /** False while the remote computer is known to be disconnected/connecting: keep cached icon, skip new read. */
     readRemote?: boolean;
-    /** Omit the generic label on surfaces where the engine name is optional. */
     fallbackName?: boolean;
   },
 ): {
-  /** Execution-harness display name (e.g. "Antigravity" for Antigravity). */
   name: string;
-  /** Execution-harness icon data URL (e.g. Antigravity silhouette for Antigravity). */
   iconDataUrl?: string;
-  /** Model-provider display name (e.g. "Google Gemini" or user-renamed provider name). */
   providerName: string;
-  /** Model-provider icon data URL (e.g. Google Gemini star for Antigravity). */
   providerIconDataUrl?: string;
 } {
   const { t } = useTranslation();
@@ -956,7 +854,6 @@ export function usePluginEngineIdentity(
   };
 }
 
-/** Test seam: forget the shared list and listener between cases. */
 export function resetPluginEnginesStoreForTests(): void {
   detachPush?.();
   detachPush = null;

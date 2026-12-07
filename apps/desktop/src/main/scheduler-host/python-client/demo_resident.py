@@ -19,16 +19,13 @@ def handle(event):
     seq = event.get("seq")
     trigger = event.get("trigger", "")
 
-    # 状态读写仅在脚本能力里声明了 state.get / state.set 时可用。
-    # 未授权时宿主回 UNSUPPORTED_CAPABILITY——演示脚本降级为无状态模式。
     try:
-        prev = maker_client.state_read("cursor")  # -> {"found": bool, "value": ...}
+        prev = maker_client.state_read("cursor")
         prev_value = prev.get("value") if isinstance(prev, dict) else None
     except Exception:
         prev_value = None
 
     if trigger == "manual":
-        # 长耗时处理:宿主可发 cancel 帧放弃本事件,客户端会把结果作废并回 CANCELLED。
         import time
 
         time.sleep(2)

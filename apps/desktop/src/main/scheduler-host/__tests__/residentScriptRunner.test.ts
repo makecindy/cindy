@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResidentScriptExecutor, type ResidentExecutorOptions } from '../resident-script-runner.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.js';
 
-// 生产进程树扫描走 worker 的 .js 入口（构建后才存在）。测试里换成同步扫描，
-// 让后代清理用例验证真实进程表而不是被 MODULE_NOT_FOUND 静默降级。
 vi.mock('../../process-monitor/agent-scan.js', async importOriginal => {
   const original = await importOriginal<typeof import('../../process-monitor/agent-scan.js')>();
   return { ...original, scanOsProcesses: async () => original.scanOsProcessesSync() };
@@ -139,7 +137,6 @@ afterEach(async () => {
     try {
       child.kill();
     } catch {
-      // already gone
     }
   }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {});

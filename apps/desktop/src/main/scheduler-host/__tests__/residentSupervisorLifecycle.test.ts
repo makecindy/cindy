@@ -79,11 +79,8 @@ function schedule(overrides: Partial<Schedule> = {}): Schedule {
 type FakeOptions = {
   exitOnStop?: boolean;
   ready?: boolean;
-  /** 启动后未发 ready 就退出，用来验证硬熔断路径。 */
   exitOnStart?: boolean;
-  /** 在 start 后延迟这么久再发 ready（fake timer 下单位毫秒）。 */
   readyAfterMs?: number;
-  /** ready 之后再过这么久就退出（fake timer 下单位毫秒），用来验证「只握手不干活」的退避。 */
   exitAfterReadyMs?: number;
   sendEvent?: (seq: number) => Promise<unknown>;
   dropped?: number;
@@ -229,8 +226,6 @@ describe('ResidentSupervisor lifecycle', () => {
     });
     const input = schedule();
     await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
-    // 每次心跳都自报 1MB：不能让宿主侧连续超限计数被清零。重启后代次会换执行体，
-    // 心跳必须发给当前执行体，否则用例会先撞上心跳超时而不是内存上限。
     for (let i = 0; i < 30; i += 1) {
       const current = fakes[fakes.length - 1]!.executor as unknown as { options: ResidentExecutorOptions };
       current.options.onHeartbeat({ type: 'heartbeat', protocol: 'cindy-script/1', memoryBytes: 1024 * 1024 });
@@ -257,7 +252,6 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect((await outcome)?.message).toMatch(/启动超时|未发出 ready/);
     expect(fakes[0]!.state.killCalls).toBe(1);
-    // 启动超时是可重试故障，不应打成「未 ready 硬熔断」。
     await vi.advanceTimersByTimeAsync(1_000);
     expect(supervisor.statusFor(input.id).state).not.toBe('circuit_open');
     await vi.advanceTimersByTimeAsync(1_500);
@@ -265,14 +259,10 @@ describe('ResidentSupervisor lifecycle', () => {
   });
 
   it('keeps backing off when a script readies and then crashes immediately', async () => {
-    // PR #15827 review (P2)：每次收到 ready 就把重试计数清零，会让「握手成功但立刻崩溃」
-    // 的脚本永远停在最小退避（1s）上，形成崩溃风暴。只有稳定运行过才算重启成功。
     const { supervisor, fakes } = harness({ fake: { ready: true, exitAfterReadyMs: 50 } });
     const input = schedule({ residentConfig: config({ maxRestartsPerHour: 50, breakerCooldownMs: 600_000 }) });
     await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
 
-    // 20 秒窗口。若退避被 ready 清零，每轮都是 1s，能拉起约 20 次；
-    // 正确行为是 1s,2s,4s,8s… 累计只够 4~5 次。
     await vi.advanceTimersByTimeAsync(20_000);
     const crashes = fakes.length;
     expect(crashes).toBeGreaterThanOrEqual(2);
@@ -292,7 +282,6 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1_600);
     await started;
     expect(fakes).toHaveLength(1);
-    // 心跳超时 → 杀 → 退避 1s；第二个实例启动慢于心跳超时，但不能被当死。
     await vi.advanceTimersByTimeAsync(2_000);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(fakes).toHaveLength(2);
@@ -313,7 +302,6 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
     await expect(started).rejects.toThrow(/aborted/);
-    // 取消等待不等于停掉执行体：不应把刚拉起的子进程杀掉。
     expect(fakes[0]!.state.stopCalls).toBe(0);
     await vi.advanceTimersByTimeAsync(500);
     expect(supervisor.statusFor(input.id).state).toBe('ready');
@@ -326,7 +314,6 @@ describe('ResidentSupervisor lifecycle', () => {
   });
 
   it('still enforces the start deadline after the only caller cancels its wait', async () => {
-    // PR #15827 review (P1)：调用方的取消只结束「等」，启动期限与执行体本身不受影响。
     const { supervisor, fakes } = harness({ fake: { ready: false } });
     const input = schedule();
     const controller = new AbortController();
@@ -340,7 +327,6 @@ describe('ResidentSupervisor lifecycle', () => {
     await expect(started).rejects.toThrow(/aborted/);
     expect(fakes[0]!.state.killCalls).toBe(0);
 
-    // 没有第二个调用方时，实例级启动期限仍要兜底把起不来的执行体杀掉。
     await vi.advanceTimersByTimeAsync(1_100);
     expect(fakes[0]!.state.killCalls).toBe(1);
     expect(supervisor.statusFor(input.id).state).not.toBe('circuit_open');
@@ -606,7 +592,6 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(2_500);
     expect(fakes).toHaveLength(2);
     expect(supervisor.statusFor(input.id).state).toBe('backoff');
-    // 心跳死亡 1 次 + 第二次启动超时 1 次；退出回调与启动等待不能各记一次。
     expect(supervisor.statusFor(input.id).restartCount).toBe(2);
   });
 
@@ -704,7 +689,6 @@ describe('ResidentSupervisor lifecycle', () => {
   });
 
   it('skips orphan sweeps entirely on a passive instance', async () => {
-    // PR #15827 review (P1)：双开时被动实例手动 Run now 不能把正式实例的健康租约当孤儿。
     const { supervisor, leaseStore, fakes } = harness({ supervisor: { isPassive: () => true } });
     const list = vi.spyOn(leaseStore, 'list');
     const input = schedule();
@@ -880,7 +864,6 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes[0]!.state.killCalls).toBe(0);
     expect(supervisor.statusFor(input.id).state).toBe('ready');
 
-    // 启动后并发触发的清扫仍必须跳过本实例持有的执行体。
     expect(await supervisor.sweepOrphans()).toBe(0);
     expect(killed).toEqual([8_888]);
     expect(fakes[0]!.state.killCalls).toBe(0);

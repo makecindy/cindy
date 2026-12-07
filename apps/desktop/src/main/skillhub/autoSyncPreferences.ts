@@ -1,10 +1,3 @@
-/**
- * skillhub/autoSyncPreferences.ts — local opt-out state for product auto-sync.
- *
- * Registry records what is installed on disk. This file records user intent:
- * when a user uninstalls an auto-sync candidate, keep future auto-sync runs
- * quiet until the user manually installs that skill again.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -32,7 +25,6 @@ interface PreferenceStore {
   schemaVersion: 1;
   ignoredSkills: IgnoredSkill[];
   autoSyncCandidates: AutoSyncCandidateSkill[];
-  /** Offline removals affect shared device files until an explicit manual install. */
   pendingOfflineUninstalls: string[];
 }
 

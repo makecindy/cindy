@@ -38,16 +38,11 @@ type PolicyState =
 interface GiftCardPurchaseDialogProps {
   open: boolean;
   offers: GiftCardOfferEntry[];
-  /** 账号昵称；署名默认用它，用户可以改。 */
   accountName: string | null;
   onClose: () => void;
   onSubmit: (request: CreateBillingGiftCardOrderRequest, unitAmount: string) => void;
 }
 
-/**
- * 购买礼品卡：左边始终是对方收到的样子（卡面、印在卡上的金额、署名与留言），右边选卡面、
- * 面额（固定面额，或在后台给的范围内自己填）、张数并填写署名与留言。付款交给计费页已有的支付弹窗。
- */
 export function GiftCardPurchaseDialog({
   open,
   offers,
@@ -58,7 +53,6 @@ export function GiftCardPurchaseDialog({
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const [policyState, setPolicyState] = useState<PolicyState>({ kind: 'loading' });
-  // 用户点选的卡面；没点过时为 null，默认选列表里的第一张（服务端给的顺序）。
   const [faceCode, setFaceCode] = useState<string | null>(null);
   const [offerCode, setOfferCode] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
@@ -69,24 +63,18 @@ export function GiftCardPurchaseDialog({
   const customInputRef = useRef<HTMLInputElement>(null);
   const focusCustomRef = useRef(false);
   const requestRef = useRef(0);
-  // 这次打开后用户改过署名：之后读到的规则（慢请求、失败后重试）不能再用默认署名覆盖它。
   const senderEditedRef = useRef(false);
 
   const policy = policyState.kind === 'ready' ? policyState.policy : null;
-  // 服务端下发的卡面（底图、金额印法、名称）：新卡面不用发版就能选、能画。
   const faceStyles = useMemo(
     () => new Map((policy?.faceCatalog ?? []).map((face) => [face.code, face])),
     [policy],
   );
-  // 按服务端给的顺序列出允许的卡面：有服务端卡面的都能选；没有（旧服务端、或这一项不合法）时只留
-  // 本版本认识的。规则还没读到时先列出本地卡面（此时不能付款）；一个能画的都没有时不给，也不能付款，
-  // 不退回全部本地卡面。
   const faces = useMemo<string[]>(() => {
     if (!policy) return [...GIFT_CARD_FACES];
     const bundled = new Set<string>(GIFT_CARD_FACES);
     return policy.faces.filter((face) => faceStyles.has(face) || bundled.has(face));
   }, [policy, faceStyles]);
-  // 没点选过、或点选的卡面不在允许范围内时，用第一张允许的卡面。
   const selectedFace = faceCode !== null && faces.includes(faceCode) ? faceCode : faces[0] ?? null;
   const previewFace = selectedFace ?? GIFT_CARD_FACES[0];
 
@@ -96,14 +84,12 @@ export function GiftCardPurchaseDialog({
     try {
       const next = await billingApi.getGiftCardPurchasePolicy();
       if (request !== requestRef.current) return;
-      // 弹窗里的金额与上限都按本区域余额币种展示和换算：规则的币种对不上就不能拿来付款。
       setPolicyState(next.currency.toLowerCase() === BILLING_CURRENCY ? { kind: 'ready', policy: next } : { kind: 'error' });
     } catch {
       if (request === requestRef.current) setPolicyState({ kind: 'error' });
     }
   };
 
-  // 每次打开都重读限制：24 小时内的剩余张数随刚完成的购买变化。
   useEffect(() => {
     if (!open) {
       requestRef.current += 1;
@@ -117,7 +103,6 @@ export function GiftCardPurchaseDialog({
     setPurchaseOptionId(null);
     setCustomAmount('');
     void loadPolicy();
-    // 只在打开时初始化；loadPolicy 只读写本组件状态。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -131,12 +116,10 @@ export function GiftCardPurchaseDialog({
   const customRange = customEntry ? customGiftCardRange(customEntry.offer, policy) : null;
   const customParsed = customRange ? parseCustomGiftCardAmount(customAmount, customRange) : null;
   const customValue = customParsed && 'amount' in customParsed ? customParsed.amount : null;
-  /** 单张面额；自填还没填好时为 null。张数上限按已填的面额算，没填好时按可填的最低面额算。 */
   const unitOf = (entry: GiftCardOfferEntry) =>
     entry.kind === 'fixed' ? entry.offer.amount : customValue;
   const capOf = (entry: GiftCardOfferEntry) => {
     if (!policy) return 0;
-    // 自填范围与单张面额范围不重叠：没有能填的面额，这个方案不可用（按钮置灰、不默认选中）。
     if (entry.kind === 'custom' && !customRange) return 0;
     return maxGiftCardQuantity(policy, unitOf(entry) ?? customRange?.min ?? entry.offer.minAmount ?? '0');
   };
@@ -155,7 +138,6 @@ export function GiftCardPurchaseDialog({
   const unitAmount = selected ? unitOf(selected) : null;
   const total = unitAmount === null ? null : giftCardOrderTotal(unitAmount, effectiveQuantity);
   const amountOf = (value: string) => formatGiftCardAmount(value, BILLING_CURRENCY, locale);
-  // 规则读到之前输入框按默认上限放行；读到的上限更小时，已填的内容不会被截断，付款前按它校验。
   const senderTooLong = policy !== null && senderName.length > policy.maxSenderNameLength;
   const messageTooLong = policy !== null && message.trim().length > policy.maxMessageLength;
   const canPay = Boolean(
@@ -175,7 +157,6 @@ export function GiftCardPurchaseDialog({
         })
     : null;
 
-  // 点「自定义」后把光标放进金额输入框；只在用户点选时移动焦点，打开弹窗时不抢。
   useEffect(() => {
     if (focusCustomRef.current && selected?.kind === 'custom') {
       focusCustomRef.current = false;
@@ -213,7 +194,6 @@ export function GiftCardPurchaseDialog({
       hours: policy.windowHours,
       remaining: policy.remaining,
     });
-    // 单笔总额上限（如支付宝）卡住张数时一并说明，不然用户不明白为什么加不上去。
     if (
       policy.maxOrderAmount !== null &&
       selected &&
@@ -530,10 +510,8 @@ export function GiftCardPurchaseDialog({
                 </div>
               )}
 
-              {/* 付款前写明退款规则：已领取或兑换的卡不退，未领取的卡由客服按规则处理（服务端不限时限）。 */}
               <div className="space-y-1 text-12 text-[var(--text-secondary)]">
                 <p>{t('billing.giftCardPurchase.refundNote')}</p>
-                {/* 付款即同意礼品卡条款：链接经系统浏览器打开，地址按构建区域分流（legalLinks）。 */}
                 <p>
                   {parseLegalSegments(t('billing.giftCardPurchase.termsNote')).map((segment, index) =>
                     segment.kind === 'text' ? (

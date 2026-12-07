@@ -1,4 +1,5 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import type { ProviderView } from '@cindy/model-providers';
 
 import {
   useProviderSharePendingRequests,
@@ -17,6 +18,9 @@ import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
 import { useProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
+import { useModelAccessCreditUsageResult } from '@/hooks/useModelAccessCreditUsage';
+import { useClaudeAccountUsageResult } from '@/hooks/useClaudeAccountUsage';
+import { useXdAssetPrimaryAction } from '@/hooks/useXdAssetPrimaryAction';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import {
   deleteCustomProvider,
@@ -25,12 +29,57 @@ import {
   updateCustomProvider,
 } from '@/lib/customProviders';
 import { resetModelVisibilities } from '@/state/modelVisibilityPrefs';
-import { localProvidersPageApi, type ProvidersPageApi } from './providersPageApi';
+import type { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
+import { localProvidersPageApi, ProvidersPageApiContext, type ProvidersPageApi } from './providersPageApi';
 import { useProviderSubscriptionCard } from './useProviderSubscriptionCard';
 import { useProviderTasksInUse } from './useProviderTasksInUse';
 import { useOpenAiAccountGroup } from './OpenAiAccountGroupSection';
+import { useOwnRemoteProviderList } from './OwnRemoteProviders';
+import { useOwnRemotePluginEngines } from './OwnRemotePluginEngines';
 
-/** The page's calls plus the custom provider and visibility writes only the page itself makes. */
+export const LOCAL_ONLY_PROVIDERS_PAGE_FEATURES = [
+  'smartRouting',
+  'fileImport',
+  'localAppImport',
+  'otherDevices',
+  'pluginEngines',
+  'subscriptionAccounts',
+  'accountGroups',
+  'runLocation',
+  'localRuntimes',
+  'cindyCredit',
+  'providerIcon',
+  'pickerHide',
+  'speechModels',
+] as const;
+
+export const SOURCE_PROVIDERS_PAGE_FEATURES = [
+  'order',
+  'rename',
+  'remove',
+  'disable',
+  'remoteAccess',
+  'refreshModels',
+  'cliScan',
+  'setup',
+  'disconnect',
+  'cindyAccess',
+  'byok',
+  'codexLimits',
+  'accountUsage',
+  'shareReceived',
+  'shareJoin',
+  'byokRefresh',
+  'modelSettings',
+  'resetName',
+  'modelPanel',
+  'deviceCredit',
+] as const;
+
+export type ProvidersPageFeature =
+  | (typeof LOCAL_ONLY_PROVIDERS_PAGE_FEATURES)[number]
+  | (typeof SOURCE_PROVIDERS_PAGE_FEATURES)[number];
+
 export interface ProvidersPageSourceApi extends ProvidersPageApi {
   customProviders: {
     update: typeof updateCustomProvider;
@@ -39,13 +88,10 @@ export interface ProvidersPageSourceApi extends ProvidersPageApi {
     fetchModelsForRefresh: typeof fetchCustomProviderModelsForRefresh;
   };
   resetModelVisibilities: typeof resetModelVisibilities;
+  accountUsage?: Parameters<typeof useProviderAccountUsage>[4];
+  readProvider?: (providerId: string) => Promise<ProviderView | undefined>;
 }
 
-/**
- * The page's subscriptions. A source is fixed for the lifetime of a mounted page (another
- * device's page is keyed by its device), so calling these is calling the same hooks in the
- * same order on every render.
- */
 export interface ProvidersPageHooks {
   useProviders: typeof useProviders;
   useCodexAuth: typeof useCodexAuth;
@@ -67,23 +113,27 @@ export interface ProvidersPageHooks {
   useProviderShareReceived: typeof useProviderShareReceived;
   useRemoteProviderDisable: typeof useRemoteProviderDisable;
   useProviderOAuthDeviceCode: typeof useProviderOAuthDeviceCode;
+  useOwnRemoteProviderList: typeof useOwnRemoteProviderList;
+  useOwnRemotePluginEngines: typeof useOwnRemotePluginEngines;
+  useModelAccessCreditUsageResult: typeof useModelAccessCreditUsageResult;
+  useClaudeAccountUsageResult: typeof useClaudeAccountUsageResult;
+  useXdAssetPrimaryAction: typeof useXdAssetPrimaryAction;
+  useProviderLoginPrompt: (providerId: string | undefined) => ReactNode;
 }
 
-/** Where the providers page reads and writes. Only this computer for now. */
 export interface ProvidersPageSource {
-  target: { kind: 'local' };
+  target: { kind: 'local' } | { kind: 'remote'; deviceId: string; deviceName: string };
   api: ProvidersPageSourceApi;
   hooks: ProvidersPageHooks;
+  can: (feature: ProvidersPageFeature) => boolean;
+  DeviceCredit?: ComponentType;
 }
 
-// Looks each import up when called, as the page's direct imports did, so loading this module
-// reads no binding early (module cycles, partial test mocks).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function atCall<T extends (...args: any[]) => any>(get: () => T): T {
   return ((...args: Parameters<T>) => get()(...args)) as T;
 }
 
-// Inherits the call-time getters of the shared local calls.
 const localSourceApi: ProvidersPageSourceApi = Object.assign(
   Object.create(localProvidersPageApi) as ProvidersPageApi,
   {
@@ -97,7 +147,6 @@ const localSourceApi: ProvidersPageSourceApi = Object.assign(
   },
 );
 
-/** This computer, through the same calls and hooks the page used before. */
 export const localProvidersPageSource: ProvidersPageSource = {
   target: { kind: 'local' },
   api: localSourceApi,
@@ -122,12 +171,26 @@ export const localProvidersPageSource: ProvidersPageSource = {
     useProviderShareReceived: atCall(() => useProviderShareReceived),
     useRemoteProviderDisable: atCall(() => useRemoteProviderDisable),
     useProviderOAuthDeviceCode: atCall(() => useProviderOAuthDeviceCode),
+    useOwnRemoteProviderList: atCall(() => useOwnRemoteProviderList),
+    useOwnRemotePluginEngines: atCall(() => useOwnRemotePluginEngines),
+    useModelAccessCreditUsageResult: atCall(() => useModelAccessCreditUsageResult),
+    useClaudeAccountUsageResult: atCall(() => useClaudeAccountUsageResult),
+    useXdAssetPrimaryAction: atCall(() => useXdAssetPrimaryAction),
+    useProviderLoginPrompt: () => null,
   },
+  can: () => true,
 };
 
-// Defaults to this computer, so the page rendered without a provider keeps its local behaviour.
 const ProvidersPageSourceContext = createContext<ProvidersPageSource>(localProvidersPageSource);
 
 export function useProvidersPageSource(): ProvidersPageSource {
   return useContext(ProvidersPageSourceContext);
+}
+
+export function ProvidersPageSourceProvider({ source, children }: { source: ProvidersPageSource; children: ReactNode }) {
+  return (
+    <ProvidersPageSourceContext.Provider value={source}>
+      <ProvidersPageApiContext.Provider value={source.api}>{children}</ProvidersPageApiContext.Provider>
+    </ProvidersPageSourceContext.Provider>
+  );
 }

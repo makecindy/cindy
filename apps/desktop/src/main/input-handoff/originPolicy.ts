@@ -1,6 +1,5 @@
 import type { InputHandoffOriginWarning } from '@cindy/device-link';
 
-/** Browsers whose page origin is the meaningful identity of what the owner types into. */
 const BROWSER_BUNDLES = [
   'com.google.chrome',
   'com.apple.safari',
@@ -22,10 +21,6 @@ export function isBrowserBundle(bundleId: string): boolean {
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 
-/**
- * Display origin plus a phishing-relevant warning. Origin is shown verbatim so
- * the owner sees where the value goes; warnings only add caution, never block.
- */
 export function classifyOrigin(
   rawUrl: string,
   browser: boolean,

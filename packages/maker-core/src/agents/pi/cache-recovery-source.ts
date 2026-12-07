@@ -1,4 +1,3 @@
-/** Runs inside unmodified Pi, after every extension payload hook. */
 export const PI_CACHE_RECOVERY_SOURCE = String.raw`
 function installCindyCacheRecovery(pi) {
   const supported = (api) => api === 'openai-completions' || api === 'openai-responses';

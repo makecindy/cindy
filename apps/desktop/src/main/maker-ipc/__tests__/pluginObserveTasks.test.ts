@@ -81,8 +81,6 @@ function insert(id: string, workingDir: string | null, updatedAt: number, extra 
   if (extra) db.prepare(`UPDATE sessions SET ${extra} WHERE id = ?`).run(id);
 }
 
-// SQLite: project lists include local records using another Agent device or shared provider.
-// A known dialogue or SSH task is also readable by ID independently of the project registry.
 it('lists registered project metadata and looks up known ordinary session IDs across workspaces', async () => {
   insert('recent', '/repo', 30);
   insert('worktree', '/repo/.cindy-worktrees/branch', 10, 'last_activity_at = 50');
@@ -143,7 +141,6 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   ]));
 });
 
-// The sidebar shows worktree creation before an Agent turn starts. Both plugin reads use that same state.
 it('projects worktree creation and failure only for active records', async () => {
   insert('queued', '/repo', 1);
   insert('failed', '/repo', 2);
@@ -163,8 +160,6 @@ it('projects worktree creation and failure only for active records', async () =>
   ]);
 });
 
-// SQLite regression: Desktop owns a Worker permission card separately from the Lead's turn.
-// Checking Agent Island alone returned running or done while the card still awaited a decision.
 it('reads a pending Desktop Worker permission until its owner changes or the card settles', async () => {
   insert('lead', '/repo', 1);
   const bridge = new OrcaWorkerPermissionConfirmBridge({ broadcast: () => {} });
@@ -211,7 +206,6 @@ it('returns only still-visible local rows after reading their sidebar activity',
   ]);
 });
 
-// unit: sidebar parity for Orca leads (orcaLeadWorkerAttention.ts) — a lead must not look idle while its worker waits or failed.
 it('lifts local worker error and awaiting onto the lead with one batched activity read', async () => {
   for (const id of ['lead-wait', 'lead-error', 'lead-remote', 'lead-done']) insert(id, '/repo', 1, "orca_role = 'lead'");
   for (const id of ['w-wait', 'w-error', 'w-remote', 'w-old']) insert(id, '/repo', 1, "orca_role = 'worker'");
@@ -248,7 +242,6 @@ it('rejects unregistered or missing projects and opens only listable tasks', asy
   await expect(assertPluginObservableTask('missing')).rejects.toThrow('TARGET_UNAVAILABLE');
 });
 
-// Unit coverage for the status-only contract. The old projection mock could hide a body in the DB worker reply.
 it('batches visible terminal hints and preserves native completion, interruption, clear and rewind semantics', async () => {
   const errors = [
     ['malformed', 'private-error-body', 'error'],
@@ -275,7 +268,6 @@ it('batches visible terminal hints and preserves native completion, interruption
   message.run('unread', 'error', 'private-error-body', 20, null);
   mocks.phases.set('unread', { phase: 'completed', attention: true });
 
-  // SQLite evaluates this view column only when a query actually touches the body.
   db.function('error_content', (role, content) => {
     if (role !== 'error') throw new Error('Ordinary message body read');
     return content;
@@ -290,13 +282,12 @@ it('batches visible terminal hints and preserves native completion, interruption
     { id: 'completed', status: 'idle' }, { id: 'cleared', status: 'idle' },
     { id: 'interrupted', status: 'error' }, { id: 'unread', status: 'error' },
   ]);
-  expect(readDb.mock.calls).toHaveLength(3); // facts, batched error hints, final IDs for the local page
+  expect(readDb.mock.calls).toHaveLength(3);
   expect(JSON.stringify(readDb.mock.results)).not.toContain('private-');
   readDb.mockClear();
   await expect(listPluginSessionStatuses(ids, 'device-link')).resolves.toEqual(statuses);
-  expect(readDb.mock.calls).toHaveLength(2); // remote delivery checks IDs in the dispatcher
+  expect(readDb.mock.calls).toHaveLength(2);
 
-  // Dismissing the error exposes the still-unread completion on the same session.
   db.prepare('UPDATE stored_messages SET content = ? WHERE session_id = ?').run('{"dismissed":true}', 'unread');
   await expect(listPluginSessionStatuses(['unread'])).resolves.toEqual([{ id: 'unread', status: 'done' }]);
 });

@@ -22,7 +22,6 @@ export interface MessageLike {
   type?: string | number;
 }
 
-/** 服务器频道 / thread 消息（在 MessageLike 之上多了 guild、父频道、提及与成员信息）。 */
 export type GuildMessageLike = MessageLike & {
   guildId?: string | null;
   guild?: { name?: string } | null;
@@ -51,11 +50,8 @@ export interface StickerLike {
   name?: string;
 }
 
-/** 服务器频道消息的路由信息；缺省 = 私聊（senderId 取发言人）。 */
 export interface InboundRoute {
-  /** 编排层路由键：频道是 lane id（`g/...`），私聊缺省为发言人 id。 */
   senderId: string;
-  /** 覆盖正文（频道里已去掉对机器人的 @）。 */
   text: string;
   interactionSource: NonNullable<IMMessageEvent['interactionSource']>;
   speaker: NonNullable<IMMessageEvent['speaker']>;
@@ -64,11 +60,8 @@ export interface InboundRoute {
 export interface InboundContext {
   contextId: string;
   download: (url: string) => Promise<Uint8Array>;
-  /** host 媒体总仓: 图片与音视频入内容寻址仓; 缺省时这类附件标不支持。 */
   media?: IMHostMediaCache;
-  /** host 文件暂存: 非媒体文件; 缺省时标不支持。均不写 legacy 目录。 */
   files?: IMHostFileStaging;
-  /** 暂存成功后的回滚句柄 — 下载期间配置换代时由调用方逐个调用。 */
   stagedDiscards?: Array<() => Promise<void>>;
 }
 
@@ -79,7 +72,6 @@ export async function normalizeInboundMessage(
 ): Promise<IMMessageEvent | null> {
   const chatId = m.channelId ?? m.channel?.id ?? '';
   if (!chatId) {
-    // 缺少频道的 partial 事件不能投递，避免把未知来源内容路由进会话。
     return null;
   }
   const attachments: IMAttachment[] = [];
@@ -97,9 +89,7 @@ export async function normalizeInboundMessage(
   for (let i = 0; i < messageAttachments.length; i += 1) {
     const attachment = messageAttachments[i];
     const originalName = attachment.name ?? attachment.filename ?? attachment.id ?? 'attachment';
-    // 平台附件 id 全局唯一, 缺失时退 `msgId-序号` —— host 据此免重下。
     const token = attachment.id ?? `${m.id}-${i}`;
-    // 去处只由共用判据决定(MIME 与扩展名任一命中; contentType 常缺或给 octet-stream)。
     const { kind: destination, mimeType } = classifyInboundAttachment(attachment.contentType, originalName);
     const unsupportedType =
       destination === 'av' ? (mimeType.startsWith('audio/') ? 'audio' : 'video') : destination;
@@ -108,7 +98,6 @@ export async function normalizeInboundMessage(
       unsupported.push({ type: 'oversize', label: originalName });
       continue;
     }
-    // 没有受控去处就不下载: 图片/音视频要媒体总仓, 其余要文件暂存。
     const canStore =
       destination === 'image'
         ? Boolean(ctx.media)
@@ -129,7 +118,6 @@ export async function normalizeInboundMessage(
     }
     try {
       if (destination === 'image') {
-        // 落库前一律可回收暂存(staging): 换代可回滚; 消息落库时由 host pin 成用户附件。
         const promoted = await ctx.media!.cacheImage({ integration: 'discord', token, buffer, mimeType, staging: true });
         if (promoted.discard) ctx.stagedDiscards?.push(promoted.discard);
         attachments.push({
@@ -155,7 +143,6 @@ export async function normalizeInboundMessage(
         attachments.push({ kind: 'file', absPath: staged.absPath, originalName, mimeType });
       }
     } catch {
-      // host 仓拒收(白名单外格式 / 未就绪): 如实标不支持, 不降级写 legacy 目录。
       unsupported.push({ type: unsupportedType, label: originalName });
     }
   }
@@ -200,10 +187,6 @@ function isVoiceMessage(m: MessageLike): boolean {
   return m.type === 'voice' || m.type === 'VoiceMessage';
 }
 
-/**
- * 消息是否直接 @ 了机器人本人。@everyone / @here / 角色提及不算召唤；
- * 回复机器人且带提醒时 Discord 会把机器人放进 mentions，等同于 @。
- */
 export function isBotMentioned(
   m: { mentions?: { has(user: string, options?: Record<string, boolean>): boolean } },
   botUserId: string,
@@ -212,7 +195,6 @@ export function isBotMentioned(
   return m.mentions.has(botUserId, { ignoreRoles: true, ignoreEveryone: true });
 }
 
-/** 去掉正文里对机器人的 @（`<@id>` / `<@!id>`），其他人的 @ 保持原样。 */
 export function stripBotMention(content: string, botUserId: string): string {
   if (!botUserId) return content.trim();
   return content.split(`<@${botUserId}>`).join('').split(`<@!${botUserId}>`).join('').trim();

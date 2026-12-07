@@ -114,7 +114,6 @@ function reuseExistingFtsRows(db: Database.Database): boolean {
   return !missingFtsRow;
 }
 
-/** Restores the data-bearing rowid map together with the FTS state that depends on it. */
 export function repairMessagesFtsRows(db: Database.Database): void {
   registerCjkSeg(db);
   const run = db.transaction(() => {

@@ -143,10 +143,6 @@ function snapshotIsExpired(
   return now - lastKnownActiveAt >= maxAgeMs;
 }
 
-/**
- * Reclaims snapshot roots left by a terminated Cindy process. The versioned,
- * PID-scoped name and ownership checks deliberately avoid broad temp cleanup.
- */
 export async function cleanupOrphanedReviewArtifactSnapshots(options: {
   currentOwner: ReviewRunOwner;
   tempRoot?: string;
@@ -208,8 +204,6 @@ export async function cleanupOrphanedReviewArtifactSnapshots(options: {
     await fs.rm(snapshotOwnerPath(candidate), { force: true });
   }
 
-  // A crash between root removal and sidecar removal must not leave the exact
-  // liveness challenge behind indefinitely in the shared temp directory.
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(SNAPSHOT_OWNER_SUFFIX)) continue;
     const rootName = entry.name.slice(0, -SNAPSHOT_OWNER_SUFFIX.length);
@@ -236,7 +230,6 @@ async function removeSnapshotRoot(snapshotRoot: string, ownerPath: string): Prom
   ACTIVE_SNAPSHOT_ROOTS.delete(snapshotRoot);
 }
 
-/** Remove every private snapshot still owned by this Main process on clean exit. */
 export async function cleanupActiveReviewArtifactSnapshots(): Promise<void> {
   const failures: unknown[] = [];
   await Promise.all(
@@ -347,16 +340,10 @@ async function copyOpenFile(
   }
 }
 
-/**
- * Copies every explicitly granted file to a per-run private directory. The
- * reviewer and provider receive only these immutable paths, so replacing an
- * approved path after consent cannot change the bytes sent to the model.
- */
 export async function materializeReviewArtifactSnapshots(input: {
   workingDir: string | null;
   grant: ReviewExplicitArtifactGrant;
   owner: ReviewRunOwner;
-  /** Test seam for deterministic lstat/open replacement coverage. */
   openFile?: ReviewArtifactFileOpener;
 }): Promise<MaterializedReviewArtifacts> {
   if (
@@ -490,11 +477,6 @@ export async function materializeReviewArtifactSnapshots(input: {
   }
 }
 
-/**
- * Fingerprints live files before snapshotting and again after evidence has
- * been extracted from the private copies. This prevents a stale snapshot from
- * being paired with a newer publish baseline.
- */
 export async function prepareStableReviewArtifactSnapshots<T>(input: {
   workingDir: string;
   grant: ReviewExplicitArtifactGrant;

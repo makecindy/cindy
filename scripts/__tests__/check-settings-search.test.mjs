@@ -6,10 +6,6 @@ import {
   registeredDefinitionExports,
 } from "../check-settings-search.mjs";
 
-// Guard runner behavior: an unregistered new switch previously passed every catalog
-// check. In-memory TSX inputs exercise the real checker, including trusted-base
-// allowances; no filesystem/Git fixtures or source-string assertions (unit tier).
-// configuration-and-overrides.md §6; standalone local node:test run: 0.19s.
 const registered = new Set(["./Page.settings-search#settings"]);
 const imports = `import { useSettingDefinition } from './useSettingDefinition';
 import { settings } from './Page.settings-search';`;
@@ -29,9 +25,6 @@ describe("settings search coverage gate", () => {
       assert.deepEqual(inspectSettingsControls(page + forwarded, '', registered), []);
     }
   });
-  // PR #8481: role-based selectors escaped the migrated-file contract. Exercise
-  // the real checker with the smallest unbound role control (unit tier).
-  // PR #8481: a two-hop adapter must not hide a dropped ID in its leaf control.
   it("checks the complete picker forwarding chain", () => {
     const page = imports + '\nimport { OneshotModelPinPicker } from "./Picker"; const page = <OneshotModelPinPicker data-setting-id={settings.enabled.id} />;';
     const adapter = 'import { ModelSelector } from "./Selector"; export function OneshotModelPinPicker({ "data-setting-id": id }) { return <ModelSelector data-setting-id={id} />; }';
@@ -108,8 +101,6 @@ describe("settings search coverage gate", () => {
     );
   });
   it("checks direct bindings and reusable rows with conditional registered definitions", () => {
-    // Large pages retain their existing t() interpolation; their controls still need
-    // a catalog-backed definition. A same-named unregistered import must not pass.
     const direct = `${imports}\nconst row = <Select.Trigger data-setting-id={settings.enabled.id} />;`;
     assert.deepEqual(inspectSettingsControls(direct, "", registered), []);
     assert.equal(inspectSettingsControls(direct).length, 1);
@@ -131,8 +122,6 @@ describe("settings search coverage gate", () => {
     const extra = direct + "\nconst unbound = <VoiceInputSelect />;";
     assert.equal(inspectSettingsControls(extra, extra, registered).length, 1);
   });
-  // Guard regression (#8481): generated shortcut maps must remain tied to a
-  // registered catalog; computed access is not permission to use an arbitrary ID.
   it("validates indexed definitions only from registered collections", () => {
     const source = `${imports}\nconst setting = settings[row.id]; const control = <button data-setting-id={setting.id} />;`;
     assert.deepEqual(inspectSettingsControls(source, "", registered), []);

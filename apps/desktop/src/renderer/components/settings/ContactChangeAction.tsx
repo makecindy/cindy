@@ -14,16 +14,13 @@ import { useSettingDefinition } from './useSettingDefinition';
 
 type Step = 'intro' | 'current-code' | 'new-value' | 'new-code';
 
-/** 发码(发送 / 重新发送)与提交验证码(下一步 / 确认更换)分开限流。 */
 type Action = 'send' | 'submit';
 
-/** 服务端 Retry-After 冷却:到期前不再发起同类请求。 */
 interface Cooldown {
   action: Action;
   until: number;
 }
 
-/** 冷却到期时刻:同一天只显示时间,跨天显示日期和时间。 */
 function formatRetryTime(until: number, locale: string): string {
   const date = new Date(until);
   return date.toDateString() === new Date().toDateString()
@@ -31,13 +28,8 @@ function formatRetryTime(until: number, locale: string): string {
     : date.toLocaleString(locale);
 }
 
-/** 这些错误说明换绑票据已失效,只能从验证当前联系方式重新开始。 */
 const RESTART_CODES = new Set(['CONTACT_CHANGE_TICKET_INVALID', 'AUTH_FLOW_SUPERSEDED']);
 
-/**
- * 确认更换时这些错误指向新联系方式本身(已被占用、与当前相同、邮箱不可用)。服务端此时
- * 不消费票据,退回「输入新联系方式」并保留输入,改完可直接重新发码,不必再验证当前联系方式。
- */
 const NEW_VALUE_CODES = new Set([
   'CONTACT_TAKEN',
   'CONTACT_UNCHANGED',
@@ -45,12 +37,6 @@ const NEW_VALUE_CODES = new Set([
   'EMAIL_PATTERN_BLOCKED',
 ]);
 
-/**
- * 「换绑登录手机号 / 邮箱」入口与分步弹窗:先验证当前联系方式,再验证新联系方式。
- * 入口是用户卡片 ID 行后的小号文字按钮(不单独占设置分组);不可换绑时不渲染。
- * 入口只读 main 的本地可用性(不发网络请求);打开弹窗并点击发送后才访问服务端。
- * 票据、凭据与网络都在 Electron main,本组件只持有展示状态与用户输入。
- */
 export function ContactChangeAction() {
   const { t, i18n } = useTranslation();
   const setting = useSettingDefinition(generalSettings.contactChange);
@@ -70,7 +56,6 @@ export function ContactChangeAction() {
   const busyRef = useRef(false);
   const countdown = useResendCountdown(open && (step === 'current-code' || step === 'new-code'));
 
-  // 冷却期间每秒刷新剩余时间,到期后自动解除(不发任何请求)。
   useEffect(() => {
     if (!cooldown) return;
     const tick = () => {
@@ -119,11 +104,6 @@ export function ContactChangeAction() {
     void window.electronAPI.authCancelContactChange().catch(() => undefined);
   };
 
-  /**
-   * 串行执行一步;失败时展示错误码,票据失效则回到第一步,其余失败交给 onFailure。
-   * 本机凭证存储不可用时关闭弹窗并打开凭证存储帮助;服务端给出 Retry-After 时,
-   * 冷却结束前同类按钮保持禁用。
-   */
   const run = async <T,>(
     action: Action,
     operation: () => Promise<DesktopContactChangeResult<T>>,
@@ -252,7 +232,6 @@ export function ContactChangeAction() {
         ? t('settings.contactChange.next')
         : t('settings.contactChange.confirm');
 
-  // 冷却中的按钮旁说明何时可重试;重新打开弹窗时也能看到为什么按钮不可用。
   const visibleCooldownUntil =
     cooldown && (confirmWait > 0 || (isCodeStep && errorCode === 'RATE_LIMITED' && resendWait > 0))
       ? cooldown.until

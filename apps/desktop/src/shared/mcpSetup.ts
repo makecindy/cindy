@@ -1,6 +1,5 @@
 import type { McpTransport } from './customMcp';
 
-/** Public suggestions only; credential values stay in the existing Settings form. */
 export interface McpSetupProposal {
   name?: string;
   url?: string;

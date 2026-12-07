@@ -1,4 +1,3 @@
-/** Bounded PCM scheduling into a media stream; never plays locally. */
 export async function nativeAudioStream(
   read: () => Promise<Uint8Array>,
   current: () => boolean,
@@ -33,8 +32,6 @@ export async function nativeAudioStream(
     if (!current()) return stop();
     try {
       const bytes = await read();
-      // A stopped capture host can still complete or reject an old IPC read.
-      // Neither result belongs to a resumed stream.
       if (!live(epoch)) return;
       if (!current()) return stop();
       if (!(bytes instanceof Uint8Array) || bytes.byteLength > 38400 || bytes.byteLength % 8)
@@ -50,7 +47,6 @@ export async function nativeAudioStream(
             output[i] = Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0;
           }
         }
-        // Discard queued history after a renderer stall; preserve only live audio.
         if (next > context.currentTime + 0.15) {
           clearScheduled();
         }
@@ -82,8 +78,6 @@ export async function nativeAudioStream(
         paused = true;
         generation++;
         clearScheduled();
-        // Retain the destination track: changing the muxer's track set would
-        // terminate MediaRecorder. Suspending stops the graph without ending it.
         try { await context.suspend(); }
         catch { if (!stopped) { fail(); throw new Error('DESKTOP_AUDIO_UNAVAILABLE'); } }
       },

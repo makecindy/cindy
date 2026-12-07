@@ -6,8 +6,6 @@ import * as path from 'node:path';
 
 import { ResidentStateStore, RESIDENT_STATE_MAX_BYTES, STATE_CODE_TOO_LARGE } from '../resident-state-store';
 
-// 真实生产入口:desktop 装配(index.desktop.ts)传入 userData 子目录;此处以临时目录
-// 验证同一实现。tier: integration(真实文件系统原子写与隔离)。
 describe('ResidentStateStore', () => {
   let dir: string;
   beforeEach(() => {
@@ -90,7 +88,6 @@ describe('ResidentStateStore', () => {
   it('recovers from a crash-window .bak when the main state file is missing', () => {
     const store = new ResidentStateStore(dir);
     store.set('sched-1', 'cursor', 7);
-    // 正常写入不留 .bak；模拟写侧幂换崩溃窗口的残留：main 被换出、.bak 是唯一快照。
     fs.renameSync(path.join(dir, 'sched-1.json'), `${path.join(dir, 'sched-1.json')}.bak`);
     expect(store.read('sched-1')).toEqual({ cursor: 7 });
     expect(fs.existsSync(path.join(dir, 'sched-1.json'))).toBe(true);

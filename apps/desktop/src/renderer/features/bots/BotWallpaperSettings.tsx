@@ -10,16 +10,9 @@ import {
   usePreviewCompanionWallpaper,
 } from '@/hooks/useWallpaperSettings';
 
-/**
- * Per-buddy wallpaper settings inside the companion drawer.
- * Reuses the app's WallpaperPickerCard (built-in gallery, custom image/MP4,
- * static/dynamic motion, visibility and blur sliders) with a "Follow app" option.
- */
 export function BotWallpaperSettings({ companionKey }: { companionKey: string }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  // Keep this buddy's wallpaper live across the window while editing, even when
-  // opened from a group chat. Restores the route's wallpaper on unmount.
   usePreviewCompanionWallpaper(companionKey);
   const controller = useCompanionWallpaperSettings(companionKey);
   const { importWallpaper, removeWallpaper } = controller;

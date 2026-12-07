@@ -1,22 +1,3 @@
-/**
- * cindy_docs MCP server 测试:真 McpServer + InMemoryTransport,真文件往返。
- *
- * 覆盖:
- *  - 六个工具顶层暴露(防回退:曾藏在二级分派后导致模型从不调用)
- *  - render_pdf / inspect_pdf 的注册门(host 没注入对应回调时工具不出现)
- *  - office_to_pdf 已彻底下线(裁决:不保留任何依赖系统级 LibreOffice 的路径)
- *  - make_docx / make_pptx / make_xlsx 的真文件产出(解包断言 XML / exceljs 读回)
- *  - make_docx / make_pptx 的包结构符合 OOXML schema(w:shd 带 w:val、Override 不悬空、
- *    presentation.xml 子元素顺序)
- *  - make_xlsx 的公式纪律:公式文本 + 缓存值一起落盘,回读拿到算好的值而不是 null
- *  - read_sheet 的 xlsx / csv / tsv 与截断标注
- *  - inspect_pdf 的判读结论(纸张名 / 空白页 / verdict)与失败归类
- *  - 路径边界:.. 穿越、绝对路径越界、symlink 逃逸
- *  - overwrite 语义
- *  - 无 workingDir 时 fail closed
- *  - render_pdf 的空产物 / 超时归类 / fontsReady 透传
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,7 +46,6 @@ const created: string[] = [];
 it('preserves the authoritative root including trailing whitespace', async () => {
   const root = `${workdir}/project `;
   expect(resolveSessionRoot(sessionCtx({ workingDir: root }))).toBe(root);
-  // Windows aliases ordinary trailing-space directory names; lexical identity is tested above.
   if (process.platform === 'win32') return;
   await fs.mkdir(root);
   await fs.mkdir(root.trim());
@@ -123,7 +103,6 @@ function payload(result: unknown): Record<string, unknown> {
   return JSON.parse(content[0]!.text) as Record<string, unknown>;
 }
 
-/** 六个工具顶层直接调用(2026-08-21 起不再经 call_tool 二级分派)。 */
 async function callTool(
   client: Client,
   name: string,
@@ -140,8 +119,6 @@ async function unzip(file: string, entry: string): Promise<string> {
 }
 
 describe('cindy_docs 入口工具', () => {
-  // 防回退:六个工具必须顶层可见。曾经它们藏在 list_tools/call_tool 二级分派
-  // 后面,真机上模型因此从未调用过任何一个(make_pptx 调用数 0),回了句「做不了」。
   it('六个工具全部顶层暴露,没有二级分派入口', async () => {
     const client = await connect({
       renderHtmlToPdf: async () => ({
@@ -173,7 +150,6 @@ describe('cindy_docs 入口工具', () => {
     });
     const { tools } = await client.listTools();
     const byName = new Map(tools.map((t) => [t.name, t.description ?? '']));
-    // 顶层描述是模型唯一的选型依据 —— 触发词必须写在里面。
     expect(byName.get('make_pptx')).toContain('PPT');
     expect(byName.get('make_docx')).toContain('Word');
     expect(byName.get('make_xlsx')).toContain('Excel');
@@ -194,8 +170,6 @@ describe('cindy_docs 入口工具', () => {
     });
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).not.toContain('office_to_pdf');
-    // 顶层化后不存在的工具由 MCP 协议层直接拒绝(不再有 call_tool 的
-    // UNKNOWN_TOOL payload) —— 断言"调用会失败"即可。
     const called = await client.callTool({
       name: 'office_to_pdf',
       arguments: { path: 'a.docx', outPath: 'a.pdf' },
@@ -209,14 +183,11 @@ describe('cindy_docs 入口工具', () => {
     const names = tools.map((t) => t.name);
     expect(names).not.toContain('render_pdf');
     expect(names).not.toContain('inspect_pdf');
-    // 三个 author 工具与 read_sheet 不依赖 host 回调,恒在。
     expect(names.sort()).toEqual(['make_docx', 'make_pptx', 'make_xlsx', 'read_sheet']);
   });
 
   it('缺必填参数被 schema 拦下,错误里带得出哪个字段', async () => {
     const client = await connect();
-    // outPath 必填。顶层工具的入参校验由 MCP SDK 用同一份 zod shape 执行,
-    // 失败信息里含字段名,模型据此自纠。
     const called = await client.callTool({
       name: 'make_docx',
       arguments: { markdown: 'x' },
@@ -231,7 +202,6 @@ describe('cindy_docs 入口工具', () => {
       name: 'make_docx',
       arguments: { markdown: 'x', outPath: 'a.docx', tittle: '拼错的字段' },
     });
-    // 拼错的字段不被静默剥掉:SDK 用同一份 zod shape 严格校验,直接判失败。
     expect((called as { isError?: boolean }).isError).toBe(true);
     expect(JSON.stringify(called)).toContain('tittle');
   });
@@ -313,9 +283,7 @@ describe('make_docx', () => {
     expect(xml).toContain('引用一句');
     expect(xml).toContain('const x = 1;');
     expect(xml).toContain('w:type="page"');
-    // title 同时写进 core properties
     expect(await unzip(file, 'docProps/core.xml')).toContain('测试报告');
-    // 有序列表用 decimal 编号定义
     expect(await unzip(file, 'word/numbering.xml')).toContain('decimal');
   });
 
@@ -328,7 +296,6 @@ describe('make_docx', () => {
     expect(result.ok).toBe(true);
     const xml = await unzip(result.path as string, 'word/document.xml');
     const instances = [...xml.matchAll(/<w:numId w:val="(\d+)"\/>/g)].map((m) => m[1]);
-    // 两个列表各自一个 numId,不能是同一个 —— 否则块外列表会从 3 开始编号。
     expect(new Set(instances).size).toBe(2);
   });
 
@@ -379,8 +346,6 @@ describe('make_docx', () => {
     await expect(fs.stat(path.join(workdir, 'a/b/c/deep.docx'))).resolves.toBeTruthy();
   });
 
-  // CT_Shd 的 w:val 是必填属性。表头、斑马纹和代码底纹曾只写 w:fill,OOXML 校验逐个报错,
-  // 严格的阅读器可能提示修复或丢掉底纹。val 必须是 clear:只铺 fill,不叠图案色。
   it('表头、斑马纹与代码底纹都写出 schema 必填的 w:val="clear"', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_docx', {
@@ -470,17 +435,13 @@ describe('make_xlsx', () => {
     await wb.xlsx.readFile(result.path as string);
     const ws = wb.getWorksheet('明细')!;
     expect(ws.getRow(1).font?.bold).toBe(true);
-    // exceljs 的 views 是 normal / frozen / split 的联合类型,ySplit 只存在于
-    // frozen 分支 —— 断言前先窄化,别用 any 把类型信息丢掉。
     const view = ws.views?.[0];
     expect(view?.state).toBe('frozen');
     expect(view?.state === 'frozen' ? view.ySplit : undefined).toBe(1);
     expect(ws.getRow(2).getCell(1).value).toBe('华东');
     expect(ws.getRow(2).getCell(2).value).toBe(1200);
     expect(ws.getRow(2).getCell(3).value).toBe(true);
-    // 列宽按内容自适应,且不小于下限
     expect(ws.getColumn(1).width!).toBeGreaterThanOrEqual(8);
-    // 无表头的表不冻结
     expect(wb.getWorksheet('备注')!.views?.[0]?.state ?? 'normal').not.toBe('frozen');
   });
 
@@ -514,9 +475,6 @@ describe('make_xlsx', () => {
     expect(wb.worksheets.map((w) => w.name)).toEqual(['Data', 'data_2']);
   });
 
-  // 公式纪律:xlsx 只存公式文本,不存值。缓存值(result)必须一起写进去,否则
-  // Excel 重算之前那格是空的,而 read_sheet / 预览 / Numbers 直接读到 null。
-  // 这是「不引入 LibreOffice 重算」这条裁决的零依赖等价物,必须被测试钉死。
   it('公式单元格连同缓存值一起落盘,回读拿到的是算好的值而不是空', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_xlsx', {
@@ -528,7 +486,6 @@ describe('make_xlsx', () => {
             ['华东', 1200],
             ['华南', 860],
             ['合计', { formula: 'SUM(B2:B3)', result: 2060 }],
-            // 模型经常带上等号,两种写法都要能落对。
             ['均值', { formula: '=AVERAGE(B2:B3)', result: 1030 }],
             ['备注', { formula: 'IF(B4>2000,"达标","未达标")', result: '达标' }],
           ],
@@ -549,7 +506,6 @@ describe('make_xlsx', () => {
     expect(sum.formula).toBe('SUM(B2:B3)');
     expect(sum.result).toBe(2060);
 
-    // 前导等号被剥掉:xlsx 里存的公式本来就不带 '='。
     const avg = ws.getRow(5).getCell(2).value as {
       formula: string;
       result: number;
@@ -563,8 +519,6 @@ describe('make_xlsx', () => {
     };
     expect(text.result).toBe('达标');
 
-    // 而且 read_sheet 回读时看到的是缓存值,不是公式文本、更不是 null ——
-    // 这正是「不靠 LibreOffice 重算」要保住的那个性质。
     const readBack = await callTool(client, 'read_sheet', {
       path: 'formula.xlsx',
     });
@@ -875,7 +829,6 @@ describe('make_pptx', () => {
     expect((result.data as Record<string, string>).hint).toContain('.png');
     await expect(fs.stat(path.join(workdir, 'deck.pptx'))).rejects.toThrow();
 
-    // 支持的扩展名照常放行
     expect(isSupportedPptxImage('/a/b.PNG')).toBe(true);
     expect(isSupportedPptxImage('/a/b.svg')).toBe(false);
   });
@@ -920,9 +873,6 @@ describe('make_pptx', () => {
     await expect(validateDecodablePptxImage(invalidPng)).resolves.toBe(false);
   });
 
-  // pptxgenjs 4.0.1 每页登记一条 slideMaster Override(包里只有 slideMaster1),并把
-  // notesMasterIdLst 写在 sldIdLst 之后(gitbrent/PptxGenJS#1449)。两页就足以触发,
-  // OOXML 校验失败,PowerPoint 打开时提示修复。
   it('多页 deck 的 Override 都指向真实部件,presentation.xml 子元素按 schema 顺序', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_pptx', {
@@ -937,7 +887,6 @@ describe('make_pptx', () => {
     expect(overrides).toContain('/ppt/slides/slide3.xml');
     expect(overrides.filter((part) => zip.file(part.replace(/^\//, '')) === null)).toEqual([]);
 
-    // CT_Presentation 是 xsd:sequence;这里列出 pptxgenjs 实际写出的子元素,按 schema 顺序。
     const presentation = await zip.file('ppt/presentation.xml')!.async('string');
     const positions = ['sldMasterIdLst', 'notesMasterIdLst', 'sldIdLst', 'sldSz', 'notesSz', 'defaultTextStyle'].map(
       (name) => presentation.search(new RegExp(`<p:${name}[\\s/>]`)),
@@ -948,8 +897,6 @@ describe('make_pptx', () => {
 });
 
 describe('read_sheet', () => {
-  // #15782（unit）：普通读值用例无法发现校验范围被逐格展开。用一个带
-  // 下拉校验的单元格，经 MCP 读取真实文件，在 worker 内检测校验解析器是否被调用。
   it('读取带下拉校验的单元格时跳过校验解析器', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Sheet');
@@ -981,8 +928,6 @@ describe('read_sheet', () => {
       outPath: 'r.xlsx',
     });
 
-    // Keep concurrent reads within the bounded worker queue, then exercise
-    // the final selector and reuse after both missing-sheet error forms.
     const [first, named, numbered, missing] = await Promise.all([
       callTool(client, 'read_sheet', { path: 'r.xlsx' }),
       callTool(client, 'read_sheet', { path: 'r.xlsx', sheet: 'S2' }),
@@ -1008,7 +953,6 @@ describe('read_sheet', () => {
     expect((missing.data as Record<string, string>).hint).toContain('S1');
     expect(missingNumber.errorCode).toBe('SHEET_NOT_FOUND');
 
-    // 验证 worker 在连续读取和 SHEET_NOT_FOUND 后被复用
     const workerInstance = _testHooks.getActiveWorker();
     expect(workerInstance).not.toBeNull();
     const second = await callTool(client, 'read_sheet', { path: 'r.xlsx' });
@@ -1225,7 +1169,6 @@ describe('read_sheet', () => {
     expect(entries.errorCode).toBe('FILE_TOO_LARGE');
     expect((entries.data as Record<string, string>).hint).toContain('ZIP 条目');
 
-    // FILE_TOO_LARGE 或异常错误后 worker 应被终止，并在下一次正常读取时重新创建
     expect(_testHooks.getActiveWorker()).toBeNull();
     await callTool(client, 'make_xlsx', {
       sheets: [{ name: 'Recovered', header: ['id'], rows: [[123]] }],
@@ -1271,12 +1214,10 @@ describe('read_sheet', () => {
       expect(_testHooks.getActiveWorker()).not.toBeNull();
       expect(_testHooks.getWorkerIdleTimer()).toBeDefined();
 
-      // 推进 15 秒空闲计时器触发自动回收
       vi.advanceTimersByTime(15_000);
       expect(_testHooks.getActiveWorker()).toBeNull();
       expect(_testHooks.getWorkerIdleTimer()).toBeUndefined();
 
-      // 空闲回收后读取新工作簿应透明重建 worker
       const second = await callTool(client, 'read_sheet', { path: 'idle.xlsx' });
       expect(second.ok).toBe(true);
       expect(second.rows).toEqual([['val'], [42]]);
@@ -1342,8 +1283,6 @@ describe('路径边界与覆盖语义', () => {
   it('经目录链接指向工作目录外也被拒', async () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-docs-outside-'));
     created.push(outside);
-    // Windows junction 不需要开发者模式，仍会让 realpath 穿到工作目录外；POSIX
-    // 使用目录 symlink。两端都保留真实文件系统的路径逃逸回归覆盖。
     await fs.symlink(
       outside,
       path.join(workdir, 'link'),
@@ -1445,7 +1384,6 @@ describe('路径边界与覆盖语义', () => {
     });
     expect(blocked.errorCode).toBe('FILE_EXISTS');
     expect((blocked.data as Record<string, string>).hint).toContain('overwrite');
-    // 被拒时原文件必须原封不动
     expect((await fs.stat(path.join(workdir, 'a.docx'))).size).toBe(firstBytes);
 
     const forced = await callTool(client, 'make_docx', {
@@ -1487,8 +1425,6 @@ describe('路径边界与覆盖语义', () => {
     )).resolves.toEqual(Buffer.from('granted-bytes'));
 
     await fs.rm(granted);
-    // Match the directory-link fixtures above on Windows: no developer mode
-    // required, and the substituted link must be rejected before any open.
     const targetDirectory = path.join(outsideDir, 'target');
     await fs.mkdir(targetDirectory);
     await fs.symlink(
@@ -1551,8 +1487,6 @@ describe('路径边界与覆盖语义', () => {
   });
 
   it('归属解析不出来时不借用构建期 ctx', async () => {
-    // getSessionContext 是权威来源:返回 undefined 表示本次调用无法确认归属,
-    // 此时必须 fail closed,而不是回落到闭包里那个 workdir。
     const ctx = sessionCtx({ getSessionContext: () => undefined });
     const client = await connect({}, ctx);
     const result = await callTool(client, 'make_docx', {
@@ -3022,7 +2956,6 @@ describe('inspect_pdf', () => {
     });
     const failed = await callTool(broken, 'inspect_pdf', { path: 'out.pdf' });
     expect(failed.errorCode).toBe('INSPECT_FAILED');
-    // 解析器缺陷也会走到这里:提示仍要求坏文件重做,但不能断言生成环节一定出错。
     expect((failed.data as Record<string, string>).hint).toContain('重做');
     expect((failed.data as Record<string, string>).hint).toContain('兼容性');
   });

@@ -18,7 +18,6 @@ import {
 const PINNED_INVALID_TYPE_MESSAGE =
   'script stdout frame has an invalid or missing type; expected "call" or "complete"';
 
-/** Minimal valid complete/call frames for baseline roundtrips. */
 const completeFrame = {
   protocol: SCRIPT_PROTOCOL,
   type: 'complete',
@@ -33,7 +32,6 @@ const callFrame = {
   params: { key: 'a' },
 } as const;
 
-/** Feed serialized frames through a fake duplex and collect parsed frames. */
 async function roundtrip(
   frames: Array<Record<string, unknown> | { protocol: string; type: string }>,
   mode: 'one-shot' | 'resident',
@@ -328,7 +326,6 @@ describe('script frame session (resident sequencing rules)', () => {
 
   it('drops event_result frames whose seq has no in-flight event, without fatality', () => {
     const session = createScriptFrameSession({ mode: 'resident' });
-    // 宿主只在 ready 之后派发事件；先走完握手再验证回执序号规则。
     const handshake = serializeScriptFrame(
       { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
@@ -378,7 +375,6 @@ describe('script frame session (resident sequencing rules)', () => {
       SCRIPT_PROTOCOL,
     ).trim();
     expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
-    // 同一序号第二次回执:注册已被消费,应丢弃而非接受。
     expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
   });
 

@@ -14,17 +14,11 @@ import {
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
 
-/**
- * 根级系统分享桥（iOS Share Extension / Android 分享入口）：未登录时先保留原生槽位；
- * 登录、路由都就绪后再选择任务或伙伴。目标编辑器领取成功后才清除原生 payload。
- */
 export function IncomingShareBridge() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
   const batch = useIncomingShareBatch();
-  // Each staged batch owns a fresh stageToken even if a legacy binary repeats
-  // identical content; removing an item or restoring auth keeps that token.
   const presentedTokens = useRef(new WeakSet<object>());
   const presentedIds = useRef(new Set<string>());
   useEffect(() => {
@@ -44,18 +38,16 @@ export function IncomingShareBridge() {
         refreshing = true;
         void (async () => {
           try {
-            // Foreground and URL are notifications of the same native inbox.
-            // Serialize them; neither event can reset a user's chosen target.
             while (active && refreshQueued) {
               refreshQueued = false;
               try {
                 const { cleanupExpiredIncomingShares } = await import('@/session/incomingShareCleanup');
                 await cleanupExpiredIncomingShares();
-              } catch { /* Older binaries may not expose the shared container. */ }
+              } catch { }
               if (!active) return;
               try {
                 await hydrateIncomingShareLedger?.();
-              } catch { /* Keep in-memory ledger active if storage is unavailable. */ }
+              } catch { }
               if (!active) return;
               const owner = getMobileAuthOwner();
               try {
@@ -65,7 +57,6 @@ export function IncomingShareBridge() {
                 mobileDebugLog('warn', 'files', 'Incoming share read failed', {
                   message: error instanceof Error ? error.message : String(error),
                 });
-                // A broken share read must not permanently block cold-start session resume.
                 if (active) resolveResumeSource('share', false);
               }
             }
@@ -81,10 +72,6 @@ export function IncomingShareBridge() {
           if (!getMobileAuthOwner().switching && AppState.currentState === 'active') refresh();
         }) },
       ];
-      // A push or background fetch can launch the app straight into the background, where iOS
-      // suspends it within seconds. The native read holds a file lock in the App Group while it
-      // waits on the shared preferences, and being suspended with that lock held ends the
-      // process (0xdead10cc). The 'active' listener above picks the inbox up on first foreground.
       if (AppState.currentState !== 'background') refresh();
     }).catch(() => { if (active) resolveResumeSource('share', false); });
     return () => {

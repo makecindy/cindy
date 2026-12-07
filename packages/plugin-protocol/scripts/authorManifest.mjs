@@ -36,7 +36,6 @@ const regexp = (file, name) => {
   return literal.slice(1, literal.lastIndexOf('/'));
 };
 
-// Read the public shape once. Named definitions are emitted to both formats.
 const definitions = new Map();
 function reference(name, type) {
   if (!definitions.has(name)) {
@@ -78,8 +77,6 @@ function shape(type, useName = true) {
 
 const manifest = shape(declared('manifest.ts', 'GhostManifest'), false);
 const authorField = (fieldShape, optional = true, description = '') => ({ shape: fieldShape, optional, description });
-// The source interface is the normalized value. Project the v3 JSON input:
-// kind defaults to chip, slots is reserved, and future subscriptions are data.
 manifest.fields.schemaVersion = authorField({ value: number('manifest.ts', 'GHOST_MANIFEST_SCHEMA_VERSION') }, false);
 manifest.fields.minCindyVersion.optional = false;
 manifest.fields.minCindyVersion.description = 'Minimum Cindy version, in SemVer format. Required for new v3 packages.';
@@ -159,7 +156,6 @@ const schema = {
   definitions: Object.fromEntries([...definitions].map(([name, value]) => [name, jsonSchema(value)])),
 };
 
-// Supplement the TypeScript shapes with portable JSON-only parser constraints.
 const nonblank = maxLength => ({ type: 'string', pattern: '\\S', maxLength });
 const windowsName = regexp('manifest.ts', 'WINDOWS_RESERVED_NAME_RE').slice(1, -1)
   .replace(/[a-z]/g, value => `[${value}${value.toUpperCase()}]`);

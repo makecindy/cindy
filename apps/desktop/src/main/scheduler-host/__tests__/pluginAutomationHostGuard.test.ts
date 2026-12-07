@@ -1,4 +1,3 @@
-// Unit tier: actual scheduler runner boundary, two synthetic devices and controlled account replies.
 import { afterEach, expect, it, vi } from 'vitest';
 import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
 import { withPluginAutomationHost } from '../pluginAutomationHostGuard.js';
@@ -96,8 +95,6 @@ it('rechecks owner scope after acquiring a lease and releases it if the task cha
   expect(grants.mock.calls.map(c => c[0])).toEqual(['acquire', 'release']);
 });
 
-// PR #15827 review (P1): the resident executor was attached at the outermost hook, so a
-// scheduler on the wrong computer started the script before any host check ran.
 it('gates the resident executor behind the same host check as fire', async () => {
   const fired = vi.fn(async () => ({ sessionId: 'synthetic' }));
   const started = vi.fn(async () => {});

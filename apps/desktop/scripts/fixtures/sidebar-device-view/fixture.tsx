@@ -5,8 +5,6 @@ import { DeviceLampsContext } from '../../../src/renderer/features/cc-agent/side
 import type { SessionLampAggregate } from '../../../src/renderer/features/cc-agent/lib/sessionLampAggregation';
 import type { UseSidebarFilterReturn } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
 
-// Device list, selection and the stored view are replaced at build time (ui-page.mjs
-// `stubs`); the header, switch, labels, scope menu and their styles are production code.
 const filter = {
   status: 'active',
   projects: 'all',
@@ -22,7 +20,6 @@ function DeviceViewPage({ data }: { data: Record<string, unknown> }) {
     () => new Map(Object.entries((data.lamps ?? {}) as Record<string, SessionLampAggregate>)),
     [data.lamps],
   );
-  // Containers mirror ExpandedView's scroll column and ProjectsSection's root.
   const sidebar = (
     <div
       className="flex flex-1 flex-col gap-2 overflow-y-auto pt-3 pb-4"

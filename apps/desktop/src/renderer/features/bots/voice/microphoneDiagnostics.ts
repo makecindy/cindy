@@ -1,5 +1,3 @@
-/** Select capture diagnostics explicitly: engine events can contain device names,
- * stable identifiers and raw errors, none of which belong in voice-call logs. */
 export function microphoneDiagnostic(
   event: string,
   details: Record<string, unknown> = {},

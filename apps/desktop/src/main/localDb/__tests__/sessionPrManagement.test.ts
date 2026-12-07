@@ -1,9 +1,3 @@
-/**
- * Production PR store regressions for user-approved manual management.
- * No existing store tests exercise persistence, extraction or recomputation together.
- * Minimal failure: remove one automatically extracted URL, then scan it again.
- * Tier: db (real in-memory SQLite, no account, network or filesystem data).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +12,7 @@ import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
 import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
-import { botProfiles, botSessionLinks, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
+import { botProfiles, botSessionLinks, ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
 import { forgetProvisionalSession, markProvisionalSession } from '../provisionalSessions';
 import {
   listGithubPrSessions,
@@ -42,7 +36,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, botProfiles, botSessionLinks] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, botProfiles, botSessionLinks, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(
     `CREATE TABLE "${config.name}" (${config.columns.map((c) => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`,
@@ -81,9 +75,6 @@ beforeEach(() => {
 afterAll(() => sqlite.close());
 
 describe('manual PR management', () => {
-  // DB / GitHub wire compatibility: exercise the same controller and receiver
-  // routing with a real association store. Older tests only go directly to
-  // the database; one qualified target exposes lossy legacy write fallback.
   it('keeps plugin attribution across computers and rejects legacy receivers before writing', async () => {
     const assertCurrent = () => {};
     const plugin = { plugin: { id: '_ns__example__dashboard', assertCurrent } };
@@ -134,11 +125,6 @@ describe('manual PR management', () => {
     ]) });
   });
 
-  // DB / GitHub association contract: the old UI snapshot is capped and has
-  // no task visibility filter. One selector across mixed associations must
-  // find the visible tasks directly on the database owner device.
-  // Remote visibility (cindy-bots-runtime §3.3): one archived companion's
-  // linked task stays visible locally and must not occupy a remote page.
   it('looks up only visible tasks for the exact PR and returns links on the selected computer', async () => {
     const pr = { repo: 'example/repo', number: 7 };
     const attach = (sessionId: string, selector = pr) =>
@@ -206,8 +192,6 @@ describe('manual PR management', () => {
     }
   });
 
-  // DB / wire receipt: an old receiver knowing Github Read v1 returns an
-  // unknown method. The new tool must distinguish this from zero matches.
   it('reports an unsupported PR lookup on an older computer', async () => {
     await expect(callGithubHelper('find_pr_sessions', { pr: { repo: 'o/r', number: 1 }, device: 'old' }, { sessionId: 's' }, {
       deviceId: 'this-device',
@@ -217,8 +201,6 @@ describe('manual PR management', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'GITHUB_READ_UNSUPPORTED' });
   });
 
-  // DB / GitHub association contract: an approved plugin can lose consent
-  // during PR verification. A single attach is enough to detect a late write.
   it('rechecks plugin authority before committing a verified association', async () => {
     let approved = true;
     const assertCurrent = () => { if (!approved) throw new Error('PERMISSION_DENIED'); };
@@ -228,9 +210,6 @@ describe('manual PR management', () => {
     expect(h.changed).not.toHaveBeenCalled();
   });
 
-  // DB regression: notifications caused redundant window reads/status queries.
-  // Existing persistence tests miss no-op imports and intermediate timestamp
-  // changes during full recomputation; use the public store with real SQLite.
   it('notifies only for final association changes, including mention ordering', async () => {
     const url = 'https://github.com/example/repo/pull/1';
     const first = { id: 'first', clientId: 'first', sessionId: 's',
@@ -248,7 +227,6 @@ describe('manual PR management', () => {
     await recordPrRefsForMessage({ ...later, content: url });
     expect(h.changed).toHaveBeenCalledTimes(2);
     expect(await listPrRefs('s')).toMatchObject([{ firstSeenAt: 10, lastSeenAt: 20 }]);
-    // Full recomputation temporarily sets lastSeenAt to 10, then back to 20.
     await recomputePrRefsForSession('s');
     expect(h.changed).toHaveBeenCalledTimes(2);
     db.update(messages).set({ content: JSON.stringify('Edited text without a link') })
@@ -264,8 +242,6 @@ describe('manual PR management', () => {
     expect(h.changed).toHaveBeenCalledTimes(4);
   });
 
-  // DB: MR imports and manual adds share identity across namespace/host/provider.
-  // Prior GitHub fixtures cannot detect cross-host collisions or dropped MR messages.
   it('imports multi-group MRs and adds the same number on another host without collision', async () => {
     const url = 'https://git.example.com/group/sub/project/-/merge_requests/7';
     db.insert(messages)
@@ -310,10 +286,6 @@ describe('manual PR management', () => {
     await expect(manageSessionPrs('s', { action: 'reorder', prs: [{ repo: 'example/repo', number: 1 }] }, verify, 'ui')).rejects.toThrow('UNSUPPORTED_PROVIDER');
   });
 
-  // DB regression: old add priorities (wall-clock ms) hid newer message refs.
-  // Existing tests cover manual ordering, but never mix adds with later messages.
-  // All three public read paths must expose the latest three without losing pins/reorder.
-  // Exported priority must also match SQL order: Mobile re-sorts these returned rows.
   it('replaces older added PRs with recent mentions, including legacy add priorities', async () => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, 'now');
@@ -322,7 +294,6 @@ describe('manual PR management', () => {
         clock.mockReturnValue(start + n);
         await add(n);
       }
-      // Persisted values from versions that assigned timestamps on add.
       db.update(sessionPrRefs).set({ priority: start }).where(eq(sessionPrRefs.prNumber, 1)).run();
       db.insert(messages).values({ id: 'recent', clientId: 'recent', sessionId: 's',
         role: 'assistant', content: JSON.stringify('https://github.com/example/repo/pull/4'),
@@ -373,8 +344,6 @@ describe('manual PR management', () => {
     expect(await listPrRefs('s')).toMatchObject([{ id: ref.id, associationSource: 'explicit' }]);
   });
 
-  // Regression: explicit-only mode dropped fresh PRs and missed messages after v3 backfill.
-  // Exercise production scan/import/backfill with real SQLite; metadata-only tests missed visibility.
   it('recovers missed visible messages even after the old backfill completed, once per database', async () => {
     db.insert(migrationMeta).values({ key: 'git_context_pr_refs_backfill_v3', value: 'done' }).run();
     db.update(sessions).set({ clearedAt: 10 }).where(eq(sessions.id, 's')).run();
@@ -395,7 +364,7 @@ describe('manual PR management', () => {
       { associationSource: 'explicit', associationOrigin: 'message', manuallyAdded: false },
     ]);
     const first = await listPrRefs('s');
-    h.client = { drizzle: db }; // reopening the same database must use the persisted marker
+    h.client = { drizzle: db };
     await ensurePrRefsBackfill();
     expect(await listPrRefs('s')).toEqual(first);
   });
@@ -410,11 +379,10 @@ describe('manual PR management', () => {
     expect(await listPrRefs('s')).toMatchObject([{ prNumber: 7, manuallyAdded: false }]);
     await add(7);
     db.delete(messages).run();
-    await recomputePrRefsForSession('s'); // no surviving messages: only explicit adoption survives
+    await recomputePrRefsForSession('s');
     expect(await listPrRefs('s')).toMatchObject([{ prNumber: 7, manuallyAdded: true, associationOrigin: 'ui' }]);
   });
 
-  // Review regressions: real persisted rows, private App projection and stale scan races.
   it('extracts only public MCP App text during backfill and recompute', async () => {
     const url = (n: number) => `https://github.com/example/repo/pull/${n}`;
     db.insert(messages).values({ id: 'app', clientId: 'app', sessionId: 's', role: 'assistant',
@@ -473,8 +441,6 @@ describe('manual PR management', () => {
     expect(await listPrRefs('s')).toEqual([]);
   });
 
-  // Hidden recovery summaries copy PRs from assistant/thinking. All production
-  // extraction entrances must ignore them, including after the visible row disappears.
   it.each([
     { kind: 'plain synthetic', content: `${UI_ACTION_TRIGGER_PREFIX} continue https://github.com/example/repo/pull/96 https://github.com/example/repo/pull/97`, agentMeta: null },
     { kind: 'enveloped synthetic', content: { text: `${UI_ACTION_TRIGGER_PREFIX} continue https://github.com/example/repo/pull/96 https://github.com/example/repo/pull/97`, images: [], files: [] }, agentMeta: null },
@@ -522,8 +488,6 @@ describe('manual PR management', () => {
     expect(await listPrRefs('s')).toEqual([]);
   });
 
-  // Verification releases the task write lock; commit must re-read removals
-  // and reject a replaced account rather than publishing its earlier snapshot.
   it.each(['removed', 'account-changed'] as const)('revalidates a pending add after %s', async change => {
     const ref = { id: 'pending-manual', sessionId: 's', owner: 'example', repo: 'repo', prNumber: 98,
       url: 'https://github.com/example/repo/pull/98', firstSeenAt: 1, lastSeenAt: 1,
@@ -541,7 +505,7 @@ describe('manual PR management', () => {
         removing = managePrRefs('s', { action: 'remove', id: ref.id }, verify);
         expect(await Promise.race([removing.then(() => 'settled'),
           new Promise<string>(resolve => setImmediate(() => resolve('blocked')))])).toBe('settled');
-      } else h.client = { drizzle: db }; // same data fixture, replacement owner client
+      } else h.client = { drizzle: db };
       release();
       const outcome = await adding;
       expect(outcome.error).toMatchObject({ code: change === 'removed' ? 'ALREADY_EXISTS' : 'PERMISSION_DENIED' });
@@ -566,8 +530,6 @@ describe('manual PR management', () => {
     expect((await listPrRefs('s'))[0].id).toBe(rows[2].id);
   });
 
-  // DB regression: whole-group reordering must persist atomically and reject
-  // stale/foreign groups. Existing priority coverage only moved one pinned row.
   it('reorders each full group and rejects mixed, partial, duplicate, removed and foreign IDs', async () => {
     for (const n of [1, 2, 3, 4, 5]) await add(n);
     const refs = await listPrRefs('s');
@@ -631,10 +593,6 @@ describe('manual PR management', () => {
   });
 });
 
-// #8529: the navigation production path, real treeRehydrate and public PR store.
-// Existing tests call recompute directly and miss this missing navigation hook.
-// Minimal failure: A mentions /pull/111, native navigation projects B /pull/222.
-// DB tier reuses the file's one in-memory fixture; no RPC, account or disk access.
 describe('native tree navigation PR projection', () => {
   const branch = (name: string, pr: number): NavigateSessionTreeResult => ({
     tree: { roots: [], leafId: name, activePathIds: [name] },

@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * useInstalledGhosts.test.tsx — 已装意识清单的窗口级共享缓存契约。
- *
- * 背景(2026-07 卡顿修复):hook 旧版每个组件实例挂载各自 listSync(sendSync
- * 阻塞 renderer + main 全量扫盘),AgentActionRow 等聊天行无条件消费,大会话
- * 一帧上百行 = 上百次同步扫描。本文件锁死新契约:
- * 1. 任意多个消费者,整个窗口 listSync 只发生一次;
- * 2. 所有消费者读到同一引用(getSnapshot 引用稳定);
- * 3. ghosts:changed 推送后全体刷新,仍不重扫(payload 自带全量清单)。
- */
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -65,11 +55,6 @@ afterEach(() => {
   __resetInstalledGhostsStoreForTest();
 });
 
-// Unit, #9987: snapshot getters did not give their window owner a reactive
-// projection; old placement tests manually rerendered. Only ghosts:changed may
-// update this owner. The original panel owner already consumes those broadcasts;
-// a plain plugin must neither add a root subscription nor rerender the root.
-// Minimal input: an empty roster, then an ordinary plugin without host entries.
 it('updates window contributions on installation, revocation and disable without another IPC scan', () => {
   listSync.mockReturnValue({ ghosts: [] });
   const invoke = vi.fn();
@@ -93,15 +78,12 @@ it('updates window contributions on installation, revocation and disable without
 
   act(() => changedCbs.forEach(callback => callback({ ghosts: [plugin] })));
   expect(renders).toBe(1);
-  // A relevant change before LayoutRoot mounts must be caught from the cache
-  // when its pre-existing listener attaches; the root itself has no listener.
   expect(onChanged).toHaveBeenCalledOnce();
   renderHook(() => useGhostPanelsSync(result.current.onGhostsChanged));
   expect(result.current.settings.map(item => item.manifest.id)).toEqual(['window-extensions']);
   expect(result.current.sidebarSections.map(entry => entry.contribution.id)).toEqual(['section']);
   expect(result.current.titlebarEntries.map(entry => entry.contribution.id)).toEqual(['action']);
   expect(renders).toBe(2);
-  // IPC creates fresh objects for the whole roster, including unchanged plugins.
   act(() => changedCbs.forEach(callback => callback({ ghosts: [structuredClone(plugin), ghost('ordinary')] })));
   expect(renders).toBe(2);
   for (const next of [{ ...plugin, approval: { state: 'invalid' as const } }, { ...plugin, enabled: false }, ghost('ordinary')]) {
@@ -111,13 +93,10 @@ it('updates window contributions on installation, revocation and disable without
     expect(result.current.titlebarEntries).toBe(empty.titlebarEntries);
   }
   expect(listSync).toHaveBeenCalledOnce();
-  // One shared roster listener and the original panel owner; none at the root.
   expect(onChanged).toHaveBeenCalledTimes(2);
   expect(invoke).not.toHaveBeenCalled();
 });
 
-// KFJS unit regression: old-directory responses must not expose commands in a
-// newly selected directory; this asynchronous display path must not sendSync.
 it('loads directory policy asynchronously and discards stale directory responses', async () => {
   const pending = new Map<string, (value: { disabled: string[] }) => void>();
   const workdirPrefs = vi.fn((dir: string) => new Promise<{ disabled: string[] }>((resolve) => pending.set(dir, resolve)));
@@ -136,8 +115,6 @@ it('loads directory policy asynchronously and discards stale directory responses
   expect(workdirPrefsSync).not.toHaveBeenCalled();
 });
 
-// Unit regression: scoped policy pushes replace global roster refreshes. They
-// must update matching aliases, ignore other projects, and win over stale reads.
 it('updates only the matching canonical directory without reloading the roster or policy', async () => {
   let changed!: (policy: { workdirKey: string; disabled: string[] }, stamp?: unknown) => void;
   const unsubscribe = vi.fn();

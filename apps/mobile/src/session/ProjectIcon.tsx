@@ -46,6 +46,7 @@ import {
 import { projectSymbolIcon } from "./projectSymbolIcons";
 
 const PROJECT_IMAGE_SHA_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})\.png$/;
+const MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS = { format: "webp", maxSize: 96 } as const;
 const ICON_CACHE_FAILURE_TTL_MS = 60_000;
 const ICON_CACHE_MAX_ENTRIES = 256;
 
@@ -63,10 +64,6 @@ interface AutoMemoryEntry {
   promise?: Promise<AutomaticProjectIcon | null>;
 }
 
-// Shared by list and settings previews: one host request per account/device/project.
-// Manual uploaded images (content-addressed by SHA-256) persist to disk with no TTL expiry;
-// automatic discovered icons persist to disk for 24 hours and revalidate via SWR while
-// keeping the cached local file visible if the computer is offline.
 const manualCache = new Map<string, ManualMemoryEntry>();
 const autoCache = new Map<string, AutoMemoryEntry>();
 const deviceEvictGenerations = new Map<string, number>();
@@ -239,7 +236,6 @@ function resolveAutoIcon(
           entry.until = hit.expiresAt;
           return hit.result;
         }
-        // Stale disk hit: return cached icon immediately and refresh quietly in background.
         const refreshTask = fetchAndStore(disk, hit.result)
           .finally(() => {
             if (autoCache.get(identity) === entry && entry.promise === refreshTask) {
@@ -513,7 +509,9 @@ export function useAutomaticProjectIcon(
       projectKey,
       () =>
         Promise.resolve(
-          invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
+          invoke(deviceId, PROJECT_AUTO_ICON_CHANNEL, [
+            { projectKey, ...MOBILE_AUTOMATIC_PROJECT_ICON_OPTIONS },
+          ]),
         ).then(parseAutomaticProjectIcon),
     );
     const entry = autoCache.get(identity);

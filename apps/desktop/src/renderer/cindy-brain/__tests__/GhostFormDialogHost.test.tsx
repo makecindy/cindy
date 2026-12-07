@@ -1,23 +1,4 @@
 // @vitest-environment jsdom
-/**
- * GhostFormDialogHost.test — form 槽 renderer 落地的组件测试。
- *
- * 测试价值
- * - 生产入口与可观察结果:挂载 GhostFormDialogHost,经 electronAPI.ghosts.onFormRequest 推入表单;
- *   用户看到的报错、点保存/取消/额外操作后回给 main 的答复(resolveForm 的参数)。
- * - Bug／规则依据:新增 form 槽(2026-11-23);列表新增 collapsed(2026-12-04,飞书 Pro 只有一件事时也要先看到列表,
- *   原来一条就直接展开);DESIGN.md §4 Inputs & Forms(必填项就地报错、聚焦第一个错项)
- *   与 §4 Dialog & Modal(取消 / 额外操作 / 主操作的顺序与语义,不点遮罩关闭)。
- * - 现有覆盖缺口:新组件;main 侧单测只覆盖收口与往返,不覆盖用户在表单里增删条目、必填拦截和
- *   额外操作的二次确认。
- * - 最小失败输入:列表设了 collapsed 且只有一条时仍直接展开;列表加满(没有「添加」按钮)且条目都收起时打开后焦点落空;必填项为空时点保存;二次确认开着时表单被撤销、随后新表单弹出、旧确认被点了确认;新增一条(上一条收起成摘要)后不填就保存,应展开它并提示;
- *   保存后条目 id 不该凭空出现,已有条目 id 要带回;model 字段选模/调强度/清回跟随默认/选智能路由失败提示/必填拦下/收起摘要展示与不暴露 acp-plugin: 内部标识;
- *   二次确认点了取消;main 发来 dismissed;多行字段内容变多后高度不跟着长、超过上限仍在长、还没布局(宽 0)时被量成 0、
- *   弹窗变窄后高度不变、用户拖大后一输入又被压回上限、表单关掉后还在监听尺寸。
- * - tier:unit(jsdom,只在测试内渲染组件,无真实 IPC)。单独成文件:需要 jsdom 环境,不能并入 node 环境的
- *   formSlot.test.ts;组件此前没有测试文件。
- * - 实测耗时:见 PR 描述。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -206,14 +187,12 @@ describe('GhostFormDialogHost', () => {
 
     fireEvent.change(screen.getByLabelText('什么样的消息'), { target: { value: '让我提交 iOS 审核' } });
     fireEvent.click(screen.getByRole('button', { name: '再加一件事' }));
-    // 同时只展开一条:第一条收成以内容为标题的摘要行,只剩新条目的输入框。
     expect(screen.getByRole('button', { name: /让我提交 iOS 审核/ }).getAttribute('aria-expanded')).toBe('false');
     expect(screen.getAllByLabelText('什么样的消息')).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: /让我提交 iOS 审核/ }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.save' }));
     expect(resolveForm).not.toHaveBeenCalled();
-    // 保存时展开没填完的那条并就地提示,刚才展开的那条收起。
     expect(screen.getByRole('button', { name: /让我提交 iOS 审核/ }).getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('settings.ghosts.form.required')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('什么样的消息'), { target: { value: '报销' } });
@@ -246,7 +225,6 @@ describe('GhostFormDialogHost', () => {
     open();
     mocks.confirm.mockResolvedValueOnce(false);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '删除关注' })); });
-    // 二次确认绑定表单生命周期的取消信号(表单被撤销时一起取消)。
     expect(mocks.confirm).toHaveBeenCalledWith(
       expect.objectContaining({ title: '删除关注', description: '确定删除关注?', confirmVariant: 'destructive' }),
       expect.objectContaining({ aborted: false }),
@@ -265,8 +243,6 @@ describe('GhostFormDialogHost', () => {
   });
 
   it('main 发来 dismissed(那边已超时结算)时直接收起并取消还开着的二次确认;旧确认迟到的点击不回包、不关掉新表单', async () => {
-    // 依据:自动审阅指出的竞态——二次确认由全局 ConfirmDialogProvider 持有,表单被撤销后它若还在,
-    // 用户再点确认会走旧回调,把之后弹出的新表单一起关掉、新请求拿不到答复。
     open();
     let confirmSignal: AbortSignal | undefined;
     let finishConfirm!: (ok: boolean) => void;
@@ -324,10 +300,8 @@ describe('GhostFormDialogHost', () => {
 
     open('rm1', modelSpec);
 
-    // allowRemote=false → sshRemote=true; 未填必填 model 时保存被拦下
     expect(screen.getByTestId('model-field-必填模型').getAttribute('data-purpose')).toBe('one-shot');
     expect(screen.getByTestId('model-field-必填模型').getAttribute('data-ssh-remote')).toBe('true');
-    // 列表收起摘要:未选模型不占位;未知插件引擎的 default 模型回落本地化通用名,不暴露 acp-plugin: 内部标识
     expect(screen.getByRole('button', { name: /发周报/ }).textContent).toContain('newChat.pluginEngines.genericName');
     expect(screen.getByRole('button', { name: /发周报/ }).textContent).not.toContain('acp-plugin:');
 
@@ -335,12 +309,10 @@ describe('GhostFormDialogHost', () => {
     expect(resolveForm).not.toHaveBeenCalled();
     expect(screen.getByText('settings.ghosts.form.required')).toBeTruthy();
 
-    // 选定顶层必填模型并调推理强度和速度
     fireEvent.click(screen.getByRole('button', { name: '必填模型' }));
     fireEvent.click(screen.getByRole('button', { name: 'set-effort-必填模型' }));
     fireEvent.click(screen.getByRole('button', { name: 'set-fast-必填模型' }));
 
-    // 展开第一条,先测智能路由解析失败提示,再选成功路由,最后切回跟随项目设置,再改选插件引擎
     fireEvent.click(screen.getByRole('button', { name: /提交 iOS 审核/ }));
     expect(screen.getByTestId('model-field-覆盖模型').getAttribute('data-ssh-remote')).toBe('false');
 
@@ -355,16 +327,13 @@ describe('GhostFormDialogHost', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'pick-group-覆盖模型' })); });
     await waitFor(() => expect(screen.getByRole('button', { name: '覆盖模型' }).textContent).toBe('claude-opus-4-7'));
 
-    // 收起后再看摘要:展示智能路由名称
     fireEvent.click(screen.getByRole('button', { name: '提交 iOS 审核', expanded: true }));
     expect(screen.getByRole('button', { name: /提交 iOS 审核/, expanded: false }).textContent).toContain('PR跟进');
 
-    // 重新展开并清回「跟随项目设置」→ null
     fireEvent.click(screen.getByRole('button', { name: /提交 iOS 审核/, expanded: false }));
     fireEvent.click(screen.getByRole('button', { name: 'clear-覆盖模型' }));
     expect(screen.getByRole('button', { name: '覆盖模型' }).textContent).toBe('跟随项目设置');
 
-    // 再点选插件引擎(allowRemote=true 保留 deviceId)
     fireEvent.click(screen.getByRole('button', { name: 'pick-acp-覆盖模型' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.form.save' }));
@@ -429,14 +398,12 @@ describe('GhostFormDialogHost', () => {
     const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
 
-    // 启动慢选路：保存按钮立即禁用，点保存不能提前提交旧值 null；取消按钮仍可用
     fireEvent.click(screen.getByRole('button', { name: 'pick-group-模型' }));
     expect(saveBtn.disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'settings.ghosts.form.cancel' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(saveBtn);
     expect(resolveForm).not.toHaveBeenCalled();
 
-    // 选路完成后恢复保存，并提交解析出的新路由
     await act(async () => {
       finishFirst({
         outcome: 'routed',
@@ -445,7 +412,6 @@ describe('GhostFormDialogHost', () => {
     });
     expect(saveBtn.disabled).toBe(false);
 
-    // 再起一次慢选路，中途改点普通模型：应立即释放等待、不被旧请求卡住保存
     let finishSecond!: (result: ModelGroupResolveResult | null) => void;
     mocks.resolveModelGroup.mockImplementationOnce(
       () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishSecond = resolve; }),
@@ -511,13 +477,11 @@ describe('GhostFormDialogHost', () => {
     open('r-list-resolving', listSpec);
 
     const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
-    // 在第一条启动慢选路后，立即收起该条目（卸载 GhostFormModelFieldControl）
     fireEvent.click(screen.getByRole('button', { name: 'pick-group-覆盖模型' }));
     expect(saveBtn.disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '提交 iOS 审核', expanded: true }));
     expect(saveBtn.disabled).toBe(true);
 
-    // 选路完成后，已收起的条目摘要立即显示新路由，保存恢复
     await act(async () => {
       finishFirst({
         outcome: 'routed',
@@ -527,7 +491,6 @@ describe('GhostFormDialogHost', () => {
     expect(saveBtn.disabled).toBe(false);
     expect(screen.getByRole('button', { name: /提交 iOS 审核/, expanded: false }).textContent).toContain('PR跟进');
 
-    // 新增第二条并启动慢选路，随后直接删除第二条：应立即释放保存，迟到的解析不覆盖第一条
     let finishRemoved!: (result: ModelGroupResolveResult | null) => void;
     mocks.resolveModelGroup.mockImplementationOnce(
       () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishRemoved = resolve; }),
@@ -567,8 +530,6 @@ describe('GhostFormDialogHost', () => {
   });
 
   it('多行字段随内容长高,到上限 240px 后在框里滚动;宽度为 0(还没布局)时不量', () => {
-    // 依据:插件作者反馈表单多行框固定 2 行写不下(飞书 Pro 的「什么事」「要做什么」常写好几句),
-    // 要随内容长高、又不能把弹窗撑爆。jsdom 不排版,scrollHeight / clientWidth 按要验证的情形给定。
     const spec: GhostFormSpec = {
       ...SPEC,
       fields: [{ type: 'textarea', key: 'how', label: '要做什么', hint: null, placeholder: null, required: false, maxLength: 800 }],
@@ -605,8 +566,6 @@ describe('GhostFormDialogHost', () => {
   });
 
   it('弹窗宽度变化时重新量高;用户拖大后再输入保留拖出来的高度并可滚动;表单关掉后断开尺寸监听', () => {
-    // 依据:自动审阅指出只在输入时量高的话,宽度变化(换行数随之变)那条路径没人保护;拖大后一输入又被压回上限。
-    // jsdom 没有 ResizeObserver,换成能手动触发回调的替身;浏览器把拖出来的高度写进内联样式,这里直接改 style.height。
     const observers: FakeResizeObserver[] = [];
     class FakeResizeObserver {
       readonly disconnect = vi.fn();
@@ -632,11 +591,9 @@ describe('GhostFormDialogHost', () => {
       const box = screen.getByLabelText('要做什么') as HTMLTextAreaElement;
       expect(box.style.height).toBe('48px');
 
-      // 宽度没变的尺寸回调(比如自己刚设了高度)不重新量。
       natural = 100;
       latest().callback();
       expect(box.style.height).toBe('48px');
-      // 弹窗变窄,同样的字折成更多行。
       width = 200;
       latest().callback();
       expect(box.style.height).toBe('102px');

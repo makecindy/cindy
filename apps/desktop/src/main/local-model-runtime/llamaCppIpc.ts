@@ -83,17 +83,12 @@ export function registerLlamaCppHandlers(
   handle(MAKER_INVOKE.LLAMACPP_STATUS, async () => {
     const active = captureOwner();
     const snapshot = await service.snapshot();
-    // Installed files are device-wide; repair only an existing current-owner
-    // connection after account switches or a missed completion notification.
     const changed = await ensureManagedLlamaCppProvider(
       snapshot.models,
       active,
       resolveLlamaCppCatalog((deps.getLocalCatalog ?? getActiveLocalModelCatalog)()),
     );
     if (!active()) throw new Error('OWNER_CHANGED');
-    // A failed catalog refresh clears its in-memory custom providers even when
-    // persistence succeeded. Reconcile that absence on the existing poll, using
-    // current state rather than a separate dirty flag or retry lifecycle.
     const missingFromCatalog = !getActiveCatalog().providers.some(
       (provider) => provider.id === MANAGED_LLAMACPP_PROVIDER_ID,
     );
@@ -135,8 +130,6 @@ export function registerLlamaCppHandlers(
       throw new Error('INVALID_MODEL');
     const active = captureOwner();
     await service.download({ repo: value.repo, file: value.file });
-    // Publish immediately, like Ollama. A running router applies new models only
-    // after an explicit restart; downloading must not interrupt another task.
     await publishModels(active);
   });
   handle(MAKER_INVOKE.LLAMACPP_START, async () => {
