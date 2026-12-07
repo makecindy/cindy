@@ -1,3 +1,4 @@
+import { expandLocalHomeWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { isSafeSessionPathSegment } from '../sessionIds.js';
 import { isLibraryExtraDirSlot } from './extraDirsValidator.js';
 
@@ -71,6 +72,7 @@ export interface ReadCreateSessionOptsDeps {
   allocateDialogueWorkspace?: (sessionId: string, nowMs: number) => string;
   createSessionId?: () => string;
   now?: () => number;
+  homeDir?: string;
 }
 
 function readAgentKind(value: unknown): EngineKind {
@@ -140,12 +142,18 @@ export function readCreateSessionOpts(
   if (typeof id === 'string' && id.length > 0 && !isSafeSessionPathSegment(id)) {
     throwIpcError('INVALID_PARAMS', 'session id must be a safe path segment');
   }
+  const hasRemoteHostId = typeof body.remoteHostId === 'string' && body.remoteHostId.trim() !== '';
   const workingDir = needsDialogueWorkspace
     ? deps.allocateDialogueWorkspace!(
         id as string,
         deps.now ? deps.now() : Date.now(),
       )
-    : requireString(body.workingDir, 'workingDir');
+    : (() => {
+        const raw = requireString(body.workingDir, 'workingDir');
+        return hasRemoteHostId
+          ? raw
+          : expandLocalHomeWorkingDir(raw, { homeDir: deps.homeDir });
+      })();
   // Agent 运行在同账号另一台电脑上：只接受设备 id 形态的值，且不能与 SSH 远端同时使用。
   if (body.agentDeviceId !== undefined && body.agentDeviceId !== null) {
     if (typeof body.agentDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(body.agentDeviceId)) {

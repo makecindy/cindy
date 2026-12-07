@@ -431,6 +431,18 @@
   "market": {
     "title": "Mercado de complementos",
     "installDestination": "Instalar en: {{device}}",
+    "categories": {
+      "label": "Filtrar plugins por categoría",
+      "all": "Todas las categorías",
+      "productivity": "Productividad",
+      "communication": "Comunicación",
+      "creative": "Creatividad",
+      "knowledge": "Búsqueda y conocimiento",
+      "development": "Desarrollo",
+      "assistant": "Asistentes de IA",
+      "lifestyle": "Estilo de vida",
+      "other": "Otros"
+    },
     "filterLabel": "Filtrar complementos por origen",
     "filter": {
       "all": "Todo",

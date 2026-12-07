@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
+import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 
 import {
   buildNoProviderMessage,
@@ -362,6 +365,19 @@ describe('Worker of a lead whose agent runs on another computer', () => {
       const result = await create(service, { agentDeviceId: 'device-c' });
       expect(result).toMatchObject({ ok: true, resolved: { model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-c' } });
       expect(deps.getProviderRoutingContext).toHaveBeenCalledWith('pi', null, 'device-c');
+    });
+
+    it('identifies denied model access before reserving a Worker on the task computer', async () => {
+      const { deps, service } = createDeps({
+        getProviderRoutingContext: vi.fn(async () => {
+          throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+        }),
+      });
+      await expect(create(service, { agentDeviceId: 'device-a' })).resolves.toMatchObject({
+        ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+        message: 'The model computer has revoked access from the task computer.',
+      });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -890,6 +906,18 @@ describe('plugin engine Worker', () => {
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
+  it('preserves revoked model access for an explicitly selected remote plugin engine', async () => {
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
+      providerId: PROVIDER, agentDeviceId: 'model-computer',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('does not leak a plugin-engine Lead model or provider onto a built-in Worker', async () => {
     const base = await createDeps().deps.getLeadSessionRow('lead-1');
     const { deps, service } = createDeps({
@@ -1094,7 +1122,12 @@ describe('Orca worker working directory', () => {
 
   it.each(['', ' ', 'relative/project', './project', 'a\0b'])('rejects invalid directory %j before creating anything', async (workingDir) => {
     const { deps, service } = createDeps();
-    expect(await service.createWorker({ ...params, workingDir })).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected invalid directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
@@ -1103,8 +1136,13 @@ describe('Orca worker working directory', () => {
 
   it.each(['missing directory', 'not a directory', 'collaboration disabled'])('does not fall back when resolution fails: %s', async (reason) => {
     const { deps, service } = createDeps({ resolveWorkerWorkingDir: vi.fn(async () => { throw new Error(reason); }) });
-    expect(await service.createWorker({ ...params, workingDir: path.resolve('candidate') }))
-      .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const workingDir = path.resolve('candidate');
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected unavailable directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.dispatchWorkerTask).not.toHaveBeenCalled();
@@ -3664,7 +3702,7 @@ describe('local Worker worktree ownership', () => {
     expect(deps.createWorkerWorktree).not.toHaveBeenCalled();
   });
 
-  it.each(['Repository has no commits', 'Worktree source_branch must reference an existing commit'])('rejects an unavailable Git target before reservation: %s', async message => {
+  it.each(['Repository has no commits', ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing])('rejects an unavailable Git target before reservation: %s', async message => {
     const {deps, service} = createDeps({createWorkerWorktree: vi.fn(), discardWorkerWorktree: vi.fn(),
       resolveWorkerWorktreeSource: vi.fn(async () => {throw new Error(message);}),
     });
@@ -3695,7 +3733,7 @@ describe('local Worker worktree ownership', () => {
       expect(deps.discardWorkerWorktree).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ok: false, errorCode: 'INVALID_PARAMS',
-        message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'});
+        message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable});
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
       expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
       expect(deps.discardWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);
@@ -3865,6 +3903,16 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
     const result = await service.createWorker(request);
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     if (!result.ok) { expect(result.message).toContain('shared provider'); expect(result.message).not.toContain('secret-endpoint'); }
+    expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+  });
+  it('explains why a saved computer can no longer supply the Worker model', async () => {
+    const { service, deps } = createDeps({
+      getCreationSelection: () => ({ ...saved, agentDeviceId: 'model-computer' }),
+      getProviderRoutingContext: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    expect(await service.createWorker(request)).toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining('revoked access from the task computer'),
+    });
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
   });
   it('uses the saved agent to disambiguate a model, but refuses ambiguity after rejecting the route', async () => {

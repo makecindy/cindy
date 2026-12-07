@@ -5729,6 +5729,94 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     directAgy.unmount();
   });
 
+  it('「智能路由 → 全部」置顶显示这一格里的收藏，不混入其它供应商的收藏', async () => {
+    const config = {
+      routes: [
+        { id: 'my-route', name: '顶级主力', strategy: 'expiring' as const,
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }] },
+        { id: 'src:gpt-5.6', name: 'GPT-5.6', strategy: 'expiring' as const,
+          parent: { id: 'auto:openai', name: 'OpenAI' },
+          candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-5.6' }] },
+      ],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring' as const, auto: true as const,
+        sources: [{ providerId: 'openai' }] }],
+    };
+    const routeUid = addModelFavorite({ providerId: 'sroute:auto:openai', modelId: 'gpt-5.6', agent: 'codex' });
+    const otherUid = addModelFavorite({ providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc' });
+    renderPanel({ modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() } });
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+
+    const routeFavorite = document.querySelector<HTMLElement>(`[data-unified-anchor="fav::${routeUid}"]`);
+    expect(routeFavorite).toBeTruthy();
+    expect(document.querySelector(`[data-unified-anchor="fav::${otherUid}"]`)).toBeNull();
+    // 收藏压在自己排的路由与合并后的供应商分组之前。
+    const customRoute = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('顶级主力'));
+    const mergedRow = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:openai::gpt-5.6"]');
+    expect(customRoute && mergedRow).toBeTruthy();
+    expect(routeFavorite!.compareDocumentPosition(customRoute!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(routeFavorite!.compareDocumentPosition(mergedRow!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('「智能路由 → 全部」收藏里列合并后插件引擎的模型，不列没合并的插件引擎', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const otherProviderId = 'acp-plugin:_root__other-acp:oth';
+    const engineOf = (providerId: string, name: string, modelId: string) => {
+      const [, ghostId, harnessId] = providerId.split(':');
+      return {
+        key: `${ghostId}:${harnessId}`, ghostId: ghostId!, harnessId: harnessId!, providerId, name,
+        availability: { state: 'available' as const },
+        models: [{ id: modelId, displayName: modelId, efforts: ['medium' as const, 'high' as const] }],
+        permissionModes: [], defaultPermissionMode: 'ask' as const, defaultModelAllowed: true,
+      };
+    };
+    const config = {
+      routes: [{
+        id: 'src:agy:gemini-4-neon', name: 'Gemini 4 Neon', strategy: 'expiring' as const,
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        ],
+      }],
+      sourceRoutes: [{
+        id: 'auto:antigravity', name: 'Antigravity', strategy: 'expiring' as const, auto: true as const,
+        sources: [{ providerId: agyProviderId, accountId: 'a1' }, { providerId: agyProviderId, accountId: 'a2' }],
+      }],
+    };
+    renderPanel({
+      pluginEngines: {
+        engines: [engineOf(agyProviderId, 'Antigravity', 'gemini-4-neon'), engineOf(otherProviderId, 'Other', 'oth-1')],
+        active: null,
+        onSelect: vi.fn(),
+      },
+      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    const star = (rowKey: string) => {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${rowKey}"]`);
+      expect(row).toBeTruthy();
+      const button = row!.querySelector<HTMLElement>('[aria-label="存为收藏"]');
+      expect(button).toBeTruthy();
+      return button!;
+    };
+    // 在「智能路由 → 全部」收藏合并后插件引擎的模型；再到没合并的插件引擎那一格收藏一条。
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+    await act(async () => { fireEvent.click(star('sroute:auto:antigravity#gemini-4-neon')); });
+    await act(async () => { fireEvent.click(railCell(`plugin-engine:${otherProviderId}`)); });
+    await act(async () => { fireEvent.click(star(`${otherProviderId}#oth-1`)); });
+    const favorites = listModelFavorites();
+    expect(favorites).toHaveLength(2);
+    const mergedFavorite = favorites.find((item) => item.modelId === 'gemini-4-neon');
+    expect(mergedFavorite).toBeTruthy();
+
+    await act(async () => { fireEvent.click(railCell('model-groups')); });
+    expect(pressedSub()).toBe(':all');
+    expect([...document.querySelectorAll('[data-unified-anchor^="fav::"]')].map((row) => row.getAttribute('data-unified-anchor')))
+      .toEqual([`fav::${mergedFavorite!.uid}`]);
+  });
+
   it('「全部」顶上可切「最近 / 收藏」，不跨次污染下次按当前选中定位', async () => {
     const first = renderPanel({ recordRecentUsage: true });
     expect(document.querySelector('[data-rail-item="recent"]')).toBeNull();

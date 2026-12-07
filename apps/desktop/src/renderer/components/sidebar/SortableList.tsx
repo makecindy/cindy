@@ -135,6 +135,8 @@ export interface SortableListProps<T> {
   /** 是否强制使用 SortableJS 的 pointer fallback。关闭后使用原生 DnD，
    *  允许同一个会话行把拖拽交给右侧分屏 drop target。 */
   forceFallback?: boolean;
+  /** Minimum pointer movement in CSS pixels before starting a fallback drag. */
+  fallbackTolerance?: number;
   /** 容器额外 class（如 flex-col / gap 等布局）。 */
   className?: string;
   /** 每个 Sortable wrapper 的额外 class，用于非侧栏场景覆盖 drag/ghost 视觉。 */
@@ -165,6 +167,7 @@ export function SortableList<T>({
   onDragActiveChange,
   filter,
   forceFallback = true,
+  fallbackTolerance = 4,
   className,
   rowClassName,
   role,
@@ -217,7 +220,7 @@ export function SortableList<T>({
       // 嵌套 click/contextmenu 环境下的不稳定行为。
       forceFallback,
       fallbackOnBody: true,
-      fallbackTolerance: 4,
+      fallbackTolerance,
       setData: (dataTransfer, dragEl) => {
         // Keep the browser-required plain-text slot empty: DOM text can contain
         // task titles/previews and would leak if the drag leaves the app.
@@ -337,7 +340,8 @@ export function SortableList<T>({
     // handle 是 selector 字符串，undefined 表示整行可拖
     sortable.option('handle', handle ?? '');
     sortable.option('filter', filter ?? DEFAULT_FILTER);
-  }, [disabled, reducedMotion, handle, filter]);
+    sortable.option('fallbackTolerance', fallbackTolerance);
+  }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
   // children 由 React 控制，直接按 items 顺序渲染。
   const children = useMemo(

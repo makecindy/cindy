@@ -1,6 +1,7 @@
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import { currentCopilotUsage, isCopilotUsageProvider, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
@@ -12,7 +13,7 @@ import {
   type ProviderAccountUsageResult,
   type ZhipuCodingPlanQuotaSnapshot,
 } from '../../../shared/providerAccountUsage';
-import { isBailianCodingProviderView, isBailianPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
+import { isBailianCodingProviderView, isBailianPersonalProviderView, isQianfanPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
 import { FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES } from '@/lib/compactQuotaCountdown';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -23,7 +24,7 @@ import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccou
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
-import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
+import { providerUsageReaderSource, providerWeeklyQuotaSource, isRoutingQuotaPlan, routingPlanReaders } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
@@ -243,13 +244,14 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-coding' | 'bailian-personal' | 'zhipu-coding-plan' | 'command-code' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-coding' | 'bailian-personal' | 'qianfan-personal' | 'zhipu-coding-plan' | 'command-code' | null;
   bailianCoding?: BailianCodingUsageSnapshot | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   copilot?: CopilotUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  qianfanPersonal?: QianfanPersonalUsageSnapshot | null;
   bailianPersonal?: BailianPersonalUsageSnapshot | null;
   zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
   zhipuByAgent?: Partial<Record<AgentKind, ZhipuCodingPlanQuotaSnapshot | null>>;
@@ -305,6 +307,10 @@ export function useProviderUsageSnapshots(
   const remoteDeviceId = local ? null : scope.deviceId;
   // Synthetic source-route entries (`sroute:*`) never own a plan quota of their own.
   const ownsPlanQuota = local && !isSourceRouteProviderId(provider.id);
+  const qianfanAgent = ownsPlanQuota
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isQianfanPersonalProviderView(provider, agent))
+    : undefined;
+  const qianfanUsage = useProviderAccountUsage(qianfanAgent ? provider : undefined, qianfanAgent);
   const existingSource = ownsPlanQuota && isStepFunPlanProvider(provider)
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
@@ -353,17 +359,26 @@ export function useProviderUsageSnapshots(
     const route = provider.routing[agent];
     return route && !route.disabled && !commandCodeAgents.includes(agent);
   });
+  const mixedPlanAgents = useMemo(() => qianfanAgent && source
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => {
+        if (isQianfanPersonalProviderView(provider, agent)) return false;
+        if (isRoutingQuotaPlan(source)) return routingPlanReaders[source](provider, agent);
+        if (source === 'bailian-personal') return isBailianPersonalProviderView(provider, agent);
+        if (source === 'bailian-coding') return isBailianCodingProviderView(provider, agent);
+        return false;
+      })
+    : [], [provider, qianfanAgent, source]);
   const accountUsage = useProviderAccountUsage(
     source === 'copilot' || source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
       source === 'bailian-personal' || source === 'bailian-coding' || source === 'command-code' || readZhipuQuota ? provider : undefined,
-    mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
+    mixedPlanAgents[0] ?? mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
-    undefined,
+    { credentialFallbackAgents: mixedPlanAgents },
     readZhipuQuota,
   );
   // The mixed-route case leaves room for at most two Command Code runtimes.
   // Only a missing key permits fallback, not an authenticated account failure.
-  const fallbackAgent = pinCommandCode && accountUsage.result?.status === 'unavailable'
+  const fallbackAgent = mixedPlanAgents.length === 0 && pinCommandCode && accountUsage.result?.status === 'unavailable'
     && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
   const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
   const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;
@@ -403,6 +418,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'copilot-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    qianfanPersonal: qianfanUsage.result?.status === 'ready' && !qianfanUsage.result.stale
+      && qianfanUsage.result.snapshot.kind === 'qianfan-personal-quota' ? qianfanUsage.result.snapshot : null,
     bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
     zhipuCodingPlan: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale

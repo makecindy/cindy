@@ -80,6 +80,7 @@ import {
   getDraftForOwnerPreferenceSync,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
+  applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
   setEffortForModel,
   setFastModeForModel,
@@ -375,6 +376,7 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
         modelGroup,
+        deviceId,
       }) => {
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
@@ -392,11 +394,20 @@ export function App() {
         const resolvedModelId = modelId ?? '';
         if (agent === 'acp') {
           if (active && resolvedProviderId && resolvedModelId) {
-            applyPluginEngineDraftRoute({
-              providerId: resolvedProviderId,
-              modelId: resolvedModelId,
-              effort,
-            });
+            if (selectDraftAgent) {
+              applyRemoteDraftPluginEnginePreference({
+                providerId: resolvedProviderId,
+                modelId: resolvedModelId,
+                effort,
+                ...(deviceId ? { deviceId } : {}),
+              });
+            } else {
+              applyPluginEngineDraftRoute({
+                providerId: resolvedProviderId,
+                modelId: resolvedModelId,
+                effort,
+              });
+            }
           }
           return;
         }

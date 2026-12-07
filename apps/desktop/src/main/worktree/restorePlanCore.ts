@@ -13,8 +13,11 @@ export type WorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
   /** 会话从没有托管 worktree（或路径无法安全解析），无恢复语义。 */
   | { state: 'no-worktree' }
-  /** 目录没了但本地或 origin tracking 分支还在，可重建；hasSnapshot = 是否留了脏内容快照。 */
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+  /**
+   * 目录没了但本地或 origin tracking 分支还在，可重建；hasSnapshot = 是否留了脏内容快照。
+   * autoRestoreFailed 只由状态查询附上：发消息时的自动重建在本进程内失败过（旧宿主没有此字段）。
+   */
+  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean; autoRestoreFailed?: boolean }
   /** 本地与 origin tracking 分支都没了（或 baseRepo 不存在），产品内无法恢复。 */
   | { state: 'gone'; worktreePath: string };
 

@@ -12,7 +12,7 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  *   时刻（text-11），下面是一个卡片底、细边框的气泡。引用、任务卡、分工表、附件与贴回的话题
  *   回复都收在气泡里。同一作者五分钟内的连续消息合并：后续行不再带头像和名字，时刻只在悬停
  *   时出现在左侧槽位。
- * - 气泡按内容收窄，基础上限 720px；群聊主栏按可用空间扩展并调整操作栏，自己贴回的话题保持 560px。
+ * - 气泡按内容收窄，长消息随所在消息行扩展；自己贴回的话题卡片保持 560px 上限。
  * - 表情回应贴在气泡外上角；消息操作栏（引用回复、话题、表情、更多）悬停时出现在气泡外侧，键盘
  *   聚焦与触屏时常显；话题入口是气泡下方一行。
  * - @ 点名在所有消息里都高亮：正文仍交给 MarkdownRenderer，高亮走 CSS Custom Highlight
@@ -391,6 +391,12 @@ export interface BotGroupTimelineItemProps {
   attachmentGroupId?: string;
   /** The group's server lists who has read a message (`supportsMessageReaders`). */
   readersEnabled?: boolean;
+  /**
+   * Optional read-receipt target override for a merged bare-thread block header:
+   * points to the latest read-marked message in the same consecutive self block.
+   */
+  readReceiptMessageId?: string;
+  readReceiptRead?: boolean;
   /** The message's reaction version (`messageReactionRevision`): who reacted is re-read when it moves. */
   reactionRevision?: string;
   reactionReads?: ChatReactionReads;
@@ -515,6 +521,15 @@ export function botGroupTaskOwned(authorBotId: string | null, members: readonly 
   return author !== undefined && author.isOwned !== false;
 }
 
+/** Whether a self-authored message qualifies for a sent/read check mark. */
+export function hasBotGroupReadMark(message: BotGroupTimelineMessage): boolean {
+  const self = message.authorKind === 'user' && message.isSelf !== false;
+  const shareable = message.kind === 'message' && !message.pending;
+  const hasText = message.content.trim().length > 0;
+  const hasAttachments = (message.attachments?.length ?? 0) > 0;
+  return self && message.readByOthers !== undefined && shareable && !message.outbox && !message.deleted && (hasText || hasAttachments) && !message.threadShare;
+}
+
 function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const mask = useGroupMask();
   const { t } = useTranslation();
@@ -595,9 +610,11 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   // One check once sent, two once another member has read it; not while sending or after a failed send.
   // It sits inside the bubble at the bottom right, at the end of the last line when there is room (the
   // text reserves that space, see `placeReadTail`). In a server group it opens who has read the message.
-  const hasReadMark = self && message.readByOthers !== undefined && shareable && !message.outbox && !message.deleted && (hasText || hasAttachments) && !message.threadShare;
-  const readMark = hasReadMark ? (
-    <ChatReadReceipt groupId={props.reactionGroupId} messageId={message.id} read={message.readByOthers!} members={members}
+  const hasReadMark = hasBotGroupReadMark(message);
+  const readReceiptMessageId = props.readReceiptMessageId ?? (hasReadMark ? message.id : undefined);
+  const readReceiptRead = props.readReceiptMessageId !== undefined ? props.readReceiptRead : (hasReadMark ? message.readByOthers : undefined);
+  const readMark = readReceiptMessageId !== undefined && readReceiptRead !== undefined ? (
+    <ChatReadReceipt groupId={props.reactionGroupId} messageId={readReceiptMessageId} read={readReceiptRead} members={members}
       interactive={props.readersEnabled === true && !sharing} placement={thread ? 'inline' : 'bubble-corner'} />
   ) : null;
   const reactions = !message.pending ? <ChatMessageReactions groupId={props.reactionGroupId} message={message} members={members} reactionRevision={props.reactionRevision} align={self && !thread ? 'right' : 'left'} inline={thread} controls={controls} /> : null;
@@ -969,7 +986,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!thread ? reactions : null}
             </ChatBubble>
             {thread ? reactions : null}
-            {thread && continued && self && readMark ? <div className="mt-0.5 flex items-center">{readMark}</div> : null}
           </div>
           {threadPreview}
           {props.footer}

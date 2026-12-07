@@ -41,6 +41,15 @@ describe('provider branding', () => {
     })).toBeNull();
   });
 
+  it('matches regional Vertex AI hosts without matching arbitrary dotted prefixes', () => {
+    expect(resolveProviderLogoKind('custom-vertex', {
+      pi: { upstream: 'https://us-central1-aiplatform.googleapis.com/v1' },
+    })).toBe('google');
+    expect(resolveProviderLogoKind('custom-vertex', {
+      pi: { upstream: 'https://evil.example-aiplatform.googleapis.com/v1' },
+    })).toBeNull();
+  });
+
   it('uses a dedicated xAI mark', () => {
     expect(resolveProviderLogoKind('xai')).toBe('xai');
     expect(PROVIDER_LOGO_PATHS.xai).not.toBe(PROVIDER_LOGO_PATHS.openrouter);

@@ -14,7 +14,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { isSharedTaskPeer } from "@cindy/device-link";
 import { useEffect, useState } from "react";
 
-import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
+import type { FileBrowserListAllFilesResult, MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { decodeGzipBase64Text } from "@/session/fileBrowserActions";
 import type { FileBrowserRemoteOpEntry } from "@/session/fileBrowserGrid";
 
@@ -87,6 +87,8 @@ export function storeCachedListing(
   // 目录内容已确认变化(含 fs-watch 触发的刷新)→ 全量文件索引可能陈旧,
   // 失效掉让下次搜索重拉,避免 60s TTL 窗口里搜不到新建/仍搜到已删文件。
   allFilesMemory.delete(workdir);
+  const scan = allFilesInflight.get(workdir);
+  if (scan) scan.invalidated = true;
   const key = listingStorageKey(workdir, relPath);
   void AsyncStorage.setItem(
     key,
@@ -353,33 +355,50 @@ export function storeCachedExportUrl(
 /* --------------------------- 全量文件索引 --------------------------- */
 
 /** listAllFiles 结果按 workdir 缓存(搜索页每次进入不重拉),60s TTL + inflight 去重。 */
-const allFilesMemory = new Map<string, { files: string[]; at: number }>();
-const allFilesInflight = new Map<string, Promise<string[]>>();
+type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
+const allFilesMemory = new Map<string, {
+  cap: number;
+  result: FileNameIndex;
+  expiresAt: number;
+}>();
+const allFilesInflight = new Map<string, {
+  cap: number;
+  result: Promise<FileNameIndex>;
+  invalidated: boolean;
+}>();
 const ALL_FILES_TTL_MS = 60_000;
 
 export function loadAllFilesIndex(
   maker: Pick<MobileMakerTransport, "fileBrowser">,
   workdir: string,
   cap: number,
-): Promise<string[]> {
+): Promise<FileNameIndex> {
   const key = JSON.stringify([maker.fileBrowser.cacheScope, workdir]);
   const cached = allFilesMemory.get(key);
-  if (cached && Date.now() - cached.at < ALL_FILES_TTL_MS)
-    return Promise.resolve(cached.files);
+  if (cached?.cap === cap && Date.now() < cached.expiresAt) return Promise.resolve(cached.result);
   const pending = allFilesInflight.get(key);
-  if (pending) return pending;
-  const task = maker.fileBrowser
-    .listAllFiles(workdir, cap)
-    .then((res) => {
-      const files = res.files ?? [];
-      allFilesMemory.set(key, { files, at: Date.now() });
-      return files;
-    })
-    .finally(() => {
+  if (pending) {
+    if (!pending.invalidated && pending.cap === cap) return pending.result;
+    // A refresh or a different cap needs a fresh snapshot, after the active scan settles.
+    const reload = () => loadAllFilesIndex(maker, workdir, cap);
+    return pending.result.then(reload, reload);
+  }
+  const scan = {
+    cap,
+    invalidated: false,
+    result: maker.fileBrowser.listAllFiles(workdir, cap).then(({ files, truncated, error }) => {
+      if (error) throw new Error(error);
+      const result = { files: files ?? [], truncated: truncated === true };
+      if (!scan.invalidated) {
+        allFilesMemory.set(key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS });
+      }
+      return result;
+    }).finally(() => {
       allFilesInflight.delete(key);
-    });
-  allFilesInflight.set(key, task);
-  return task;
+    }),
+  };
+  allFilesInflight.set(key, scan);
+  return scan.result;
 }
 
 /* ------------------------------ 索引剪枝 ------------------------------ */

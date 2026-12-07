@@ -1704,7 +1704,11 @@ const TOOL_USE_PROVIDER_SPECIFIC_FIELDS_RE =
 // STRUCTURAL_REQUEST 同族正则)。moonshot 实测容忍重复 id 不报错(静默错乱),
 // 但 LiteLLM 版本差异 / 真 Anthropic 上游会报;命中时用与主动 transform
 // 相同的唯一化 strip 重发。
-const DUPLICATE_TOOL_USE_ID_RE = /tool_use[\s\S]*ids must be unique/i;
+function matchesDuplicateToolUseIdError(text: string): boolean {
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf('tool_use');
+  return idx >= 0 && lower.indexOf('ids must be unique', idx + 'tool_use'.length) >= 0;
+}
 
 // tool 配对断裂 400 家族(kimi kosong TOOL_EXCHANGE_ADJACENCY 同族,按本链路
 // 可见措辞收敛):
@@ -1961,7 +1965,7 @@ export function createDuplicateToolUseIdRecoveryRule(opts: {
   return {
     id: 'duplicate_tool_use_id',
     enabled: opts.enabled ?? (() => true),
-    matches: (text) => DUPLICATE_TOOL_USE_ID_RE.test(text),
+    matches: (text) => matchesDuplicateToolUseIdError(text),
     strip: repairToolExchangeStructureFromBody,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,

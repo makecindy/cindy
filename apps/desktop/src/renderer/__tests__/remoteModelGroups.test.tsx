@@ -678,4 +678,43 @@ describe('remote device model groups', () => {
     expect(rawInvoke).toHaveBeenCalledTimes(7);
     rememberedDraft.unmount();
   });
+
+  // 依据：NewMakerDraftRoute 依赖 useDeviceModelGroups / useDevicesModelGroups 的 settled 态
+  // 决定模型胶囊何时结束加载态，成功、不支持或瞬态失败都必须收敛到 settled=true 避免永久挂起。
+  it('tracks settled across in-flight, success, unsupported, and failed remote model-group reads', async () => {
+    let resolveOk!: (value: unknown) => void;
+    let rejectUnsupported!: (err: Error) => void;
+    let rejectOffline!: (err: Error) => void;
+    rawInvoke.mockImplementation((deviceId: string) => new Promise((resolve, reject) => {
+      if (deviceId === 'desk-ok') resolveOk = resolve;
+      else if (deviceId === 'desk-old') rejectUnsupported = reject;
+      else if (deviceId === 'desk-offline') rejectOffline = reject;
+    }));
+
+    const okHook = await mountHook(() => useDeviceModelGroups('desk-ok', true));
+    expect(okHook.result.current.settled).toBe(false);
+    await act(async () => {
+      resolveOk({ routes: [{ id: 'custom-a', name: 'A', strategy: 'order', candidates: [] }] });
+    });
+    expect(okHook.result.current.settled).toBe(true);
+    expect(okHook.result.current.config?.routes.map((r) => r.id)).toEqual(['custom-a']);
+    okHook.unmount();
+
+    const peersHook = await mountHook(() => useDevicesModelGroups(['desk-old', 'desk-offline']));
+    expect(peersHook.result.current.settled.get('desk-old')).toBe(false);
+    expect(peersHook.result.current.settled.get('desk-offline')).toBe(false);
+    let stopWatch!: () => void;
+    await act(async () => {
+      stopWatch = peersHook.result.current.read();
+    });
+    await act(async () => {
+      rejectUnsupported(new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'model-groups:get' not allowed remotely"));
+      rejectOffline(new Error('peer offline'));
+    });
+    expect(peersHook.result.current.settled.get('desk-old')).toBe(true);
+    expect(peersHook.result.current.groups.get('desk-old')?.unsupported).toBe(true);
+    expect(peersHook.result.current.settled.get('desk-offline')).toBe(true);
+    stopWatch();
+    peersHook.unmount();
+  });
 });

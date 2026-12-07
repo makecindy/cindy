@@ -18,6 +18,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
   const reads = [];
+  const preferenceKeys = [];
   const homes = createCompanionHomeRegistry();
   let deviceMismatch = false;
   let readError;
@@ -39,7 +40,8 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     endpoint: 'https://chat.invalid', selfDeviceId: 'fixture', token: () => 'fixture-token',
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
     request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
-    current: () => true, changed() {}, deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
+    current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
+    deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
     host: {
       homes,
       openState: () => createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } }),
@@ -59,7 +61,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     },
   });
   t.after(() => runtime.dispose());
-  return { sockets, runtime, homes, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
+  return { sockets, runtime, homes, preferenceKeys, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
     setReadError(error) { readError = error; },
     async ackReady() {
       const ws = sockets.at(-1);
@@ -100,6 +102,24 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   healthy.terminate();
   await tick(562);
   assert.equal(s.sockets.length, 4, 'a valid change batch resets reconnect backoff');
+});
+
+// Unit through the Host's stream: a preference of this account changed (written here or on
+// another of its devices). Each changed key is handed on once; the stream itself carries on.
+test('hands account preference changes to their users and keeps the stream going', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor: '4', changes: [
+    { type: 'preference.changed', entityId: 'providers.index.v1' },
+    { type: 'preference.changed' },
+    { type: 'work.available', data: { work: [] } },
+    { type: 'preference.changed', entityId: 'providers.use.v1:device-a' },
+  ] }));
+  assert.deepEqual(s.preferenceKeys, ['providers.index.v1', 'providers.use.v1:device-a']);
+  assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '4' });
+  assert.equal(ws.readyState, ws.OPEN);
+  assert.equal(s.reads(), 2, 'a preference change is not a reason to re-read the account');
 });
 
 // §3.2 unit: an authenticated server rejecting the actor identity does not

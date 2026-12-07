@@ -239,4 +239,53 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
       vi.stubGlobal('matchMedia', originalMatchMedia);
     }
   });
+
+  // 依据：/cc-agent/new 本机插件引擎/模型组/目录模型恢复期间，draftModelPending=true 必须显示本机
+  // 加载文案（而非远程设备文案），同时隐藏休眠内置模型名、旧引擎小标与快捷强度按钮，避免首帧闪旧模型。
+  it('hides dormant model name, engine mark, and effort shortcut during local/remote draftModelPending', () => {
+    const { container, rerender } = render(
+      <ModelSelector
+        {...createProps({
+          draftModelPending: true,
+          engineMarkVendor: 'cc',
+          showEffortShortcut: true,
+          useMorphPopover: true,
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('newChat.modelSelector.trigger.loading');
+    expect(container.textContent).not.toContain('newChat.modelSelector.remoteLoading');
+    expect(container.textContent).not.toContain('Claude Sonnet 4.6');
+    expect(container.querySelector('[data-composer-engine-mark]')).toBeNull();
+
+    // Remote pending (deviceId set) uses the remote-loading label and still hides stale engine mark.
+    rerender(
+      <ModelSelector
+        {...createProps({
+          deviceId: 'studio-mac',
+          draftModelPending: true,
+          engineMarkVendor: 'cc',
+          showEffortShortcut: true,
+          useMorphPopover: true,
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('newChat.modelSelector.remoteLoading');
+    expect(container.textContent).not.toContain('Claude Sonnet 4.6');
+    expect(container.querySelector('[data-composer-engine-mark]')).toBeNull();
+
+    // Once settled, the resolved model and engine mark render cleanly.
+    rerender(
+      <ModelSelector
+        {...createProps({
+          draftModelPending: false,
+          engineMarkVendor: 'cc',
+          showEffortShortcut: true,
+          useMorphPopover: true,
+        })}
+      />,
+    );
+    expect(container.textContent).toContain('Claude Sonnet 4.6');
+    expect(container.querySelector('[data-composer-engine-mark="cc"]')).not.toBeNull();
+  });
 });

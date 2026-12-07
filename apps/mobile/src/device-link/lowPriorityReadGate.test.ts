@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { createLowPriorityReadGate, isLowPriorityRead } from './lowPriorityReadGate';
 
 function deferred<T>() {
@@ -19,6 +20,38 @@ describe('lowPriorityReadGate', () => {
     expect(isLowPriorityRead('sidebar-settings:get-project-icon-image')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:invoke')).toBe(false);
     expect(isLowPriorityRead('maker:send')).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, args)。
+  //   仅定期轮询 { op: 'screens' } 进入低优先级读闸门（跨设备 4 并发上限 + 排队去重 + 15s 超时本地丢弃），
+  //   远程桌面建链与交互操作（capabilities / start / offer / answer / stop / input / heartbeat / credential / ice）
+  //   以及缺失或畸形参数绝不进入该闸门。
+  // - Bug／规则依据：弱网航班日志 remote-desktop:v1 { op: 'screens' } 高频堆积挤占前台流量；server-channel-review.md。
+  // - 现有覆盖缺口：旧测试仅测纯通道名白名单，未覆盖按 args[0].op 过滤的多路复用通道。
+  // - 最小失败输入：REMOTE_DESKTOP_CHANNEL 搭配 [{ op: 'screens' }] vs [{ op: 'offer' }] / [{ op: 'input' }] / [{ op: 'heartbeat' }] / [{ op: 'capabilities' }]。
+  // - tier：unit（纯函数，<5ms）。
+  it('gates remote-desktop screens polls without gating active viewer or interactive remote-desktop ops', () => {
+    expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }])).toBe(true);
+    for (const args of [
+      [{ op: 'capabilities' }],
+      [{ op: 'start' }],
+      [{ op: 'stop' }],
+      [{ op: 'offer' }],
+      [{ op: 'answer' }],
+      [{ op: 'ice' }],
+      [{ op: 'input' }],
+      [{ op: 'heartbeat' }],
+      [{ op: 'credential', version: 1, kind: 'status' }],
+      [{ op: 'frame' }],
+      undefined,
+      [],
+      [null],
+      [['screens']],
+      ['screens'],
+    ]) {
+      expect(isLowPriorityRead(REMOTE_DESKTOP_CHANNEL, args)).toBe(false);
+    }
   });
 
   it('never runs more than the limit, and starts the next read as one settles', async () => {

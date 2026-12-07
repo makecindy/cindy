@@ -1155,6 +1155,19 @@ const controlledLocationsInvalidationGen = new Map<string, number>();
 const controlledLocationsLoadedGen = new Map<string, number>();
 const controlledLocationsRereadAfterInFlight = new Set<string>();
 const CONTROLLED_REREAD_MS = 15_000;
+/** Capped exponential backoff steps for transient `maker:model-catalog:read` failures (5s → 10s → 20s → 60s). */
+export const CONTROLLED_CATALOG_FAILURE_BACKOFF_MS = [5_000, 10_000, 20_000, 60_000] as const;
+const MAX_CONTROLLED_BACKOFF_ENTRIES = 256;
+interface TransientFailureBackoff {
+  consecutiveFailures: number;
+  retryAfter: number;
+}
+const controlledFailureBackoff = new Map<string, TransientFailureBackoff>();
+const controlledLocationsFailureBackoff = new Map<string, TransientFailureBackoff>();
+let controlledBackoffResetEpoch = 0;
+const controlledDeviceBackoffEpoch = new Map<string, number>();
+const controlledLocationsBackoffEpoch = new Map<string, number>();
+const controlledSourceBackoffEpoch = new Map<string, number>();
 /** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
 export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1220,6 +1233,80 @@ function controlledLocationsReadGen(controlledDeviceId: string): number {
 function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
   return controlledLocationsReadGen(controlledDeviceId)
     > (controlledLocationsLoadedGen.get(controlledDeviceId) ?? 0);
+}
+
+function bumpEpochMap(map: Map<string, number>, key: string): void {
+  const next = (map.get(key) ?? 0) + 1;
+  map.delete(key);
+  map.set(key, next);
+  while (map.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    map.delete(map.keys().next().value!);
+  }
+}
+
+function controlledSourceBackoffEpochOf(
+  controlledDeviceId: string,
+  agentDeviceId: string,
+  key: string,
+): number {
+  return controlledBackoffResetEpoch
+    + (controlledDeviceBackoffEpoch.get(controlledDeviceId) ?? 0)
+    + (controlledDeviceBackoffEpoch.get(agentDeviceId) ?? 0)
+    + (controlledSourceBackoffEpoch.get(key) ?? 0);
+}
+
+function controlledLocationsBackoffEpochOf(controlledDeviceId: string): number {
+  return controlledBackoffResetEpoch
+    + (controlledDeviceBackoffEpoch.get(controlledDeviceId) ?? 0)
+    + (controlledLocationsBackoffEpoch.get(controlledDeviceId) ?? 0);
+}
+
+function isWithinTransientFailureBackoff(
+  map: Map<string, TransientFailureBackoff>,
+  key: string,
+  now: number,
+): boolean {
+  const entry = map.get(key);
+  return entry !== undefined && now < entry.retryAfter;
+}
+
+function recordTransientFailureBackoff(
+  map: Map<string, TransientFailureBackoff>,
+  key: string,
+  now: number,
+): void {
+  const prev = map.get(key);
+  const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+  const delay = CONTROLLED_CATALOG_FAILURE_BACKOFF_MS[
+    Math.min(consecutiveFailures - 1, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.length - 1)
+  ]!;
+  map.delete(key);
+  map.set(key, { consecutiveFailures, retryAfter: now + delay });
+  while (map.size > MAX_CONTROLLED_BACKOFF_ENTRIES) {
+    map.delete(map.keys().next().value!);
+  }
+}
+
+/** Reset transient failure backoff for `maker:model-catalog:read` (all peers on relay reconnect, or one recovered peer). */
+export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
+  if (!deviceId) {
+    controlledBackoffResetEpoch += 1;
+    controlledFailureBackoff.clear();
+    controlledLocationsFailureBackoff.clear();
+    return;
+  }
+  bumpEpochMap(controlledDeviceBackoffEpoch, deviceId);
+  controlledLocationsFailureBackoff.delete(deviceId);
+  for (const key of [...controlledFailureBackoff.keys()]) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && pair.length === 2 && (pair[0] === deviceId || pair[1] === deviceId)) {
+        controlledFailureBackoff.delete(key);
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
 }
 
 function clearPushNotifyTimers(): void {
@@ -1395,7 +1482,12 @@ function evictMissingControlledCatalogs(
   allowedAgentDeviceIds: ReadonlySet<string>,
 ): boolean {
   let evicted = false;
-  for (const [key, entry] of [...controlledCache.entries()]) {
+  const keys = new Set([
+    ...controlledCache.keys(),
+    ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
+  ]);
+  for (const key of keys) {
     let pair: unknown;
     try {
       pair = JSON.parse(key);
@@ -1405,9 +1497,13 @@ function evictMissingControlledCatalogs(
     if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== controlledDeviceId) continue;
     const agentDeviceId = typeof pair[1] === 'string' ? pair[1] : '';
     if (allowedAgentDeviceIds.has(agentDeviceId)) continue;
+    const entry = controlledCache.get(key);
     controlledCache.delete(key);
     controlledLastReadAt.delete(key);
-    if (entry.engines.length > 0 || entry.supported) evicted = true;
+    controlledFailureBackoff.delete(key);
+    controlledInFlight.delete(key);
+    controlledRereadAfterInFlight.delete(key);
+    if (entry && (entry.engines.length > 0 || entry.supported)) evicted = true;
   }
   return evicted;
 }
@@ -1435,10 +1531,14 @@ export function loadControlledPluginEngines(
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
+  if (!options?.force && isWithinTransientFailureBackoff(controlledFailureBackoff, key, now)) {
+    return Promise.resolve();
+  }
   if (!options?.force && !stale && controlledCache.has(key) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve();
   }
   const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+  const startBackoffEpoch = controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -1446,7 +1546,8 @@ export function loadControlledPluginEngines(
     args: [],
   }])
     .then((raw) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
+      controlledFailureBackoff.delete(key);
       const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
       controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
       if (currentGen === startGen) controlledLastReadAt.set(key, Date.now());
@@ -1458,14 +1559,23 @@ export function loadControlledPluginEngines(
       setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
     })
     .catch((error: unknown) => {
-      if (!isMobileAuthOwnerCurrent(owner)) return;
+      if (!isMobileAuthOwnerCurrent(owner) || controlledInFlight.get(key) !== run) return;
       if (shouldEvictControlledCatalogError(error)) {
+        controlledFailureBackoff.delete(key);
         if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
           controlledLastReadAt.set(key, Date.now());
         }
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
-      } else if (!controlledCache.has(key)) {
-        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+      } else {
+        if (!controlledCache.has(key)) {
+          setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+        }
+        if (
+          controlledReadGen(controlledDeviceId, agentDeviceId) === startGen
+          && controlledSourceBackoffEpochOf(controlledDeviceId, agentDeviceId, key) === startBackoffEpoch
+        ) {
+          recordTransientFailureBackoff(controlledFailureBackoff, key, Date.now());
+        }
       }
     })
     .finally(() => {
@@ -1512,7 +1622,7 @@ export function prefetchControlledPluginEngineIcons(
     : loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
 }
 
-function loadControlledPluginEngineLocations(
+export function loadControlledPluginEngineLocations(
   controlledDeviceId: string,
   invoke: RemoteInvoke,
   force = false,
@@ -1528,13 +1638,18 @@ function loadControlledPluginEngineLocations(
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
   const stale = isControlledLocationsCacheStale(controlledDeviceId);
+  if (!force && isWithinTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, now)) {
+    return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
+  }
   if (!force && !stale && controlledLocationsCache.has(controlledDeviceId) && now - lastRead < CONTROLLED_REREAD_MS) {
     return Promise.resolve(controlledLocationsCache.get(controlledDeviceId) ?? []);
   }
   const startGen = controlledLocationsReadGen(controlledDeviceId);
+  const startBackoffEpoch = controlledLocationsBackoffEpochOf(controlledDeviceId);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{ op: 'locations' }])
     .then((raw) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
+      controlledLocationsFailureBackoff.delete(controlledDeviceId);
       const parsed = parseControlledModelLocations(controlledDeviceId, raw);
       const complete = !(
         raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -1555,6 +1670,7 @@ function loadControlledPluginEngineLocations(
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return [];
       if (shouldEvictControlledCatalogError(error)) {
+        controlledLocationsFailureBackoff.delete(controlledDeviceId);
         if (controlledLocationsReadGen(controlledDeviceId) === startGen) {
           controlledLocationsReadAt.set(controlledDeviceId, Date.now());
         }
@@ -1567,6 +1683,12 @@ function loadControlledPluginEngineLocations(
       }
       if (!controlledLocationsCache.has(controlledDeviceId)) {
         controlledLocationsCache.set(controlledDeviceId, []);
+      }
+      if (
+        controlledLocationsReadGen(controlledDeviceId) === startGen
+        && controlledLocationsBackoffEpochOf(controlledDeviceId) === startBackoffEpoch
+      ) {
+        recordTransientFailureBackoff(controlledLocationsFailureBackoff, controlledDeviceId, Date.now());
       }
       return controlledLocationsCache.get(controlledDeviceId) ?? [];
     })
@@ -1729,6 +1851,12 @@ export function clearPluginEngineCache(): void {
   controlledLocationsInvalidationGen.clear();
   controlledLocationsLoadedGen.clear();
   controlledLocationsRereadAfterInFlight.clear();
+  controlledBackoffResetEpoch += 1;
+  controlledFailureBackoff.clear();
+  controlledLocationsFailureBackoff.clear();
+  controlledDeviceBackoffEpoch.clear();
+  controlledLocationsBackoffEpoch.clear();
+  controlledSourceBackoffEpoch.clear();
   const hadData = cache.size > 0 || controlledCache.size > 0 || controlledLocationsCache.size > 0;
   if (!hadData) return;
   cache.clear();
@@ -1755,6 +1883,7 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
     ...controlledLastReadAt.keys(),
     ...controlledCache.keys(),
     ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
   ]);
   for (const key of controlledKeys) {
     try {
@@ -1762,6 +1891,8 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
       if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && pair[1] === deviceId) {
         controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
         controlledLastReadAt.delete(key);
+        controlledFailureBackoff.delete(key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key);
         pendingHosts.add(pair[0]);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
@@ -1788,6 +1919,8 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
     controlledSourceInvalidationGen.set(key, (controlledSourceInvalidationGen.get(key) ?? 0) + 1);
     controlledLastReadAt.delete(key);
+    controlledFailureBackoff.delete(key);
+    bumpEpochMap(controlledSourceBackoffEpoch, key);
     if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
     const knownLocations = controlledLocationsCache.get(controlledDeviceId);
     if (!knownLocations || !knownLocations.some((loc) => loc.agentDeviceId === sourceDeviceId)) {
@@ -1796,6 +1929,8 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
         (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
       );
       controlledLocationsReadAt.delete(controlledDeviceId);
+      controlledLocationsFailureBackoff.delete(controlledDeviceId);
+      bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
       if (controlledLocationsInFlight.has(controlledDeviceId)) {
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
       }
@@ -1810,6 +1945,8 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     (controlledHostInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
   );
   controlledLocationsReadAt.delete(controlledDeviceId);
+  controlledLocationsFailureBackoff.delete(controlledDeviceId);
+  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
   }
@@ -1817,12 +1954,15 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
     ...controlledLastReadAt.keys(),
     ...controlledCache.keys(),
     ...controlledInFlight.keys(),
+    ...controlledFailureBackoff.keys(),
   ]);
   for (const key of controlledKeys) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && pair.length === 2 && pair[0] === controlledDeviceId) {
         controlledLastReadAt.delete(key);
+        controlledFailureBackoff.delete(key);
+        bumpEpochMap(controlledSourceBackoffEpoch, key);
         if (controlledInFlight.has(key)) controlledRereadAfterInFlight.add(key);
       }
     } catch {
@@ -2084,7 +2224,22 @@ export function useControlledRemotePluginEngines(input: {
 
   const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
   const openDiscoveryDevice = useRef<string | null>(null);
+  const prevConnectionRef = useRef<{ deviceId: string; epoch: number | undefined }>({
+    deviceId: controlledDeviceId,
+    epoch: input.connectionEpoch,
+  });
   useEffect(() => {
+    const prev = prevConnectionRef.current;
+    const reconnected =
+      !!controlledDeviceId
+      && prev.deviceId === controlledDeviceId
+      && prev.epoch !== undefined
+      && input.connectionEpoch !== undefined
+      && prev.epoch !== input.connectionEpoch;
+    prevConnectionRef.current = { deviceId: controlledDeviceId, epoch: input.connectionEpoch };
+    if (reconnected) {
+      resetControlledPluginEnginesBackoff(controlledDeviceId);
+    }
     const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
     const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
     openDiscoveryDevice.current = openingDevice;

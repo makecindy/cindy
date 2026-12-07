@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   sheetParams: {} as Record<string, string> }));
+const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(), useWallpaper: () => paper,
+}));
 const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -162,7 +166,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
     state.width = 390; state.height = 844;
-    state.native = false; state.upgrade = false;
+    state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
@@ -170,6 +174,25 @@ describe('resident five-task message lists outside route lifetimes', () => {
     container = document.createElement('div'); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); });
+  it('exposes the task wallpaper through the active Android history only while visible', async () => {
+    const clip = (id: string) => {
+      const owner = container.querySelector(`[data-task="${id}"]`)!.closest<HTMLElement>('[aria-hidden]')!;
+      return JSON.parse(owner.dataset.layout!)[1].backgroundColor;
+    };
+    await show('a');
+    const plain = clip('a');
+    expect(plain).toMatch(/^#/);
+    paper.selected = 'custom';
+    for (const visibility of [50, 100]) {
+      paper.appearance.visibility = visibility;
+      await show('b');
+      expect(clip('b')).toBe('transparent');
+      expect(clip('a')).toBe(plain);
+    }
+    paper.appearance.visibility = 0;
+    await show('b');
+    expect(clip('b')).toBe(plain);
+  });
   it('retains companion capabilities and thread summaries across route replacement without enabling unvalidated actions', async () => {
     const showCompanion = async (id: string, controlsReady = true) => act(async () => {
       remember(id);
