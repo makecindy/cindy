@@ -21,8 +21,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
-import { captureGhostsReplyScope } from '../assembly/ghosts.ts';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.ts';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostServer } from '../server.mjs';
 import { createHostGhostsIpcService, type HostGhostsIpcServiceDeps } from '../plugins/ghosts-ipc-service.ts';
@@ -139,7 +138,7 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
     instanceId: 'fixture-host', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).ghosts!,
     readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
-    captureReplyScope: captureGhostsReplyScope,
+    captureReplyScope: createHostReplyScopes(assembly),
   });
   const token = 'fixture-bearer';
   const server = createHostServer({
