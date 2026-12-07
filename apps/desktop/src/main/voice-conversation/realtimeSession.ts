@@ -103,8 +103,16 @@ const PING_INTERVAL_MS = 25_000;
 // A 20s threshold leaves room for the previous update's acknowledgement and
 // sends within 45s of the last data frame (excluding timer/network stalls).
 const MUTE_KEEPALIVE_IDLE_MS = 20_000;
+const MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
 const MUTE_KEEPALIVE_EVENT_PREFIX = 'mute_keepalive_';
-// Only the native DashScope route is verified to accept an empty session.update.
+// Gateway routes share one client protocol, including translated Qwen routes.
+// Only these known OpenAI GA routes have verified partial session.update semantics.
+const MUTE_KEEPALIVE_MODELS = new Set([
+  'gpt-realtime-2.1',
+  'gpt-realtime-2.1-mini',
+  'gpt-realtime-2',
+  'gpt-realtime-mini',
+]);
 const OPENING_GREETING_CACHE_MAX_ENTRIES = 8;
 const OPENING_GREETING_CACHE_MIN_BYTES = 4_800;
 const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024;
@@ -527,6 +535,7 @@ export class RealtimeVoiceSession {
   private cancelHandshakeRead?: () => void;
   private startedAt = 0;
   private muted = false;
+  private mutedSince?: number;
   private muteKeepalive?: { lastDataAt: number; rejected?: boolean };
   private inputAudioMs = 0;
   private acceptAudioAfterMs = 0;
@@ -700,10 +709,10 @@ export class RealtimeVoiceSession {
     });
     this.routeDiagnostics = binding.diagnostics;
     if (
-      this.adapter.isDashScope &&
-      this.adapter.gatewayNative &&
+      binding.protocol === 'openai-realtime' &&
       binding.diagnostics?.provider === 'xd' &&
-      binding.diagnostics.credentialSource === 'gateway'
+      binding.diagnostics.credentialSource === 'gateway' &&
+      MUTE_KEEPALIVE_MODELS.has(this.deps.selection.modelId)
     ) {
       this.muteKeepalive = { lastDataAt: performance.now() };
     }
@@ -1006,12 +1015,14 @@ export class RealtimeVoiceSession {
   }
   private keepMutedSocketAlive(socket: WebSocket): void {
     const keepalive = this.muteKeepalive;
+    const now = performance.now();
     if (
-      !this.muted || !keepalive || keepalive.rejected ||
-      performance.now() - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
+      this.mutedSince === undefined || !keepalive || keepalive.rejected ||
+      now - this.mutedSince >= MUTE_KEEPALIVE_MAX_MS ||
+      now - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
       socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0
     ) return;
-    // Native DashScope accepts this empty partial update without changing session settings.
+    // GA updates only the fields present; type is the required discriminator.
     this.send({
       type: 'session.update',
       event_id: MUTE_KEEPALIVE_EVENT_PREFIX + crypto.randomUUID(),
@@ -1048,6 +1059,9 @@ export class RealtimeVoiceSession {
   setMuted(muted: boolean): void {
     if (this.muted === muted) return;
     this.muted = muted;
+    // Once the budget runs out, let the gateway close an idle socket normally.
+    // A repeated mute command must not restart this continuous mute window.
+    this.mutedSince = muted ? performance.now() : undefined;
     this.gate?.abort();
     if (muted) {
       this.acceptAudioAfterMs = this.inputAudioMs;
@@ -1119,8 +1133,6 @@ export class RealtimeVoiceSession {
       }
       if (
         !isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type) &&
-        this.adapter.isDashScope &&
-        this.adapter.gatewayNative &&
         this.muteKeepalive &&
         errorType === 'invalid_request_error' &&
         typeof e.error?.event_id === 'string' &&
