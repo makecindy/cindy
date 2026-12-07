@@ -8,6 +8,7 @@
 
 import { createLogger } from '../logger';
 import { gitExec, GitExecError } from '../worktree/gitExec';
+import { snapshotNoHooksArgs } from './isolatedGitExec';
 
 const log = createLogger('git-snapshot');
 
@@ -36,10 +37,15 @@ export function savepointRefForSession(sessionId: string): string {
 export async function readSavepointTip(
   repoRoot: string,
   sessionId: string,
+  deadlineAtMs?: number,
 ): Promise<string | null> {
   const ref = savepointRefForSession(sessionId);
   try {
-    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', ref], repoRoot);
+    const { stdout } = await gitExec(
+      ['rev-parse', '--verify', '--quiet', ref],
+      repoRoot,
+      deadlineAtMs !== undefined ? { deadlineAtMs } : undefined,
+    );
     return stdout.trim() || null;
   } catch (err) {
     if (err instanceof GitExecError && err.exitCode === 1) return null;
@@ -56,7 +62,8 @@ export async function deleteSavepointRef(repoRoot: string, sessionId: string): P
     return;
   }
   try {
-    await gitExec(['update-ref', '-d', ref], repoRoot);
+    const noHooksArgs = await snapshotNoHooksArgs();
+    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoRoot);
   } catch (err) {
     log.debug('[savepoint-refs] delete ref failed (ignored)', {
       sessionId,

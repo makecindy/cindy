@@ -727,7 +727,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         const result = await market().install(
           pluginId,
           { ...installOptions, allowSourceReplacement: false },
-          { consent: { prompt, initiator: 'user' } },
+          { consent: { prompt, initiator: 'user' }, installSource: 'migration_restore' },
         );
         return ghostRef(result.ghost);
       },

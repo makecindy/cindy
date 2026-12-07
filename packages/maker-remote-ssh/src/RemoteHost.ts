@@ -127,6 +127,11 @@ export interface ExecOpts {
    * Default: unlimited (legacy behavior for short trusted probes).
    */
   maxOutputBytes?: number;
+  signal?: AbortSignal;
+  /** Synchronous admission for a scoped caller, adjacent to the SSH request. */
+  beforeDispatch?(): void;
+  /** The exec acknowledgement is asynchronous. Recheck before sending script bytes. */
+  beforeInput?(): void;
 }
 
 export interface ExecResult {
@@ -786,11 +791,20 @@ export class RemoteHost {
 
   /** Check a borrower's trust without tearing down or reconnecting this client. */
   async assertReadyHostKeyCurrent(): Promise<void> {
+    await this.captureReadyHostKey();
+  }
+
+  async captureReadyHostKey(): Promise<{ fingerprint: string; assertCurrent(): void }> {
     const epoch = this.connectionEpoch;
-    if (this.getStatus() !== 'ready') throw cancelledError();
-    const trusted = this.verifiedHostKey && await this.isVerifiedHostKeyCurrent();
-    if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    const verified = this.verifiedHostKey;
+    const assertCurrent = () => {
+      if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    };
+    assertCurrent();
+    const trusted = verified && await this.isVerifiedHostKeyCurrent();
+    assertCurrent();
     if (!trusted) throw unverifiedHostError();
+    return { fingerprint: verified.fingerprint, assertCurrent };
   }
 
   /**
@@ -868,23 +882,38 @@ export class RemoteHost {
     const maxOutputBytes = opts?.maxOutputBytes ?? 16 * 1024 * 1024;
     const capActive = maxOutputBytes !== 0;
 
+    opts?.signal?.throwIfAborted();
     return await new Promise<ExecResult>((resolve, reject) => {
-      client.exec(cmd, { env: opts?.env }, (err, channel) => {
-        if (err) return reject(err);
+      let active: ClientChannel | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      const complete = () => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(timer);
+        opts?.signal?.removeEventListener('abort', abort);
+        return true;
+      };
+      const close = (channel: ClientChannel | undefined) => {
+        try { channel?.signal('TERM'); } catch { /* server may reject SIGTERM */ }
+        try { channel?.close(); } catch { /* already gone */ }
+      };
+      const fail = (error: unknown, stop = false) => {
+        if (!complete()) return;
+        if (stop) close(active);
+        reject(error);
+      };
+      const abort = () => fail(opts?.signal?.reason, true);
+      const timeOut = () => fail(new Error(`${label} timed out after ${timeoutMs}ms`), true);
+
+      const onChannel = (err: Error | undefined, channel: ClientChannel) => {
+        if (settled) { close(channel); return; }
+        if (err) { fail(err); return; }
+        active = channel;
+        timer ??= setTimeout(timeOut, timeoutMs);
 
         let stdout = '';
         let stderr = '';
-        let exitCode: number | null = null;
-        let signal: string | null = null;
-        let settled = false;
-
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          try { channel.signal('TERM'); } catch { /* server may reject SIGTERM */ }
-          try { channel.close(); } catch { /* already gone */ }
-          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
 
         // maxOutputBytes:边读边计数,越界即停止缓冲并 teardown 远端命令,
         // 防止任意命令把无上限输出攒进 main 进程内存。teardown 后照常等
@@ -924,29 +953,36 @@ export class RemoteHost {
           stderrBytes += kept.length;
           stderr += stderrDecoder.write(kept);
         });
-        channel.on('close', (code: number | null, sig: string | null) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
+        channel.on('close', (exitCode: number | null, signal: string | null) => {
+          if (!complete()) return;
           // 轮 40-w4-t12 LOW:flush decoder 尾部残留(通道在字符中间关闭)。
           stdout += stdoutDecoder.end();
           stderr += stderrDecoder.end();
-          exitCode = code;
-          signal = sig;
           resolve({ stdout, stderr, exitCode, signal, ...(truncated ? { truncated: true } : {}) });
         });
-        channel.on('error', (e: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(e);
-        });
+        channel.on('error', (error: Error) => fail(error));
 
         if (opts?.input != null) {
-          channel.write(opts.input);
-          channel.end();
+          try {
+            opts.signal?.throwIfAborted();
+            opts.beforeInput?.();
+            channel.write(opts.input);
+            channel.end();
+          } catch (error) {
+            fail(error, true);
+          }
         }
-      });
+      };
+      try {
+        if (opts?.signal) {
+          opts.signal.addEventListener('abort', abort, { once: true });
+          timer = setTimeout(timeOut, timeoutMs);
+        }
+        opts?.beforeDispatch?.();
+        client.exec(cmd, { env: opts?.env }, onChannel);
+      } catch (error) {
+        fail(error);
+      }
     });
   }
 

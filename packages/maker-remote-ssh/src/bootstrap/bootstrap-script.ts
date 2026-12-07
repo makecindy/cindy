@@ -179,6 +179,21 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
 }
 `;
 
+// Existing packages, including broken links and incomplete layouts, require a
+// separate upgrade. The probe and the create-only installer use the same check.
+export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L "$SENTINEL" ] ||
+   [ -e "$CODEX_HOME_DIR/packages/standalone" ] || [ -L "$CODEX_HOME_DIR/packages/standalone" ]; then
+  if [ -f "$SENTINEL" ] && [ -x "$BIN_PATH" ] && verify_codex_layout; then
+    V="$("$BIN_PATH" --version 2>/dev/null | head -1 || true)"
+    if [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; then
+      emit "READY $CODEX_RELEASE"
+      exit 0
+    fi
+  fi
+  emit "CODEX_INSTALL_INCOMPATIBLE"
+  exit 11
+fi`;
+
 /**
  * Bash script. Args:
  *   $1 = agentKind (claude-code | codex)
@@ -187,6 +202,8 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
  *   $4 = node dist base URL (NODE_DIST_BASE_URL_DEFAULT)
  *   $5 = codex release version (tools/codex-package/latest.json pin; codex only)
  *   $6 = Claude Code version (tools/claude/latest.json pin; claude-code only)
+ *   $7 = copy existing Codex login (default 1)
+ *   $8 = require a missing managed Codex installation (default 0)
  *
  * The version + URL are passed as args (not hardcoded) so a host-side
  * config knob can later override them without changing this file.
@@ -201,6 +218,8 @@ NODE_VER="${'$'}{3:-22.13.0}"
 NODE_BASE_URL="${'$'}{4:-https://nodejs.org/dist}"
 CODEX_RELEASE="${'$'}{5:-}"
 CLAUDE_RELEASE="${'$'}{6:-}"
+COPY_CODEX_LOGIN="${'$'}{7:-1}"
+MISSING_CODEX_ONLY="${'$'}{8:-0}"
 
 emit() { printf '%s\n' "$*"; }
 
@@ -242,7 +261,21 @@ if [ "$AGENT_KIND" = "codex" ]; then
 else
   BIN_PATH="$INSTALL_DIR/node_modules/.bin/$BIN_NAME"
 fi
-mkdir -p "$INSTALL_DIR"
+${VERIFY_CODEX_LAYOUT_SH}
+if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
+  ${CHECK_EXISTING_CODEX_SH}
+  mkdir -p "$INSTALL_DIR" || { emit "ERROR cannot prepare install directory"; exit 4; }
+  INSTALL_LOCK="$INSTALL_DIR/.codex-install-lock"
+  if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+    emit "CODEX_INSTALL_BUSY"
+    exit 12
+  fi
+  trap 'rmdir "$INSTALL_LOCK" 2>/dev/null || true' EXIT
+  # Another installer may have completed while this caller acquired the lock.
+  ${CHECK_EXISTING_CODEX_SH}
+else
+  mkdir -p "$INSTALL_DIR"
+fi
 emit "INSTALL_DIR $INSTALL_DIR"
 
 # ── ensure bundled Node ────────────────────────────────────────────────────
@@ -344,7 +377,6 @@ ensure_node() {
 # chmod +x real target 兜底 — npm 装 native binary 偶尔丢 +x mode。
 # 失败时把 stderr + ls / file / head 几行 emit 到 INSTALL_LOG (silent install
 # pipeline 透传到 desktop main log), 不用 ssh 进远端调试。
-${VERIFY_CODEX_LAYOUT_SH}
 verify_binary() {
   if [ ! -L "$BIN_PATH" ] && [ ! -x "$BIN_PATH" ] && [ ! -f "$BIN_PATH" ]; then return 1; fi
   if [ "$AGENT_KIND" = "codex" ] && ! verify_codex_layout; then
@@ -374,7 +406,6 @@ verify_binary() {
   if [ -n "$V" ] &&
      { [ "$AGENT_KIND" != "claude-code" ] || [ "${'$'}{V%% *}" = "$CLAUDE_RELEASE" ]; } &&
      { [ "$AGENT_KIND" != "codex" ] || [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; }; then
-    emit "READY $V"
     rm -f "$_STDERR_LOG"
     return 0
   fi
@@ -416,7 +447,7 @@ verify_binary() {
 }
 
 if [ -f "$SENTINEL" ]; then
-  if verify_binary; then exit 0; fi
+  if verify_binary; then emit "READY $V"; exit 0; fi
   # sentinel present but binary unrunnable → fall through to reinstall
 fi
 
@@ -507,7 +538,7 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   # One-time auth mirror: if user already has ~/.codex/auth.json, copy it
   # into our isolated CODEX_HOME (cp -n = never clobber). We never touch
   # user's ~/.codex/. Subsequent re-installs skip (file exists).
-  if [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
+  if [ "$COPY_CODEX_LOGIN" = "1" ] && [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
     cp -n "$HOME/.codex/auth.json" "$CODEX_HOME_DIR/auth.json" 2>/dev/null \
       && emit "INSTALL_LOG mirrored existing $HOME/.codex/auth.json -> $CODEX_HOME_DIR/auth.json"
   fi
@@ -547,20 +578,27 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   fi
   emit "INSTALL_LOG downloaded install.sh ($(wc -c < "$INSTALLER_TMP") bytes)"
 
-  # Stage 2: run install.sh; capture combined output line-by-line so we can pinpoint
-  # which step inside install.sh failed.
+  # The upstream installer may append PATH blocks even in non-interactive mode.
+  # Give those edits a disposable home. CODEX_HOME and CODEX_INSTALL_DIR above
+  # already point to the managed installation, and no user dotfile is opened.
+  if ! INSTALLER_HOME="$(mktemp -d "$INSTALL_DIR/.codex-installer-home.XXXXXX")"; then
+    emit "ERROR cannot prepare temporary Codex installer home"
+    exit 4
+  fi
   if [ -n "$CODEX_RELEASE" ]; then
     emit "INSTALL_LOG using pinned Codex release $CODEX_RELEASE"
-    sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   else
-    sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   fi
+  SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
+  rm -rf "$INSTALLER_HOME"
   rm -f "$INSTALLER_TMP" 2>/dev/null || true
   if [ "$SH_EXIT" -ne 0 ]; then
     emit "ERROR install.sh exit=$SH_EXIT"
@@ -572,24 +610,6 @@ elif [ "$AGENT_KIND" = "codex" ]; then
     emit "ERROR install.sh did not produce a complete Codex package"
     exit 5
   fi
-
-  # install.sh's add_to_path() unconditionally writes a "# >>> Codex installer >>>"
-  # block to user's ~/.bashrc / ~/.zshrc / etc. We don't want to touch user
-  # shell config — our daemon uses absolute paths everywhere. Strip only the
-  # block that points to OUR isolated CODEX_INSTALL_DIR (any user-managed
-  # Codex installer block stays untouched).
-  for profile in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-    [ -f "$profile" ] || continue
-    grep -F "$CODEX_INSTALL_BIN" "$profile" >/dev/null 2>&1 || continue
-    grep -F "# >>> Codex installer >>>" "$profile" >/dev/null 2>&1 || continue
-    TMP_PROFILE="$profile.xdt-strip-$$"
-    awk 'BEGIN{inside=0}
-         /# >>> Codex installer >>>/ {inside=1; next}
-         inside && /# <<< Codex installer <<</ {inside=0; next}
-         !inside {print}' \
-      "$profile" > "$TMP_PROFILE" && mv "$TMP_PROFILE" "$profile"
-    emit "INSTALL_LOG stripped Codex installer block from $profile (isolated install — no PATH export needed)"
-  done
 
   if [ ! -x "$BIN_PATH" ]; then
     emit "ERROR install.sh succeeded but $BIN_PATH not executable"
@@ -603,6 +623,12 @@ if ! verify_binary; then
   exit 5
 fi
 
-touch "$SENTINEL"
+if ! touch "$SENTINEL"; then
+  if [ "$AGENT_KIND" = "codex" ]; then
+    emit "ERROR Codex package installed but completion marker could not be saved"
+    exit 13
+  fi
+fi
+emit "READY $V"
 exit 0
 `;

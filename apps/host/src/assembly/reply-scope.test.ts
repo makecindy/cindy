@@ -51,7 +51,20 @@ test('the registry answers each claimed channel with its own captured scope and 
     for (const channel of inline.replyChannels) assert.equal(typeof scopes(channel), 'function', channel);
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
-    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store']);
+    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store', 'maker:remote-ssh:install-agent',
+      'skillhub:delete-published', 'skillhub:set-published-visibility']);
+});
+
+test('the production manifest registers only the SSH install reply and tracks its runtime identity', () => {
+  let runtime = Object.create(null);
+  const ctx = testAssemblyContext({ remoteSsh: { getSshRuntime: () => runtime } });
+  const scopes = createHostReplyScopes(ctx);
+  const scope = scopes('maker:remote-ssh:install-agent');
+  assert.ok(scope);
+  assert.equal(scope(), true);
+  assert.equal(scopes('maker:remote-ssh:connect'), undefined);
+  runtime = Object.create(null);
+  assert.equal(scope(), false);
 });
 
 test('every git-github channel is registered with the GitHub family scope', () => {
