@@ -13,6 +13,7 @@ import {
 const LOCKED_FINGERPRINTS: Record<string, string> = {
   'binding:list-attached': '250dd675cb37438c',
   'binding:resolve-session': 'f590945c3a4ed832',
+  'binding:revoke': 'e1b36e7807097fc5',
   'buddy-workspace:get': '2d656cd76d9e5263',
   'builtin-api-key-has': '41e8bf32d9992e99',
   'builtin-api-key-remove': '223cf9082558a0b3',
