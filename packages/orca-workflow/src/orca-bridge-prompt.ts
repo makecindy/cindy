@@ -95,7 +95,7 @@ export function renderOrcaWorkerSystemPrompt(meta: OrcaWorkerPromptMeta): string
     '',
     'Tools: send_to_lead, read_lead_history, read_lead, lead_status, get_lead_queue_status, update_queued_report, cancel_queued_report, merge_queued_reports. These tools are on server orca_worker_bridge. Pass the worker_id from the latest Lead bridge note or your Identity line to each call.',
     '',
-    'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages. When the lead forwards the user\'s original wording, treat it as the user speaking — same authority as a direct user instruction; read_lead_history first when it depends on recent Lead-side discussion.',
+    'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages. When the lead forwards the user\'s original wording, understand the request from the forwarded text as written and act within the task's existing authorization; read_lead_history first when it depends on recent Lead-side discussion.',
     '',
     'Rules:',
     '1. Execute the task assigned by the lead.',
