@@ -8,7 +8,8 @@
 - 主菜单提供插件入口和聚合未读点；目录按电脑展示，支持搜索、最近使用、详情和启停。
   宽屏目录与内容并列，样式使用 Light/Dark 语义 token，文案覆盖现有五种语言。
 - iOS 已装目录使用现有 `@expo/ui` 的 SwiftUI List、Menu 和 Picker；搜索复用现有导航栈的
-  UIKit UISearchController / UISearchBar，置于标题下并常驻。电脑范围和标题行是普通列表内容，
+  UIKit UISearchController / UISearchBar，iOS 26+ 使用 `integrated` + `allowToolbarIntegration: true`
+  固定在底部（iOS 26 以下回退标题下 `stacked`）并常驻。电脑范围和标题行是普通列表内容，
   随页面滚出；All/Unread 筛选暂不展示，保留内容通知提示点。未读不表示可用更新。
   两页使用平面 List；详情启用 Toggle 放在插件名称右侧，iOS 可视目标 48×24pt，保留 56×44pt 操作区域。
   Use it in 标题下仅保留新建/已有任务原生 secondary 按钮，不附加说明。

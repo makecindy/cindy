@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { palettes } from '@/theme/tokens';
+import { resolveIosSearchBarPlacement } from '@/platform/chrome/nativeSearchBarOptions';
 import { AutomationsNativeHeader } from '@/scheduler/AutomationsNativeHeader.ios';
 import { AutomationsDirectoryView } from '@/scheduler/AutomationsDirectoryView.ios';
 import {
@@ -326,7 +327,12 @@ describe('iOS native automations views', () => {
     h.toolbarButtons[0].onPress();
     expect(onCreate).toHaveBeenCalledTimes(1);
 
-    expect(h.stackOptions?.headerSearchBarOptions?.placeholder).toBe('搜索自动化');
+    expect(h.stackOptions?.headerSearchBarOptions).toMatchObject({
+      placeholder: '搜索自动化',
+      placement: 'integrated',
+      allowToolbarIntegration: true,
+      hideWhenScrolling: false,
+    });
     h.stackOptions.headerSearchBarOptions.onChangeText({ nativeEvent: { text: 'daily' } });
     expect(onQueryChange).toHaveBeenCalledWith('daily');
 
@@ -349,6 +355,20 @@ describe('iOS native automations views', () => {
 
     expect(h.searchBarCommands.clearText).toHaveBeenCalledTimes(1);
     expect(h.searchBarCommands.blur).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: iOS 26+ native UISearchBar must use integrated + allowToolbarIntegration so it stays anchored
+  // at the bottom instead of jumping between bottom/top or disappearing under `stacked`; iOS < 26 keeps `stacked`.
+  // Gap: AutomationsNativeHeader test runs with mocked Platform without OS version branching.
+  // Minimal failing input: calling resolveIosSearchBarPlacement across iOS 18 vs iOS 26/27 version strings.
+  // Tier: unit.
+  it.each([
+    { version: '26.0', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '26.5', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '27.0', expected: { placement: 'integrated', allowToolbarIntegration: true } },
+    { version: '18.6', expected: { placement: 'stacked', allowToolbarIntegration: false } },
+  ])('resolves iOS $version search bar placement consistently', ({ version, expected }) => {
+    expect(resolveIosSearchBarPlacement(version)).toEqual(expected);
   });
 
   it('renders native insetGrouped List with segmented filter, computer Menu, Toggle, SwipeActions, and pagination', async () => {

@@ -144,6 +144,20 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
   // Establish chrome before push starts, rather than revealing a hidden bar after mount.
   const sessionHeaderShown = Platform.OS === 'ios'
     && (windowGeometry.barEdge !== 'none' || !sessionPaneLayout(windowGeometry).persistent);
+  const iosSearchScreenHeaderOptions = useMemo(
+    () =>
+      Platform.OS === 'ios'
+        ? {
+            headerShown: true,
+            headerTransparent: false,
+            headerShadowVisible: false,
+            headerBackVisible: false,
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.textPrimary,
+          }
+        : undefined,
+    [colors.surface, colors.textPrimary],
+  );
   return useMemo(() => (
     <TaskListTransitionContext.Provider value={switchFromTaskList}><SharedTaskListProvider key={accountGeneration}><Stack
       key={accountGeneration}
@@ -169,6 +183,9 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         headerBackVisible: false,
         headerStyle: { backgroundColor: 'transparent' },
       }} />
+      <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
       {/* 新建页只在圆钮形变仍可交接时关掉推入动画（形变本身就是入场）；
           交接记录已过期就照常推入，页面进入后再恢复普通返回动画。 */}
       <Stack.Screen name="sessions/new" options={({ route }) => ({
@@ -186,7 +203,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, iosSearchScreenHeaderOptions, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
