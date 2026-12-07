@@ -717,6 +717,23 @@ describe('wrapTeamDeps', () => {
     return { ...ctx, service, deps, getWorker: () => worker };
   }
 
+  // Unit: shared Team service plus the real remote wrapper, not the remote
+  // executor's opaque session ID. Both accepted aliases must identify the
+  // Lead's same proxy Worker in the returned receipt.
+  it.each([
+    ['sendToWorker', 'w-1'], ['sendToWorker', 'proxy-1'],
+    ['interruptWorker', 'w-1'], ['interruptWorker', 'proxy-1'],
+  ] as const)('reports the resolved proxy identity for %s by %s', async (operation, targetSessionId) => {
+    const h = await trackedTeam();
+    try {
+      await expect(h.service[operation]({ callerLeadSessionId: 'lead-1', targetSessionId, message: 'work' }))
+        .resolves.toMatchObject({ ok: true, workerId: 'w-1', workerSessionId: 'proxy-1' });
+      expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+    } finally {
+      h.workers.stop();
+    }
+  });
+
   it('returns an accepted first task without inferring its Agent from the session', async () => {
     const h = await trackedTeam({ handle: (_device, channel, args) => {
       if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');
