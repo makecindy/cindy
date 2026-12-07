@@ -343,10 +343,6 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
-  });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
     return preparePluginShare(pluginId, options);

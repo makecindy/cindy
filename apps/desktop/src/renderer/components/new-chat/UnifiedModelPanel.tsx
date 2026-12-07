@@ -1348,6 +1348,21 @@ function UnifiedModelPanelContent({
         ...(resolveStoredPluginEngineAlias ? { resolveAlias: resolveStoredPluginEngineAlias } : {}),
       });
   }, [pluginEngines, selectionPolicy, favoritesHomeDeviceId, sharedFavoriteSources, resolveStoredPluginEngineAlias]);
+  // 「智能路由 → 全部」的收藏只认这一格里的东西：合并后的供应商的模型、合并后的插件引擎的模型。
+  // 收藏解析时只在合并后的供应商里找(存的是成员时由别名落到合并那一行)，其它来源的收藏不进这一页。
+  const routeAllResolvableEntries = useMemo(
+    () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
+    [routeSub, resolvableEntries],
+  );
+  const routeAllPluginFavorite = useMemo(() => {
+    if (routeSub !== ROUTE_ALL || !resolvePluginFavorite || mergedPluginEngines.length === 0) return undefined;
+    return (item: ModelFavoriteItem): ResolvedPluginEngineFavorite | null => {
+      const resolved = resolvePluginFavorite(item);
+      return resolved && mergedPluginEngines.some((engine) => isSamePluginEngineChoice(engine, resolved.engine))
+        ? resolved
+        : null;
+    };
+  }, [routeSub, resolvePluginFavorite, mergedPluginEngines]);
   const defaultPluginModelLabel = t('newChat.pluginEngines.defaultModel');
   const matchesPluginFavorite = useCallback(
     (resolved: ResolvedPluginEngineFavorite, q: string) =>
@@ -1369,11 +1384,21 @@ function UnifiedModelPanelContent({
     () =>
       deferCatalog ? [] : routeAllEntries ? buildUnifiedListSections({
         entries: routeAllEntries,
-        favorites: [],
+        favorites,
+        ...(routeAllPluginFavorite
+          ? {
+              resolvePluginEngineFavorite: routeAllPluginFavorite,
+              matchesPluginEngineFavorite: matchesPluginFavorite,
+            }
+          : {}),
         query: '',
         rail: RAIL_ALL,
         effectiveEngineOf,
         providerOrder,
+        ...(routeAllResolvableEntries && routeAllResolvableEntries !== routeAllEntries
+          ? { resolveEntries: routeAllResolvableEntries }
+          : {}),
+        ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
       }) : buildUnifiedListSections({
         entries,
         favorites,
@@ -1397,7 +1422,7 @@ function UnifiedModelPanelContent({
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
         ...(recommendation ? { recommendation } : {}),
       }),
-    [deferCatalog, entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, effectiveEngineOf, providerOrder, t, recommendation, foldedProviderIds],
+    [deferCatalog, entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, listRail, routeAllEntries, routeAllResolvableEntries, routeAllPluginFavorite, effectiveEngineOf, providerOrder, t, recommendation, foldedProviderIds],
   );
   // 已隐藏区只跟「全部」与某个供应商的视图走(收藏 / 最近 / 模型组是另一种清单);
   // 搜索时 effectiveRail 已回到「全部」,所以搜索天然覆盖所有被隐藏的模型。
@@ -1873,7 +1898,9 @@ function UnifiedModelPanelContent({
   };
   const favoritesSection = sections.find((section) => section.kind === 'favorites');
   const separateAllPrefix = listRail.kind === 'all' && (!!pinnedTop || !!visiblePluginEngines?.engines.length);
-  const listSections = useMemo(() => separateAllPrefix ? sections.filter((section) => section.kind !== 'favorites') : sections, [separateAllPrefix, sections]);
+  // 「智能路由 → 全部」的收藏也要压在自己排的路由与合并后的插件引擎上面，所以同样从列表里拿出来画在前缀里。
+  const favoritesInPrefix = separateAllPrefix || routeSub === ROUTE_ALL;
+  const listSections = useMemo(() => favoritesInPrefix ? sections.filter((section) => section.kind !== 'favorites') : sections, [favoritesInPrefix, sections]);
   const hasVisiblePluginEngineMatch =
     !!visiblePluginEngines &&
     matchPluginEngineRows(
@@ -2619,9 +2646,10 @@ function UnifiedModelPanelContent({
       )}
       {favoritesPinned && listRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
       {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
-      {/* 「智能路由」停在「全部」时，自己排的路由排在合并后的供应商与合并后的插件引擎前面。 */}
+      {/* 「智能路由」停在「全部」时：收藏置顶，再是自己排的路由，然后才是合并后的插件引擎与合并后的供应商。 */}
       {routeTabs && routeSub === ROUTE_ALL && !remoteListPending && !catalogNotice ? (
         <>
+          {favoritesSection ? renderSection(favoritesSection) : null}
           {modelGroupsView ?? null}
           {visiblePluginEngines && mergedPluginEngines.length > 0 ? (
             <PluginEnginesSection

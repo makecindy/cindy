@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "餘額",
+      "allowanceCredits": "{{remaining}} / {{total}} 點數",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期剩餘配額",
       "apiKey": "API Key",
       "subscription": "訂閱",
@@ -3383,7 +3385,13 @@
         "busy": "已有 Pi 更新正在進行。",
         "installFailed": "Pi 安裝失敗，仍使用原版本。請檢查網路與磁碟空間後重試。",
         "openFailed": "無法開啟更新說明。",
-        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。",
+        "verifying": "正在核對安裝結果…",
+        "selectedRestart": "已選 {{version}}，重新啟動 Cindy 後生效",
+        "notApplied": "Pi {{version}} 未安裝，仍使用原版本，可以重試。",
+        "notNewer": "已在使用此版本或更新的 Pi，無需升級。",
+        "versionUnknown": "暫時無法確認目前的 Pi 版本，請稍後再試。",
+        "selectionInvalid": "選定的 Pi 版本不可用，請安裝一個版本來恢復。"
       },
       "autoUpdateWindowLabel": "自動更新時段",
       "autoUpdateWindowDescription": "僅在指定時段內且電腦閒置、沒有執行中任務時自動重啟更新。",
@@ -4066,6 +4074,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "僅生圖",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 個執行中",
@@ -4957,6 +4966,13 @@
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
         "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號類型",
+          "enterpriseDomain": "公司 GitHub Enterprise 網域",
+          "enterpriseDomainHint": "公司 GitHub 的位址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請輸入 GitHub Enterprise 網域，例如 company.ghe.com。",
+          "notEntitled": "這個 GitHub 帳號沒有 Copilot。請先訂閱 Copilot，或請組織為你指派席位。"
+        },
         "preparingDeviceCode": "正在生成裝置碼…",
         "deviceCodePrompt": "請在驗證頁面輸入以下一次性裝置碼：",
         "deviceCodeWaiting": "完成授權前請保持此視窗開啟。",
@@ -6025,6 +6041,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
       "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
@@ -9511,6 +9528,18 @@
         "recommendedSection": "推薦",
         "allPlugins": "全部插件",
         "searchResults": "搜尋結果",
+        "categories": {
+          "label": "依用途篩選插件",
+          "all": "所有分類",
+          "productivity": "辦公效率",
+          "communication": "溝通交流",
+          "creative": "創作設計",
+          "knowledge": "搜尋與知識",
+          "development": "開發工具",
+          "assistant": "AI 助理",
+          "lifestyle": "生活娛樂",
+          "other": "其他"
+        },
         "marketSort": {
           "label": "排序"
         },
@@ -10712,27 +10741,7 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 天日平均",
-          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱藏",
-          "unavailable": "暫無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "插件頁面",
-            "panel": "側欄面板",
-            "task-view": "任務頁面",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -12884,7 +12893,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暫無進度詳情"
+      "noProgress": "暫無進度詳情",
+      "serviceRunning": "常駐服務 · 執行中",
+      "exitCode": "結束代碼 {{code}}",
+      "duration": "耗時 {{duration}}",
+      "startedAt": "開始於",
+      "endedAt": "結束於",
+      "lastOutput": "最近輸出",
+      "ago": "{{time}} 前",
+      "outputSize": "輸出大小",
+      "runsOn": "在 {{name}} 上執行",
+      "serviceUrlHint": "從輸出中辨識到的本機位址",
+      "openInSidebar": "在側欄開啟",
+      "command": "命令",
+      "output": "輸出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最終結果",
+      "wrap": "自動換行",
+      "revealOutput": "在資料夾中顯示完整輸出",
+      "truncated": "僅顯示最後 {{limit}} · 完整輸出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在對話中定位",
+      "viewInChat": "在對話中檢視",
+      "hintWork": "執行完後 {{appName}} 會自動接著完成任務",
+      "hintService": "服務會持續執行，不會自動結束",
+      "hintEnded": "{{appName}} 已收到這個結果",
+      "outputUnavailableTitle": "暫時看不到輸出"
     },
     "resourceUsage": {
       "sections": {
@@ -14107,6 +14141,9 @@
           "indexEmptySearch": "沒有符合的話題",
           "viewAllThreads": "查看全部話題",
           "syncingHistory": "正在追溯更早話題…",
+          "loadMore": "載入更多話題",
+          "loadingMore": "正在載入更多話題…",
+          "loadFailed": "載入失敗，重試",
           "rootKind": {
             "task": "任務",
             "image": "圖片",
@@ -16896,6 +16933,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此視窗暫不支援收回接管。",
+      "desktopOnly": "任務接管與收回僅在桌面執行模式可用。",
+      "bindingUnavailable": "暫時無法取得接管狀態。",
       "remoteUser": "遠端使用者",
       "channels": {
         "feishu": "飛書"
@@ -18129,6 +18169,35 @@
       "stopping": "停止中…",
       "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
       "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
+    },
+    "backgroundCommands": {
+      "title": "背景命令",
+      "viewTooltip": "檢視背景命令",
+      "workingCount_one": "{{count}} 個正在工作",
+      "workingCount_other": "{{count}} 個正在工作",
+      "serviceCount_one": "{{count}} 個服務",
+      "serviceCount_other": "{{count}} 個服務",
+      "openInPanel": "在面板中檢視",
+      "groupWork": "正在工作",
+      "groupService": "常駐服務",
+      "service": "常駐服務",
+      "outputAgo": "{{time}} 前有輸出",
+      "stalled": "{{time}} 無新輸出",
+      "expand": "展開詳情",
+      "collapse": "收合詳情",
+      "stop": "停止這個命令",
+      "copyCommand": "複製命令",
+      "copyOutput": "複製輸出",
+      "copied": "已複製",
+      "openService": "在側欄瀏覽器中開啟 {{url}}",
+      "serviceOnOtherComputer": "這個位址在執行命令的那台電腦上，在這台電腦上無法開啟",
+      "footerWork": "命令執行完後，{{appName}} 會自動接著完成這個任務",
+      "footerMixed": "工作類命令執行完後 {{appName}} 會自動繼續；服務會持續執行，不用時可以停止",
+      "footerService": "任務已經完成，服務仍在執行。不用時可以停止，釋放連接埠和資源",
+      "outputUnavailable": "暫時讀不到這個命令的輸出",
+      "outputUnavailableRemote": "暫時看不到另一台電腦上的輸出，對方的 {{appName}} 版本可能較舊，更新後即可檢視",
+      "outputUnavailableEnded": "命令已經結束，這次的輸出已無法讀取",
+      "outputCleaned": "輸出檔案已被清除"
     },
     "interruptedBanner": {
       "text": "任務執行到一半時應用程式結束，已被中斷。",
@@ -20650,6 +20719,13 @@
           "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
           "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "大綱",
+          "ariaLabel": "文件大綱",
+          "toggleAria": "切換文件大綱",
+          "showTooltip": "顯示大綱",
+          "hideTooltip": "收合大綱"
         }
       },
       "sessionTabs": {
@@ -23172,6 +23248,7 @@
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
+      "leadComputer": "Lead 所在電腦",
       "deviceOnline": "線上",
       "deviceNeedsUpdate": "版本過舊，需更新",
       "executionDeviceHint": "只列出同帳號、線上並開啟遠端控制的電腦。",
@@ -23275,7 +23352,10 @@
       "emptyRepo": "儲存庫還沒有任何提交，無法新建 worktree。Worker 將在 {{directory}} 工作。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將直接在 {{project}} 的 {{branch}} 上修改",
-      "loadFailed": "無法讀取專案目錄。"
+      "loadFailed": "無法讀取專案目錄。",
+      "remoteUnsupported": "未能確認遠端電腦支援 Worker 專案設定，本次未建立 Worker。",
+      "fallbackDefault": "仍可使用 Lead 的預設目錄建立 Worker。",
+      "useDefault": "改用 Lead 預設目錄"
     },
     "editWorker": {
       "title": "編輯 Worker",
@@ -23726,9 +23806,42 @@
         "emailSubject": "Cindy 退款申請 - {{orderId}}",
         "sendAction": "寄送退款申請",
         "gmailFallbackDescription": "退款申請中包含訂單資訊。開啟 Gmail 會將這些資訊分享給 Google，是否繼續？",
-        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n（請簡單描述您遇到的情況）\n\n謝謝。",
+        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n{{reason}}\n\n謝謝。",
         "fields": {
           "amount": "付款金額"
+        }
+      },
+      "refundRequest": {
+        "title": "申請退款",
+        "progressTitle": "退款進度",
+        "viewAction": "查看進度",
+        "description": "請簡單說明退款原因。核查通過後，款項會原路退回，處理結果會透過電子郵件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：誤購、重複付款、功能不符合預期",
+        "submit": "提交申請",
+        "submitted": "退款申請已提交",
+        "submitFailed": "提交失敗，請稍後再試",
+        "notAvailable": "這筆訂單暫時無法申請退款",
+        "cancelAction": "撤回申請",
+        "canceled": "已撤回退款申請",
+        "cancelFailed": "撤回失敗，請稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "等待作廢發票",
+          "REFUNDING": "退款處理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通過",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申請，正在核查，結果會透過電子郵件通知你。",
+          "WAITING_INVOICE_VOID": "這筆訂單已開立發票，需先作廢發票，完成後會自動退款。",
+          "REFUNDING": "退款已發起，正在等待支付管道入帳。",
+          "REFUNDED": "款項已原路退回。",
+          "REJECTED": "這次申請未通過。如有疑問，可補充說明後再次申請。",
+          "ESCALATED": "需要人工進一步核查，結果會透過電子郵件通知你。",
+          "CANCELED": "你已撤回這次申請。"
         }
       },
       "invoice": {

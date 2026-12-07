@@ -28,8 +28,10 @@ vi.mock('../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+import { checkRemoteWorkingDir, expandLocalHomeWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { expandHome, listDir, statPath, mkdirP } from '../fsBrowse/ipc.js';
 import { buildDriveOptions } from '../fsBrowse/windowsDrives.js';
+import { readCreateSessionOpts } from '../maker-ipc/sessionRequest.js';
 
 /** 造一个 Dirent-ish。 */
 function dirent(name: string, kind: 'dir' | 'file' | 'symlink') {
@@ -46,11 +48,42 @@ beforeEach(() => {
 });
 
 describe('expandHome', () => {
-  it('~ / 空串 → home;~/x → home/x;绝对路径归一', () => {
+  it('~ / 空串 → home;~/x → home/x;绝对路径归一;非 ~ 相对路径归到 home 下', () => {
     expect(expandHome('~')).toBe(HOME);
     expect(expandHome('')).toBe(HOME);
     expect(expandHome('~/Code')).toBe(homePath('Code'));
+    expect(expandHome('relative/proj')).toBe(homePath('relative', 'proj'));
+    expect(expandHome('~other/proj')).toBe(homePath('~other', 'proj'));
     expect(expandHome('/tmp/../var')).toBe(path.resolve('/tmp/../var'));
+  });
+
+  // Unit: leading ~ expansion in fsBrowse must match expandLocalHomeWorkingDir across multi-slash POSIX/Windows inputs.
+  it('前导 ~// / ~\\\\ 与 expandLocalHomeWorkingDir 保持一致，不跳出主目录', () => {
+    const posixOpts = { homeDir: '/Users/alice', pathApi: path.posix };
+    for (const input of ['~', '~/', '~///', '~/projects', '~//projects']) {
+      expect(expandHome(input, posixOpts)).toBe(expandLocalHomeWorkingDir(input, posixOpts));
+    }
+    expect(expandHome('~//projects', posixOpts)).toBe('/Users/alice/projects');
+
+    const winOpts = { homeDir: 'C:\\Users\\alice', pathApi: path.win32 };
+    for (const input of ['~', '~\\', '~\\\\', '~\\projects', '~\\\\projects']) {
+      expect(expandHome(input, winOpts)).toBe(expandLocalHomeWorkingDir(input, winOpts));
+    }
+    expect(expandHome('~\\\\projects', winOpts)).toBe('C:\\Users\\alice\\projects');
+  });
+
+  // Unit: unexpandable leading-~ paths (control chars or empty homeDir) must fail closed instead of leaking raw ~/ to fs APIs.
+  it('无法展开的前导 ~ 路径（含控制字符或空 homeDir）→ throwIpcError(INVALID_PARAMS) 且不触及 fs', async () => {
+    expect(() => expandHome('~/foo\nbar')).toThrow('[INVALID_PARAMS]');
+    expect(() => expandHome('~/foo\0bar')).toThrow('[INVALID_PARAMS]');
+    expect(() => expandHome('~/projects', { homeDir: '' })).toThrow('[INVALID_PARAMS]');
+
+    await expect(statPath('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(listDir('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(mkdirP('~/foo\nbar')).rejects.toThrow('[INVALID_PARAMS]');
+    expect(h.stat).not.toHaveBeenCalled();
+    expect(h.readdir).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
   });
 });
 
@@ -160,6 +193,38 @@ describe('statPath', () => {
   it('其它错误 → throwIpcError', async () => {
     h.stat.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
     await expect(statPath('/root/x')).rejects.toThrow('[FS_BROWSE_FAILED]');
+  });
+
+  // Unit: the same leading-~ input must resolve identically across fs:stat-path, remote-workdir-guard, and maker:create-session.
+  it('同一 ~// 输入在 statPath、checkRemoteWorkingDir 与 readCreateSessionOpts 中解析一致', async () => {
+    for (const [input, expected] of [
+      ['~//projects', homePath('projects')],
+      ['~/.dotfiles', homePath('.dotfiles')],
+    ] as const) {
+      h.stat.mockResolvedValueOnce({ isDirectory: () => true });
+      const statResult = await statPath(input);
+      const probedPaths: string[] = [];
+      const guardResult = await checkRemoteWorkingDir(input, {
+        stat: async (dir) => {
+          probedPaths.push(dir);
+          return { isDirectory: () => true };
+        },
+      });
+      const createOpts = readCreateSessionOpts({
+        agentKind: 'claude-code',
+        model: 'sonnet',
+        workingDir: input,
+      });
+
+      expect(statResult).toEqual({ kind: 'dir', resolvedPath: expected });
+      expect(probedPaths).toEqual([expected]);
+      expect(guardResult).toEqual({
+        allowed: true,
+        source: 'filesystem',
+        workingDir: expected,
+      });
+      expect(createOpts.workingDir).toBe(expected);
+    }
   });
 });
 

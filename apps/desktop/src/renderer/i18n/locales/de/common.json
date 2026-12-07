@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Guthaben",
+      "allowanceCredits": "{{remaining}} / {{total}} Credits",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "Verbleibendes Kontingent",
       "apiKey": "API-Schlüssel",
       "subscription": "Abo",
@@ -3421,7 +3423,13 @@
         "busy": "Eine andere Pi-Aktualisierung läuft bereits.",
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
-        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
+        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren.",
+        "verifying": "Ergebnis wird geprüft…",
+        "selectedRestart": "{{version}} ausgewählt. Nach einem Neustart von Cindy aktiv",
+        "notApplied": "Pi {{version}} wurde nicht installiert. Die vorherige Version ist weiterhin ausgewählt. Du kannst es erneut versuchen.",
+        "notNewer": "Diese Pi-Version oder eine neuere wird bereits verwendet.",
+        "versionUnknown": "Die aktuelle Pi-Version lässt sich gerade nicht bestätigen. Versuche es gleich noch einmal.",
+        "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung."
       },
       "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
       "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
@@ -4115,6 +4123,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Nur Bilder",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} aktiv",
@@ -5019,6 +5028,13 @@
         "deviceOAuthDesc": "Auf der Verifizierungsseite des Anbieters mit einem einmaligen Gerätecode autorisieren",
         "authorizeInBrowser": "Im Browser autorisieren",
         "authorizeWithDeviceCode": "Gerätecode verwenden",
+        "copilot": {
+          "hostLabel": "GitHub-Kontotyp",
+          "enterpriseDomain": "GitHub-Enterprise-Domain des Unternehmens",
+          "enterpriseDomainHint": "Die GitHub-Adresse deines Unternehmens, z. B. company.ghe.com.",
+          "enterpriseDomainInvalid": "Gib eine GitHub-Enterprise-Domain ein, z. B. company.ghe.com.",
+          "notEntitled": "Dieses GitHub-Konto hat kein Copilot. Abonniere Copilot oder bitte deine Organisation, dir eine Lizenz zuzuweisen."
+        },
         "preparingDeviceCode": "Gerätecode wird vorbereitet…",
         "deviceCodePrompt": "Gib diesen einmaligen Gerätecode auf der Verifizierungsseite ein:",
         "deviceCodeWaiting": "Lass dieses Fenster geöffnet, während du die Autorisierung abschließt.",
@@ -6087,6 +6103,7 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
@@ -9573,6 +9590,18 @@
         "recommendedSection": "Empfohlen",
         "allPlugins": "Alle Plugins",
         "searchResults": "Suchergebnisse",
+        "categories": {
+          "label": "Plugins nach Kategorie filtern",
+          "all": "Alle Kategorien",
+          "productivity": "Produktivität",
+          "communication": "Kommunikation",
+          "creative": "Kreativität",
+          "knowledge": "Suche & Wissen",
+          "development": "Entwicklung",
+          "assistant": "KI-Assistenten",
+          "lifestyle": "Freizeit",
+          "other": "Sonstige"
+        },
         "marketSort": {
           "label": "Sortierung"
         },
@@ -10775,27 +10804,7 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
-        "author": {
-          "title": "Aktive Geräte",
-          "average": "Tagesdurchschnitt der letzten 7 Tage",
-          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
-          "kind": "Kategorie",
-          "below_minimum": "Weniger als 5",
-          "suppressed": "Ausgeblendet",
-          "unavailable": "Keine Daten",
-          "kinds": {
-            "total": "Gesamt",
-            "tool": "Tool-Aufrufe",
-            "execution": "Ausführungen",
-            "main-view": "Plugin-Seiten",
-            "panel": "Seitenleisten-Panels",
-            "task-view": "Aufgabenseiten",
-            "card-action": "Kartenaktionen",
-            "control-point": "Kontrollpunkte",
-            "engine-turn": "Engine-Runden"
-          }
-        }
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -12951,7 +12960,32 @@
       "back": "Zurück",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} Tokens",
-      "noProgress": "Noch keine Fortschrittsdetails"
+      "noProgress": "Noch keine Fortschrittsdetails",
+      "serviceRunning": "Dienst · läuft",
+      "exitCode": "Exit-Code {{code}}",
+      "duration": "Dauer {{duration}}",
+      "startedAt": "Gestartet",
+      "endedAt": "Beendet",
+      "lastOutput": "Letzte Ausgabe",
+      "ago": "vor {{time}}",
+      "outputSize": "Ausgabegröße",
+      "runsOn": "Läuft auf {{name}}",
+      "serviceUrlHint": "In der Ausgabe gefundene lokale Adresse",
+      "openInSidebar": "In Seitenleiste öffnen",
+      "command": "Befehl",
+      "output": "Ausgabe",
+      "outputUpdated": "vor {{time}} aktualisiert",
+      "finalOutput": "Endergebnis",
+      "wrap": "Zeilen umbrechen",
+      "revealOutput": "Vollständige Ausgabe im Ordner zeigen",
+      "truncated": "Nur die letzten {{limit}} · vollständige Ausgabe {{size}}",
+      "jumpToLatest": "Zum Neuesten",
+      "locateInChat": "Im Gespräch zeigen",
+      "viewInChat": "Im Gespräch ansehen",
+      "hintWork": "Danach setzt {{appName}} die Aufgabe automatisch fort",
+      "hintService": "Dienste laufen weiter und enden nicht von selbst",
+      "hintEnded": "{{appName}} hat dieses Ergebnis erhalten",
+      "outputUnavailableTitle": "Ausgabe nicht verfügbar"
     },
     "resourceUsage": {
       "sections": {
@@ -14176,6 +14210,9 @@
           "indexEmptySearch": "Keine passenden Threads",
           "viewAllThreads": "Alle Threads anzeigen",
           "syncingHistory": "Ältere Threads werden geladen…",
+          "loadMore": "Mehr Threads laden",
+          "loadingMore": "Weitere Threads werden geladen…",
+          "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
           "rootKind": {
             "task": "Aufgabe",
             "image": "Bild",
@@ -16974,6 +17011,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Die Rücknahme ist in diesem Fenster nicht verfügbar.",
+      "desktopOnly": "Aufgaben lassen sich im Desktop-Modus übernehmen und zurückholen.",
+      "bindingUnavailable": "Der Übernahmestatus ist vorübergehend nicht verfügbar.",
       "remoteUser": "Remote-Benutzer",
       "channels": {
         "feishu": "FeiShu"
@@ -18187,6 +18227,35 @@
       "stopping": "Wird gestoppt…",
       "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
       "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
+    },
+    "backgroundCommands": {
+      "title": "Hintergrundbefehle",
+      "viewTooltip": "Hintergrundbefehle anzeigen",
+      "workingCount_one": "{{count}} arbeitet",
+      "workingCount_other": "{{count}} arbeiten",
+      "serviceCount_one": "{{count}} Dienst",
+      "serviceCount_other": "{{count}} Dienste",
+      "openInPanel": "Im Bereich anzeigen",
+      "groupWork": "In Arbeit",
+      "groupService": "Dienste",
+      "service": "Dienst",
+      "outputAgo": "Ausgabe vor {{time}}",
+      "stalled": "Seit {{time}} keine neue Ausgabe",
+      "expand": "Details anzeigen",
+      "collapse": "Details ausblenden",
+      "stop": "Diesen Befehl stoppen",
+      "copyCommand": "Befehl kopieren",
+      "copyOutput": "Ausgabe kopieren",
+      "copied": "Kopiert",
+      "openService": "{{url}} im Seitenleisten-Browser öffnen",
+      "serviceOnOtherComputer": "Diese Adresse gehört zum Computer, auf dem der Befehl läuft, und lässt sich hier nicht öffnen",
+      "footerWork": "Wenn der Befehl fertig ist, setzt {{appName}} diese Aufgabe automatisch fort",
+      "footerMixed": "{{appName}} macht automatisch weiter, wenn Arbeitsbefehle fertig sind; Dienste laufen weiter, bis du sie stoppst",
+      "footerService": "Die Aufgabe ist erledigt, der Dienst läuft aber noch. Stoppe ihn, wenn du ihn nicht mehr brauchst, um Port und Ressourcen freizugeben",
+      "outputUnavailable": "Die Ausgabe dieses Befehls kann gerade nicht gelesen werden",
+      "outputUnavailableRemote": "Die Ausgabe vom anderen Computer ist nicht verfügbar. Das dortige {{appName}} ist möglicherweise veraltet; nach einem Update wird sie hier angezeigt",
+      "outputUnavailableEnded": "Der Befehl ist beendet, seine Ausgabe kann nicht mehr gelesen werden",
+      "outputCleaned": "Die Ausgabedatei wurde bereits bereinigt"
     },
     "interruptedBanner": {
       "text": "Diese Aufgabe wurde unterbrochen, weil die App während der Ausführung beendet wurde.",
@@ -20778,6 +20847,13 @@
           "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        },
+        "outline": {
+          "title": "Gliederung",
+          "ariaLabel": "Dokumentgliederung",
+          "toggleAria": "Dokumentgliederung umschalten",
+          "showTooltip": "Gliederung anzeigen",
+          "hideTooltip": "Gliederung ausblenden"
         }
       },
       "sessionTabs": {
@@ -23302,6 +23378,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
+      "leadComputer": "Computer des Leads",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",
@@ -23406,7 +23483,10 @@
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Änderungen werden direkt in {{project}} bei {{branch}} vorgenommen",
-      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden."
+      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden.",
+      "remoteUnsupported": "Die Unterstützung für Worker-Projekte auf dem entfernten Computer konnte nicht bestätigt werden. Es wurde kein Worker erstellt.",
+      "fallbackDefault": "Der Worker kann weiterhin im Standardverzeichnis des Leads erstellt werden.",
+      "useDefault": "Standardverzeichnis des Leads verwenden"
     },
     "editWorker": {
       "title": "Worker bearbeiten",
@@ -23859,9 +23939,42 @@
         "emailSubject": "Cindy-Rückerstattungsanfrage – {{orderId}}",
         "sendAction": "Rückerstattungsanfrage senden",
         "gmailFallbackDescription": "Deine Rückerstattungsanfrage enthält Bestelldetails. Wenn du Gmail öffnest, werden diese Informationen an Google weitergegeben. Fortfahren?",
-        "emailBody": "Hallo, ich möchte eine Rückerstattung für die folgende Bestellung anfordern. Könnt ihr mir dabei helfen?\n\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nGezahlter Betrag: {{amount}}\n\nAufgetretenes Problem:\n(Beschreibe kurz, was passiert ist)\n\nVielen Dank.",
+        "emailBody": "Hallo, ich möchte eine Rückerstattung für die folgende Bestellung anfordern. Könnt ihr mir dabei helfen?\n\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nGezahlter Betrag: {{amount}}\n\nAufgetretenes Problem:\n{{reason}}\n\nVielen Dank.",
         "fields": {
           "amount": "Gezahlter Betrag"
+        }
+      },
+      "refundRequest": {
+        "title": "Rückerstattung anfordern",
+        "progressTitle": "Status der Rückerstattung",
+        "viewAction": "Status ansehen",
+        "description": "Beschreibe kurz, warum du eine Rückerstattung möchtest. Nach der Freigabe geht das Geld an deine ursprüngliche Zahlungsmethode zurück, und wir informieren dich per E-Mail.",
+        "reasonLabel": "Grund",
+        "reasonPlaceholder": "Zum Beispiel: versehentlich gekauft, doppelt bezahlt, nicht wie erwartet",
+        "submit": "Anfrage senden",
+        "submitted": "Rückerstattung angefragt",
+        "submitFailed": "Senden fehlgeschlagen. Bitte versuche es später erneut.",
+        "notAvailable": "Für diese Bestellung ist derzeit keine Rückerstattung möglich",
+        "cancelAction": "Anfrage zurückziehen",
+        "canceled": "Anfrage zurückgezogen",
+        "cancelFailed": "Zurückziehen fehlgeschlagen. Bitte versuche es später erneut.",
+        "status": {
+          "SUBMITTED": "Rückerstattung in Prüfung",
+          "WAITING_INVOICE_VOID": "Rechnung wird storniert",
+          "REFUNDING": "Rückerstattung läuft",
+          "REFUNDED": "Erstattet",
+          "REJECTED": "Rückerstattung abgelehnt",
+          "ESCALATED": "Manuelle Prüfung",
+          "CANCELED": "Zurückgezogen"
+        },
+        "statusHint": {
+          "SUBMITTED": "Wir haben deine Anfrage erhalten und prüfen sie. Das Ergebnis schicken wir dir per E-Mail.",
+          "WAITING_INVOICE_VOID": "Für diese Bestellung wurde eine Rechnung ausgestellt. Sie muss zuerst storniert werden, danach wird automatisch erstattet.",
+          "REFUNDING": "Die Rückerstattung wurde veranlasst und wird vom Zahlungsanbieter bearbeitet.",
+          "REFUNDED": "Das Geld wurde an deine ursprüngliche Zahlungsmethode zurückgezahlt.",
+          "REJECTED": "Diese Anfrage wurde nicht genehmigt. Bei Fragen kannst du erneut anfragen und mehr Details angeben.",
+          "ESCALATED": "Unser Support sieht sich das genauer an. Das Ergebnis schicken wir dir per E-Mail.",
+          "CANCELED": "Du hast diese Anfrage zurückgezogen."
         }
       },
       "invoice": {

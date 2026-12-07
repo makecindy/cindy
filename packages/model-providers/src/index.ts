@@ -351,7 +351,7 @@ export type { ProviderModelRecord } from "./providerModelCatalog.js";
 export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from "./providerEndpointTemplate.js";
 
 export { providerSetupLink } from './providerSetupLinks.js';
-export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract } from './providerPresetOAuth.js';
+export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';
 
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
 

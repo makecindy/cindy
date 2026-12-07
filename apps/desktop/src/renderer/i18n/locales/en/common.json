@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Balance",
+      "allowanceCredits": "{{remaining}} / {{total}} credits",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Quota left",
       "apiKey": "API Key",
       "subscription": "Subscription",
@@ -3421,7 +3423,13 @@
         "busy": "Another Pi update is in progress.",
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
-        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
+        "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi.",
+        "verifying": "Confirming the result…",
+        "selectedRestart": "{{version}} selected. Restart Cindy to use it",
+        "notApplied": "Pi {{version}} was not installed. The previous version is still selected. You can retry.",
+        "notNewer": "This Pi version or a newer one is already in use.",
+        "versionUnknown": "Couldn’t confirm the current Pi version right now. Try again in a moment.",
+        "selectionInvalid": "Selected version unavailable. Install a version to recover."
       },
       "autoUpdateWindowLabel": "Auto-update window",
       "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
@@ -4115,6 +4123,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images only",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} running",
@@ -5019,6 +5028,13 @@
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
         "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
+        "copilot": {
+          "hostLabel": "GitHub account type",
+          "enterpriseDomain": "Company GitHub Enterprise domain",
+          "enterpriseDomainHint": "Your company's GitHub address, such as company.ghe.com.",
+          "enterpriseDomainInvalid": "Enter a GitHub Enterprise domain such as company.ghe.com.",
+          "notEntitled": "This GitHub account doesn't have Copilot. Subscribe to Copilot, or ask your organization to assign you a seat."
+        },
         "preparingDeviceCode": "Preparing a device code…",
         "deviceCodePrompt": "Enter this one-time device code on the verification page:",
         "deviceCodeWaiting": "Keep this window open while you complete authorization.",
@@ -6086,6 +6102,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
@@ -9572,6 +9589,18 @@
         "recommendedSection": "Recommended",
         "allPlugins": "All plugins",
         "searchResults": "Search results",
+        "categories": {
+          "label": "Filter plugins by category",
+          "all": "All categories",
+          "productivity": "Productivity",
+          "communication": "Communication",
+          "creative": "Creative",
+          "knowledge": "Search & knowledge",
+          "development": "Developer tools",
+          "assistant": "AI assistants",
+          "lifestyle": "Lifestyle",
+          "other": "Other"
+        },
         "marketSort": {
           "label": "Sort"
         },
@@ -10774,27 +10803,7 @@
         "downloadExplanation": "Cumulative download URL requests. Each package URL that is issued counts once, including updates, reinstalls and retries that request a new URL. This is not a count of completed installations.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} uses",
-        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience.",
-        "author": {
-          "title": "Active devices",
-          "average": "7-day daily average",
-          "caption": "Days use UTC. A device can appear in several categories. The total counts each device once per day.",
-          "kind": "Category",
-          "below_minimum": "Fewer than 5",
-          "suppressed": "Hidden",
-          "unavailable": "No data",
-          "kinds": {
-            "total": "Total",
-            "tool": "Tool calls",
-            "execution": "Executions",
-            "main-view": "Plugin pages",
-            "panel": "Side panels",
-            "task-view": "Task pages",
-            "card-action": "Card actions",
-            "control-point": "Control points",
-            "engine-turn": "Engine turns"
-          }
-        }
+        "usesExplanation": "Cumulative shared tool calls across all releases in the authorized audience."
       },
       "contribution": {
         "unreadReview": "New plugin result",
@@ -12950,7 +12959,32 @@
       "back": "Back",
       "progressSummary": "{{done}}/{{total}} agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "No progress details yet"
+      "noProgress": "No progress details yet",
+      "serviceRunning": "Service · running",
+      "exitCode": "Exit code {{code}}",
+      "duration": "Took {{duration}}",
+      "startedAt": "Started",
+      "endedAt": "Ended",
+      "lastOutput": "Last output",
+      "ago": "{{time}} ago",
+      "outputSize": "Output size",
+      "runsOn": "Running on {{name}}",
+      "serviceUrlHint": "Local address found in the output",
+      "openInSidebar": "Open in sidebar",
+      "command": "Command",
+      "output": "Output",
+      "outputUpdated": "updated {{time}} ago",
+      "finalOutput": "final result",
+      "wrap": "Wrap lines",
+      "revealOutput": "Show full output in folder",
+      "truncated": "Showing the last {{limit}} · full output {{size}}",
+      "jumpToLatest": "Jump to latest",
+      "locateInChat": "Show in conversation",
+      "viewInChat": "View in conversation",
+      "hintWork": "{{appName}} continues the task automatically when this finishes",
+      "hintService": "Services keep running and don’t end on their own",
+      "hintEnded": "{{appName}} has received this result",
+      "outputUnavailableTitle": "Output unavailable"
     },
     "resourceUsage": {
       "sections": {
@@ -14175,6 +14209,9 @@
           "indexEmptySearch": "No matching threads",
           "viewAllThreads": "View all threads",
           "syncingHistory": "Loading earlier threads…",
+          "loadMore": "Load more threads",
+          "loadingMore": "Loading more threads…",
+          "loadFailed": "Failed to load, retry",
           "rootKind": {
             "task": "Task",
             "image": "Image",
@@ -16972,6 +17009,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Take-back is unavailable in this window.",
+      "desktopOnly": "Task takeover and take-back are available in desktop mode.",
+      "bindingUnavailable": "Takeover status is temporarily unavailable.",
       "remoteUser": "Remote user",
       "channels": {
         "feishu": "FeiShu"
@@ -18222,6 +18262,35 @@
       "stopping": "Stopping…",
       "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
       "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+    },
+    "backgroundCommands": {
+      "title": "Background commands",
+      "viewTooltip": "View background commands",
+      "workingCount_one": "{{count}} working",
+      "workingCount_other": "{{count}} working",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "openInPanel": "Open in panel",
+      "groupWork": "Working",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Output {{time}} ago",
+      "stalled": "No new output for {{time}}",
+      "expand": "Show details",
+      "collapse": "Hide details",
+      "stop": "Stop this command",
+      "copyCommand": "Copy command",
+      "copyOutput": "Copy output",
+      "copied": "Copied",
+      "openService": "Open {{url}} in the sidebar browser",
+      "serviceOnOtherComputer": "This address is on the computer running the command and can’t be opened here",
+      "footerWork": "When the command finishes, {{appName}} picks this task up again automatically",
+      "footerMixed": "{{appName}} continues automatically when work commands finish; services keep running until you stop them",
+      "footerService": "The task is done, but the service is still running. Stop it when you no longer need it to free its port and resources",
+      "outputUnavailable": "Can’t read this command’s output right now",
+      "outputUnavailableRemote": "Output from the other computer isn’t available. Its {{appName}} may be out of date; update it to see the output here",
+      "outputUnavailableEnded": "The command has ended and its output can no longer be read",
+      "outputCleaned": "The output file has been cleaned up"
     },
     "interruptedBanner": {
       "text": "This task was interrupted because the app exited while it was running.",
@@ -20776,6 +20845,13 @@
           "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
           "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
           "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        },
+        "outline": {
+          "title": "Outline",
+          "ariaLabel": "Document outline",
+          "toggleAria": "Toggle document outline",
+          "showTooltip": "Show outline",
+          "hideTooltip": "Hide outline"
         }
       },
       "sessionTabs": {
@@ -23300,6 +23376,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
+      "leadComputer": "Lead's computer",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",
@@ -23404,7 +23481,10 @@
       "emptyRepo": "This repository has no commits yet, so a worktree cannot be created. The Worker will work in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Changes will be made directly in {{project}} at {{branch}}",
-      "loadFailed": "Could not read the project directory."
+      "loadFailed": "Could not read the project directory.",
+      "remoteUnsupported": "Could not confirm Worker project support on the remote computer. No Worker was created.",
+      "fallbackDefault": "You can still create the Worker in the Lead’s default directory.",
+      "useDefault": "Use Lead’s default directory"
     },
     "editWorker": {
       "title": "Edit worker",
@@ -23857,9 +23937,42 @@
         "emailSubject": "Cindy refund request - {{orderId}}",
         "sendAction": "Send Refund Request",
         "gmailFallbackDescription": "Your refund request includes order details. Opening Gmail will share this information with Google. Continue?",
-        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n(Briefly describe what happened)\n\nThank you.",
+        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n{{reason}}\n\nThank you.",
         "fields": {
           "amount": "Amount paid"
+        }
+      },
+      "refundRequest": {
+        "title": "Request Refund",
+        "progressTitle": "Refund Status",
+        "viewAction": "View Status",
+        "description": "Tell us briefly why you want a refund. Once approved, the money goes back to your original payment method, and we'll email you the result.",
+        "reasonLabel": "Reason",
+        "reasonPlaceholder": "For example: bought by mistake, charged twice, not what I expected",
+        "submit": "Submit Request",
+        "submitted": "Refund request submitted",
+        "submitFailed": "Couldn't submit. Try again later.",
+        "notAvailable": "This order can't be refunded right now",
+        "cancelAction": "Withdraw Request",
+        "canceled": "Refund request withdrawn",
+        "cancelFailed": "Couldn't withdraw. Try again later.",
+        "status": {
+          "SUBMITTED": "Refund under review",
+          "WAITING_INVOICE_VOID": "Awaiting invoice void",
+          "REFUNDING": "Refund in progress",
+          "REFUNDED": "Refunded",
+          "REJECTED": "Refund declined",
+          "ESCALATED": "Under manual review",
+          "CANCELED": "Withdrawn"
+        },
+        "statusHint": {
+          "SUBMITTED": "We've received your request and are reviewing it. We'll email you the result.",
+          "WAITING_INVOICE_VOID": "An invoice was issued for this order. It has to be voided first, then the refund goes through automatically.",
+          "REFUNDING": "The refund has been sent and is on its way through the payment provider.",
+          "REFUNDED": "The money has been returned to your original payment method.",
+          "REJECTED": "This request wasn't approved. If you have questions, you can request again with more details.",
+          "ESCALATED": "A team member needs to take a closer look. We'll email you the result.",
+          "CANCELED": "You withdrew this request."
         }
       },
       "invoice": {

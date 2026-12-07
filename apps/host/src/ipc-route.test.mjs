@@ -467,6 +467,13 @@ const STUB_BINDINGS_DEPS = {
     isOwnerCurrent: () => true,
     isOwnerBoundaryPending: () => false,
   },
+  agentBinaries: {
+    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  },
 };
 
 // The registry families are served from two places while main.ts wiring moves into
@@ -489,7 +496,7 @@ test('Host bindings mirror the registry families, and the production table binds
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
 });
 
-// The production manifest is still empty, so this runs a probe family through the production
+// Run a probe family alongside the production manifest through the production
 // factory. Minimal failure: createHostIpcBindings skips the manifest, binds a family with a copy
 // of the ctx main.ts built, or hostIpcResultFields drops or silently overrides manifest fields.
 // Tier: runner, in-process.
@@ -505,7 +512,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
       return { 'assembly-probe:get': ([suffix]) => ({ owner: `${given.ownerId()}${suffix}` }) };
     },
   };
-  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, [probe]);
+  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, [...HOST_FAMILY_ASSEMBLY, probe]);
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
@@ -513,7 +520,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 
-  const fields = hostIpcResultFields([probe]);
+  const fields = hostIpcResultFields([...HOST_FAMILY_ASSEMBLY, probe]);
   assert.deepEqual(fields['assembly-probe:get'], probe.resultFields['assembly-probe:get']);
   assert.deepEqual({ ...fields, 'assembly-probe:get': undefined }, { ...HOST_IPC_RESULT_FIELDS, 'assembly-probe:get': undefined });
   const inlineChannel = Object.keys(HOST_IPC_RESULT_FIELDS)[0];

@@ -1,3 +1,4 @@
+import { readBindingActionState } from './lib/sessionBindingAction';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -177,7 +178,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView } from './lib/scrollIntoNearestView';
+import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -1846,6 +1847,11 @@ function ExpandedView({
   /* ---- Grouping & collapse ---- */
   const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  // 取消置顶会让打开中的任务换到别处重新挂载,告诉那一行别滚动侧栏(置顶区收起时也成立)。
+  useMarkActiveTaskUnpinned(
+    activeSessionId,
+    pinnedSourceSessions.some((session) => session.id === activeSessionId && session.pinnedAt != null),
+  );
   const allGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
@@ -3297,14 +3303,12 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
         return;
       }
-      try {
-        const binding = await window.electronAPI.binding.resolveSession(sessionId);
-        if (binding.attached) {
-          toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'));
-          return;
-        }
-      } catch {
-        // resolveSession 失败时不阻断移动；它只是 IM 接管保护的额外检查。
+      const bindingState = await readBindingActionState(sessionId, session);
+      if (bindingState !== 'unbound') {
+        toast.warning(t(bindingState === 'attached'
+          ? 'ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'
+          : 'newChat.takeoverMask.bindingUnavailable'));
+        return;
       }
 
       if (target.kind === 'newProject') {
@@ -3503,16 +3507,11 @@ function ExpandedView({
       // 时不能漏拦)。**先发不 await**:它与下面的 dirty 预检互不依赖,让两次 IPC
       // 在链路上重叠,归档前的等待从 sum(两次往返) 降到 max —— dirty 预检要在
       // main 侧跑 git status,串行叠加会明显拖长"点了归档、列表还没反应"的时间。
-      // 失败降级为「未接管」(与改造前 catch 后继续归档同口径)。
-      const attachedPromise = isArchiveLike
-        ? window.electronAPI.binding
-            .resolveSession(sessionId)
-            .then((binding) => binding.attached)
-            .catch(() => false)
-        : null;
+      const bindingState = isArchiveLike ? readBindingActionState(sessionId, session) : null;
       const blockedByAttachment = async (): Promise<boolean> => {
-        if (!(await attachedPromise)) return false;
-        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        const state = await bindingState;
+        if (!state || state === 'unbound') return false;
+        toast.warning(t(state === 'attached' ? 'ccAgent.sidebar.archiveBlocked.attached' : 'newChat.takeoverMask.bindingUnavailable'));
         return true;
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
@@ -4103,6 +4102,10 @@ function ExpandedView({
           style={
             {
               scrollbarGutter: 'stable',
+              // 按最近活动排序时，刚对话的任务（连同所在项目）会被提到顶部。浏览器默认的
+              // 滚动锚定会跟着这一行把列表滚走，打断「接着处理下一条」；这里关掉，与手机端
+              // 一致：排序变化只换行序，滚动位置不动。
+              overflowAnchor: 'none',
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
               // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
               // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。

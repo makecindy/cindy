@@ -141,6 +141,7 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -1012,18 +1013,44 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  const hasActiveScheduledModelBaseline = (raw: string | null | undefined): boolean => {
+    if (!raw) return false;
+    const parsed = parseScheduledModelBaseline(raw);
+    return !parsed || !parsed.pendingBotProfileVersion;
+  };
+  const readPendingBotProfileBaseline = async (sessionId: string): Promise<string | null> => {
+    const row = await getSessionRowSnapshot(sessionId);
+    const raw = row?.scheduledModelBaseline ?? null;
+    if (!raw) return null;
+    return parseScheduledModelBaseline(raw)?.pendingBotProfileVersion ? raw : null;
+  };
   const canUseModelGroupOverloadFallback = async (sessionId: string): Promise<boolean> => {
     if (!deps.modelGroups?.readAutoSwitchMode) return false;
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline)) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     return (await deps.modelGroups.readAutoSwitchMode(sessionId)) === 'enabled';
   };
-  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback<Session>({
+  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback,
     isSessionBusy: (sessionId) => deps.inputQueue.isTurnRunning(sessionId) || maker().getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    readPreSwitchToken: async (sessionId) => {
+      const staged = pendingSwitches.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && pendingSwitches.get(sessionId) === preSwitch.configStagedIntent) {
+        pendingSwitches.clear(sessionId);
+      }
+      if (preSwitch.pendingBotProfileBaseline) {
+        await updateScheduledPreference(sessionId, null, preSwitch.pendingBotProfileBaseline).catch(() => false);
+      }
+    },
     log: deps.log,
   });
 

@@ -9302,11 +9302,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return snapshotSessionBackgroundTasks(maker.getSession(sessionId));
   });
 
-  // 后台命令输出尾部(只读)。任务卡展开区据此显示「最近输出」与最后写入时间。
-  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话仍在运行的后台任务登记
-  // (SDK task_started 的 output_file),调用方(renderer / device-link 控制端)无法
-  // 指定任意路径。任务已终态、会话不活跃 → unavailable。SSH 远程工作区会话的 CLI
-  // 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
+  // 后台命令输出尾部(只读)。任务卡展开区与后台任务面板据此显示「最近输出」与最后写入时间。
+  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话的后台任务登记(运行中,或本会话
+  // 最近结束的少量任务;SDK task_started 的 output_file),调用方(renderer / device-link
+  // 控制端)无法指定任意路径。任务不在登记里、会话不活跃 → unavailable。SSH 远程工作区
+  // 会话的 CLI 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
   ipcMain.handle(
     MAKER_INVOKE.READ_BACKGROUND_TASK_OUTPUT_TAIL,
     async (event, sessionId: unknown, taskId: unknown) => {
@@ -9412,6 +9412,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 与 Lead 相同的位置，所以缺省 false 时控制端不提供。
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
+      // 旧端会忽略/拒绝 Worker 项目字段；只有声明支持的被控端才能接收。
+      supportsOrcaWorkerProject: true,
       supportsSideChatChildId: true,
       // 新控制端只有看到此位，才对本机上的协同 Lead / 本机 Worker 列出其他电脑与分享、允许换 Agent
       // 所在电脑。v0.1.104–v0.1.110 的 host 会以 UNSUPPORTED_CAPABILITY 拒绝这类换位置，缺省 false
@@ -9774,7 +9776,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();
       const result = await readQianfanPersonalUsage({ providerId }, action);
-      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+      if (result.status !== 'unsupported') {
+        broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+        getQuotaOverviewService().rebuildLocalQuotaView();
+      }
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),
@@ -16226,6 +16231,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
+            // This openSession callback runs before the new project's first row is persisted.
+            // Only its creator can attest a fresh ordinary task during remote startup.
+            isNewMakerTask: async () => {
+              assertCurrent();
+              if (row.source !== 'desktop' || row.workspaceKind !== 'project') return false;
+              const fresh = await getSessionRowSnapshotStrict(row.id).then(existing => existing === null, () => false);
+              assertCurrent();
+              return fresh;
+            },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
@@ -17938,6 +17952,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.followThread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_LISTTHREADS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -20419,7 +20438,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
-    readContext: readWorkerProjectContext,
+    readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,
     log,
@@ -20476,7 +20495,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: sessionId });
   });
 
-  // Local-only reads: intentionally absent from the device-link allowlist.
+  // Project context also serves same-account controllers; project-label remains local only.
   ipcMain.handle('maker:worker:project-context', workerProjectHandlers.context);
   ipcMain.handle('maker:worker:project-label', workerProjectHandlers.label);
 
@@ -21746,8 +21765,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stage: (sessionId, route, current) => stageSessionRouteSelection(
         sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId),
       isIdle: isSessionIdleForRouteApply,
-      applyPendingSwitch: (sessionId) => applyPendingAgentSwitchIfIdle(
-        agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
+      applyPendingSwitch: async (sessionId) => {
+        const staged = agentSwitchPending.get(sessionId);
+        try {
+          await applyPendingAgentSwitchIfIdle(
+            agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true },
+          );
+        } catch (error) {
+          // 系统配置对齐失败时撤回本轮登记的 configStaged 意图，避免阻塞后续受授权故障接替。
+          if (staged?.configStaged && agentSwitchPending.get(sessionId) === staged) {
+            await cancelPendingAgentSwitchHolder?.(sessionId);
+          }
+          throw error;
+        }
+      },
       hasPendingSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
       onApplied: async (sessionId) => { await updateScheduledPreference(sessionId, null); },
     }),
@@ -22306,9 +22337,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return fallback.outcome === 'switched';
   };
 
+  const hasActiveScheduledModelBaseline = (raw: string | null | undefined): boolean => {
+    if (!raw) return false;
+    const parsed = parseScheduledModelBaseline(raw);
+    return !parsed || !parsed.pendingBotProfileVersion;
+  };
+  const readPendingBotProfileBaseline = async (sessionId: string): Promise<string | null> => {
+    const row = await getSessionRowSnapshot(sessionId);
+    const raw = row?.scheduledModelBaseline ?? null;
+    if (!raw) return null;
+    return parseScheduledModelBaseline(raw)?.pendingBotProfileVersion ? raw : null;
+  };
+
   canUseModelGroupOverloadFallbackHolder = async (sessionId) => {
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline) || !isModelGroupRecoverySource(row.source)) {
       return false;
     }
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
@@ -22319,7 +22362,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   canUseBotRuntimeFallbackHolder = async (sessionId) => {
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline)) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
     if (binding && !(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) {
@@ -22339,12 +22382,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(link);
   };
 
-  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback<Session>({
+  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId),
     canUseBotFallback: (sessionId) => canUseBotRuntimeFallback(sessionId),
     isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    readPreSwitchToken: async (sessionId) => {
+      const staged = agentSwitchPending.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && agentSwitchPending.get(sessionId) === preSwitch.configStagedIntent) {
+        await cancelPendingAgentSwitchHolder?.(sessionId);
+      }
+      if (preSwitch.pendingBotProfileBaseline) {
+        const cleared = await updateScheduledPreference(
+          sessionId,
+          null,
+          preSwitch.pendingBotProfileBaseline,
+        ).catch(() => false);
+        if (cleared === false) return;
+      }
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => undefined);
+    },
     log,
   });
 

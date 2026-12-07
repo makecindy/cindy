@@ -1,0 +1,403 @@
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
+import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from '../../../desktop/src/main/git-context/ghBinary.js';
+import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
+import { ghArtifact, GH_VERSION } from '../../../desktop/src/main/git-context/ghArtifact.js';
+import { createGithubStar } from '../../../desktop/src/main/git-context/githubStar.js';
+import { installTool } from '../../../desktop/src/main/managed-tools/installer.js';
+import { githubConnection } from '../../../desktop/src/main/git-context/githubConnection.js';
+import { githubInstallationAccess } from '../../../desktop/src/main/git-context/githubInstallationAccess.js';
+import { createGithubAppAuthorization, GITHUB_REFRESH_UNSPENT, isGithubUserGrant } from '../../../desktop/src/main/git-context/githubAppAuthorization.js';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
+import { ghostSecretStorageKey, providerOAuthStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import { createPluginLogicalIdentity, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { GithubAppConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
+import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
+import { hostOutbound } from '../outbound.mjs';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { readAuthEndpoints } from '../auth/endpoints.mjs';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
+import { limitHostApiResponse, type createHostServerApi, type GithubRotationReceipt } from '../server-api.js';
+
+type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
+type Stamp = Context['owner'];
+type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'read' | 'write' | 'remove'>;
+export interface GithubHostDeps {
+  owner(): Stamp;
+  isBoundaryPending(): boolean;
+  profileHoldGeneration(): number;
+  held(): boolean;
+  assertWritable(): void;
+  credentials?: () => Promise<Credentials>;
+  webhookBaseUrl?: () => string | null;
+  region?: () => 'cn' | 'global';
+  serverApi: ReturnType<typeof createHostServerApi>;
+  openExternal(url: string): Promise<void>;
+  profileDir: string;
+  changed(owner: Stamp): void;
+  readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
+  setup?: GithubSetup;
+  outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
+}
+
+const api = 'https://api.github.com';
+const maxResponseBytes = 512 * 1024;
+const requestTimeout = 12_000;
+const githubPlugin = 'cindy-github';
+const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, githubPlugin)));
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const sameOwner = (a: Stamp, b: Stamp) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+
+function githubUrl(value: unknown, pathAllowed: RegExp): URL {
+  const url = typeof value === 'string' && value.length <= 8192 ? URL.parse(value) : null;
+  if (!url || url.origin !== 'https://github.com' || url.username || url.password || !pathAllowed.test(url.pathname)) {
+    throwIpcError('INVALID_PARAMS', 'Invalid GitHub connection URL');
+  }
+  return url;
+}
+
+function publicStatus(value: unknown): GithubAppConnectionState {
+  if (!value || typeof value !== 'object' || typeof (value as Record<string, unknown>).available !== 'boolean') {
+    throwIpcError('PRECONDITION_FAILED', 'GitHub connection status is unavailable');
+  }
+  const state = value as Record<string, unknown>;
+  const repositories = (list: unknown) => Array.isArray(list) ? list.slice(0, 1000).filter(
+    (item): item is string => typeof item === 'string' && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(item),
+  ) : undefined;
+  return {
+    available: state.available === true,
+    ...(typeof state.userAuthorization === 'boolean' ? { userAuthorization: state.userAuthorization } : {}),
+    ...(state.login === null || (typeof state.login === 'string' && /^[\w-]{1,39}$/.test(state.login))
+      ? { login: state.login } : {}),
+    repositories: repositories(state.repositories),
+    unavailable: repositories(state.unavailable),
+  };
+}
+
+export function createHostGithubService(deps: GithubHostDeps) {
+  const root = path.join(deps.profileDir, 'managed-tools');
+  const outbound = deps.outbound ?? hostOutbound;
+  const webhookBaseUrl = deps.webhookBaseUrl ?? (() => readAuthEndpoints(deps.region?.() ?? 'global').webhookApiBaseUrl ?? null);
+  let opening: Promise<Credentials> | undefined;
+  const credentialsForProfile = deps.credentials ?? (() => opening ??= createCredentialStore({
+    userDataDir: deps.profileDir,
+    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+  }).catch(error => { opening = undefined; throw error; }));
+  if (!deps.setup) configureManagedGhRoot(root);
+  const managedGhReady = deps.setup ? Promise.resolve() : exposeInstalledManagedGh().catch(() => undefined);
+  let appAccessGeneration = 0;
+  let setupOwner: Stamp | undefined;
+  let pending: { close(): void } | undefined;
+  const setup = deps.setup ?? createGithubSetup(() => {
+    getSharedGhCliTokenSource().invalidate();
+    if (setupOwner) deps.changed(setupOwner);
+  }, async (signal, update, beforeDispatch) => {
+    const artifact = ghArtifact(process.platform, process.arch);
+    if (!artifact || !beforeDispatch) throw new Error('unsupported');
+    const admitDownload = () => { signal.throwIfAborted(); beforeDispatch(); };
+    const binary = await installTool({
+      root, artifact, signal,
+      assertWritable: admitDownload,
+      isUrlAllowed(value) {
+        const url = URL.parse(value);
+        return !!url && ['https://github.com', 'https://release-assets.githubusercontent.com',
+          'https://objects.githubusercontent.com'].includes(url.origin) && !url.username && !url.password;
+      },
+      request: (url, init) => outbound.guardedOutboundFetch(url, init, admitDownload, undefined, admitDownload),
+      onProgress: ({ status, download }) => update({ phase: status, percent: download.percent ?? undefined, download }),
+      validate: (executable) => checkGhBinary(executable, GH_VERSION, signal),
+    });
+    admitDownload();
+    exposeManagedGhOnPath(root, binary);
+    return binary;
+  });
+
+  function admit(ctx: Context, write = false) {
+    const hold = deps.profileHoldGeneration();
+    const base = webhookBaseUrl();
+    const check = () => {
+      ctx.signal.throwIfAborted();
+      if (!sameOwner(ctx.owner, deps.owner()) || deps.isBoundaryPending() || webhookBaseUrl() !== base) {
+        throw new HostIpcOwnerScopeChangedError();
+      }
+      if (!ctx.owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Sign in to Cindy to use GitHub');
+    };
+    const checkWrite = () => {
+      check();
+      deps.assertWritable();
+      if (hold !== deps.profileHoldGeneration()) {
+        throwIpcError('PRECONDITION_FAILED', 'The profile changed during the GitHub operation');
+      }
+    };
+    const ready = write ? checkWrite : check;
+    ready();
+    const ownerPrefix = ownerStoragePrefix(ctx.owner.dataOwnerId!);
+    const secretKey = base ? ownerPrefix + providerOAuthStorageKey('cindy-github-app-' + digest(base)) : null;
+
+    async function webhook<T>(
+      method: string, route: string, body?: unknown,
+      rotation?: { beforeDispatch: () => void; settle: (receipt: GithubRotationReceipt) => void },
+    ): Promise<T> {
+      if (!base) throwIpcError('PRECONDITION_FAILED', 'GitHub App service is unavailable');
+      try {
+        return await deps.serverApi<T>('/api/v1' + route, {
+          baseUrl: base, method, body,
+          // After dispatch a one-use credential needs a receipt even if the requesting window leaves.
+          signal: rotation ? undefined : ctx.signal,
+          beforeDispatch: rotation?.beforeDispatch ?? (method === 'GET' ? check : checkWrite),
+          settleGithubRotation: rotation?.settle,
+          timeoutMs: requestTimeout, maxResponseBytes, cache: 'no-store', redactErrorDetails: true,
+          logLabel: '/api/v1/github', skipAutoRefresh: true, skipSessionInvalidation: true,
+          allowedRedactedErrorCodes: rotation ? ['GITHUB_AUTHORIZATION_EXPIRED', 'TOKEN_EXPIRED'] : undefined,
+        });
+      } catch (error) {
+        if (error instanceof RequestNotSentError) throw error.cause;
+        throw error;
+      }
+    }
+
+    async function authorization() {
+      if (!secretKey) throwIpcError('PRECONDITION_FAILED', 'GitHub App service is unavailable');
+      const credentials = await credentialsForProfile();
+      check();
+      const lockPath = path.join(deps.profileDir, 'safe-storage', 'github-app-locks',
+        digest(ctx.owner.dataOwnerId + ':' + base) + '.lock');
+      const read = () => credentials.read(secretKey);
+      let rotationDispatched = false;
+      const store = createGithubAppAuthorization({
+        scope: () => JSON.stringify(deps.owner()),
+        read,
+        write: value => { checkWrite(); credentials.write(secretKey, value); return true; },
+        remove: () => { checkWrite(); credentials.remove(secretKey); return true; },
+        settleRotation(expected, value) {
+          if (!rotationDispatched || read() !== expected) return false;
+          // Settle this already-dispatched rotation under its original lock, even
+          // if a hold began in flight. New held reads cannot acquire this lock.
+          credentials.write(secretKey, value);
+          return true;
+        },
+        async lock(work) {
+          checkWrite();
+          await mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+          checkWrite();
+          return withCrossProcessLock(lockPath, { label: 'GitHub authorization', waitMs: 3000, beforeAttempt: checkWrite }, status => {
+            checkWrite();
+            if (!status.held) throwIpcError('PRECONDITION_FAILED', 'GitHub credentials are busy');
+            return work();
+          });
+        },
+        async refresh(credential, markDispatched, settleReceipt) {
+          if (!markDispatched || !settleReceipt) throw new Error('GITHUB_ROTATION_ADMISSION_REQUIRED');
+          await webhook('POST', '/github/user-token/refresh', credential, {
+            beforeDispatch() {
+              checkWrite();
+              markDispatched();
+              rotationDispatched = true;
+            },
+            settle(receipt) {
+              if (receipt.ok) {
+                settleReceipt(receipt.value);
+                return;
+              }
+              const { error } = receipt;
+              if (error instanceof ServerApiError) {
+                if (error.statusCode === 401 && error.code === 'TOKEN_EXPIRED')
+                  return settleReceipt(GITHUB_REFRESH_UNSPENT);
+                if (error.statusCode === 400 && error.code === 'GITHUB_AUTHORIZATION_EXPIRED')
+                  return settleReceipt(null);
+              }
+              throw error;
+            },
+          });
+        },
+        changed: () => { appAccessGeneration++; deps.changed(ctx.owner); },
+        now: Date.now,
+      });
+      return { read, store };
+    }
+
+    async function readApp() {
+      if (!secretKey) return null;
+      const { read, store } = await authorization();
+      check();
+      const raw = read();
+      if (!raw) return null;
+      const value: unknown = JSON.parse(raw);
+      if (!isGithubUserGrant(value)) throw new Error('GITHUB_INVALID_USER_GRANT');
+      if (value.expiresAt > Date.now() + 120_000) return value.accessToken;
+      // During hold, use an unexpired grant without touching the lock directory.
+      if (deps.held() || hold !== deps.profileHoldGeneration()) {
+        if (value.expiresAt > Date.now()) return value.accessToken;
+        if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        return null;
+      }
+      return store.readToken();
+    }
+
+    async function readGh() {
+      const read = deps.readGhToken ?? (() => {
+        const source = getSharedGhCliTokenSource();
+        source.invalidate();
+        return source.readTokenDetailed();
+      });
+      const result = await read();
+      check();
+      return result;
+    }
+
+    async function readFallback() {
+      const credentials = await credentialsForProfile();
+      check();
+      return credentials.read(ownerPrefix + ghostSecretStorageKey(githubInstance, 'github_pat'))
+        ?? credentials.read(ownerPrefix + ghostSecretStorageKey(githubPlugin, 'github_pat'));
+    }
+
+    const fetchGithub: typeof fetch = async (input, init) => {
+      const url = new URL(String(input), api);
+      if (url.origin !== api || url.username || url.password) throw new Error('INVALID_GITHUB_ORIGIN');
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(requestTimeout), ...(init?.signal ? [init.signal] : [])]);
+      const response = await outbound.outboundFetch(url, { ...init, signal, redirect: 'error' }, () => {
+        signal.throwIfAborted();
+        ready();
+      });
+      return limitHostApiResponse(response, maxResponseBytes);
+    };
+    const status = async () => {
+      if (!base) return { available: false };
+      try { return publicStatus(await webhook('GET', '/github')); }
+      catch (error) {
+        if (error instanceof ServerApiError && error.statusCode === 404) return { available: false };
+        throw error;
+      }
+    };
+    return { check, checkWrite, webhook, authorization, readApp, readGh, readFallback, fetchGithub, status };
+  }
+
+  async function star(ctx: Context, write: boolean) {
+    const op = admit(ctx, write);
+    const actions = createGithubStar({
+      owner: () => ctx.owner.dataOwnerId,
+      async readToken() {
+        const gh = await op.readGh();
+        return (gh.ok ? gh.token : null) ?? await op.readApp().catch(() => null) ?? await op.readFallback();
+      },
+      fetch: op.fetchGithub,
+    });
+    const result = await (write ? actions.star() : actions.check());
+    // The shared Star helper deliberately turns transport failures into null.
+    // Preserve the local admission error so the caller can react to hold/owner changes.
+    if (write && result === null) op.checkWrite();
+    else op.check();
+    return result;
+  }
+
+  return {
+    managedGhReady,
+    // The generic route supplies the owner check when it finalizes the HTTP reply.
+    captureReplyScope(channel: string) {
+      const base = webhookBaseUrl();
+      const generation = appAccessGeneration;
+      return () => webhookBaseUrl() === base
+        && (channel !== 'git-context:github-app:access' || appAccessGeneration === generation);
+    },
+    cancelBackground() {
+      pending?.close();
+      pending = undefined;
+      void setup.cancel();
+    },
+    async appAccess(ctx: Context) {
+      const op = admit(ctx);
+      const generation = appAccessGeneration;
+      return githubInstallationAccess(op.readApp, op.fetchGithub, () => {
+        try { op.check(); return generation === appAccessGeneration; } catch { return false; }
+      }, { maxPages: 2, maxInstallations: 100, repositoryCountSignal: AbortSignal.timeout(16_000) });
+    },
+    async connection(ctx: Context) {
+      const op = admit(ctx);
+      const gh = await op.readGh();
+      const result = await githubConnection({ readGh: async () => gh.ok ? gh.token : null,
+        readApp: op.readApp, readFallback: () => op.readFallback().catch(() => null), fetch: op.fetchGithub });
+      return result.status === 'missing' && !gh.ok && ['gh-timeout', 'gh-exec-failed'].includes(gh.reason)
+        ? { status: 'network' as const, source: 'gh-cli' as const } : result;
+    },
+    starCheck: (ctx: Context) => star(ctx, false),
+    starAdd: (ctx: Context) => star(ctx, true),
+    appStatus: (ctx: Context) => admit(ctx).status(),
+    async appConnect(ctx: Context) {
+      const op = admit(ctx, true);
+      pending?.close();
+      const controller = new AbortController();
+      const signal = AbortSignal.any([ctx.signal, controller.signal]);
+      const callback = admit({ ...ctx, signal }, true);
+      const ticket = { close() { controller.abort(); } };
+      pending = ticket;
+      let attempt: Awaited<ReturnType<typeof beginGithubConnect>> | undefined;
+      try {
+        const status = await op.status();
+        if (!status.available) throwIpcError('PRECONDITION_FAILED', 'GitHub App service is unavailable');
+        attempt = await beginGithubConnect({
+          start: input => callback.webhook('POST', '/github/connect', input),
+          complete: input => callback.webhook('POST', '/github/connect/complete', {
+            ...input, ...(status.userAuthorization ? { includeUserToken: true } : {}),
+          }),
+          isCurrent() {
+            try { callback.checkWrite(); return true; } catch { return false; }
+          },
+          async onConnected(grant) {
+            if (status.userAuthorization) await (await callback.authorization()).store.save(grant);
+            else deps.changed(ctx.owner);
+          },
+        });
+        signal.addEventListener('abort', attempt.close, { once: true });
+        callback.checkWrite();
+        await deps.openExternal(githubUrl(attempt.url, /^\/login\/oauth\/authorize$/).href);
+        callback.checkWrite();
+        return { opened: true };
+      } catch (error) {
+        attempt?.close();
+        ticket.close();
+        if (pending === ticket) pending = undefined;
+        op.checkWrite();
+        throw error;
+      }
+    },
+    async appInstall(ctx: Context) {
+      const op = admit(ctx, true);
+      const result = await op.webhook<{ installUrl?: unknown }>('GET', '/github');
+      const url = githubUrl(result?.installUrl, /^\/apps\/[a-z0-9-]+\/installations\/new$/);
+      op.checkWrite();
+      await deps.openExternal(url.href);
+      return { opened: true };
+    },
+    async appDisconnect(ctx: Context) {
+      const op = admit(ctx, true);
+      pending?.close();
+      pending = undefined;
+      const { store } = await op.authorization();
+      // DELETE shares the credential lock; webhook's 12s fetch timeout bounds the locked network call.
+      await store.clear(() => op.webhook<void>('DELETE', '/github'));
+      return op.status();
+    },
+    setupStatus(ctx: Context) {
+      admit(ctx);
+      return setupOwner && sameOwner(setupOwner, ctx.owner) ? setup.snapshot() : { phase: 'idle' as const };
+    },
+    async setupStart(ctx: Context, options: GithubSetupStartOptions) {
+      const op = admit(ctx, true);
+      if (setupOwner && !sameOwner(setupOwner, ctx.owner)) await setup.cancel();
+      op.checkWrite();
+      setupOwner = ctx.owner;
+      return setup.start(options, ctx.signal, op.checkWrite);
+    },
+    async setupCancel(ctx: Context) {
+      admit(ctx);
+      return setupOwner && sameOwner(setupOwner, ctx.owner) ? setup.cancel() : { phase: 'idle' as const };
+    },
+  };
+}

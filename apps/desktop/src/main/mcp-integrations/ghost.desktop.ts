@@ -22,7 +22,7 @@ import { t } from '../i18n.desktop.js';
 import { openGithubSignIn, readGithubConnection, startGithubDeviceFlow } from '../git-context/githubSetupIpc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
-import { executeAgentPluginOperation, observeLoadedPluginVersion } from '../cindy-brain/index.js';
+import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
@@ -48,6 +48,7 @@ const gateway = createGhostGateway({
   getGhostManager: (...args) => getGhostManager(...args),
   observeLoadedPluginVersion: (...args) => observeLoadedPluginVersion(...args),
   executeAgentPluginOperation: (...args) => executeAgentPluginOperation(...args),
+  prepareAgentPluginUninstall: (...args) => prepareAgentPluginUninstall(...args),
   createRemotePluginAgent,
   listInstalledGhostsAsync: (...args) => listInstalledGhostsAsync(...args),
   getGhostPipeDispatcher: (...args) => getGhostPipeDispatcher(...args),

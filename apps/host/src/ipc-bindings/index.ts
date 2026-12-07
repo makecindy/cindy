@@ -13,6 +13,8 @@ import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } fr
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { AGENT_BINARIES_RESULT_FIELDS, agentBinariesIpcBindings, type AgentBinariesIpcDeps } from './agent-binaries.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
@@ -37,6 +39,11 @@ import {
   databaseSizeWarningIpcBindings,
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
+import {
+  GHOSTS_RESULT_FIELDS,
+  ghostsIpcBindings,
+  type GhostsIpcDeps,
+} from './ghosts.js';
 import {
   MAKER_BROWSER_RESULT_FIELDS,
   makerBrowserIpcBindings,
@@ -138,7 +145,7 @@ import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/contex
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
 export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
 
 /**
  * Every property of `T`, marked the way the registry schema marks it. Used with
@@ -157,6 +164,7 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...AGENT_BINARIES_RESULT_FIELDS,
   ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
@@ -165,6 +173,7 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
@@ -207,6 +216,7 @@ export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): Ho
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
 
 export type HostIpcBindingsDeps =
+  & AgentBinariesIpcDeps
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
@@ -216,6 +226,7 @@ export type HostIpcBindingsDeps =
   & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
+  & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
   & Partial<MakerBotGroupOutboxDeps>
@@ -255,7 +266,9 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-agent-binaries': agentBinariesIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),
