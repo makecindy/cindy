@@ -248,16 +248,5 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
     throw new Error("TERMINAL_UNSUPPORTED");
   }
 
-  function captureReplyScope(pathname: string, body: unknown): (() => boolean) | undefined {
-    if (pathname === '/api/terminal/shutdown') return undefined;
-    const owner = requestOwner(body);
-    const held = deps.held();
-    const holdGeneration = deps.holdGeneration?.();
-    return () => deps.currentOwner() === owner.dataOwnerId
-      && deps.currentRevision() === String(owner.ownerGeneration)
-      && deps.held() === held
-      && deps.holdGeneration?.() === holdGeneration;
-  }
-
-  return { invoke, service, captureReplyScope };
+  return { invoke, service, replyIdentity: [deps.currentOwner, deps.currentRevision] as const };
 }

@@ -22,7 +22,10 @@ function stubbedService(held) {
   const stub = (name) => new Proxy(async (...args) => { calls.push(name); return {}; }, {
     get: (target, key) => (key === 'then' ? undefined : stub(`${name}.${String(key)}`)),
   });
-  const deps = new Proxy({ profileHold: () => held() }, {
+  const deps = new Proxy({
+    profileHold: () => held(),
+    windowTerminal: { replyIdentity: [() => 'owner', () => '1'], invoke: stub('windowTerminal.invoke') },
+  }, {
     get: (target, key) => (key in target ? target[key] : stub(String(key))),
   });
   return { invoke: createHostService(deps), calls };

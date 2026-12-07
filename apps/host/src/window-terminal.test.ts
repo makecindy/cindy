@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createHostWindowTerminal } from './window-terminal.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -250,16 +250,24 @@ test('window terminal HTTP distinguishes a missing session from invalid or stale
   assert.equal((await request('create', stamp('owner', 2)))[0], 200);
 });
 
-test('HTTP rechecks terminal output after route resolution and before writing the reply', async t => {
+const replyTransitions = ['enter hold', 'leave hold', 'cycle hold', 'change owner', 'advance generation'] as const;
+
+async function assertTerminalReply(t: TestContext, transition: typeof replyTransitions[number]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-reply-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let holdGeneration = 1;
+  let held = transition === 'leave hold';
+  let activeOwner = 'owner';
+  let revision = '1';
   const owner = stamp('owner');
   const fake = fakeSpawn();
-  const windowTerminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+  const windowTerminal = createHostWindowTerminal({ currentOwner: () => activeOwner, currentRevision: () => revision, held: () => held,
     holdGeneration: () => holdGeneration, defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
   t.after(() => windowTerminal.service.disposeScoped());
+  const initiallyHeld = held;
+  held = false;
   await windowTerminal.invoke('/api/terminal/create', { owner, id: 'tab', cwd: root });
+  held = initiallyHeld;
   [...fake.sessions.values()][0].emit('retained output');
   const routed = createHostService({ windowTerminal });
   const captured = Promise.withResolvers<void>();
@@ -279,12 +287,31 @@ test('HTTP rechecks terminal output after route resolution and before writing th
     body: JSON.stringify({ owner, id: 'tab' }),
   });
   await captured.promise;
-  holdGeneration++;
+  if (transition === 'change owner') activeOwner = 'next-owner';
+  else if (transition === 'advance generation') revision = '2';
+  else {
+    held = !held;
+    holdGeneration++;
+    if (transition === 'cycle hold') {
+      held = !held;
+      holdGeneration++;
+    }
+  }
   release.resolve();
   const response = await responsePromise;
-  assert.equal(response.status, 409);
-  assert.deepEqual(await response.json(), { error: 'owner_scope_changed' });
-});
+  if (transition === 'change owner' || transition === 'advance generation') {
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: 'owner_scope_changed' });
+  } else {
+    assert.equal(response.status, 200);
+    const output = await response.json() as PtyOutput;
+    assert.deepEqual(output.chunks.map(chunk => chunk.data), ['retained output']);
+  }
+}
+
+for (const transition of replyTransitions) {
+  test(`HTTP rechecks terminal output before writing the reply: ${transition}`, t => assertTerminalReply(t, transition));
+}
 
 // Delay only the old request's realpath. Complete a second owner's start for
 // the same tab before letting the first request reach its final owner check.
