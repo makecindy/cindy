@@ -150,7 +150,9 @@ import { withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import {
   isProviderShareRefusal,
   noteProviderShareAccessFailure,
+  PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   parseProviderShareAgentDeviceId,
+  providerShareAccessEpoch,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
@@ -1526,7 +1528,7 @@ function logProviderShareReadFailure(agentDeviceId: string, channel: string, cod
 }
 
 export async function handleProviderShareInvoke(
-  deps: Pick<DeviceLinkIpcDeps, 'invoke' | 'invokeProviderShareHost'>,
+  deps: Pick<DeviceLinkIpcDeps, 'invoke' | 'invokeProviderShareHost' | 'captureRemoteControlTargetAccess'>,
   agentDeviceId: string,
   channel: unknown,
   args: unknown,
@@ -1534,6 +1536,7 @@ export async function handleProviderShareInvoke(
   if (typeof channel !== 'string' || !PROVIDER_SHARE_RENDERER_CHANNELS.has(channel)) {
     throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Not available for shared providers');
   }
+  const owner = activeOwnerScopeKey();
   let target: string;
   try {
     target = await resolveRemoteAgentTargetWhenReady(agentDeviceId);
@@ -1543,13 +1546,36 @@ export async function handleProviderShareInvoke(
     throw err;
   }
   const callArgs = Array.isArray(args) ? args : [];
+  const read = () => deps.invokeProviderShareHost
+    ? deps.invokeProviderShareHost(target, channel, callArgs)
+    : isCrossRegionProviderShareTarget(target)
+      ? crossRegionInvoke(target, channel, callArgs)
+      : deps.invoke(target, channel, callArgs);
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  const access = shareId ? providerShareAccessEpoch(shareId) : undefined;
+  const assertTarget = deps.captureRemoteControlTargetAccess?.(target);
   let result: InvokeResultPayload;
   try {
-    result = deps.invokeProviderShareHost
-      ? await deps.invokeProviderShareHost(target, channel, callArgs)
-      : isCrossRegionProviderShareTarget(target)
-        ? await crossRegionInvoke(target, channel, callArgs)
-        : await deps.invoke(target, channel, callArgs);
+    result = await read().catch(async (error: unknown) => {
+      // Discard the interrupted reply. Only the two catalog reads may start a new
+      // request, after resolving the original membership under the same account.
+      if (!(error instanceof Error) || error.message !== 'Metadata scope changed' || !shareId
+        || (channel !== 'maker:provider:list' && channel !== 'maker:get-capabilities')) throw error;
+      const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner
+        && providerShareAccessEpoch(shareId) === access;
+      if (!current()) throw error;
+      if (await resolveRemoteAgentTargetWhenReady(agentDeviceId) !== target || !current()) throw error;
+      assertTarget?.();
+      const replacement = await read();
+      // The host adapter sanitizes an explicit refusal and advances the access
+      // epoch before returning it. Preserve that verdict for the original owner.
+      if (!replacement.ok && replacement.error.code === 'IPC_ERROR'
+        && replacement.error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE
+        && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) return replacement;
+      if (!current()) throw error;
+      assertTarget?.();
+      return replacement;
+    });
   } catch (err) {
     logProviderShareReadFailure(
       agentDeviceId,

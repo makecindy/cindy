@@ -15,7 +15,9 @@ import { createOutboundTransport } from '../../../desktop/src/main/maker-host/ou
 import { toolInstallRecordPath } from '../../../desktop/src/main/managed-tools/installed.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
-import { captureGithubReplyScope, gitGithubIpcBindings } from '../ipc-bindings/git-github.js';
+import { gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
+import { createHostReplyScopes } from '../assembly/manifest.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
@@ -79,7 +81,8 @@ async function fixture(t: TestContext, options: {
   const ipcRoute = createSkillhubHostIpcRoute({
     instanceId: 'fixture-host', bindings: gitGithubIpcBindings({ github }), entries,
     readOwnerStamp: () => owner, assertWritable,
-    captureReplyScope: channel => captureGithubReplyScope(channel, github),
+    // The same registry main.ts passes, with the claim bound to this fixture's service.
+    captureReplyScope: createHostReplyScopes(testAssemblyContext(), [], [gitGithubReplyClaim(() => github)]),
     log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.detail ?? 'unknown'); },
   });
   const baseUrl = await serve(t, createHostServer({

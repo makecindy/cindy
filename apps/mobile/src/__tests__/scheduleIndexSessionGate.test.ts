@@ -126,7 +126,7 @@ describe('task page schedule index gate', () => {
     const f = maker();
     await loadSharedSessionScheduleIndex('mac', f.maker);
     for (const sessionId of ['ordinary', 'pr-task']) {
-      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined,
+      const bindings = { sessionMayHaveScheduleRuns, deviceId: 'mac', sessionId, sessionSourceForSchedule: undefined, sessionArchivedForSchedule: false,
         withTransientRemoteRetry: async (operation: () => unknown) => operation(), markSessionScheduleRunsRead, maker: f.maker,
         isActive: () => true, setScheduleFailure: vi.fn(), scheduleNoticeSource: 'test' };
       new Function(...Object.keys(bindings), `return (${effect.getText(tree)})();`)(...Object.values(bindings));

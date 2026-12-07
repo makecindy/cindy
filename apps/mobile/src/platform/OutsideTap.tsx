@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { StyleSheet, View, type GestureResponderEvent } from "react-native";
+import { noteUserForegroundInteraction } from "@/platform/appForegroundState";
 
 type OutsideTapListener = {
   /** Window coordinates, same space as `measureInWindow` and touch pageX/pageY. */
@@ -70,6 +71,7 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
         <View
           style={{ flex: 1 }}
           onTouchStart={(event: GestureResponderEvent) => {
+            noteUserForegroundInteraction("touch");
             const { pageX, pageY, touches, timestamp } = event.nativeEvent;
             // A second finger turns the gesture into a pinch; never a tap.
             if (touches.length > 1 && touch.current) touch.current.moved = true;

@@ -36,6 +36,12 @@ interface PendingRequest {
   timeout: NodeJS.Timeout;
 }
 
+export interface AdditionalListHost {
+  webContents: WebContents;
+  /** Authoritative tabIds hosted by this window for the queried session. */
+  tabIds: readonly string[];
+}
+
 export interface RendererBridgeOptions {
   /**
    * Resolves to the host renderer to talk to; null when no main window.
@@ -45,6 +51,14 @@ export interface RendererBridgeOptions {
    * than the embedded sidebar.
    */
   getHostWebContents: (op?: RsbBrowserBridgeTabOp) => WebContents | null;
+  /**
+   * Optional read-only enumeration of additional live renderer windows
+   * hosting tabs of `sessionId` (e.g., popped-out SidebarTabWindows).
+   * Used by `op: 'list'` so memory-only tabs created inside popped-out
+   * windows remain discoverable even after their guest WebContents is
+   * reclaimed by LRU or watchdog eviction.
+   */
+  getAdditionalListHostsForSession?: (sessionId: string) => AdditionalListHost[];
   /**
    * Optional pre-dispatch hook: awaited before resolving the host webContents.
    * Used by the detached right-sidebar window — when the user prefers the
@@ -110,7 +124,7 @@ export async function dispatchTabOp(
   op: RsbBrowserBridgeTabOp,
   opts: RendererBridgeOptions,
   assertActive?: () => void,
-  dispatchOptions: { ensureHost?: boolean } = {},
+  dispatchOptions: { ensureHost?: boolean; targetWebContents?: WebContents } = {},
 ): Promise<RsbBrowserBridgeTabOpResult> {
   assertActive?.();
   if (dispatchOptions.ensureHost !== false && opts.ensureHost) {
@@ -118,7 +132,7 @@ export async function dispatchTabOp(
     await opts.ensureHost(sessionId);
     assertActive?.();
   }
-  const wc = opts.getHostWebContents(op);
+  const wc = dispatchOptions.targetWebContents ?? opts.getHostWebContents(op);
   if (!wc || wc.isDestroyed()) {
     return Promise.reject(new Error('host renderer not available'));
   }

@@ -26,6 +26,7 @@ const useShowConnectionBanner = new Function(
   hookCode + '\nreturn useShowConnectionBanner;',
 )(isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveVisibleConnectionError, () => 'unknown');
 let visibility: ts.Expression | undefined, cachedNotice: ts.Expression | undefined, render: ts.Expression | undefined, footer: ts.Expression | undefined;
+let nameHeader: ts.Expression | undefined;
 let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined, nameHint: ts.Expression | undefined;
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showConnectionBanner') visibility = node.initializer;
@@ -37,6 +38,10 @@ function visit(node: ts.Node) {
   if (ts.isJsxAttribute(node) && node.name.getText(page) === 'ListEmptyComponent' && node.initializer && ts.isJsxExpression(node.initializer)) {
     if (node.initializer.getText(page).includes('testID="files.contentSearchHint"')) contentHint = node.initializer.expression;
     if (node.initializer.getText(page).includes('testID="files.searchHint"')) nameHint = node.initializer.expression;
+  }
+  if (ts.isJsxAttribute(node) && node.name.getText(page) === 'ListHeaderComponent'
+    && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.getText(page).includes('files.browser.partialNameSearch')) {
+    nameHeader = node.initializer.expression;
   }
   ts.forEachChild(node, visit);
 }
@@ -99,6 +104,18 @@ it('does not add a loading or recovery claim when the connection cannot run a se
       currentContent: null, contentResult: undefined, hasFileIndex: false, nameSearchFailed: false,
     })).toBeUndefined();
   }
+});
+
+it.each([
+  [null, 'files.browser.noNameMatch', undefined],
+  ['20,000', 'files.browser.noPartialNameMatch', 'files.browser.partialNameSearch'],
+])('shows the search scope for a partial index (%s) with and without matches', (partialIndexSize, emptyKey, headerKey) => {
+  const bindings = {
+    React, Text: 'text', styles: {}, t: (key: string) => key, searchQuery: 'needle',
+    searchReady: true, hasFileIndex: true, nameSearchFailed: false, partialIndexSize,
+  };
+  expect(evaluate(nameHint, bindings).props.children).toBe(emptyKey);
+  expect(evaluate(nameHeader, { ...bindings, searchMatches: ['needle.txt'] })?.props.children).toBe(headerKey);
 });
 
 it('does not report no content matches after a timeout and retries the same query on reconnect', async () => {

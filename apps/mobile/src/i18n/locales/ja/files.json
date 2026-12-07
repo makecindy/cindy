@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} 件一致 · {{files}} 個のファイル",
     "contentSummaryTruncated": " · 上限に達したため省略",
     "indexing": "ファイルのインデックスを作成中…",
+    "partialNameSearch": "先頭の {{n}} 件のファイルのみを検索しました。",
+    "noPartialNameMatch": "検索した先頭 {{n}} 件には、一致するファイル名がありません。",
     "noNameMatch": "一致するファイル名がありません。",
     "nameSearchPrompt": "キーワードを入力してファイル名で検索します。",
     "nameResultSummary": "{{n}} 件の結果 · 名前で一致",
