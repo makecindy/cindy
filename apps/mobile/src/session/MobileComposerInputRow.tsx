@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration, motionEasing, radius, spacing } from '@/theme/tokens';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useIosKeyboardFocusRecovery } from '@/session/useIosKeyboardFocusRecovery';
 import { useVoicePillWidthStyle } from './voicePillWidthMotion';
 import {
   COMPOSER_SINGLE_LINE_HEIGHT,
@@ -305,6 +306,19 @@ export function MobileComposerInputRow({
     if (editable === false) return;
     (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
   };
+  const onBlurRef = useRef(onBlur);
+  onBlurRef.current = onBlur;
+  const keyboardRecovery = useIosKeyboardFocusRecovery({
+    enabled: Platform.OS === 'ios' && inputElement == null,
+    editable: editable !== false,
+    blur: () => {
+      (inputRef as { current?: { blur?(): void } | null } | undefined)?.current?.blur?.();
+    },
+    focus: () => {
+      (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
+    },
+    onBlurFallback: () => onBlurRef.current?.({} as never),
+  });
   // iOS composer dock pill: every end control sits concentric with the pill,
   // i.e. its visible circle is as far from the pill edge as from the top and
   // bottom. The leading attachment keeps its 44pt hit area (its visible 34pt
@@ -358,13 +372,22 @@ export function MobileComposerInputRow({
       editable={editable}
       multiline={multiline}
       onScroll={onScroll}
-      onBlur={onBlur}
+      onBlur={(event) => {
+        if (keyboardRecovery.onBlur()) return;
+        onBlur?.(event);
+      }}
       onChangeText={onChangeText}
       onSelectionChange={onSelectionChange}
       onKeyPress={onKeyPress}
       onContentSizeChange={onContentSizeChange}
-      onFocus={onFocus}
+      onFocus={(event) => {
+        keyboardRecovery.onFocus();
+        onFocus?.(event);
+      }}
       onPressIn={onPressIn}
+      onTouchCancel={keyboardRecovery.onTouchCancel}
+      onTouchEnd={keyboardRecovery.onTouchEnd}
+      onTouchStart={keyboardRecovery.onTouchStart}
       placeholder={collapsedPlaceholder ? '' : placeholder}
       placeholderTextColor={placeholderTextColor}
       scrollEnabled={scrollEnabled}
