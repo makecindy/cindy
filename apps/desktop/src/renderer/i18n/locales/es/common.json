@@ -11408,7 +11408,6 @@
     "worktreeRecycle": {
       "title": "Limpieza de worktrees",
       "refresh": "Actualizar",
-      "empty": "No hay worktrees pendientes de limpieza",
       "loadFailed": "No se pudo cargar el estado de limpieza",
       "actionFailed": "No se pudo actualizar la limpieza. Actualiza e inténtalo de nuevo.",
       "retry": "Reintentar limpieza",

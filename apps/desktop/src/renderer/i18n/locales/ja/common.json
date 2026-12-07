@@ -11243,7 +11243,6 @@
     "worktreeRecycle": {
       "title": "worktree のクリーンアップ",
       "refresh": "更新",
-      "empty": "クリーンアップ待ちの worktree はありません",
       "loadFailed": "クリーンアップの状態を読み込めませんでした",
       "actionFailed": "クリーンアップの操作に失敗しました。更新して再試行してください。",
       "retry": "再試行",

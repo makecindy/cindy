@@ -11243,7 +11243,6 @@
     "worktreeRecycle": {
       "title": "worktree 收拾",
       "refresh": "重整",
-      "empty": "無 worktree 待回收，庭除已淨。",
       "loadFailed": "回收之狀無從讀取",
       "actionFailed": "回收之狀未能更新，請重整後再試",
       "retry": "再回收",

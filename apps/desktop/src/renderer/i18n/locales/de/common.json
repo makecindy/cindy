@@ -11306,7 +11306,6 @@
     "worktreeRecycle": {
       "title": "Worktree-Bereinigung",
       "refresh": "Aktualisieren",
-      "empty": "Keine Worktrees zur Bereinigung ausstehend",
       "loadFailed": "Bereinigungsstatus konnte nicht geladen werden",
       "actionFailed": "Bereinigung konnte nicht aktualisiert werden. Aktualisiere die Ansicht und versuche es erneut.",
       "retry": "Bereinigung wiederholen",

@@ -11305,7 +11305,6 @@
     "worktreeRecycle": {
       "title": "Worktree cleanup",
       "refresh": "Refresh",
-      "empty": "No worktrees awaiting cleanup",
       "loadFailed": "Could not load cleanup status",
       "actionFailed": "Could not update cleanup. Refresh and try again.",
       "retry": "Retry cleanup",

@@ -62,6 +62,51 @@ type ReconcileResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaSt
 
 const GIB_BYTES = 1024 ** 3;
 
+type FixedCacheDirKey = 'legacyImages' | 'chatAttachments';
+
+const FIXED_CACHE_DIRS: readonly {
+  key: FixedCacheDirKey;
+  labelKey: string;
+  descriptionKey: string;
+  openButtonKey: string;
+  clearButtonKey: string;
+  missingKey: string;
+  openFailedKey: string;
+  clearedKey: string;
+  clearFailedKey: string;
+  openMethod: 'openLegacyImagesDir' | 'openChatAttachmentsDir';
+  clearMethod: 'clearLegacyImagesDir' | 'clearChatAttachmentsDir';
+}[] = [
+  {
+    key: 'legacyImages',
+    labelKey: 'settings.about.storage.legacyImagesLabel',
+    descriptionKey: 'settings.about.storage.legacyImagesDescription',
+    openButtonKey: 'settings.about.storage.legacyImagesOpenButton',
+    clearButtonKey: 'settings.about.storage.legacyImagesClearButton',
+    missingKey: 'settings.about.storage.legacyImagesDirectoryMissing',
+    openFailedKey: 'settings.about.storage.legacyImagesOpenFailed',
+    clearedKey: 'settings.about.storage.legacyImagesCleared',
+    clearFailedKey: 'settings.about.storage.legacyImagesClearFailed',
+    openMethod: 'openLegacyImagesDir',
+    clearMethod: 'clearLegacyImagesDir',
+  },
+  {
+    key: 'chatAttachments',
+    labelKey: 'settings.about.storage.chatAttachmentsLabel',
+    descriptionKey: 'settings.about.storage.chatAttachmentsDescription',
+    openButtonKey: 'settings.about.storage.chatAttachmentsOpenButton',
+    clearButtonKey: 'settings.about.storage.chatAttachmentsClearButton',
+    missingKey: 'settings.about.storage.chatAttachmentsDirectoryMissing',
+    openFailedKey: 'settings.about.storage.chatAttachmentsOpenFailed',
+    clearedKey: 'settings.about.storage.chatAttachmentsCleared',
+    clearFailedKey: 'settings.about.storage.chatAttachmentsClearFailed',
+    openMethod: 'openChatAttachmentsDir',
+    clearMethod: 'clearChatAttachmentsDir',
+  },
+];
+
+const STORAGE_ACTION_SEARCH_LABEL = 'Run the labeled storage cleanup or folder action';
+
 type CleanPhase =
   | { kind: 'idle' }
   | { kind: 'scanned'; scan: ScanResult }
@@ -344,51 +389,25 @@ export function StorageManagementCard() {
     void refreshStats();
   }, []);
 
-  const handleOpenLegacyImagesDir = async () => {
+  const openFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     try {
-      const result = await window.electronAPI.cindyMediaStorage.openLegacyImagesDir();
-      if (!result.opened) toast.info(t('settings.about.storage.legacyImagesDirectoryMissing'));
+      const result = await window.electronAPI.cindyMediaStorage[dir.openMethod]();
+      if (!result.opened) toast.info(t(dir.missingKey));
     } catch {
-      toast.error(t('settings.about.storage.legacyImagesOpenFailed'));
+      toast.error(t(dir.openFailedKey));
     }
   };
 
-  const handleClearLegacyImagesDir = async () => {
+  const clearFixedCacheDir = async (dir: (typeof FIXED_CACHE_DIRS)[number]) => {
     if (directoryCleanupBusyRef.current) return;
     directoryCleanupBusyRef.current = true;
     try {
-      const result = await window.electronAPI.cindyMediaStorage.clearLegacyImagesDir();
+      const result = await window.electronAPI.cindyMediaStorage[dir.clearMethod]();
       if (!result.cleared) return;
-      toast.success(t('settings.about.storage.legacyImagesCleared'));
+      toast.success(t(dir.clearedKey));
       void refreshStats();
     } catch {
-      toast.error(t('settings.about.storage.legacyImagesClearFailed'));
-    } finally {
-      directoryCleanupBusyRef.current = false;
-    }
-  };
-
-  const handleOpenChatAttachmentsDir = async () => {
-    try {
-      const result = await window.electronAPI.cindyMediaStorage.openChatAttachmentsDir();
-      if (!result.opened) {
-        toast.info(t('settings.about.storage.chatAttachmentsDirectoryMissing'));
-      }
-    } catch {
-      toast.error(t('settings.about.storage.chatAttachmentsOpenFailed'));
-    }
-  };
-
-  const handleClearChatAttachmentsDir = async () => {
-    if (directoryCleanupBusyRef.current) return;
-    directoryCleanupBusyRef.current = true;
-    try {
-      const result = await window.electronAPI.cindyMediaStorage.clearChatAttachmentsDir();
-      if (!result.cleared) return;
-      toast.success(t('settings.about.storage.chatAttachmentsCleared'));
-      void refreshStats();
-    } catch {
-      toast.error(t('settings.about.storage.chatAttachmentsClearFailed'));
+      toast.error(t(dir.clearFailedKey));
     } finally {
       directoryCleanupBusyRef.current = false;
     }
@@ -522,66 +541,46 @@ export function StorageManagementCard() {
         }
       >
         <SettingsCard>
-          <SettingsRow
-            title={t('settings.about.storage.legacyImagesLabel')}
-            hint={t('settings.about.storage.legacyImagesDescription')}
-            trailing={
-              <div className="flex shrink-0 items-center gap-1.5">
-                {fixedCaches && (
-                  <span className="mr-1 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                    {formatBytes(fixedCaches.legacyImages.bytes)}
-                  </span>
-                )}
-                <Tip text={t('settings.about.storage.legacyImagesOpenButton')}>
+          {FIXED_CACHE_DIRS.map((dir) => (
+            <SettingsRow
+              key={dir.key}
+              title={t(dir.labelKey)}
+              hint={t(dir.descriptionKey)}
+              trailing={
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {fixedCaches && (
+                    <span className="mr-1 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
+                      {formatBytes(fixedCaches[dir.key].bytes)}
+                    </span>
+                  )}
+                  <Tip text={t(dir.openButtonKey)}>
+                    <Button
+                      data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      compact
+                      className="w-7 px-0"
+                      onClick={() => void openFixedCacheDir(dir)}
+                      aria-label={t(dir.openButtonKey)}
+                    >
+                      <Folder className="h-3.5 w-3.5" aria-hidden />
+                    </Button>
+                  </Tip>
                   <Button
-                    data-settings-search-action="Run the labeled storage cleanup or folder action"
+                    data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
                     variant="secondary"
-                    tone="quiet"
+                    tone="danger"
                     size="sm"
                     compact
-                    className="w-7 px-0"
-                    onClick={handleOpenLegacyImagesDir}
-                    aria-label={t('settings.about.storage.legacyImagesOpenButton')}
+                    onClick={() => void clearFixedCacheDir(dir)}
                   >
-                    <Folder className="h-3.5 w-3.5" aria-hidden />
+                    {t(dir.clearButtonKey)}
                   </Button>
-                </Tip>
-                <CardButton danger onClick={handleClearLegacyImagesDir}>
-                  {t('settings.about.storage.legacyImagesClearButton')}
-                </CardButton>
-              </div>
-            }
-          />
-          <SettingsRow
-            title={t('settings.about.storage.chatAttachmentsLabel')}
-            hint={t('settings.about.storage.chatAttachmentsDescription')}
-            trailing={
-              <div className="flex shrink-0 items-center gap-1.5">
-                {fixedCaches && (
-                  <span className="mr-1 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                    {formatBytes(fixedCaches.chatAttachments.bytes)}
-                  </span>
-                )}
-                <Tip text={t('settings.about.storage.chatAttachmentsOpenButton')}>
-                  <Button
-                    data-settings-search-action="Run the labeled storage cleanup or folder action"
-                    variant="secondary"
-                    tone="quiet"
-                    size="sm"
-                    compact
-                    className="w-7 px-0"
-                    onClick={handleOpenChatAttachmentsDir}
-                    aria-label={t('settings.about.storage.chatAttachmentsOpenButton')}
-                  >
-                    <Folder className="h-3.5 w-3.5" aria-hidden />
-                  </Button>
-                </Tip>
-                <CardButton danger onClick={handleClearChatAttachmentsDir}>
-                  {t('settings.about.storage.chatAttachmentsClearButton')}
-                </CardButton>
-              </div>
-            }
-          />
+                </div>
+              }
+            />
+          ))}
           <SettingsRow
             title={
               <span id={storageManagementCardSettings.aboutStorageRemoteMediaLabel.targetId}>
@@ -596,9 +595,16 @@ export function StorageManagementCard() {
                     {formatBytes(stats.remoteMedia.bytes)}
                   </span>
                 )}
-                <CardButton danger onClick={handleClearRemoteMedia}>
+                <Button
+                  data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                  variant="secondary"
+                  tone="danger"
+                  size="sm"
+                  compact
+                  onClick={handleClearRemoteMedia}
+                >
                   {t('settings.about.storage.remoteMediaClearButton')}
-                </CardButton>
+                </Button>
               </div>
             }
           />
@@ -615,10 +621,10 @@ export function StorageManagementCard() {
         }
       >
         <SettingsCard>
-          <DialogueDirectorySection embedded />
-          <BuddyWorkspaceDirectorySection embedded />
-          <ProjectsRootSection embedded />
-          <TaskExportDirectorySection embedded />
+          <DialogueDirectorySection />
+          <BuddyWorkspaceDirectorySection />
+          <ProjectsRootSection />
+          <TaskExportDirectorySection />
         </SettingsCard>
       </SettingsSection>
 
@@ -647,9 +653,15 @@ export function StorageManagementCard() {
             title={<span id={storageManagementCardSettings.aboutStorageCleanupLabel.targetId}>{t(storageManagementCardSettings.aboutStorageCleanupLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageCleanupLabel.descriptionKey)}
             action={(
-              <CardButton onClick={handleScan}>
+              <Button
+                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleScan}
+              >
                 {t('settings.about.storage.scanButton')}
-              </CardButton>
+              </Button>
             )}
           >
             {phase.kind === 'scanned' && (
@@ -696,16 +708,22 @@ export function StorageManagementCard() {
                       })}
                     />
                     <div className="mt-1 flex items-center justify-end gap-2">
-                      <CardButton onClick={() => setPhase({ kind: 'idle' })}>
+                      <Button variant="secondary" size="sm" compact onClick={() => setPhase({ kind: 'idle' })}>
                         {t('settings.about.storage.cancelButton')}
-                      </CardButton>
-                      <CardButton emphasis onClick={() => handleCleanup(phase.scan)}>
+                      </Button>
+                      <Button
+                        data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                        variant="cta"
+                        size="sm"
+                        compact
+                        onClick={() => handleCleanup(phase.scan)}
+                      >
                         {cleanableBytes(phase.scan) > 0
                           ? t('settings.about.storage.confirmCleanup', {
                               size: formatBytes(cleanableBytes(phase.scan)),
                             })
                           : t('settings.about.storage.confirmCleanupNoSize')}
-                      </CardButton>
+                      </Button>
                     </div>
                   </>
                 ) : (
@@ -734,9 +752,15 @@ export function StorageManagementCard() {
             title={<span id={storageManagementCardSettings.aboutStorageReconcileLabel.targetId}>{t(storageManagementCardSettings.aboutStorageReconcileLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageReconcileLabel.descriptionKey)}
             action={(
-              <CardButton onClick={handleReconcile}>
+              <Button
+                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleReconcile}
+              >
                 {t('settings.about.storage.reconcileButton')}
-              </CardButton>
+              </Button>
             )}
           >
             {reconcile && (
@@ -1152,7 +1176,7 @@ function DatabaseSlimmingSection({
           >
             {t('settings.about.storage.dbSlimmingArchiveAgeLabel')}
           </label>
-          <div className="flex items-center">
+          <div className="flex items-center justify-self-end">
             <Select data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
               id="db-slimming-archive-age"
               size="compact"
@@ -1185,6 +1209,7 @@ function DatabaseSlimmingSection({
           </label>
           <Switch data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
             id="db-slimming-include-active"
+            className="justify-self-end"
             checked={includeActiveTasks}
             disabled={scanLoading}
             onCheckedChange={(checked) => void handleIncludeActiveTasksChange(checked)}
@@ -1207,6 +1232,7 @@ function DatabaseSlimmingSection({
           {/* Read only when slimming runs: Checkbox, not Switch (DESIGN.md §4 Desktop settings controls). */}
           <Checkbox data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
             id="db-slimming-backup-enabled"
+            className="justify-self-end"
             checked={backupEnabled}
             onChange={(event) => setBackupEnabled(event.currentTarget.checked)}
             aria-label={t('settings.about.storage.dbSlimmingBackupLabel')}
@@ -1215,15 +1241,24 @@ function DatabaseSlimmingSection({
           {backupEnabled && (
             <div className="col-span-2 flex justify-end gap-2">
               {backupDirectory.selected && (
-                <CardButton
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
                   onClick={() => setBackupDirectory({ selected: false })}
                 >
                   {t('settings.about.storage.dbSlimmingUseDefaultDirectoryButton')}
-                </CardButton>
+                </Button>
               )}
-              <CardButton onClick={handleChooseBackupDirectory}>
+              <Button
+                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={handleChooseBackupDirectory}
+              >
                 {t('settings.about.storage.dbSlimmingChooseDirectoryButton')}
-              </CardButton>
+              </Button>
             </div>
           )}
         </div>
@@ -1244,9 +1279,15 @@ function DatabaseSlimmingSection({
                 </p>
                 {phase.result.backupCreated && (
                   <div>
-                    <CardButton onClick={handleOpenBackup}>
+                    <Button
+                      data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                      variant="secondary"
+                      size="sm"
+                      compact
+                      onClick={handleOpenBackup}
+                    >
                       {t('settings.about.storage.dbSlimmingOpenBackupButton')}
-                    </CardButton>
+                    </Button>
                   </div>
                 )}
               </>
@@ -1435,39 +1476,6 @@ function ReportLine({ visible, text }: { visible: boolean; text: string }) {
   if (!visible) return null;
   return <p className="text-12 leading-[1.5] text-[var(--settings-section-sublabel)]">{text}</p>;
 }
-
-function CardButton({
-  children,
-  onClick,
-  emphasis = false,
-  danger = false,
-  disabled = false,
-  busy = false,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  emphasis?: boolean;
-  /** Irreversible clears use the danger tone (CONTROLS decision 4). */
-  danger?: boolean;
-  disabled?: boolean;
-  busy?: boolean;
-}) {
-  return (
-    <Button data-settings-search-action="Run the labeled storage cleanup or folder action"
-      variant={emphasis ? 'cta' : 'secondary'}
-      tone={danger ? 'danger' : 'default'}
-      size="sm"
-      compact
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-busy={busy || undefined}
-    >
-      {children}
-    </Button>
-  );
-}
-
 
 export function DatabaseWarningSettingsView({
   warningThresholdDraft,

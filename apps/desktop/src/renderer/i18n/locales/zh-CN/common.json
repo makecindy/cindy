@@ -11243,7 +11243,6 @@
     "worktreeRecycle": {
       "title": "worktree 回收",
       "refresh": "刷新",
-      "empty": "没有等待回收的 worktree",
       "loadFailed": "无法读取回收状态",
       "actionFailed": "未能更新回收状态，请刷新后重试",
       "retry": "重试回收",
