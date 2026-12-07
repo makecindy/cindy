@@ -156,6 +156,12 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
   });
 
   it('老会话远程设备失权或目录不支持时：保留多设备 rail 且目录结算后回退浏览本机', () => {
+    expect(chatInputSource).toContain(
+      'const hasRemoteAgentRail =\n    agentLocationAware && !remoteHostId && Boolean(remoteAgentDevices && remoteAgentDevices.length > 0);',
+    );
+    expect(chatInputSource).toContain(
+      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported || hasRemoteAgentRail;',
+    );
     expect(selectorSource).toContain(
       "const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));",
     );
