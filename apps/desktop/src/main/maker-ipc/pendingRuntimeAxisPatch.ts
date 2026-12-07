@@ -1,11 +1,3 @@
-/**
- * The effort and fast-mode patch a task can still take while a runtime change is pending: checked
- * against the pending model's capabilities, not the running one's. Moved verbatim out of
- * register.ts so the Node Host runs the same check; register.ts binds the ports.
- *
- * The provider service (createDesktopProviderService.ts loads Electron) and the logger come in as
- * ports. A lookup that fails, or a pending model the catalog no longer has, drops the patch.
- */
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import type { Logger } from '../logger.js';
@@ -23,7 +15,6 @@ export interface PendingRuntimeAxisPatchPorts {
   log: Logger;
 }
 
-/** resolvePendingRuntimeAxisPatch, as register.ts declared it. */
 export function createResolvePendingRuntimeAxisPatch(ports: PendingRuntimeAxisPatchPorts) {
   const { getDesktopProviderService, readAgentDeviceProviders, log } = ports;
 

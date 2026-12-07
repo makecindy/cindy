@@ -1,5 +1,7 @@
-// Application-owned Feishu cards. Never feed a submission into interaction.decision.
 export const HOOK_FEATURE_FEISHU_CARDS = 'feishu-cards-v1';
+
+export const HOOK_FEATURE_FEISHU_BOUND_CARD = 'feishu-bound-card-v1';
+export const FEISHU_CREATE_BOUND_CARD = 'feishu.create_bound_card';
 
 export type CardText = string | { text: string; i18n: Record<string, string> };
 export type CardFieldType = 'input' | 'select' | 'multiSelect' | 'person' | 'people' | 'date' | 'time' | 'datetime' | 'checkbox';
@@ -14,7 +16,6 @@ export interface FeishuCardAction {
   name: string;
   label: CardText;
   mode: 'once' | 'repeat';
-  /** Omit for independent buttons. When present, submit this named form. */
   form?: string;
 }
 export interface FeishuCard {
@@ -27,7 +28,6 @@ export interface FeishuCard {
 export type FeishuCardAudience = { kind: 'respondent' | 'chat' } | { kind: 'members'; openIds: string[] };
 export type FeishuCardFields = Record<string, string | boolean | string[]>;
 export interface FeishuCardRef {
-  /** Originating dispatch, never a session id or an agent-supplied destination. */
   requestId: string;
   cardId: string;
   revision: number;
@@ -50,6 +50,21 @@ export type FeishuCardReceipt = FeishuCardRef & { submissionId: string } & (
   | { status: 'accepted'; reason?: never }
   | { status: 'rejected'; reason: 'expired' | 'revoked' | 'invalid' | 'target-gone' }
 );
+
+export type BoundCardTarget = { bindingId: string; externalKey: string };
+export type BoundCardCreate = Extract<FeishuCardRequest, { op: 'create' }>;
+
+export function parseBoundCardCreate(args: Record<string, unknown>): { target: BoundCardTarget; request: BoundCardCreate } | null {
+  const { bindingId, externalKey, ...fields } = args;
+  if (!short(bindingId) || !short(externalKey) || typeof fields.requestId !== 'string' ||
+      !/^bound:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(fields.requestId) || !fields.requestId.startsWith('bound:')) return null;
+  const allowed = ['requestId', 'operationId', 'cardId', 'revision', 'expiresAt', 'card', 'audience', 'streaming'];
+  if (Object.keys(fields).some(key => !allowed.includes(key))) return null;
+  if (new TextEncoder().encode(JSON.stringify(args)).byteLength > 64 * 1024) return null;
+  const request = { ...fields, op: 'create' as const };
+  if (validateFeishuCardFrame('feishu.card.request', request)) return null;
+  return { target: { bindingId, externalKey }, request: request as BoundCardCreate };
+}
 
 type Obj = Record<string, unknown>;
 const object = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -105,7 +120,6 @@ function calendarDate(v: unknown): v is string {
   const instant = new Date(v + 'T00:00:00Z');
   return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === v;
 }
-/** Apply the definition registered for this revision before persisting or delivering callback values. */
 export function validateFeishuCardAnswers(card: FeishuCard, action: string, fields: FeishuCardFields): boolean {
   const button = card.actions?.find(a => a.name === action);
   if (!button || !namedValues(fields)) return false;

@@ -4,8 +4,7 @@ import os from 'node:os';
 import { ipcMain } from 'electron';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
-import { isPluginMarketPassthroughErrorCode } from './api.js';
+import { pluginMarketIpcError } from './ipcError.js';
 import {
   isGhostInstallApprovalToken,
   type GhostManifest,
@@ -13,6 +12,7 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
+  isPluginMarketInstallEntry,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -29,6 +29,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
+import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
@@ -43,7 +44,6 @@ const log = createLogger('plugin-market-ipc');
 let registered = false;
 const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available';
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
-/** Local display push for the window running an install; not on the device-link allowlist. */
 const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
@@ -61,25 +61,16 @@ async function snapshotAndSignalRemovalNotice(options?: PluginMarketSnapshotOpti
   try {
     return await service().snapshot(options);
   } finally {
-    // 清理已成功但后续默认安装等步骤失败时，pending 仍必须通知 Renderer；
-    // snapshot 的原始异常继续向上抛，不把通知信号伪装成整轮成功。
     signalRemovalNoticeAvailable();
   }
 }
 
-/**
- * Reuse the market snapshot reconciliation outside the Plugins page so
- * default-install plugins are provisioned and stable-source updates are applied
- * as soon as an app owner is ready. Resume and periodic maintenance retry it.
- */
 export type DefaultMarketPluginSyncOutcome = 'completed' | 'deferred' | 'failed';
 
 export function defaultMarketPluginSyncOutcome(
   snapshot: PluginMarketSnapshot,
   reconciliationOutcome: 'completed' | 'failed' = 'completed',
 ): DefaultMarketPluginSyncOutcome {
-  // The organization catalog was not reconciled. Only an upgrade can fix a
-  // client-version rejection; every other reason may clear on retry.
   const organizationRetryable =
     Boolean(snapshot.organizationAccessError)
     && snapshot.organizationAccessError !== 'PLUGIN_NAMESPACE_CLIENT_REQUIRED';
@@ -126,11 +117,6 @@ export async function syncDefaultMarketPlugins(
         currentOwner.generation !== owner.generation ||
         snapshot.unavailableReason === 'session-switching' ||
         snapshot.unavailableReason === 'authentication-required') return 'deferred';
-    // Reconcile the official market/current cache first, so an unreachable Git
-    // source cannot prevent that work. Page reads never trigger this network step.
-    // Authentication waits for the existing cache reconciliation, never Git fetch.
-    // Focus/periodic callers bypass the auth startup passive gate. Cache leases
-    // are process-local, so a shared preview must leave Git writes to primary.
     if (!isPassiveSharedUserDataInstance()) {
       void service().refreshCustomGitSourcesForBackground({
         onDefaultReconciliationOutcome: (outcome) => {
@@ -168,12 +154,10 @@ export async function syncDefaultMarketPlugins(
   }
 }
 
-/** Signal foreground removals without requesting another snapshot or disk scan. */
 export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'failed'> {
   try {
     return await service().refreshCatalogForForeground();
   } finally {
-    // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
 }
@@ -192,6 +176,14 @@ export function notifyPluginIdleSystemResume(): void {
   service().notifyIdleSystemResume();
 }
 
+export function notifyPluginIdleScreenLocked(): void {
+  service().notifyIdleScreenLocked();
+}
+
+export function notifyPluginEngineIdle(runtimeId: string): void {
+  service().notifyPluginEngineIdle(runtimeId);
+}
+
 export function notifyPluginIdleOwnerChanged(): void {
   service().notifyIdleOwnerChanged();
 }
@@ -200,19 +192,12 @@ export function disposePluginIdleUpgradeGate(): void {
   service().disposeIdleUpgradeGate();
 }
 
-/**
- * Preserve stable IPC errors and hide internal/network messages from the
- * renderer. Detailed failures stay in main logs; the renderer localizes by
- * code and uses a generic fallback for INTERNAL.
- */
 async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
-    if (isIpcError(error)) throw error;
-    if (error instanceof ServerApiError && isPluginMarketPassthroughErrorCode(error.code)) {
-      throwIpcError(error.code, 'Plugin market operation failed');
-    }
+    const converted = pluginMarketIpcError(error);
+    if (converted) throw converted;
     log.warn('plugin market IPC failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -220,10 +205,24 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-/** 注册 renderer 可用的只读市场与显式安装/卸载写路径。 */
-export function registerPluginMarketIpc(): void {
+export interface PluginMarketIpcOptions {
+  readonly hostAttached?: boolean;
+}
+
+export const HOST_SERVED_REVIEW_CHANNELS = [
+  'plugin-market:review-target',
+  'plugin-market:reviews',
+  'plugin-market:my-review',
+] as const;
+
+function unsupportedOnAttachedHost(channel: string): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', channel + ' is served by the attached Host');
+}
+
+export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): void {
   if (registered) return;
   registered = true;
+  const hostAttached = options.hostAttached === true;
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
@@ -278,6 +277,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
     const raw = requireObject(request);
     const target = raw.instanceId !== undefined
       ? { instanceId: requireString(raw.instanceId, 'instanceId') }
@@ -291,10 +291,12 @@ export function registerPluginMarketIpc(): void {
   };
   ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews');
     return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
   });
   ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:my-review');
     return invokePluginMarket(() => service().myReview(reviewTarget(target)));
   });
   ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
@@ -310,10 +312,6 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
-  });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -383,6 +381,7 @@ export function registerPluginMarketIpc(): void {
               expectedInstalledApproval?: unknown;
               expectedManifest?: unknown;
               allowSourceReplacement?: unknown;
+              installSource?: unknown;
             })
           : null;
       const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
@@ -405,8 +404,6 @@ export function registerPluginMarketIpc(): void {
         throwIpcError('INVALID_PARAMS', 'allowSourceReplacement must be a boolean');
       }
       const owner = getActiveAppSession();
-      // Every push carries the owner that started this install; after an account or mode switch
-      // the renderer drops it instead of drawing it on the new owner's plugin.
       const ownerStamp = getActiveDataOwnerPushStamp();
       const previouslyInstalled = new Set(
         getGhostManager()
@@ -420,9 +417,9 @@ export function registerPluginMarketIpc(): void {
             expectedReleaseId,
             ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
             ...(expectedManifest !== undefined ? { expectedManifest } : {}),
+            ...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {}),
             allowSourceReplacement,
           },
-          // 首装与扩权更新的确认框投给发起安装的这个窗口。
           {
             consent: {
               prompt: createWindowGhostInstallConsentPrompt(event.sender),
@@ -454,8 +451,6 @@ export function registerPluginMarketIpc(): void {
     );
   });
 
-  /* ------------------------- 自定义市场源管理 ------------------------- */
-
   ipcMain.handle('plugin-market:list-sources', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().listSources());
@@ -483,9 +478,6 @@ export function registerPluginMarketIpc(): void {
         return value;
       });
     }
-    // 本地目录不接受 Renderer 直传的绝对路径:XSS 控制下的 Renderer 自报路径
-    // 不构成用户授权(frame 校验只证明来源窗口,不证明用户选择了这个目录)。
-    // 本地来源一律走 pick-local-source(Main 原生目录选择器,选择即授权)。
     const parsed = parseMarketSource(
       { source, ...(ref !== undefined ? { ref } : {}), ...(sparsePaths !== undefined ? { sparsePaths } : {}) },
       os.homedir(),
@@ -510,7 +502,6 @@ export function registerPluginMarketIpc(): void {
     if (hint !== undefined && hint.length > 512) {
       throwIpcError('INVALID_PARAMS', 'defaultPath is too long');
     }
-    // 授权来自用户在 Main 原生选择器里的选择;hint 只影响初始定位。
     return invokePluginMarket(() => service().addLocalSourceFromPicker(hint));
   });
   ipcMain.handle('plugin-market:remove-source', (event, name: unknown) => {
@@ -528,5 +519,23 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:git-preflight', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().gitPreflight());
+  });
+  ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(payload);
+    const sha256 = requireString(body.sha256, 'sha256');
+    const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;
+    const url = body.url === undefined || body.url === null
+      ? null
+      : requireString(body.url, 'url');
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !variant || (url !== null && url.length > 2048)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin market server icon request');
+    }
+    return pluginMarketServerIconCache.resolve({
+      sha256,
+      variant,
+      url,
+      fetch: body.fetch === true,
+    });
   });
 }

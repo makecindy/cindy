@@ -1,13 +1,3 @@
-/**
- * claudeRateLimitHeadersObserver.test.ts
- * ---------------------------------------------------------------------------
- * proxy 旁路读订阅余量 headers 的 observer 单测:
- *   - 只处理 api.anthropic.com 上游的响应(网关响应短路)
- *   - 无 listener / 无 unified headers → no-op
- *   - (5h, 7d, status) 签名相同的相邻响应去抖
- *   - composeResponseObservers: 多 observer sink 的 tee 分发与异常隔离
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
@@ -50,14 +40,13 @@ describe('createClaudeRateLimitHeadersObserver', () => {
     setClaudeRateLimitHeadersListener(listener);
     const observer = createClaudeRateLimitHeadersObserver();
 
-    expect(observer(makeCtx())).toBeUndefined();  // 不注册 body sink
+    expect(observer(makeCtx())).toBeUndefined();
     expect(listener).toHaveBeenCalledTimes(1);
     const snapshot = listener.mock.calls[0][0];
     expect(snapshot.fiveHour.utilization).toBeCloseTo(55, 5);
     expect(snapshot.sevenDay.utilization).toBeCloseTo(11, 5);
     expect(snapshot.rateLimitStatus).toBe('allowed');
     expect(snapshot.source).toBe('unified-headers');
-    // 请求 bearer 一并传出 —— listener 据此把快照绑定到请求归属账号
     expect(listener.mock.calls[0][1]).toBe('sk-ant-oat01-live');
   });
 
@@ -82,8 +71,6 @@ describe('createClaudeRateLimitHeadersObserver', () => {
   });
 
   it('matches the anthropic upstream by exact hostname, not substring', () => {
-    // CodeQL js/incomplete-url-substring-sanitization 回归:包含式匹配会放行
-    // `api.anthropic.com` 出现在任意位置的宿主。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
     const observer = createClaudeRateLimitHeadersObserver();
@@ -116,8 +103,6 @@ describe('createClaudeRateLimitHeadersObserver', () => {
   });
 
   it('does not dedupe identical values coming from a different request token (account switch)', () => {
-    // 换号场景: 旧账号尾巴响应写过签名后, 新账号首个响应即使数值相同也必须
-    // 到达 listener —— 归属不同不是重复, 否则新账号首笔快照会被静默吞掉。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
     const observer = createClaudeRateLimitHeadersObserver();
@@ -140,7 +125,6 @@ describe('createClaudeRateLimitHeadersObserver', () => {
     observer(makeCtx());
     expect(listener).toHaveBeenCalledTimes(2);
 
-    // 第二次已 accepted,之后同签名才开始 dedupe。
     observer(makeCtx());
     expect(listener).toHaveBeenCalledTimes(2);
   });
@@ -183,24 +167,16 @@ describe('composeResponseObservers', () => {
   });
 });
 
-/**
- * recordClaudeRateLimitHeaders —— 透明代理与 codex Anthropic 本地桥的共用入口(#2626)。
- * 桥的 localHandler 绕开 compat-proxy 的转发层, 拿不到 responseObserver, 只能从这里
- * 回喂; 两条链路必须共用同一份去抖与账号归属状态。
- */
 describe('recordClaudeRateLimitHeaders (bridge entry)', () => {
   beforeEach(() => {
     resetClaudeRateLimitHeadersDedup();
   });
 
-  /** 桥侧拿到的是 Fetch `Headers`, 按约定先 Object.fromEntries 再传入。 */
   function fromFetchHeaders(init: Record<string, string>): Record<string, string> {
     return Object.fromEntries(new Headers(init));
   }
 
   it('parses headers that arrived as a Fetch Headers object, whatever case upstream used', () => {
-    // 实测: 上游按 HTTP 语义可能用任意大小写下发; Headers 迭代出的 key 一律小写,
-    // 正是 parseClaudeUnifiedRateLimitHeaders 要求的形态。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
 
@@ -226,8 +202,6 @@ describe('recordClaudeRateLimitHeaders (bridge entry)', () => {
   });
 
   it('extracts the bearer regardless of request header casing', () => {
-    // 桥路径的请求头由 provider 自己拼, 大小写不受本模块控制; 取错等于账号归属
-    // 丢失, 而这类失败是静默的。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
 
@@ -242,8 +216,6 @@ describe('recordClaudeRateLimitHeaders (bridge entry)', () => {
   });
 
   it('clamps a utilization above 1.0 instead of overflowing', () => {
-    // 实测边界: 超额时上游会下发 5h-utilization = 1.06 (配 status=rejected,
-    // overage-in-use=true)。现有语义是 clamp 到 100。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
 
@@ -280,8 +252,6 @@ describe('recordClaudeRateLimitHeaders (bridge entry)', () => {
   });
 
   it('shares one dedupe state with the transparent-proxy observer', () => {
-    // 同一账号、同一组数值, 先后经两条链路到达 —— 第二次必须被去抖掉,
-    // 否则同一笔观测会落库 / 广播两次。
     const listener = vi.fn();
     setClaudeRateLimitHeadersListener(listener);
     const observer = createClaudeRateLimitHeadersObserver();

@@ -13,8 +13,6 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
-  // #11446 / #8311, unit: real discovery -> refresh -> JSON save -> three engines.
-  // Previous coverage only exercised Go; Zen's image/jpeg persisted false.
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
@@ -158,8 +156,6 @@ describe('shared provider discovery', () => {
     expect(models.map(model => model.contextWindow)).toEqual([128_000, 1_000_000]);
   });
 
-  // #8867: flat-window coverage missed OpenCode's nested limit metadata.
-  // Unit: real discovery -> refresh merge -> JSON save -> three runtime catalogs.
   it('retains nested token limits through refresh and save without overriding user budgets', () => {
     const discovered = parseModelsListResponse({ data: [{ id: 'deepseek-v4.1-flash',
       limit: { context: 1_000_000, output: 384_000 },
@@ -426,9 +422,6 @@ it('does not infer reasoning support from missing parameter names', () => {
   expect(models?.[2]?.discoveredMetadata?.efforts).toBeUndefined();
 });
 
-// #11018, unit: parse -> refresh -> JSON save -> real three-engine catalog.
-// Previous coverage treated sparse supported_parameters as an explicit denial and
-// never refreshed a persisted empty efforts list against the known model registry.
 describe('sparse reasoning discovery refresh', () => {
   it.each([
     { supported_parameters: ['max_tokens', 'tools'] },
@@ -485,8 +478,6 @@ describe('sparse reasoning discovery refresh', () => {
 
 
 describe('Sub2API Codex manifest reasoning', () => {
-  // Sub2API configuredCodexModelDescriptor uses slug, supported_reasoning_levels
-  // ({ effort, description } objects) and default_reasoning_level.
   it.each(['models', 'data'] as const)('imports declared efforts from the %s envelope into all engines', (envelope) => {
     for (const id of ['gpt-6-sol', 'gpt-6-luna', 'team-coding-model']) {
       const models = parseModelsListResponse({ [envelope]: [{
@@ -547,7 +538,6 @@ describe('Sub2API Grok model discovery', () => {
       efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
     });
     const models = mergeDiscoveredRuntimeModels([{ id, name: 'My model', discoveredMetadata: {} }], discovered);
-    // Refresh must repair old name-only imports and survive configuration serialization.
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const config = { id: 'sub2api', name: 'Relay', runtimes: {
         [agent]: { baseUrl: 'https://relay.example/v1', models },
@@ -626,8 +616,6 @@ describe('mergeDiscoveredRuntimeModels 排序', () => {
   });
 });
 
-// 回归价值：2026-11-19 #11456；Magpie 自定义 URL 此前漏解析 OpenRouter pricing 且刷新缺少 pricing 时
-// 残留旧 discoveredCost。最小失效输入：带 pricing 与无 pricing（混合分组）的 Magpie 清单及刷新快照。tier: unit。
 describe('Magpie discovery pricing and refresh cleanup', () => {
   it.each([
     'https://magpie.example/v1/models',
@@ -710,24 +698,179 @@ describe('Magpie discovery pricing and refresh cleanup', () => {
   });
 });
 
+describe('Nous and OpenCode dynamic discovery pricing', () => {
+  it('parses Nous OpenRouter-format USD/token pricing through refresh, JSON save and all engines', () => {
+    const sourceUrl = 'https://inference-api.nousresearch.com/v1/models';
+    const discovered = parseModelsListResponse({
+      data: [
+        {
+          id: 'qwen/qwen4-35b-a3b',
+          name: 'Qwen4 35B A3B',
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+          pricing: {
+            prompt: '0.0000000600',
+            completion: '0.0000003600',
+            input_cache_read: '0.0000000030',
+            input_cache_write: '0.0000000750',
+          },
+        },
+        {
+          id: 'stealth/tinsel-alpha',
+          name: 'Tinsel Alpha',
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+          pricing: { prompt: '0.0000000000', completion: '0.0000000000' },
+        },
+        {
+          id: 'vendor/speech-model',
+          name: 'Speech',
+          architecture: { input_modalities: ['text'], output_modalities: ['speech'] },
+          pricing: { prompt: '0.000015', completion: '0.000060' },
+        },
+      ],
+    }, sourceUrl)!;
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：parseModelsListResponse（OAuth 自动发现与「获取模型列表」共用）、
- *   mergeModelMetadata（资料分层）、mergeDiscoveredRuntimeModels（刷新合并进已保存的模型行）；
- *   用户看到的上下文窗口、图片输入能力、推理档位、Fast/Ultrafast 与参考价。
- * - Bug／规则依据：e05bf8713eb（十进制字符串上下文窗口被丢弃）、9ff66c9e6af（嵌套 limit.context 丢失、
- *   顶层 contextWindow 与资料不一致）、3053cfb5b32 / e78840d618e（OpenCode Go / Zen 的 image/* MIME
- *   声明没变成图片输入）、e37a90368fe（显式图片开关与 modalities 不一致）、061568865f8（稀疏刷新后
- *   contextWindowMax 小于 contextWindow）、9fa5a49c8b1（账号级 Ultrafast 声明在刷新后残留）、
- *   361ebd8496a（刷新后旧 discoveredCost 残留）、d069d52063d（旧快照的空档位列表在稀疏刷新后残留）。
- * - 现有覆盖缺口：上面的用例逐个枚举字段与供应商；这里对任意字段组合、拼写、层序与刷新序列断言总体律。
- * - 最小失败输入：见各 property 注释；修复前版本的缩小反例记录在 bug-history 报告里。
- * - tier：unit（纯函数）；实测耗时：整文件约 1–2 s。
- */
+    expect(discovered[0].discoveredCost).toEqual({
+      input: 0.06,
+      output: 0.36,
+      cacheRead: 0.003,
+      cacheWrite: 0.075,
+    });
+    expect(discovered[1].discoveredCost).toEqual({ input: 0, output: 0 });
+    expect(discovered[2].discoveredCost).toBeUndefined();
+
+    const saved = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels([], discovered)));
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({
+        id: 'nous',
+        name: 'Nous Research (Hermes)',
+        runtimes: { [agent]: { baseUrl: 'https://inference-api.nousresearch.com/v1', models: saved } },
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'qwen/qwen4-35b-a3b')?.cost).toEqual({
+        input: 0.06,
+        output: 0.36,
+        cacheRead: 0.003,
+        cacheWrite: 0.075,
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'stealth/tinsel-alpha')?.cost).toEqual({
+        input: 0,
+        output: 0,
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'vendor/speech-model')?.cost).toBeUndefined();
+    }
+
+    for (const badUrl of [
+      'https://inference-api.nousresearch.com.evil.example/v1/models',
+      'http://inference-api.nousresearch.com/v1/models',
+      'https://user:pass@inference-api.nousresearch.com/v1/models',
+      'https://inference-api.nousresearch.com/v2/models',
+    ]) {
+      const [rejected] = parseModelsListResponse({
+        data: [{ id: 'qwen/qwen4-35b-a3b', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+      }, badUrl)!;
+      expect(rejected.discoveredCost, badUrl).toBeUndefined();
+    }
+  });
+
+  it.each([
+    'https://opencode.ai/zen/v1/models',
+    'https://opencode.ai/inference/v1/models',
+    'https://opencode.ai/zen/go/v1/models',
+    'https://opencode.ai/inference/go/v1/models',
+  ])('parses OpenCode cost.text USD/MTok pricing without non-chat leakage (%s)', (sourceUrl) => {
+    const discovered = parseModelsListResponse({
+      data: [
+        {
+          id: 'claude-haiku-5-5',
+          type: 'chat',
+          cost: {
+            text: {
+              input: {
+                price: 0.1,
+                cache: { read: 0.01, write: 0.125 },
+                overrides: [{ when: { context: { gt: 100000 } }, price: 0.5, cache: { read: 0.05, write: 0.625 } }],
+              },
+              output: { price: 0.5, overrides: [{ when: { context: { gt: 100000 } }, price: 2.5 }] },
+            },
+          },
+        },
+        {
+          id: 'mimo-v2.6-flash-free',
+          type: 'chat',
+          cost: { text: { input: { price: '-0', cache: { read: -0 } }, output: { price: 0 } } },
+        },
+        {
+          id: 'jev-1.13',
+          type: 'decision',
+          cost: { text: { input: { price: 0.2 }, output: { price: 0.8 } } },
+        },
+        {
+          id: 'gpt-image-2.5-sunburst',
+          type: 'image',
+          cost: { text: { input: { price: 5 }, output: { price: 10 } }, image: { output: { price: 0.04 } } },
+        },
+        {
+          id: 'gpt-live-1',
+          type: 'realtime',
+          cost: { audio: { input: { unit: 'minute', price: 0.05 } } },
+        },
+        {
+          id: 'bad-unit-model',
+          type: 'chat',
+          cost: { text: { input: { unit: 'minute', price: 0.05 }, output: { price: -1 } } },
+        },
+      ],
+    }, sourceUrl)!;
+
+    expect(discovered.find((m) => m.id === 'claude-haiku-5-5')?.discoveredCost).toEqual({
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
+      cacheWrite: 0.125,
+    });
+    const freeCost = discovered.find((m) => m.id === 'mimo-v2.6-flash-free')?.discoveredCost;
+    expect(freeCost).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+    });
+    expect(Object.is(freeCost?.input, 0)).toBe(true);
+    expect(Object.is(freeCost?.cacheRead, 0)).toBe(true);
+    expect(discovered.find((m) => m.id === 'jev-1.13')?.discoveredCost).toEqual({
+      input: 0.2,
+      output: 0.8,
+    });
+    expect(discovered.find((m) => m.id === 'gpt-image-2.5-sunburst')?.discoveredCost).toBeUndefined();
+    expect(discovered.find((m) => m.id === 'gpt-live-1')?.discoveredCost).toBeUndefined();
+    expect(discovered.find((m) => m.id === 'bad-unit-model')?.discoveredCost).toBeUndefined();
+
+    const saved = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels([], discovered)));
+    const refreshed = mergeDiscoveredRuntimeModels(saved, parseModelsListResponse({
+      data: [{ id: 'claude-haiku-5-5', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({
+      id: 'opencode',
+      name: 'OpenCode',
+      runtimes: { pi: { baseUrl: sourceUrl.replace(/\/models$/, ''), models: refreshed } },
+    });
+    expect(provider.models.pi?.find((m) => m.id === 'claude-haiku-5-5')?.cost).toBeUndefined();
+    expect(provider.models.pi?.find((m) => m.id === 'jev-1.13')?.cost).toEqual({ input: 0.2, output: 0.8 });
+  });
+
+  it('does not parse cost.text for non-OpenCode or credential-bearing hosts', () => {
+    for (const badUrl of [
+      'https://opencode.ai.proxy.example/zen/v1/models',
+      'https://user:pass@opencode.ai/zen/v1/models',
+    ]) {
+      const [model] = parseModelsListResponse({
+        data: [{ id: 'proxy-model', type: 'chat', cost: { text: { input: { price: 1 }, output: { price: 2 } } } }],
+      }, badUrl)!;
+      expect(model.discoveredCost, badUrl).toBeUndefined();
+    }
+  });
+});
+
+
 describe('properties from fix history', () => {
-  // Documented precedence (see the parseModelsListResponse doc comment and
-  // 'preserves field precedence and skips invalid context aliases' above).
   const CONTEXT_FIELDS = [
     'context_length',
     'context_window',
@@ -750,7 +893,6 @@ describe('properties from fix history', () => {
       fc.tuple(fc.constantFrom('', ' ', '\t', '  '), fc.constantFrom('', ' ', '\n')).map(([a, b]) => `${a}${n}${b}`),
     );
 
-  // e05bf8713eb (string spelling), 9ff66c9e6af (nested limit.context; top-level mirrors metadata).
   it('property: a context window reads the same in every recognized field and spelling, and invalid higher fields never mask it', () => {
     fc.assert(
       fc.property(
@@ -784,7 +926,8 @@ describe('properties from fix history', () => {
 
   it('property: arbitrary model lists never throw and only yield valid, unique, self-consistent entries', () => {
     const urls = [undefined, 'https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models',
-      'https://openrouter.ai/api/v1/models', 'https://ai-gateway.vercel.sh/v1/models', 'https://openhubs.zhidemai.com/v1/models',
+      'https://openrouter.ai/api/v1/models', 'https://inference-api.nousresearch.com/v1/models',
+      'https://ai-gateway.vercel.sh/v1/models', 'https://openhubs.zhidemai.com/v1/models',
       'https://api.githubcopilot.com/models', 'https://example.com/v1/models'];
     const entry = fc.oneof(
       fc.string({ maxLength: 6 }),
@@ -798,6 +941,7 @@ describe('properties from fix history', () => {
         supports_image_input: fc.anything(),
         reasoning: fc.anything(),
         pricing: fc.anything(),
+        cost: fc.anything(),
       }, { requiredKeys: [] }),
       fc.anything(),
     );
@@ -824,7 +968,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // 3053cfb5b32 (Go MIME), e78840d618e (Zen MIME), e37a90368fe (explicit denial wins).
   it('property: OpenCode MIME declarations become coarse modalities that agree with the explicit image flag', () => {
     const MIME = ['image/png', 'image/jpeg', 'image/webp', 'audio/wav', 'video/mp4', 'application/pdf', 'text/plain', 'text', 'image', 'audio'];
     fc.assert(
@@ -859,7 +1002,6 @@ describe('properties from fix history', () => {
     { nil: undefined },
   );
 
-  // e37a90368fe: a higher explicit enable restores image after a lower denial (and vice versa).
   it('property: the highest explicit image flag decides image input unless a higher layer states modalities itself', () => {
     fc.assert(
       fc.property(fc.array(layerArb, { maxLength: 5 }), (layers) => {
@@ -878,7 +1020,6 @@ describe('properties from fix history', () => {
           ? layers[lastFlag]!.supportsImageInput
           : layers[lastModalities]!.modalities!.input.includes('image');
         expect(merged.modalities!.input.includes('image')).toBe(expected);
-        // Flattening layers never changes the result.
         const split = Math.floor(layers.length / 2);
         expect(mergeModelMetadata(mergeModelMetadata(...layers.slice(0, split)), ...layers.slice(split))).toEqual(merged);
       }),
@@ -931,8 +1072,6 @@ describe('properties from fix history', () => {
     { maxLength: 5 },
   );
 
-  // 061568865f8 (max < window), 9fa5a49c8b1 (stale Ultrafast), 361ebd8496a (stale cost),
-  // d069d52063d (stale empty effort list), 08f9433b1ab (stale reasoning inventory).
   it('property: a refresh keeps user rows and order, reflects only the latest response, and is idempotent', () => {
     fc.assert(
       fc.property(existingArb, discoveredArb, (existing, discovered) => {
@@ -974,9 +1113,6 @@ describe('properties from fix history', () => {
             expect(meta.supportsReasoning).toBeUndefined();
           }
         }
-        // Refreshing twice with the same response changes nothing. Minimal failure before the fix:
-        // saved efforts ['low'] without a reasoning inventory, then a response declaring only
-        // supportsReasoning — the first refresh kept the stale levels, the second dropped them.
         expect(mergeDiscoveredRuntimeModels(merged, discovered)).toEqual(merged);
       }),
       { seed: 0x7d05, numRuns: 500 },

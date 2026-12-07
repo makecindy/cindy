@@ -1,15 +1,9 @@
 import { networkInterfaces } from 'node:os';
 
 export interface WatchNetworkChangesOptions {
-  /** Optional system proxy snapshot reader (e.g. Electron `session.defaultSession.resolveProxy`).
-   * Returning null/undefined or throwing is treated as unreadable and never triggers a change. */
   readProxy?: () => Promise<string | null | undefined>;
 }
 
-/**
- * macOS peer-to-peer / Apple-internal virtual interfaces (AirDrop/Handoff/Continuity/USB bridge)
- * come and go every few seconds during normal desktop use and never carry routable traffic.
- */
 const IGNORED_INTERFACE = /^(?:awdl|llw|anpi|anri)\d+$/i;
 
 function isLinkLocalAddress(address: string): boolean {
@@ -17,11 +11,8 @@ function isLinkLocalAddress(address: string): boolean {
   return lower.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/.test(lower);
 }
 
-/** Polling cadence during initial startup, after an observed network/proxy change, or after system wake. */
 export const NETWORK_POLL_ACTIVE_MS = 5_000;
-/** Steady-state polling cadence once interfaces and proxy stay unchanged for {@link NETWORK_POLL_STABLE_THRESHOLD} polls. */
 export const NETWORK_POLL_STEADY_MS = 10_000;
-/** Consecutive unchanged polls before backing off from active to steady cadence. */
 export const NETWORK_POLL_STABLE_THRESHOLD = 3;
 
 interface WatcherEntry {
@@ -36,7 +27,6 @@ interface WatcherEntry {
 
 const activeWatchers = new Set<WatcherEntry>();
 let sharedTimer: ReturnType<typeof setTimeout> | null = null;
-/** Monotonic deadline (`performance.now()`) matching libuv's timer clock, immune to wall-clock jumps and macOS sleep drift. */
 let sharedNextDueAt = 0;
 let sharedPollSeq = 0;
 let sharedStablePolls = 0;
@@ -62,7 +52,6 @@ function notifyWatcher(entry: WatcherEntry, seq: number): void {
   try {
     entry.onChange();
   } catch {
-    // Isolate per-subscriber callback errors so sibling watchers and the shared poller keep running.
   }
 }
 
@@ -86,7 +75,6 @@ function pollWatcherProxy(entry: WatcherEntry, seq: number, isInitial: boolean):
       notifyWatcher(entry, seq);
     }
   }).catch(() => {
-    // Proxy lookup errors must not trigger false network-change resets.
   }).finally(() => {
     entry.readingProxy = false;
   });
@@ -130,7 +118,6 @@ function runSharedPoll(): void {
       next = readInterfaceSnapshot();
       snapshotRead = true;
     } catch {
-      // An OS enumeration failure is not evidence that the relay is broken.
     }
     for (const entry of [...activeWatchers]) {
       if (entry.stopped) continue;
@@ -162,24 +149,12 @@ function runSharedPoll(): void {
   }
 }
 
-/**
- * After a system wake or external connectivity hint, return the shared poller to its active cadence
- * so delayed Wi-Fi / DHCP / VPN re-association is noticed within {@link NETWORK_POLL_ACTIVE_MS}.
- */
 export function nudgeNetworkWatch(): void {
   if (activeWatchers.size === 0) return;
   if (sharedPolling) sharedChangedSinceLastSchedule = true;
   resetToActiveCadence();
 }
 
-/** Observe routable interface/address and optional system proxy changes without recording addresses in logs.
- * Multiple callers (e.g. device-link and remote-ssh) share one periodic `os.networkInterfaces()` poll so
- * synchronous OS adapter enumeration (5–9 ms on Windows) never doubles up on the main thread, and back off
- * from 5 s to 10 s while stable.
- * Link-local addresses (fe80::/10, 169.254.0.0/16) and ephemeral macOS P2P interfaces (awdl/llw/anpi/anri)
- * are ignored so AirDrop/Continuity/idle utun churn does not trigger spurious network resets or UDP rebinds.
- * Pure route-only VPN/transparent-proxy changes without interface or proxy updates remain covered by
- * the relay heartbeat and Agent-Net's UDP socket blackhole recovery. */
 export function watchNetworkChanges(onChange: () => void, options?: WatchNetworkChangesOptions): () => void {
   const entry: WatcherEntry = {
     onChange,
@@ -193,7 +168,6 @@ export function watchNetworkChanges(onChange: () => void, options?: WatchNetwork
   try {
     entry.previous = readInterfaceSnapshot();
   } catch {
-    // An OS enumeration failure is not evidence that the relay is broken.
   }
   const initSeq = ++sharedPollSeq;
   pollWatcherProxy(entry, initSeq, true);

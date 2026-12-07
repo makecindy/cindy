@@ -104,9 +104,6 @@ describe('shared verified downloads', () => {
   ] as const)(
     'interrupts stalled %s hashing (timeout=%s) and releases the slot',
     async (mode, timeout) => {
-      // #11092 CI, unit: a real 50ms deadline could expire during mkdir, before
-      // the hash stream exists, leaving `reading` pending forever. Exercise the
-      // production download cancellation only after the stalled read has started.
       vi.useFakeTimers();
       const opts = options();
       if (mode === 'resume') partial(opts);
@@ -391,12 +388,9 @@ describe('shared verified downloads', () => {
   });
 });
 
-// Regression (2026-11-17): a GitHub CLI install sat at 93% for minutes. The release CDN
-// kept trickling bytes, so the 30s idle deadline never fired and nothing retried.
 describe('slow and flaky connections', () => {
   let clock = 0;
   const fastRetry = { baseDelayMs: 1, jitterRatio: 0 };
-  /** Serves body[from..] in `parts`, moving the clock `stepMs` before each part; 'reset' drops the connection. */
   function serve(
     body: Buffer,
     from: number,
@@ -448,7 +442,6 @@ describe('slow and flaky connections', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const body = Buffer.alloc(10_000, 7);
     const onRetry = vi.fn();
-    // 1000 bytes over 31s is far below 4 KiB/s; the reconnect then gets a healthy route.
     fetchMock
       .mockResolvedValueOnce(serve(body, 0, [1000, 1000], 31_000))
       .mockResolvedValueOnce(serve(body, 1000, [9000]));
@@ -466,7 +459,6 @@ describe('slow and flaky connections', () => {
     ['resume is disabled', { resume: false, retry: { maxAttempts: 2 } }, undefined, quarters],
     ['retries are disabled', { retry: { maxAttempts: 1 } }, undefined, quarters],
     ['the server cannot resume', { retry: { maxAttempts: 2 } }, {}, quarters],
-    // A reconnect at offset == size cannot resume and would restart the whole file.
     ['the slow chunk completes the file', { retry: { maxAttempts: 2 } }, undefined, [4000]],
   ])('keeps a slow transfer going when %s', async (_case, policy, headers, parts) => {
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
@@ -480,7 +472,6 @@ describe('slow and flaky connections', () => {
   it('does not spend the retry budget on drops that each kept new data', async () => {
     const part = 70 * 1024;
     const body = Buffer.alloc(part * 4, 9);
-    // Three drops with maxAttempts 2 used to fail; each one here kept a 70 KiB resume point.
     fetchMock
       .mockResolvedValueOnce(serve(body, 0, [part, 'reset']))
       .mockResolvedValueOnce(serve(body, part, [part, 'reset']))
@@ -489,7 +480,6 @@ describe('slow and flaky connections', () => {
     const opts = { ...target(body), retry: { maxAttempts: 2, ...fastRetry } };
     await expect(download(opts)).resolves.toMatchObject({ resumedFromBytes: part * 3 });
     expect(fs.readFileSync(opts.targetPath)).toEqual(body);
-    // Drops without new data still use the budget.
     fetchMock
       .mockResolvedValueOnce(serve(body, 0, ['reset']))
       .mockResolvedValueOnce(serve(body, 0, ['reset']));
@@ -500,8 +490,6 @@ describe('slow and flaky connections', () => {
     });
   });
 
-  // Review finding: on a link that is simply slow every 30s cut used to count as a failure,
-  // so a download that finished before the reconnect feature now failed after ~3 minutes.
   it('finishes a link that stays slow: probes three new routes, then keeps the trickle', async () => {
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const body = Buffer.alloc(5000, 5);
@@ -520,7 +508,6 @@ describe('slow and flaky connections', () => {
   it('publishes a part that already holds every byte without downloading it again', async () => {
     const body = Buffer.alloc(3000, 1);
     const opts = target(body);
-    // A pause or quit between the last byte and publication leaves a complete part behind.
     fs.writeFileSync(`${opts.targetPath}.part`, body);
     writeMeta(opts.targetPath, {
       url: opts.url,

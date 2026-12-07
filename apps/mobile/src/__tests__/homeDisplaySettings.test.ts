@@ -101,7 +101,6 @@ function run(id: string, agentKind: string, daysAgo: number): RemoteSessionListI
 const NO_FILTERS: HomeContentFilters = { lastActivity: 'all', projects: 'all', vendor: 'all' };
 
 describe('home content filters (desktop 筛选 parity)', () => {
-  // Regression: only the session's creation source identifies an automated run.
   it('hides scheduler-created tasks while retaining manual follow-ups and pinned runs', () => {
     const scheduled = run('nightly', 'codex', 1);
     const manual = { ...item('follow-up'), title: '[Schedule] Nightly', scheduleInfo: scheduled.scheduleInfo };
@@ -150,16 +149,13 @@ describe('home content filters (desktop 筛选 parity)', () => {
   it('narrows by multi-select harness and specific plugin providerId outside pinned rows', () => {
     const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW);
     expect(result.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
-    // 与桌面一致:筛选不作用于置顶区。
     expect(result.pinned).toBe(fixture.pinned);
     expect(result.projects).toEqual([]);
 
-    // Multiple built-in harnesses union together.
     const multi = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex', 'pi'] }, NOW);
     expect(multi.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
     expect(multi.projects.map((entry) => entry.key)).toEqual(['p2']);
 
-    // Plugin harnesses distinguish by providerId; legacy 'acp' matches any plugin harness.
     const withPlugins = home({
       chats: [
         item('chat-cc'),
@@ -177,8 +173,6 @@ describe('home content filters (desktop 筛选 parity)', () => {
       .toEqual(['chat-ag', 'chat-demo']);
   });
 
-  // Unit: hideTaskCreated hides sessions created by another task while keeping pinned rows,
-  // and narrow vs hide filter counts stay separate for the Filter summary vs Hide summary.
   it('hides tasks created by other tasks without hiding pinned rows and splits narrow/hide counts', () => {
     const regular = item('regular');
     const child = item('child', { createdBySession: { sessionId: 'regular', title: 'Parent' } });
@@ -281,8 +275,6 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: ['pi'] })).toBe(3);
   });
 
-  // Unit, task-inbox.md: exercise real Home grouping before filtering. The fixtures above
-  // cannot catch a pinned task being removed before the inbox gets to classify it.
   it('keeps both pins accessible while the inbox counts only pins matching its project filter', () => {
     const sessions = ['A', 'B'].map(name => ({
       ...item(name).session, title: name, workingDir: '/' + name, workspaceKind: 'project',
@@ -299,8 +291,6 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(sections.find(section => section.key === 'inbox-inbox')?.count).toBe(0);
   });
 
-  // Tier: unit. Two source selections intersect activity and the actual Agent
-  // filter, and the ordinary default view still preserves its pinned entries.
   it('unions selected plugin sources and composes them with activity and Agent filters', () => {
     const createPage = (id: string, daysAgo = 0): RemoteSessionListItem => {
       const row = item(id, { daysAgo });
@@ -346,7 +336,6 @@ describe('home content filters (desktop 筛选 parity)', () => {
     const fixture = home({ projects: [project('p', [group, item('plain-cc'), item('plain-codex', { agentKind: 'codex' })])] });
     const [filtered] = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW).projects;
     expect(filtered.sessions).toHaveLength(2);
-    // 自动化组行剩 2 次运行 + 1 条普通任务。
     expect(filtered.sessionCount).toBe(3);
   });
 
@@ -435,14 +424,11 @@ describe('task info and retained Home behavior', () => {
     const sessions = ['A', 'B'].map((name) => ({ ...item(name).session, title: name, workingDir: '/' + name,
       workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
       pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
-    // Keep the existing production-expression fixture complete when aliases become an optional Home input.
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomePresentation,
       deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
       t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
-    // #7026: the production initializer consumes host aliases; keep that input
-    // in this unit fixture and verify its visible title without filtering candidates.
     expect(result.projects.find((project: { workingDir: string }) => project.workingDir === '/A')?.title)
       .toBe('Customer Portal');
   });
@@ -553,7 +539,6 @@ describe('creation-time task sort', () => {
 
   it('sorts an automation group by its newest run, not by an older representative', () => {
     const [group] = groupAutomationListItems([run('run-old', 'cc', 9), run('run-new', 'cc', 0)], NOW);
-    // 组代表可能是较旧的未读 / 待处理运行。
     const olderPrimary = {
       ...group,
       session: { ...group.session, createdAt: new Date(NOW - 9 * DAY).toISOString() },
@@ -585,17 +570,14 @@ describe('home PR cache', () => {
     subscribeHomeSessionPr('k', listener);
     const load = vi.fn(async () => ({ ref, status: null }));
     expect(refreshHomeSessionPr('k', load, { now: 0, refreshKey: 'a' })).toBe(0);
-    // 在途期间同一状态不排补查;任务有变化时让调用方稍后补查。
     expect(refreshHomeSessionPr('k', load, { now: 0, refreshKey: 'a' })).toBe(0);
     expect(refreshHomeSessionPr('k', load, { now: 500, refreshKey: 'b' })).toBe(9_500);
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
     expect(load).toHaveBeenCalledTimes(1);
     expect(readHomeSessionPr('k')?.ref.prNumber).toBe(7);
 
-    // 未过期且任务没变化:不重查;任务有更新但距上次不足 10 秒:不重查,告知补查等待时长。
     expect(refreshHomeSessionPr('k', load, { now: 5_000, refreshKey: 'a' })).toBe(0);
     expect(refreshHomeSessionPr('k', load, { now: 5_000, refreshKey: 'b' })).toBe(5_000);
-    // 回到首页 / 前台:同样绕过 90 秒缓存期,只保留 10 秒防抖。
     expect(refreshHomeSessionPr('k', load, { now: 5_000, refreshKey: 'a', eventful: true })).toBe(5_000);
     expect(load).toHaveBeenCalledTimes(1);
 
@@ -605,7 +587,6 @@ describe('home PR cache', () => {
     expect(failing).toHaveBeenCalledTimes(1);
     expect(readHomeSessionPr('k')?.ref.prNumber).toBe(7);
 
-    // 同一任务状态下,回到前台在 90 秒缓存期内(距上次 15 秒)也会重查。
     expect(refreshHomeSessionPr('k', load, { now: 35_000, refreshKey: 'b' })).toBe(0);
     expect(load).toHaveBeenCalledTimes(1);
     expect(refreshHomeSessionPr('k', load, { now: 35_000, refreshKey: 'b', eventful: true })).toBe(0);
@@ -613,9 +594,6 @@ describe('home PR cache', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  // Unit regression for #10106: after a details-page edit, a menu reopened
-  // 1ms after its last read must replace the old associations. Existing cache
-  // tests only covered timed refreshes, not explicit menu invalidation.
   it('reloads edited menu associations immediately and rejects pre-edit reads', async () => {
     vi.useFakeTimers();
     try {
@@ -630,9 +608,9 @@ describe('home PR cache', () => {
 
       refs = [{ ...ref, id: '2', prNumber: 8, pinned: true }];
       refreshHomeSessionPr(key, load, { now: 1_001 });
-      expect(load).toHaveBeenCalledTimes(1); // Ordinary reopen would keep the old PR.
+      expect(load).toHaveBeenCalledTimes(1);
       expireHomeSessionPr(key);
-      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(7); // No blank flash while loading.
+      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(7);
       refreshHomeSessionPr(key, load, { now: 1_001 });
       await vi.runAllTimersAsync();
       expect(readHomeSessionPr(key)?.ref.prNumber).toBe(8);
@@ -647,15 +625,12 @@ describe('home PR cache', () => {
       expect(readHomeSessionPr(key)).toBeNull();
       finishOld(stale);
       await vi.runAllTimersAsync();
-      expect(readHomeSessionPr(key)).toBeNull(); // Removed PR cannot be restored by an old read.
+      expect(readHomeSessionPr(key)).toBeNull();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  // Unit: review 4546412059 reproduced obsolete ref-list reads dispatching status
-  // RPCs after a menu reopen. Use the production four-slot read gate and store;
-  // three pending list replies must produce status work only for the latest one.
   it('stops superseded menu loads before they consume status RPC slots', async () => {
     vi.useFakeTimers();
     try {
@@ -705,10 +680,6 @@ describe('home PR cache', () => {
     expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
   });
 
-  // Regression (unit): refreshKey is the task's updatedAt, so a running task re-read PR status
-  // every 10 s per visible row (logs: up to 29 status reads a minute from one phone) although
-  // the computer answers from a 60 s cache. Task updates must still re-read references (a new
-  // PR appears), but only read statuses for unchanged references after that cache window.
   it('re-reads references on task updates but skips status reads inside the computer cache window', async () => {
     const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
     let refs = [ref];
@@ -729,27 +700,66 @@ describe('home PR cache', () => {
     await refresh(0, 'a');
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
     invoke.mockClear();
-    // Task update 15 s later: references only.
     await refresh(15_000, 'b');
     expect(channels()).toEqual(['git-context:pr-refs:list']);
     expect(readHomeSessionPr(key)?.status).toMatchObject({ ok: true, status: 'open' });
     invoke.mockClear();
-    // A newly mentioned PR is still read at once.
     refs = [ref, { ...ref, id: '2', prNumber: 8, lastSeenAt: 2 }];
     await refresh(30_000, 'c');
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
     expect(readHomeSessionPr(key)?.ref.prNumber).toBe(8);
     invoke.mockClear();
-    // Returning to the app always reads statuses again.
     await refresh(45_000, 'c', true);
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
     invoke.mockClear();
-    // After the cache window a task update reads statuses again.
     await refresh(106_000, 'd');
     expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
   });
 
-  // Unit: the interval reuses confirmed merges only, including in mixed-provider menus.
+  it('skips PR RPCs for unchanged rows on in-app Home resume inside the 60 s status cache window', async () => {
+    const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return [ref];
+      const { queries } = args[0] as { queries: Array<{ prNumber: number }> };
+      return queries.map(q => ({ owner: 'a', repo: 'r', prNumber: q.prNumber, ok: true, status: 'open' }));
+    });
+    const key = homeSessionPrCacheKey('home-resume', 'd', 's');
+    const listener = vi.fn();
+    subscribeHomeSessionPr(key, listener);
+    const runRefresh = (now: number, refreshKey: string, extra: { eventful?: boolean; reuseRecentStatuses?: boolean } = {}) =>
+      refreshHomeSessionPr(
+        key,
+        (previous, load) => loadHomeSessionPr(invoke as never, 'd', 's', previous, false, load?.reuseStatuses),
+        { now, refreshKey, ...extra },
+      );
+
+    expect(runRefresh(0, 'v1')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    invoke.mockClear();
+
+    expect(runRefresh(15_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    expect(invoke).not.toHaveBeenCalled();
+
+    expect(runRefresh(25_000, 'v1', { eventful: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    expect(runRefresh(86_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    expect(runRefresh(136_000, 'v2')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(4));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list']);
+    invoke.mockClear();
+
+    expect(runRefresh(151_000, 'v2', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(5));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
   it('keeps merged rows while polling closed, open, draft, failed and new references', async () => {
     const states = ['merged', 'merged', 'closed', 'open', 'draft', 'failure'];
     const refs = states.map((_, i) => ({
@@ -793,7 +803,6 @@ describe('home PR cache', () => {
     }) as never;
     const previous = { ref, status: merged } as never;
     await expect(loadHomeSessionPr(invoke, 'd', 's', previous)).resolves.toEqual({ ref, status: merged });
-    // 换成另一个 PR 时没有可沿用的状态。
     const other = { ref: { ...ref, prNumber: 8 }, status: { ...merged, prNumber: 8 } } as never;
     await expect(loadHomeSessionPr(invoke, 'd', 's', other)).resolves.toEqual({ ref, status: null });
   });
@@ -804,7 +813,6 @@ describe('home PR cache', () => {
       storage.clear();
     });
 
-    // App 被系统回收后重开:内存缓存为空,PR 号和状态要先显示上次的,不等连上电脑重查。
     it('shows the last saved PR before refreshing it, per account, and forgets it on sign-out', async () => {
       vi.useFakeTimers();
       const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
@@ -821,12 +829,10 @@ describe('home PR cache', () => {
       await hydrateHomeSessionPr('1', 'u1');
       expect(listener).toHaveBeenCalledTimes(1);
       expect(readHomeSessionPr(key)).toEqual({ ref, status: merged });
-      // 读回的结果按已过期处理:首次挂载照常在后台重查,并拿上次状态做沿用依据。
       const load = vi.fn(async () => ({ ref, status: merged }));
       expect(refreshHomeSessionPr(key, load, { now: 2_000, persist: { ...persist, scope: '1' } })).toBe(0);
       expect(load).toHaveBeenCalledWith({ ref, status: merged }, { reuseStatuses: false });
 
-      // 冷启动已在线:首查在读回之前就开始,状态查询失败也不能把读回的状态覆盖成空。
       prStoreTesting.reset();
       const raced = homeSessionPrCacheKey('4', 'd', 's');
       const hydrating = hydrateHomeSessionPr('4', 'u1');
@@ -834,7 +840,6 @@ describe('home PR cache', () => {
       await vi.waitFor(() => expect(readHomeSessionPr(raced)).toEqual({ ref, status: merged }));
       await vi.advanceTimersByTimeAsync(0);
 
-      // 首查整体失败(连引用都没取到)后读回:空值不是「确认没有 PR」,读回的结果要补上。
       prStoreTesting.reset();
       const failed = homeSessionPrCacheKey('5', 'd', 's');
       refreshHomeSessionPr(failed, async () => { throw new Error('offline'); }, { now: 4_000, persist: { ...persist, scope: '5' } });
@@ -842,7 +847,6 @@ describe('home PR cache', () => {
       await hydrateHomeSessionPr('5', 'u1');
       expect(readHomeSessionPr(failed)).toEqual({ ref, status: merged });
 
-      // 另一个账号读不到。
       prStoreTesting.reset();
       await hydrateHomeSessionPr('2', 'u2');
       expect(readHomeSessionPr(homeSessionPrCacheKey('2', 'd', 's'))).toBeNull();
@@ -856,7 +860,6 @@ describe('home PR cache', () => {
 });
 
 
-// Glance needs multiple associated PRs; the existing Home row keeps its one-PR contract.
 it('loads the bounded PR list for glance and retains each known title through lookup failure', async () => {
   const refs = [1, 2, 3, 4].map(n => ({ id: String(n), sessionId: 's', owner: 'example', repo: 'app', prNumber: n, lastSeenAt: n }));
   const invoke = vi.fn(async (_device: string, channel: string) => channel.endsWith('list') ? refs :
@@ -864,8 +867,6 @@ it('loads the bounded PR list for glance and retains each known title through lo
   const result = await loadHomeSessionPr(invoke, 'd', 's', null, true);
   expect([result, ...result!.additional!].map(row => row!.ref.prNumber)).toEqual([4, 3, 2]);
   expect(result!.status).toMatchObject({ title: 'Actual PR 4' });
-  // Unit regression: a newer mention must not evict the explicitly pinned PR
-  // from the task menu's bounded list. The single-PR home row keeps recency.
   Object.assign(refs[0], { pinned: true });
   const pinned = await loadHomeSessionPr(invoke, 'd', 's', null, true);
   expect([pinned, ...pinned!.additional!].map(row => row!.ref.prNumber)).toEqual([1, 4, 3]);

@@ -1,8 +1,3 @@
-/**
- * handoffWorktree 单测 —— send_to_session create + use_worktree 的 worktree 准备逻辑。
- * 依赖全 mock(不碰真 git / Electron),覆盖 base repo 三种解析路径与失败分支。
- */
-
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -89,7 +84,7 @@ describe('resolveHandoffBaseRepo', () => {
         isGitRepo: true,
         isInsideWorktree: true,
         gitInstalled: true,
-        repoRoot: WT, // show-toplevel 在 linked worktree 里返回 worktree 根
+        repoRoot: WT,
       })),
       listAll: vi.fn(() => [meta({ sessionId: 'other-session' })]),
     });
@@ -162,8 +157,6 @@ describe('prepareHandoffWorktree', () => {
 
   it('dispatcher 是 worktree session(派生子任务)→ 不走 resolveFreshSource,跟随 dispatcher worktree 当前分支', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'upstream/main' }));
-    // baseRepo 主 checkout 停在 main,dispatcher worktree 检出的是 xdt/auto-x1:
-    // 派生子任务必须拿到后者,否则丢 dispatcher 分支上的在途提交。
     const listBranches = vi.fn(async (repoDir: string) =>
       repoDir === WT
         ? { branches: ['main', 'xdt/auto-x1'], current: 'xdt/auto-x1' }
@@ -183,8 +176,6 @@ describe('prepareHandoffWorktree', () => {
   });
 
   it('派生子任务且 dispatcher worktree 处于 detached HEAD → 用 rev-parse HEAD 的 SHA 为源', async () => {
-    // rev-parse --abbrev-ref HEAD 在 detached 时返回字面量 "HEAD",不能当分支用;
-    // 登记分支可能落后实际检出位置,必须跟随实际 HEAD 提交
     const listBranches = vi.fn(async () => ({ branches: ['main'], current: 'HEAD' }));
     const resolveCommit = vi.fn(async () => 'abc123def456');
     const deps = makeDeps({
@@ -213,10 +204,6 @@ describe('prepareHandoffWorktree', () => {
     );
   });
 
-  // 显式基线(send_to_session / create_task_worktree 的 base_ref)。依据:多机协作复盘——
-  // 工作分支不是默认分支的项目,新任务从默认分支起步后还要再整树切一次分支;另一台电脑
-  // 刚 push 的远端分支在本机可能还没 fetch。既有用例只覆盖「原样透传」,不含远端刷新、
-  // 没能刷新时的回报,以及它压过「跟随来源任务在途分支」。最小输入:一个显式引用 + 解析结果。
   it.each([
     ['远端分支已刷新', { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: true }, undefined],
     ['远端分支没连上,沿用本地副本', { sourceBranch: 'refs/remotes/origin/release/2.x', fetched: false }, 'fetch-failed'],
@@ -225,7 +212,6 @@ describe('prepareHandoffWorktree', () => {
   ] as const)('显式基线:%s → 以解析结果为源,并如实回报是否陈旧', async (_label, explicit, stale) => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
     const resolveExplicitSource = vi.fn(async () => explicit);
-    // 来源任务自己在 worktree 里:没有显式基线时会跟随它的在途分支。
     const deps = makeDeps({
       getForSession: vi.fn(() => meta()),
       listBranches: vi.fn(async () => ({ branches: ['main'], current: 'xdt/auto-x1' })),
@@ -244,7 +230,6 @@ describe('prepareHandoffWorktree', () => {
     ['远端没有这条分支', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'not-on-remote' }, null, 'The remote has no such branch'],
     ['没连上且本地没有副本', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'fetch-failed' }, null, 'could not be fetched'],
     ['裸分支名只在远端存在', { sourceBranch: 'gone' }, null, 'pass it as "origin/<branch>"'],
-    // 基线本身解析得了(本地副本可用),worktree 因别的原因建不出:不能把原因说成基线拉不到。
     ['基线可用但 worktree 因别的原因失败', { sourceBranch: 'refs/remotes/origin/gone', fetched: false, reason: 'fetch-failed' }, 'sha', null],
   ] as const)('显式基线建不出 worktree(%s)→ 报错带下一步,不回退默认分支', async (_label, explicit, resolved, hint) => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
@@ -300,8 +285,6 @@ describe('shouldRecycleHandoffWorktreeOnFailure', () => {
   });
 });
 
-// create_task_worktree:给已有任务自己绑定托管 worktree(不搬任务、不重启)。
-// 生产入口 prepareTaskWorktree;可观察结果是绑定到调用方 session 的 worktree 与错误码。
 describe('prepareTaskWorktree', () => {
   const caller = { workingDir: BASE, status: 'active', source: 'desktop' };
 
@@ -320,8 +303,6 @@ describe('prepareTaskWorktree', () => {
     });
   });
 
-  // 拉取失败时退用本地引用曾经静默进行,Agent 以为是最新代码就开工;结果必须带上原因。
-  // 没有 remote 的纯本地仓库无所谓落后,不能误报。
   it.each([
     ['a failed fetch', 'stale-remote-ref', 'stale-remote-ref'],
     ['a repository without a remote', 'no-remote', undefined],
@@ -365,8 +346,6 @@ describe('prepareTaskWorktree', () => {
     expect(deps.detectCwd).toHaveBeenCalledWith(repo);
   });
 
-  // #9513:显式基线分支。默认路径取远端默认分支,给出 base_ref 时按该引用切出,
-  // 且引用解析不了必须报错而不是回退默认分支。
   it('branches from the explicit base ref instead of the remote default branch', async () => {
     const resolveFreshSource = vi.fn(async () => ({ sourceBranch: 'refs/remotes/origin/main' }));
     const deps = makeDeps({ resolveFreshSource });

@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Info, Laptop, Monitor, Smartphone, Tablet } from 'lucide-react';
 import type { MenubarDevice, MenubarUsageBreakdown, MenubarUsageLens, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
+import { SparePie } from './quota-tray-tube';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
   const n = values.n;
@@ -41,7 +42,6 @@ const usageTokenSeries = [
 
 const BUILT_IN_ENGINES = new Set(['codex', 'claude-code', 'pi']);
 
-/** The chart tab's split for the last `range` days; an older main process only sends the harness slots. */
 export function usageBreakdown(view: MenubarView, lens: MenubarUsageLens, range: 7 | 30 | 90): MenubarUsageBreakdown {
   const scope = view.usage.scopes[view.settings.scope];
   const sent = scope.breakdowns?.[lens]?.[String(range) as '7' | '30' | '90'];
@@ -68,7 +68,6 @@ export function Logo({ svg }: { svg: string }) {
   const document = svg === 'cindy:mark'
     ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path transform="${CINDY_MARK_TRANSFORM}" d="${CINDY_MARK_PATH}"/></svg>`
     : svg;
-  // Image documents cannot execute scripts or navigate the app, unlike inline SVG markup.
   const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(document);
   return <span className="logo" aria-hidden="true" style={{ maskImage: `url("${url}")` }}/>;
 }
@@ -99,7 +98,6 @@ export function Chart({ breakdown, onSelect }: {
 export function Manage({ view }: { view: MenubarView }) {
   const s = view.strings;
   const bridge = window.quotaTray;
-  // The last visible source cannot be hidden, as in the Swift panel: its switch shakes instead.
   const [shaking, setShaking] = useState<{ id: string; at: number } | null>(null);
   const toggle = (id: string, visible: boolean) => !visible && view.manage.filter(row => !row.hidden).length <= 1
     ? setShaking({ id, at: Date.now() }) : bridge.updateSettings({
@@ -145,24 +143,22 @@ export function Manage({ view }: { view: MenubarView }) {
   </div>;
 }
 
-/**
- * The rings draw once the page has all but arrived. Started together with the slide, as the
- * Swift panel starts them, most of the arc is drawn while the page is still off to the side.
- */
 const RING_START_MS = 250;
 
-export function Detail({ view, id }: { view: MenubarView; id: string }) {
+export function Detail({ view, id, initialGroupId }: { view: MenubarView; id: string; initialGroupId?: string }) {
   const detail = view.details[id];
   const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
   const [expandedFacts, setExpandedFacts] = useState<Record<string, boolean>>({});
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
   const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
-  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const selectionKey = `${detail.id}:${initialGroupId ?? ''}`;
+  const requestedId = selectedBySource[selectionKey] ?? initialGroupId ?? detail.defaultGroupId;
   const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
   const active = activeGroup ?? detail;
   const ringPadding = Math.min(54, 18 + active.rings.length * 10);
-  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  const sparePercent = active.expiringPercent;
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [selectionKey]: groupId }));
   const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     if (!groups) return;
     let next: number | null = null;
@@ -195,7 +191,9 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
       <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
     <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <h2 data-spare={sparePercent === undefined ? undefined : true}>
+      {sparePercent !== undefined && <SparePie percent={sparePercent} size={10}/>}
+      {active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
     <div className="facts">{active.facts.map((fact, i) => {
       const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;
       const isExpanded = Boolean(expandedFacts[factKey]);
@@ -234,7 +232,6 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
   const breakdown = usageBreakdown(view, lens, range);
   const shownRows = selected === null ? breakdown.tokens : breakdown.tokens.slice(selected, selected + 1);
-  // Codex, Claude Code and Pi always show; any other slice only with tokens in the shown days.
   const split = breakdown.slices.map((slice, index) =>
     ({ slice, value: shownRows.reduce((sum, row) => sum + (row[index] ?? 0), 0) }))
     .filter(({ slice, value }) => value > 0 || BUILT_IN_ENGINES.has(slice.id));
@@ -253,7 +250,6 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
     <div className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
       <span><i className="dot" style={{ background: `var(--${slice.color})` }}/>{slice.name}</span><b>{tokens(value)}</b>
     </div>) : <div className="setting"><span>{view.strings.noUsage}</span></div>}</div>
-    {/* The chart's Models tab shows the models; below are today's tasks, and plan capacity when there is any. */}
     {plans.length > 0 ? <nav className="tabs">
       <button aria-pressed={effectiveList === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
       <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>
@@ -288,7 +284,6 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
 
 const deviceKindIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
 
-/** The icon Cindy shows for the device elsewhere (`MenubarView.deviceIcons`), else the kind's symbol. */
 function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDevice }) {
   const source = device.icon ? view.deviceIcons?.[device.icon] : undefined;
   if (source?.startsWith('data:image/png;base64,')) return <img className="device-image" src={source} alt=""/>;
@@ -297,7 +292,6 @@ function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDev
   return <Icon size={16}/>;
 }
 
-/** The devices page, as the Swift panel's `DevicesPage` lays it out: online, then offline folded away. */
 export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarView; now: number; onOpenDeviceManagement: () => void }) {
   const s = view.strings;
   const [offlineShown, setOfflineShown] = useState(false);
@@ -321,7 +315,6 @@ export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarVi
       <span className="device-icon" aria-hidden="true"><DeviceRowIcon view={view} device={device}/></span>
       <span className="device-text">
         <span className="device-name"><strong title={device.name}>{device.name}</strong>
-          {/* Hide personal information already names this computer "This computer". */}
           {device.isSelf && device.name !== s.deviceThisComputer && <small className="device-tag">{s.deviceThisComputer}</small>}</span>
         {line && <small data-controlled={line.controlled}>{line.text}</small>}
       </span>

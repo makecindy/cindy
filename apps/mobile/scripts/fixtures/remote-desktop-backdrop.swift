@@ -17,8 +17,6 @@ struct BackdropTests {
         colorSpace: CGColorSpaceCreateDeviceRGB())
       return bytes
     }
-    // Distinct edge colors prove the narrow source strips stretch across the
-    // bars, stay the right way up, and remain opaque after the blur.
     let wide = solid(.green, CGRect(x: 0, y: 0, width: 1000, height: 500))
       .composited(over: CIImage.empty())
     let vertical = solid(.red, CGRect(x: 0, y: 0, width: 1000, height: 25))
@@ -35,11 +33,9 @@ struct BackdropTests {
     let landscape = render(horizontal, CGSize(width: 500, height: 300), true)!
     assert(pixel(landscape, 20, 150)[0] > 240)
     assert(pixel(landscape, 480, 150)[2] > 240)
-    // Fill-height removes vertical bars; equal-aspect content needs no backdrop.
     assert(render(vertical, CGSize(width: 300, height: 500), true) == nil)
     assert(render(vertical, CGSize(width: 1000, height: 500)) == nil)
     assert(render(vertical, .zero) == nil)
-    // A later frame replaces the image, rather than retaining the first JPEG.
     let changed = render(solid(.blue, vertical.extent), CGSize(width: 300, height: 500))!
     assert(pixel(changed, 150, 20)[2] > 240)
     let large = render(vertical, CGSize(width: 1200, height: 2400))!

@@ -69,7 +69,6 @@ it('keeps the favorite identity for this share and drops one that names another 
   expect(dropped?.shareId).toBe('share-1');
 });
 
-// Unit: failed refreshes used to keep re-exporting one share catalog indefinitely.
 it('expires a retained share catalog after its original budget and never revives it from a failed refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const snapshot = rawShare();
@@ -86,10 +85,6 @@ it('expires a retained share catalog after its original budget and never revives
   expect(getCachedProviderShareCatalogs('host')?.[0].payload).toBeNull();
 });
 
-// Unit: a suspended JS runtime can wake after the wall-clock deadline but before
-// the expiry timer callback runs. The synchronous cache read must not hand the
-// expired payload back while it is retiring that same entry.
-// Minimal input: one catalog with 1s remaining, jump the wall clock past it.
 it('does not return an expired catalog when the expiry timer has not run yet', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   const snapshot = rawShare();
@@ -108,7 +103,6 @@ it('defers a getter-discovered expiry notification until after the synchronous r
   const off = subscribeProviderShareCatalogs('host', events);
   vi.setSystemTime(Date.now() + 1001);
   expect(getCachedProviderShareCatalogs('host')?.[0].payload).toBeNull();
-  // A mounted React consumer must not be updated while the getter is running.
   expect(events).not.toHaveBeenCalled();
   await Promise.resolve();
   expect(events).toHaveBeenCalledTimes(1);
@@ -126,7 +120,6 @@ describe('provider share catalog parsing', () => {
       pi: {},
     });
     expect(payload?.modelVisibilityOverrides).toEqual({ 'claude-code:anthropic:claude-x': true });
-    // 入参不被改写。
     expect(anthropic.models['claude-code']).toHaveLength(2);
   });
 
@@ -158,7 +151,6 @@ describe('provider share catalog parsing', () => {
       ['share:paused', 'paused', null],
     ]);
     expect(entries[0]).toMatchObject({ providerLabel: 'Anthropic', ownerName: 'Magi', providerId: 'anthropic' });
-    // 分享者的电脑名不带进手机的分享条目(provider-sharing.md §6)。
     expect(entries[0]).not.toHaveProperty('deviceName');
     expect(parseProviderShareCatalogs({ nope: true })).toEqual([]);
   });
@@ -349,12 +341,10 @@ describe('provider share catalog cache', () => {
     }));
     expect(next[0].hostOnline).toBe(false);
     expect(next[0].payload).toBe(first[0].payload);
-    // 读到了但对方关了「允许被远程调用」(分享者电脑过滤后为空):用空目录,不沿用旧的。
     const closed = await refreshProviderShareCatalogs('controlled', async () => ({
       shares: [rawShare({ catalog: { providers: [] } })],
     }));
     expect(closed[0].payload).toEqual({ providers: [] });
-    // 分享被删除后不再带回旧目录。
     expect(await refreshProviderShareCatalogs('controlled', async () => ({ shares: [] }))).toEqual([]);
   });
 
@@ -370,5 +360,20 @@ describe('provider share catalog cache', () => {
     await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
     clearAllProviderShareCatalogs();
     expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+  });
+
+  it('broadcasts [] to listeners on clearAll', async () => {
+    const events = vi.fn();
+    const off = subscribeProviderShareCatalogs('controlled', events);
+    try {
+      await refreshProviderShareCatalogs('controlled', async () => ({ shares: [rawShare()] }));
+      events.mockClear();
+
+      clearAllProviderShareCatalogs();
+      expect(events).toHaveBeenCalledWith([]);
+      expect(getCachedProviderShareCatalogs('controlled')).toBeUndefined();
+    } finally {
+      off();
+    }
   });
 });

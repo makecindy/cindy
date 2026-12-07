@@ -1,6 +1,3 @@
-/** Group invite tokens and opaque Share Server references are separate formats.
- * Hosts are checked for URL shape only; callers always request their own shareBaseUrl.
- */
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 

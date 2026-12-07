@@ -331,6 +331,9 @@
     "groupSentNamed": "그룹 “{{name}}”에서 보냄",
     "groupSent": "그룹에서 보냄",
     "sourceGroupId": "그룹 ID: {{id}}",
+    "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+    "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
+    "groupViewChat": "그룹 채팅 보기",
     "selectText": "텍스트 선택",
     "you": "나",
     "recentActivity": "최근 활동"
@@ -430,6 +433,11 @@
     "waitingMessage": "전송 대기 중인 메시지: {{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "{{from}}에서 {{to}}(으)로 옮김",
+      "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
+      "anotherComputer": "다른 컴퓨터"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}}이(가) 이 작업에 {{model}}을(를) 선택했습니다",
       "kept": {

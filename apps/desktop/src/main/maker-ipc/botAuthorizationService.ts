@@ -22,7 +22,6 @@ import type {
   BotAuthorizationTarget,
 } from '../../shared/botAuthorization.js';
 
-/** Display names are untrusted plugin text and must never become model instructions. */
 export function buildBotAuthorizationContinuation(card: BotAuthorizationCard) {
   const message =
     'An account connection requested in this conversation has completed authorization. Tell the user it is connected, then continue the work paused for this connection. Do not assume any other account or model was changed.';
@@ -34,8 +33,6 @@ export function buildBotAuthorizationContinuation(card: BotAuthorizationCard) {
   };
 }
 
-/** Rewound/cleared deliveries do not acknowledge a still-visible card. A new
- * deterministic id avoids both the message unique key and the queue's old id. */
 export async function resolveBotAuthorizationDelivery(
   baseId: string,
   read: (clientId: string) => Promise<{ id: string; createdAt: number; rewindAt: number | null; clearedAt: number | null } | null>,
@@ -55,8 +52,6 @@ export interface BotAuthorizationInputGuard {
   assertCurrent(): void;
 }
 
-/** Called while the existing session send lock is held. No await may separate
- * the synchronous clear-generation check from enqueue. */
 export async function commitBotAuthorizationInput(
   guard: BotAuthorizationInputGuard,
   enqueue: () => void,
@@ -110,10 +105,6 @@ interface Entry {
   assessmentFingerprint?: string;
 }
 
-/** Transcript cards outlive the agent turn. Mirrors Grok's card/action boundary,
- * 15-minute auth watch and one-hour completion fallback; credentials stay in adapters.
- * Source: grok-bot-0.18-reconstructed mcp-auth-watch-lifecycle / host-mcp-auth-completion.
- */
 export class BotAuthorizationService {
   private entries = new Map<string, Entry>();
   private epoch = 0;
@@ -170,7 +161,6 @@ export class BotAuthorizationService {
       if (visible && !visible.snapshot.terminal) return this.waitingResult(existing.card);
       this.close(existing);
     }
-    // Watcher expiry is not card expiry: reuse the durable visible request.
     const retained = await this.deps.findPending(sessionId, target);
     if (epoch !== this.epoch) throw new Error('Authorization context changed');
     if (retained) {
@@ -197,7 +187,6 @@ export class BotAuthorizationService {
       this.close(entry);
       throw error;
     }
-    // subscribe() does not replay changes between the first read and attachment.
     await this.check(entry).catch(this.deps.warn);
     return this.waitingResult(card);
   }
@@ -228,7 +217,6 @@ export class BotAuthorizationService {
     entry.unsubscribe();
     if (entry.expiry) clearTimeout(entry.expiry);
     entry.unsubscribe = entry.adapter.subscribe(() => void this.check(entry).catch(this.deps.warn));
-    // Grok's waiter fallback is independent of its shorter polling deadline.
     entry.expiry = setTimeout(
       () => {
         entry.unsubscribe();
@@ -288,7 +276,6 @@ export class BotAuthorizationService {
         const needsApprovalBinding = card.target.kind === 'plugin' && card.pluginApprovalToken === undefined &&
           adapter.pluginApprovalToken !== undefined;
         if (needsApprovalBinding) card.pluginApprovalToken = adapter.pluginApprovalToken;
-        // A retained card can start a fresh flow; an old browser URL is never persisted.
         const hadReopenAction = !!card.snapshot.reopenActionId;
         card.snapshot = {
           ...card.snapshot,
@@ -301,8 +288,6 @@ export class BotAuthorizationService {
         entry.assessmentFingerprint = JSON.stringify(assessment);
         if (!(await this.isVisible(entry))) return null;
         if (needsApprovalBinding || card.snapshot.ghost.id !== adapter.identity.id) await this.refresh(entry, assessment);
-        // Broadcast a newer revision before accepting a stale reopen click. The
-        // retained card can then start a new flow without a generic action error.
         if (hadReopenAction) await this.save(entry);
         return entry.closed ? null : entry;
       })().finally(() => this.restoring.delete(requestId));
@@ -355,7 +340,6 @@ export class BotAuthorizationService {
     return true;
   }
 
-  /** Separate remote entry: plugin OAuth only; host login, navigation and secrets stay local. */
   async bindRemoteOauth(action: PluginOauthAction): Promise<OauthCardBinding | null> {
     const entry = await this.get(action.requestId);
     if (!entry || entry.closed || entry.cancelled || entry.action || entry.card.target.kind !== 'plugin' ||
@@ -401,7 +385,6 @@ export class BotAuthorizationService {
       assertBoundary?.();
     };
     entry.action = (async () => {
-      // Re-resolve the adapter at the action boundary: current owner, bot and plugin policy win.
       await this.deps.adapter(entry.card.sessionId, entry.card.target);
       const assessment = await entry.adapter.assess();
       if (entry.cancelled || !(await this.isVisible(entry))) return;
@@ -445,8 +428,6 @@ export class BotAuthorizationService {
           try {
             await this.phase(entry, 'failed', actionId, 'ACTION_FAILED');
           } catch (recoveryError) {
-            // Owner/profile validation can reject the recovery write too. This
-            // detached action must settle without leaving a live invalid watcher.
             this.close(entry);
             this.deps.warn(recoveryError);
           }
@@ -454,7 +435,7 @@ export class BotAuthorizationService {
       })
       .finally(() => {
         entry.action = undefined;
-        remoteOauth?.finish(false); // No-op after commit; settle stale/early-return actions too.
+        remoteOauth?.finish(false);
       });
   }
   private async execute(
@@ -487,20 +468,19 @@ export class BotAuthorizationService {
         participants: new Map([[onUrl, participant]]),
         url: undefined as string | undefined,
       };
-      // Install the flight before execute() can report its browser handoff.
       this.oauthFlights.set(key, next);
       let validated: Set<typeof participant> | null = null;
       const assertAnyCurrent = () => {
         for (const candidate of validated ?? next.participants.values()) {
           if (![...next.participants.values()].includes(candidate)) continue;
-          try { candidate.assertCurrent(); return; } catch { /* another card may still own the flow */ }
+          try { candidate.assertCurrent(); return; } catch { }
         }
         throw new Error('No active authorization card remains');
       };
       const beforeCommit = async () => {
         validated = new Set();
         for (const candidate of next.participants.values()) {
-          try { await candidate.validate(); validated.add(candidate); } catch { /* validate every remaining owner */ }
+          try { await candidate.validate(); validated.add(candidate); } catch { }
         }
         assertAnyCurrent();
       };
@@ -595,7 +575,6 @@ export class BotAuthorizationService {
           await this.refresh(entry, assessment);
         return;
       }
-      // Retire the watcher before dispatch: concurrent callback/poll cannot resume twice.
       this.stopPoll(entry);
       entry.unsubscribe();
       const beforeCompletion = entry.card.snapshot;
@@ -611,13 +590,9 @@ export class BotAuthorizationService {
         })),
       };
       try {
-        // Commit the idempotent continuation durably before retiring the card.
-        // A crash before that boundary leaves the existing nonterminal card recoverable;
-        // a crash after it can safely retry the same continuation clientId.
         entry.card.completionPending = true;
         await this.save(entry);
         if (entry.closed || entry.cancelled) return;
-        // Rewind can hide the card while its OAuth action or persistence is awaiting.
         if (!(await this.deps.load(entry.card.snapshot.requestId))) {
           this.close(entry);
           return;
@@ -686,7 +661,6 @@ export function getBotAuthorizationService() {
   return service;
 }
 
-/** Grok gives each watch probe a 30-second deadline, separately from the flow TTL. */
 async function withAssessmentDeadline<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

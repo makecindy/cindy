@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
-import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
@@ -60,6 +60,11 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
   }
 }
 
+export interface GroupMessageWriteGuard {
+  prepare?: () => Promise<void> | void;
+  check?: () => void;
+}
+
 export interface ChatServerAgentToolsPorts {
   ensureReady(): Promise<void>;
   selfId(): string;
@@ -73,6 +78,7 @@ export interface ChatServerAgentToolsPorts {
     supportsPersonalMentionHistory: boolean;
   };
   api: ChatRequest;
+  postMessage<T>(roomId: string, body: Record<string, unknown>, actorId?: string, guard?: GroupMessageWriteGuard): Promise<T>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -91,15 +97,58 @@ export interface ChatServerAgentToolsPorts {
     attachmentName?(block: Message['content'][number]): string;
   };
   localBot?(actorId: string): { id: string; status: string } | undefined;
+  assistantActorId?(): string | null;
+  canPostAsBot?(actorId: string): boolean;
+  ensureAssistantSessionsReady(): Promise<void>;
   assistantSessions?(): Record<string, { sessionId: string }>;
   taskCards?(): Record<string, { roomId: string; taskId: string; deviceId: string | null }>;
 }
 
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
-type WriteInput<T> = StripCaller<T> & { beforeWrite?: () => Promise<void> | void };
+type WriteInput<T> = StripCaller<T> & {
+  beforeWrite?: () => Promise<void> | void;
+  asBotId?: string;
+};
+
+export interface ResolvedGroupActorTarget {
+  ok: true;
+  groupId: string;
+  groupName: string;
+  threadRootId?: string;
+  actorId: string;
+  actorName: string;
+  sender: 'assistant' | 'bot';
+  botId?: string;
+}
+
+export type GroupActorTargetLookup =
+  | ResolvedGroupActorTarget
+  | {
+      ok: false;
+      reason: 'CONNECTION' | 'GROUP_UNAVAILABLE' | 'NOT_GROUP_MEMBER' | 'ASSISTANT_DISABLED' | 'BOT_UNAVAILABLE';
+    };
 
 export interface GroupChatAgentService {
   defaultGroupForSession(sessionId: string): string | undefined;
+  canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
+  resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
+  resolveScheduledAssistantBinding(sessionId: string): Promise<ReturnType<GroupChatAgentService['resolveSessionGroupBinding']>>;
+  resolveGroupActorTarget(input: {
+    groupId: string;
+    threadRootId?: string;
+    sender: 'assistant' | 'bot';
+    botId?: string;
+  }): Promise<GroupActorTargetLookup>;
+  postScheduledGroupMessage(input: {
+    groupId: string;
+    threadRootId?: string;
+    actorId: string;
+    botId?: string;
+    text: string;
+    operationId: string;
+    beforeWrite?: () => Promise<void> | void;
+    assertWriteCurrent?: () => void;
+  }): Promise<{ messageId: string; seq?: string }>;
   listGroups(input: { query?: string; includeArchived?: boolean }): Promise<GroupToolOutcome>;
   getGroup(input: StripCaller<Parameters<GroupChatToolCallbacks['getGroup']>[0]>): Promise<GroupToolOutcome>;
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
@@ -297,19 +346,27 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     }
   };
 
-  function defaultGroupForSession(sessionId: string): string | undefined {
+  function resolveSessionGroupBinding(
+    sessionId: string,
+  ): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined {
     if (!sessionId) return undefined;
     try {
       const assistants = ports.assistantSessions?.() ?? {};
       for (const [key, record] of Object.entries(assistants)) {
-        if (record.sessionId === sessionId) {
-          const roomId = key.split(':thread:')[0] ?? '';
-          if (chatId.safeParse(roomId).success) return roomId;
-        }
+        if (record.sessionId !== sessionId) continue;
+        const [roomId, threadPart] = key.split(':thread:');
+        if (!roomId || !chatId.safeParse(roomId).success) continue;
+        const threadRootId = threadPart && chatId.safeParse(threadPart).success ? threadPart : undefined;
+        return { groupId: roomId, ...(threadRootId ? { threadRootId } : {}), sender: 'assistant' };
       }
     } catch {
-      // Ignore uninitialized owner store reads.
     }
+    return undefined;
+  }
+
+  function defaultGroupForSession(sessionId: string): string | undefined {
+    const assistantBinding = resolveSessionGroupBinding(sessionId);
+    if (assistantBinding) return assistantBinding.groupId;
     try {
       const cards = ports.taskCards?.() ?? {};
       const rooms = new Set<string>();
@@ -320,9 +377,64 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       }
       if (rooms.size === 1) return [...rooms][0];
     } catch {
-      // Ignore uninitialized owner store reads.
     }
     return undefined;
+  }
+
+  function canPostAsGroupBuddy(actorId: string, botId: string): boolean {
+    const profile = ports.localBot?.(actorId);
+    return profile?.id === botId && profile.status === 'active'
+      && (ports.canPostAsBot?.(actorId) ?? true);
+  }
+
+  function resolveBotActorInSnapshot(s: Snapshot, botId: string): { actorId: string; actorName: string } | { reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE' } {
+    const member = s.members.find(
+      m => m.kind === 'bot' && m.state === 'joined' && ports.localBot?.(m.id)?.id === botId,
+    );
+    if (!member) return { reason: 'NOT_GROUP_MEMBER' };
+    if (!canPostAsGroupBuddy(member.id, botId)) return { reason: 'BOT_UNAVAILABLE' };
+    return { actorId: member.id, actorName: ports.projection.memberName(member, s.members) };
+  }
+
+  function companionWriteGuard(
+    s: Snapshot,
+    botId: string | undefined,
+    actorId: string | undefined,
+    denied: (reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE') => Error = reason => new AgentGroupToolError(
+      reason,
+      '当前电脑已无法代表该伙伴发言。',
+    ),
+  ): (() => void) | undefined {
+    if (!botId) return undefined;
+    return () => {
+      const bot = resolveBotActorInSnapshot(s, botId);
+      if ('reason' in bot) throw denied(bot.reason);
+      if (bot.actorId !== actorId) throw denied('BOT_UNAVAILABLE');
+    };
+  }
+
+  function interactiveWriteGuard(
+    s: Snapshot,
+    input: { asBotId?: string; beforeWrite?: () => Promise<void> | void },
+    actorId: string | undefined,
+  ): GroupMessageWriteGuard {
+    return {
+      prepare: input.beforeWrite ? () => assertBeforeWrite(input.beforeWrite) : undefined,
+      check: companionWriteGuard(s, input.asBotId, actorId),
+    };
+  }
+
+  function resolveHumanMentionIdsFromText(s: Snapshot, text: string, excludeActorId: string): string[] {
+    const humanMembers = s.members
+      .filter(m => m.kind === 'human' && m.state === 'joined' && m.id !== excludeActorId)
+      .map(m => ({
+        botId: m.id,
+        name: ports.projection.memberName(m, s.members),
+        displayName: m.displayName,
+        nickname: m.nickname,
+      }));
+    if (humanMembers.length === 0) return [];
+    return resolveBotGroupMentions(text, { members: humanMembers, allLabels: [] }).botIds;
   }
 
   async function listJoinedRooms(includeArchived: boolean): Promise<Room[]> {
@@ -480,9 +592,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     const caps = ports.caps();
     const explicitIds = mentionActorIds?.filter(Boolean) ?? [];
     const broadcastAll = mentionAll === true;
-    // CRITICAL anti-loop invariant: when the caller did not explicitly @ anyone, address the post
-    // to `[self]` so chat-server treats it as a directed human post and never auto-queues @Cindy
-    // or companion bots in `response_mode === 'all'` rooms or Bot-authored threads/quotes.
     if (!broadcastAll && explicitIds.length === 0) {
       return { recipients: [self] };
     }
@@ -561,6 +670,101 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
 
   return {
     defaultGroupForSession,
+    canPostAsGroupBuddy,
+    resolveSessionGroupBinding,
+    async resolveScheduledAssistantBinding(sessionId) {
+      await ports.ensureAssistantSessionsReady();
+      return resolveSessionGroupBinding(sessionId);
+    },
+
+    async resolveGroupActorTarget(input) {
+      try {
+        await ports.ensureReady();
+      } catch {
+        return { ok: false, reason: 'CONNECTION' };
+      }
+      let roomId: string;
+      try {
+        roomId = ports.resolveGroup ? await ports.resolveGroup(input.groupId) : chatId.parse(input.groupId);
+      } catch {
+        return { ok: false, reason: 'GROUP_UNAVAILABLE' };
+      }
+      let s: Snapshot;
+      try {
+        s = await ports.recentSnapshot(roomId);
+      } catch (error) {
+        if (error instanceof ChatResponseError && [403, 404].includes(error.status)) {
+          return { ok: false, reason: 'GROUP_UNAVAILABLE' };
+        }
+        return { ok: false, reason: 'CONNECTION' };
+      }
+      if (!isGroupRoom(s.room) || s.room.state !== 'joined' || s.room.archived || s.room.dissolved_at) {
+        return { ok: false, reason: 'GROUP_UNAVAILABLE' };
+      }
+      if (input.sender === 'assistant') {
+        if (s.room.assistant === false) return { ok: false, reason: 'ASSISTANT_DISABLED' };
+        const assistantMember = s.members.find(m => m.state === 'joined' && ports.projection.isAssistant(m));
+        const assistantActorId = assistantMember?.id ?? ports.assistantActorId?.() ?? null;
+        if (!assistantActorId) return { ok: false, reason: 'ASSISTANT_DISABLED' };
+        return {
+          ok: true,
+          groupId: roomId,
+          groupName: s.room.name,
+          ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+          actorId: assistantActorId,
+          actorName: assistantMember ? ports.projection.memberName(assistantMember, s.members) : 'Cindy',
+          sender: 'assistant',
+        };
+      }
+      if (!input.botId) return { ok: false, reason: 'BOT_UNAVAILABLE' };
+      const bot = resolveBotActorInSnapshot(s, input.botId);
+      if ('reason' in bot) return { ok: false, reason: bot.reason };
+      return {
+        ok: true,
+        groupId: roomId,
+        groupName: s.room.name,
+        ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+        actorId: bot.actorId,
+        actorName: bot.actorName,
+        sender: 'bot',
+        botId: input.botId,
+      };
+    },
+
+    async postScheduledGroupMessage(input) {
+      await ports.ensureReady();
+      const roomId = ports.resolveGroup ? await ports.resolveGroup(input.groupId) : chatId.parse(input.groupId);
+      const s = await ports.recentSnapshot(roomId);
+      if (!isGroupRoom(s.room) || s.room.state !== 'joined' || s.room.archived || s.room.dissolved_at) {
+        throw new Error('GROUP_UNAVAILABLE');
+      }
+      const text = z.string().trim().min(1).parse(input.text).slice(0, 16_000);
+      const threadRootId = input.threadRootId ? chatId.parse(input.threadRootId) : undefined;
+      const humanIds = resolveHumanMentionIdsFromText(s, text, input.actorId);
+      const { recipients, mentionAudience } = resolveHumanWriteMentions(s, humanIds, false);
+      const assertCompanion = companionWriteGuard(s, input.botId, input.actorId, reason => new Error(reason));
+      const posted = await ports.postMessage<{ id: string; seq?: string }>(
+        roomId,
+        {
+          operationId: input.operationId,
+          ...(threadRootId ? { threadRootId } : {}),
+          content: [{ type: 'text', text }],
+          mentions: recipients,
+          ...(mentionAudience ? { mentionAudience } : {}),
+          ...(ports.caps().independentReplies ? { independentReplies: true } : {}),
+        },
+        input.actorId,
+        {
+          prepare: input.beforeWrite,
+          check() {
+            input.assertWriteCurrent?.();
+            assertCompanion?.();
+          },
+        },
+      );
+      ports.changed(roomId);
+      return { messageId: posted.id, ...(posted.seq ? { seq: posted.seq } : {}) };
+    },
 
     listGroups: input =>
       runSafe(async () => {
@@ -648,8 +852,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             : `/messages/search?${params}`;
           const response = await ports.api<ServerSearchResponse>(route);
           const serverHits = Array.isArray(response.hits) ? response.hits : [];
-          // Cloud search responses already include conversationName and author display metadata;
-          // never fan out room snapshots or open realtime subscriptions for search hits.
           const emptyMembers: Member[] = [];
           const hits = serverHits.flatMap(item => {
             const visibleHit = ports.projection.shownMessages([item.message], emptyMembers, undefined);
@@ -683,7 +885,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Legacy fallback when talking to an older chat-server deployment without `messageSearch: 1`.
         const q = input.query?.trim();
         if (!q) {
           throw new AgentGroupToolError(
@@ -829,7 +1030,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             return diff < 0n ? -1 : diff > 0n ? 1 : 0;
           });
 
-        // Mode 1: Batch read by explicit message IDs.
         if (input.messageIds?.length) {
           const uniqueIds = [...new Set(input.messageIds.map(id => chatId.parse(id)))].slice(0, MAX_BATCH_READ_IDS);
           let raw: Message[];
@@ -853,7 +1053,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Normalize threadRootId if the caller passed a child reply ID instead of the thread root.
         let normalizedRootId: string | undefined;
         let rootMessage: Message | null = null;
         if (input.threadRootId) {
@@ -870,7 +1069,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
         }
 
-        // Mode 2: Context window around a target message or sequence.
         if (input.aroundMessageId || input.aroundSeq) {
           let anchorSeq = input.aroundSeq ? seqParam.parse(input.aroundSeq) : undefined;
           let anchorRootId = normalizedRootId;
@@ -924,7 +1122,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Mode 3 & 4: Thread messages or main timeline pagination.
         const beforeSeq = input.beforeSeq ? seqParam.parse(input.beforeSeq) : undefined;
         const afterSeq = input.afterSeq ? seqParam.parse(input.afterSeq) : undefined;
         const params = new URLSearchParams({
@@ -995,7 +1192,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           };
         }
 
-        // Legacy fallback: inspect roots with replyCount > 0 from main timeline.
         const params = new URLSearchParams({
           limit: '100',
           ...(beforeSeq ? { before: beforeSeq } : {}),
@@ -1036,16 +1232,37 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
+        let postActorId: string | undefined;
+        if (input.asBotId) {
+          if (input.mentionAll === true) {
+            throw new AgentGroupToolError(
+              'ALL_HUMANS_MENTION_FORBIDDEN',
+              '以伙伴身份发送群消息时不支持 @所有人。',
+            );
+          }
+          const bot = resolveBotActorInSnapshot(s, input.asBotId);
+          if ('reason' in bot) {
+            throw new AgentGroupToolError(
+              bot.reason,
+              bot.reason === 'NOT_GROUP_MEMBER'
+                ? '当前伙伴尚未加入目标群聊，无法以伙伴身份发送消息。'
+                : '当前电脑无法代表该伙伴在群内发言（伙伴未启用或宿主在另一台电脑）。',
+            );
+          }
+          postActorId = bot.actorId;
+        }
         const text = z.string().trim().min(1).max(8000).parse(input.text);
         const quotedId = input.quoteMessageId ? chatId.parse(input.quoteMessageId) : null;
         const operationId = input.idempotencyKey ?? randomUUID();
-        const cacheKey = input.idempotencyKey ? `${ports.selfId()}:${roomId}:${operationId}` : null;
+        const authorActorId = postActorId ?? ports.selfId();
+        const cacheKey = input.idempotencyKey ? `${authorActorId}:${roomId}:${operationId}` : null;
         const signature = cacheKey
           ? JSON.stringify({
               text,
               quoteMessageId: quotedId,
               mentionActorIds: input.mentionActorIds ?? [],
               mentionAll: input.mentionAll === true,
+              asBotId: input.asBotId ?? null,
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
@@ -1059,34 +1276,41 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ? await ports.quoteSnapshot(roomId, quotedId, Promise.resolve(s.members), false)
             : null;
           const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
+          const recipients = postActorId
+            ? mentionPayload.recipients.filter(id => id !== postActorId)
+            : mentionPayload.recipients;
           const caps = ports.caps();
           quotedMessageId = quote?.messageId ?? null;
           postBody = {
             operationId,
             content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
-            mentions: mentionPayload.recipients,
+            mentions: recipients,
             ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
             ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
             ...(caps.independentReplies ? { independentReplies: true } : {}),
           };
         }
-        await assertBeforeWrite(input.beforeWrite);
-        const insertedCacheEntry = Boolean(cacheKey && signature && !cached);
-        if (insertedCacheEntry && cacheKey && signature) {
-          rememberIdempotentSend(cacheKey, { signature, quotedMessageId, body: postBody });
-        }
+        const guard = interactiveWriteGuard(s, input, postActorId);
+        let insertedCacheEntry = false;
         let posted: { id: string; seq?: string };
         try {
-          posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', postBody);
+          posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, postBody, postActorId, {
+            prepare: guard.prepare,
+            check() {
+              guard.check?.();
+              if (!insertedCacheEntry && cacheKey && signature && !cached) {
+                rememberIdempotentSend(cacheKey, { signature, quotedMessageId, body: postBody });
+                insertedCacheEntry = true;
+              }
+            },
+          });
         } catch (error) {
           if (
             insertedCacheEntry &&
             cacheKey &&
-            error instanceof ChatResponseError &&
-            error.status >= 400 &&
-            error.status < 500 &&
-            error.status !== 429 &&
-            error.status !== 409
+            (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
+              (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
+                error.status !== 429 && error.status !== 409))
           ) {
             idempotentSendCache.delete(cacheKey);
           }
@@ -1098,7 +1322,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           group_name: s.room.name,
           message_id: posted.id,
           ...(posted.seq ? { seq: posted.seq } : {}),
-          author_actor_id: ports.selfId(),
+          author_actor_id: authorActorId,
           quoted_message_id: quotedMessageId,
         };
       }),
@@ -1109,6 +1333,20 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
         const s = await ports.recentSnapshot(roomId);
         if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
+        let postActorId: string | undefined;
+        if (input.asBotId) {
+          const bot = resolveBotActorInSnapshot(s, input.asBotId);
+          if ('reason' in bot) {
+            throw new AgentGroupToolError(
+              bot.reason,
+              bot.reason === 'NOT_GROUP_MEMBER'
+                ? '当前伙伴尚未加入目标群聊，无法以伙伴身份回复话题。'
+                : '当前电脑无法代表该伙伴在群内发言（伙伴未启用或宿主在另一台电脑）。',
+            );
+          }
+          postActorId = bot.actorId;
+        }
+        const authorActorId = postActorId ?? ports.selfId();
         const text = z.string().trim().min(1).max(8000).parse(input.text);
         const targetId = chatId.parse(input.targetMessageId);
         const target = await readSingleMessage(roomId, targetId);
@@ -1128,15 +1366,18 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         }
         const operationId = input.idempotencyKey ?? randomUUID();
         const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, false);
+        const recipients = postActorId
+          ? mentionPayload.recipients.filter(id => id !== postActorId)
+          : mentionPayload.recipients;
         const caps = ports.caps();
-        await assertBeforeWrite(input.beforeWrite);
-        const posted = await ports.api<{ id: string; seq?: string }>(`/conversations/${roomId}/messages`, 'POST', {
+        const guard = interactiveWriteGuard(s, input, postActorId);
+        const posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, {
           operationId,
           threadRootId: rootId,
           content: [{ type: 'text', text }],
-          mentions: mentionPayload.recipients,
+          mentions: recipients,
           ...(caps.independentReplies ? { independentReplies: true } : {}),
-        });
+        }, postActorId, guard);
         ports.changed(roomId);
 
         let sharedToMain = false;
@@ -1165,12 +1406,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
                     .map(file => file.name)
                     .join(', '),
               });
-              await assertBeforeWrite(input.beforeWrite);
-              const shared = await ports.api<{ id: string }>(`/conversations/${roomId}/messages`, 'POST', {
+              const shared = await ports.postMessage<{ id: string }>(roomId, {
                 operationId: shareOperationId,
                 content: [card],
-                mentions: [ports.selfId()],
-              });
+                mentions: [authorActorId],
+              }, postActorId, guard);
               sharedToMain = true;
               sharedMessageId = shared.id;
               ports.changed(roomId);
@@ -1191,7 +1431,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           message_id: posted.id,
           ...(posted.seq ? { seq: posted.seq } : {}),
           created_new_thread: createdNewThread,
-          author_actor_id: ports.selfId(),
+          author_actor_id: authorActorId,
           ...(input.alsoShareToMain
             ? {
                 shared_to_main: sharedToMain,

@@ -331,6 +331,9 @@
     "groupSentNamed": "グループ「{{name}}」から送信",
     "groupSent": "グループから送信",
     "sourceGroupId": "グループ ID: {{id}}",
+    "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+    "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
+    "groupViewChat": "グループチャットを表示",
     "selectText": "テキストを選択",
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"
@@ -430,6 +433,11 @@
     "waitingMessage": "送信待ちのメッセージ:{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "{{from}} から {{to}} に移動しました",
+      "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "anotherComputer": "別のコンピューター"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} がこのタスクに {{model}} を選びました",
       "kept": {

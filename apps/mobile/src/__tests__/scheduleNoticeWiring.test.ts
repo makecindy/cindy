@@ -12,9 +12,6 @@ import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 
-// Keep the historical session-bound/visibility regression, but execute the
-// production focus-effect expression and real mark-read orchestration instead
-// of asserting its dependency strings. Deferred idle work is run synchronously.
 const screen = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let expression: string | undefined;
 function visit(node: ts.Node) {
@@ -39,13 +36,17 @@ afterEach(() => {
   remoteScheduleEventStore.clearDevice('notice-device');
 });
 
-it.each(['binding-event', 'history-ready', 'app-active'] as const)(
+it.each(['binding-event', 'history-ready', 'app-active', 'archived'] as const)(
   'reads a later-bound run and updates its failure notice when %s changes', async trigger => {
+    const archived = trigger === 'archived';
     let runs: Record<string, unknown>[] = [];
+    const listSidebarIndexRuns = vi.fn(async (options?: { compact?: boolean }) => ({
+      runs: archived && options?.compact ? [] : runs.map(run => ({ ...run, runId: run.id, scheduleName: 'Report' })),
+    }));
     const markRunRead = vi.fn(async () => undefined);
     const maker = { schedule: {
       list: async () => [{ id: 'schedule', name: 'Report', status: 'active' }],
-      listRuns: async () => runs,
+      listSidebarIndexRuns,
       markRunRead,
     } } as unknown as MobileMakerTransport;
     await loadSharedSessionScheduleIndex('notice-device', maker);
@@ -53,7 +54,8 @@ it.each(['binding-event', 'history-ready', 'app-active'] as const)(
     const stable = { useCallback, useFocusEffect, maker, withTransientRemoteRetry,
       sessionMayHaveScheduleRuns, markSessionScheduleRunsRead, setScheduleFailure,
       deviceId: 'notice-device', sessionId: 'task', connectionEpoch: 1, invoke: vi.fn(),
-      sessionSourceForSchedule: 'desktop', scheduleNoticeSource: 'owner/notice-device/task',
+      sessionSourceForSchedule: 'desktop', sessionArchivedForSchedule: archived,
+      scheduleNoticeSource: 'owner/notice-device/task',
       messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },
       deferScheduleIndexHydration: (callback: () => void) => { callback(); return vi.fn(); },
     };
@@ -64,7 +66,14 @@ it.each(['binding-event', 'history-ready', 'app-active'] as const)(
       return null;
     }
     const gates = { appStateActive: trigger !== 'app-active', remoteHistoryAvailable: trigger !== 'history-ready', version: remoteScheduleEventStore.getSnapshot('notice-device').sessionIndexVersion };
+    if (archived) runs = [{ id: 'run', scheduleId: 'schedule', sessionId: 'task', status: 'failed', firedAt: 1 }];
     await act(async () => root.render(createElement(Notice, gates)));
+    if (archived) {
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[{ compact: true }], []]);
+      expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
+      expect(setScheduleFailure).toHaveBeenCalledWith(expect.objectContaining({ run: expect.objectContaining({ runId: 'run' }) }));
+      return;
+    }
     expect(markRunRead).not.toHaveBeenCalled();
     expect(setScheduleFailure).not.toHaveBeenCalled();
 
@@ -84,6 +93,9 @@ it.each(['binding-event', 'history-ready', 'app-active'] as const)(
       await act(async () => root.render(createElement(Notice, { ...gates })));
     }
     expect(markRunRead).toHaveBeenCalledExactlyOnceWith('run');
-    expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({ source: 'owner/notice-device/task', run: { runId: 'run', scheduleId: 'schedule', firedAt: 1, failureKind: 'execution' } });
+    expect(setScheduleFailure).toHaveBeenCalledExactlyOnceWith({
+      source: 'owner/notice-device/task',
+      run: { runId: 'run', scheduleId: 'schedule', scheduleStatus: 'active', firedAt: 1, failureKind: 'execution' },
+    });
   },
 );

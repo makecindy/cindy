@@ -1,14 +1,3 @@
-/**
- * 测试价值（下载部分，2026-11-17 改走共享下载器后重写）
- * - 生产入口与可观察结果：downloadLlamaCppAsset —— 只有校验通过的字节落到目标文件；暂停保留
- *   续传数据、继续后从断点接着下；取消与失败清掉部分文件；坏前缀等待用户显式继续而不被删除。
- * - Bug／规则依据：verified-downloads.md（统一走 main/downloader，摘要必填，来源白名单逐跳检查）；
- *   原自写实现的暂停／继续、坏前缀保留语义不得退化。
- * - 现有覆盖缺口：共享下载器自身的测试不覆盖 llama.cpp 的暂停原因、取消清理和错误名映射。
- * - 最小失败输入：暂停在 5 字节后再继续；暂停后服务器回错 Content-Range；前缀不可读后继续。
- * - tier：unit，临时目录真实文件，stub 全局 fetch（outboundFetch 直连路径）。
- * 连接期计时不覆盖本地前缀哈希由 downloader/__tests__/download.test.ts 覆盖。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -44,7 +33,6 @@ const noRetry = { retry: { maxAttempts: 1 } };
 async function tempDir() {
   return mkdtemp(path.join(os.tmpdir(), 'cindy-llamacpp-download-'));
 }
-/** Sends the first five bytes, then holds the connection open until the request aborts. */
 function stallingAfterPrefix(signal: AbortSignal) {
   return new Response(
     new ReadableStream({
@@ -56,7 +44,6 @@ function stallingAfterPrefix(signal: AbortSignal) {
     { headers: { 'content-length': String(bytes.length), 'accept-ranges': 'bytes' } },
   );
 }
-/** Real pause through the public entry: five bytes on disk, then `DOWNLOAD_PAUSED`. */
 async function pausedAfterPrefix(dest: string) {
   vi.stubGlobal(
     'fetch',
@@ -65,7 +52,6 @@ async function pausedAfterPrefix(dest: string) {
   const controller = new AbortController();
   const running = downloadLlamaCppAsset(asset, dest, 'hf', controller.signal, () => {}, true);
   const settled = running.catch((error) => error);
-  // Pause after the prefix reaches disk, not on an earlier progress event.
   await vi.waitFor(async () =>
     expect(await readFile(`${dest}.part`)).toEqual(bytes.subarray(0, 5)),
   );
@@ -173,8 +159,6 @@ describe('managed llama.cpp downloads', () => {
       }
     },
   );
-  // Review finding: a full disk while resuming silently paused instead of failing and freeing
-  // the partial file as the pre-shared-downloader code did.
   it('fails and frees the partial file when the disk fills up while resuming', async () => {
     const dir = await tempDir();
     const dest = path.join(dir, 'model.gguf');

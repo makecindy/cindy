@@ -43,8 +43,6 @@ const raw = JSON.stringify({ error: {
 } });
 afterEach(cleanup);
 
-// #14904 / unit: the same provider rejection can follow a short message in a full task.
-// Reopening an old error without a reason must preserve the guidance and avoid blind continuation.
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -66,8 +64,6 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
 });
 
-// #15408, unit: a failed selection still owns the queue head. Re-picking must
-// open this task's selector without sending. Once replaced, the same input can retry.
 it('offers model selection until the refused window is reselected', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -88,10 +84,6 @@ it('offers model selection until the refused window is reselected', async () => 
   expect(retry).toHaveBeenCalledWith('original');
 });
 
-// #12924, unit: the live and historical notices name an upstream 5xx status —
-// the exact empty HTTP 550 and any other message naming "550 status code" get
-// the same upstream-status notice (#12970) — while the dispatch refusal keeps
-// its own "not sent" text.
 const upstream550 = zhCN.chat.errorBanner.upstreamStatusError.replace('{{status}}', '550');
 it.each([
   ['550 status code (no body)', upstream550],
@@ -111,13 +103,8 @@ it.each([
   expect(screen.getByText(expected)).toBeTruthy();
 });
 
-// #12240, unit: the live banner must explain both options for a retained
-// queue head. The same network error without that recovery cannot promise
-// that the original input is still waiting to be sent.
 const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
 const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
-// #14861: local cleanup can fail on either side of acceptance. Only the
-// retained manual queue head gives the banner evidence to offer the original.
 it.each([
   [remoteFailure, 'other-computer', true],
   [remoteFailure, 'other-computer', false],
@@ -141,8 +128,6 @@ it.each([
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
 });
 
-// L343 / unit: a short input skipped after a context overflow uses the same
-// notice as any skipped input. Exercise the real bubble with its locale bundle.
 it('shows the context-full notice on a skipped short input', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -156,10 +141,6 @@ it('shows the context-full notice on a skipped short input', async () => {
   expect(notice[0].textContent).toBe('上下文已满，这条消息未能处理。后面的消息会继续按顺序处理。');
 });
 
-// PR #13360 follow-up / unit: normal messages (including historical rows carrying a
-// non-mismatch dispatchRoute) must not show a route header above the bubble; only a
-// mismatched fallback shows ErrorNotice, using a readable plugin engine name without
-// leaking raw `acp-plugin:...` internal ids.
 it('hides non-mismatch dispatchRoute on UserMessage and shows readable plugin names only on fallback mismatch', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -201,9 +182,6 @@ it.each(['live', 'history'] as const)('reports a clean Codex transport exit as a
   }
 });
 
-// #10161 / unit: a stalled local dispatch record used to look like a model
-// reply failure. Both error surfaces use real localized copy after the host
-// identifies that boundary. An unclassified timeout still has generic copy.
 it.each(['live', 'history', 'unclassified'] as const)('attributes a send preparation deadline in %s', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -224,9 +202,6 @@ it.each(['live', 'history', 'unclassified'] as const)('attributes a send prepara
   }
 });
 
-// #12924, unit: an upstream 5xx without a body must name the status in both
-// error surfaces. The generic "reply failed" copy hides that the upstream
-// refused the request.
 it.each(['live', 'history'] as const)('names the upstream status in %s', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -238,9 +213,6 @@ it.each(['live', 'history'] as const)('names the upstream status in %s', async s
   expect(screen.getByText('模型供应商服务返回异常（HTTP 550），本次回复未完成。')).toBeTruthy();
 });
 
-// #12924, unit: a Pi history read the upstream refused never reached the
-// provider. Both surfaces must say "not sent" and name that reason instead of
-// the generic "reply failed".
 it.each(['live', 'history'] as const)('explains a refused Pi history read in %s', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -252,13 +224,20 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
 });
 
-// #12970, unit: the refused-history-read cause must outrank every broad status
-// matcher. 502/503/504 read as network-unreachable and 529 as overloaded, so a
-// banner that let them win would hide that the message was never sent at all.
-// Minimal failure input: the same synthesized message with a non-550 status.
+it.each([
+  ['live', '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.', 'sharedTurnBusy'],
+  ['history', '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.', 'sharedTurnStopped'],
+] as const)('explains a shared host refusal in %s', async (surface, outcomeMessage, key) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = `provider-rejected-before-dispatch: ${outcomeMessage}`;
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="codex" retryText="原消息" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+});
+
 it.each(['live', 'history'] as const)('keeps a refused Pi history read ahead of broad matchers in %s', async surface => {
-  // 500/413 never reached the competing copy, but pin them so a future branch
-  // added ahead of this one cannot quietly swallow the "not sent" fact either.
   for (const status of ['502', '503', '504', '529', '500', '413']) {
     const i18n = createInstance();
     await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -275,8 +254,6 @@ it.each(['live', 'history'] as const)('keeps a refused Pi history read ahead of 
   }
 });
 
-// #10854, unit: production live reducer + banner/tail/history must retain the
-// actual cause for diagnosis while legacy reason-only errors use neutral copy.
 it.each(['live', 'tail', 'history'] as const)('keeps silent-stop %s copy neutral and preserves cause details', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
@@ -335,8 +312,6 @@ it('offers a route choice for confirmed shared-provider quota exhaustion without
   expect(screen.queryByRole('button', { name: en.sharedTaskRecovery.choose })).toBeNull();
 });
 
-// Unit: both live and persisted terminal errors expose the same reason and
-// route-choice action. An allocation failure must not become "computer offline".
 it.each(['live', 'tail', 'history'] as const)('offers a computer choice for a specific %s shared-task failure', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -371,7 +346,6 @@ it.each(['thread not found', 'app-server force-retired: auth changed'])(
   },
 );
 
-// 诊断入口只在展开详情后出现；预填给新任务的提示带出错任务链接，且与详情同样脱敏。
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } }, interpolation: { escapeValue: false } });
@@ -390,7 +364,6 @@ it('offers diagnosis after expanding details with a redacted prompt for the fail
   expect(prompt).not.toContain('private-reason-value');
 });
 
-// 新建任务页已有未发送内容时，诊断预填只追加，不能丢掉用户的文字与附件。
 it('appends the diagnosis prompt to an unsent new-task draft instead of replacing it', () => {
   const attachment = { id: 'a1', name: 'note.txt', path: '/tmp/note.txt' } as never;
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
@@ -405,7 +378,6 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
   expect(getNewMakerDraft().workingDir).toBe('/tmp/my-project');
   expect(getNewMakerDraft().extraDirs).toEqual(['/tmp/extra']);
   clearDraft(NEW_MAKER_DRAFT_KEY);
-  // 用户清空输入框后 Tiptap 仍留一个空段落：按空草稿处理，复位工作区目标，残留的目录授权不带进诊断任务。
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
   prefillErrorDiagnosisDraft('请帮我诊断这个错误');
@@ -434,7 +406,6 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(locales[locale].chat.errorBanner.networkShowRaw)).toBeNull();
   });
 
-  // #14225, unit: a route with all sources off was shown as a provider/model failure.
   it.each(['Daily', ''])('explains why the selected route cannot send (name=%j)', async (name) => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
@@ -467,7 +438,6 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(locales[locale].chat.remoteError[code as keyof typeof en.chat.remoteError])).toBeNull();
   });
 
-  // #6530 real-device gap: recovery must be visible before expanding details on every desktop surface.
   it.each(['live', 'tail', 'history'] as const)('shows attachment recovery outside details on %s', async surface => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
@@ -484,7 +454,6 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(error)).toBeNull();
   });
 
-  // #10796, unit: a transport timeout used to lose its cause in both banners.
   it.each([
     ['live', 'REMOTE_LOCAL_ONLY_PROVIDER'], ['tail', 'REMOTE_LOCAL_ONLY_PROVIDER'],
     ['live', 'REMOTE_AGENT_TIMEOUT'], ['tail', 'REMOTE_AGENT_TIMEOUT'],
@@ -596,7 +565,6 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
   });
 });
 
-// #8706 unit: render each real error surface with the new code; the old UI offered Full access.
 it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s without permission escalation', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -610,9 +578,6 @@ it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s 
   expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
 });
 
-// 测试价值：依据供应商安全拦截应准确解释、保留其决定且不提供重试/换号绕过的要求；此前 live/tail/history 三处错误面会把安全拦截落回
-// 通用「回复未完成」或被载荷里的状态码误导成鉴权/网络恢复，并暴露原样重发按钮；生产入口 ErrorBanner / ErrorTailErrorBanner / ErrorMessageCard；
-// 最小失败输入为带 sequence_number:401 与 safety_violation 的上游拦截负载；tier: unit。
 it.each(['live', 'tail', 'history'] as const)(
   'explains provider safety refusal on %s without offering Retry or auth/computer bypass',
   async (surface) => {
@@ -738,16 +703,6 @@ it.each(['live', 'tail', 'history'] as const)(
   },
 );
 
-// #13201 / #13601, unit: 两个终态原因码都只说明「这一轮没拿到完成确认」。
-// 生产入口：ErrorBanner（实时横幅）与 ErrorMessageCard（历史错误行）共用
-// errorReasonI18n 的 reason→文案映射；用户可观察结果 = 两处显示同一条中性文案，
-// 原始报错仍留在可展开的详情里。
-// 现有覆盖缺口：errorMessageRestore 只断言映射表本身，没有任何用例渲染这两个
-// 原因码，所以「crash 被说成模型没返回详情」「关闭原因直接露出英文原文」都没被挡住。
-// 最小失败输入：errorReason='session_closed_mid_turn'（改动前无映射 → 界面显示
-// maker-core 英文原文）、errorReason='session_event_loop_crashed'（改动前显示
-// 「模型未返回错误详情」并劝重试）。
-// tier：unit（jsdom 组件渲染，走真实 locale bundle）。
 it.each([
   ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
   ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
@@ -766,7 +721,6 @@ it.each([
   expect(screen.queryByText(rawMessage)).toBeNull();
 });
 
-// #14915 unit: a native Pi certificate failure must remain identifiable after dismissal.
 it.each(['live', 'history'] as const)('shows certificate guidance in %s', async surface => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

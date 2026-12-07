@@ -298,10 +298,6 @@ function backupTimestamp(): string {
   return new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', '');
 }
 
-/**
- * 为会话 jsonl 创建 `.bak.<timestamp>` 备份(写不进就换个后缀重试)。
- * fork 修复与 jsonl-tool-id-normalize 共用同一份备份语义。
- */
 export async function createClaudeJsonlBackup(
   filePath: string,
   original: string,
@@ -311,14 +307,11 @@ export async function createClaudeJsonlBackup(
     const suffix = `${backupTimestamp()}${attempt === 0 ? '' : `-${attempt}`}`;
     const backupPath = `${filePath}.bak.${suffix}`;
     try {
-      // mode 沿用源文件权限(转录可能 0600,备份不应变 0644 暴露给同机用户)。
       await fs.writeFile(backupPath, original, {
         encoding: 'utf8',
         flag: 'wx',
         ...(mode !== undefined ? { mode } : {}),
       });
-      // writeFile 的 mode 受进程 umask 影响,创建后 chmod 才能真正还原权限
-      // (codex-connector review: Apply chmod after creating transcript copies)。
       if (mode !== undefined) await fs.chmod(backupPath, mode).catch(() => undefined);
       return backupPath;
     } catch (error) {
@@ -342,7 +335,6 @@ export async function repairForkedClaudeSessionJsonl(
   let backupPath: string | undefined;
 
   if (repaired.changed) {
-    // 备份沿用源转录权限: 0600 转录不得被备份成 0644(Copilot review)。
     const originalMode = (await fs.stat(filePath)).mode & 0o777;
     backupPath = await createClaudeJsonlBackup(filePath, original, originalMode);
     await fs.writeFile(filePath, repaired.text, 'utf8');

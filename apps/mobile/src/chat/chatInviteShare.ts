@@ -6,7 +6,6 @@ export interface ChatInviteShares {
   create(groupId: string, token: string, actorId: string): Promise<string>;
   resolve(id: string): Promise<string>;
   revoked(id: string): Promise<void>;
-  /** `<shareBaseUrl>/g/<address>` for a group's public address; no request. */
   publicAddress(address: string): string;
 }
 
@@ -80,20 +79,17 @@ export function createChatInviteShares(deps: {
       } finally { clearTimeout(timer); }
     },
     async revoked(id) {
-      // The Chat Server revocation is authoritative; a failed public-page update
-      // must not turn a successfully revoked invitation into an apparent failure.
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const { value } = await request(`/api/chat-invites/${id}/revoked`);
           if (value?.revoked === true) return;
-        } catch { /* A later read still checks the authoritative invite. */ }
+        } catch { }
         if (!deps.current()) return;
       }
     },
   };
 }
 
-/** The incoming host is never a request target. Use the caller's original abort window. */
 export async function resolveChatInviteShare(id: string, signal: AbortSignal,
   baseUrl?: string): Promise<string> {
   if (!/^[A-Za-z0-9_-]{32}$/.test(id)) throw new Error('INVALID_INVITATION_LINK');

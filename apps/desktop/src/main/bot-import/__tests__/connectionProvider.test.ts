@@ -27,9 +27,6 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.unstubAllEnvs(); if (root) await fs.rm(root, { recursive: true, force: true }); });
 
-// #7629: the old provider advertised registered for an ordinary task, then
-// reported its legitimate empty list as a connection outage. Unit tier:
-// real provider + catalog entry points, only the caller environment is a fixture.
 it.each([false, true])('reports caller environment applicability without executing imported tools: %s', async available => {
   vi.mocked(readCompanionSessionEnvironment).mockReset().mockRejectedValue(new Error('must not load full environment'));
   vi.mocked(readCompanionSessionDiscovery).mockResolvedValue(available ? {
@@ -459,7 +456,6 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     await expect(client.listTools()).rejects.toThrow('OWNER_CHANGED');
   } finally {
     await client.close(); await config.instance.close();
-    // Dispose the cached healthy fixture process; failed catalogs already close theirs.
     await withImportedConnection(mcp[2]!, {}, () => {}, async () => { throw new Error('fixture cleanup'); }, { identity: scope.identity, signal: new AbortController().signal }).catch(() => {});
   }
 });
@@ -498,8 +494,6 @@ it('offers paginated private import setup only in the owning companion and masks
   } finally { await client.close(); await config.instance.close(); }
 });
 
-// Unit #9583: resource preparation shares the command deadline; a fake clock
-// crosses the limit during a vault read, before any command can be spawned.
 it.each(['deadline', 'cancel'])('enforces %s while restoring private Skill resources', async reason => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-command-deadline-'));
   let now = 1000;

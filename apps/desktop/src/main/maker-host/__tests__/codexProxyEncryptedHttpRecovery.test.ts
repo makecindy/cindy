@@ -1,15 +1,3 @@
-/**
- * WS 命中 invalid_encrypted_content 后经 426 落回 HTTP 的端到端恢复。
- *
- * 实测（2026-10-18）：任务从网关模型切到 ChatGPT 订阅后，订阅后端在 WS 上回 400
- * invalid_encrypted_content，但同一历史走 HTTP 时回 200 + 一条 SSE error 事件，从不回 400。
- * 只认 400/422 的 recoveryRules 因此永远不触发，每轮都以
- * "stream closed before response.completed" 失败。
- *
- * codexProxyHost.test.ts 把剥离链路整体 mock 成 no-op，看不到请求体是否真被清洗；本文件
- * 保留真实的 strip controller / active strip transform / recovery rule，只把上游换成本地
- * 模拟订阅后端的 server。
- */
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
+const agnesBase = 'https://apihub.agnes-ai.com/v1';
+vi.mock('node:https', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request(options: import('node:http').RequestOptions, callback: (res: IncomingMessage) => void) {
+    if (options.hostname !== 'apihub.agnes-ai.com') throw new Error('Unexpected HTTPS destination in loopback test');
+    return httpRequest({ ...options, protocol: 'http:', hostname: '127.0.0.1',
+      port: new URL(proxyUpstream.url).port, agent: false }, callback);
+  },
+}));
 const silentEncryptedRetry = vi.hoisted(() => ({ enabled: true }));
 
 vi.mock('../silent-encrypted-retry-store.js', async (importOriginal) => ({
@@ -25,8 +22,6 @@ vi.mock('../silent-encrypted-retry-store.js', async (importOriginal) => ({
   readSilentEncryptedRetrySettings: () => ({ enabled: silentEncryptedRetry.enabled }),
 }));
 
-// Proxy routing does not perform standby-share cloud mutations. Keep this
-// external writer outside the test process rather than booting the whole app.
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in proxy test'); },
 }));
@@ -51,7 +46,6 @@ vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
 });
-// 只把上游指向本地模拟 server；剥离相关的 transform / rule / controller 全部保持真实。
 vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/anthropic-compat-proxy')>();
   return {
@@ -62,10 +56,10 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         upstream: proxyUpstream.url,
         resolveOutboundProxy: () => null,
         resolveWebSocketUpstream: (ctx) => (opts.resolveWebSocketUpstream?.(ctx) ? proxyUpstream.url : null),
-        routingTransform: async (body, ctx) => ({
-          ...(await opts.routingTransform?.(body, ctx)),
-          upstreamOverride: proxyUpstream.url,
-        }),
+        routingTransform: async (body, ctx) => {
+          const decision = await opts.routingTransform?.(body, ctx);
+          return decision?.upstreamOverride === agnesBase ? decision : { ...decision, upstreamOverride: proxyUpstream.url };
+        },
       }),
   };
 });
@@ -91,7 +85,6 @@ const ENCRYPTED_ERROR = {
   },
 };
 
-// 历史来自另一个供应商：reasoning 的密文当前账号解不开。
 const HISTORY = {
   model: 'gpt-6.1-sol',
   stream: true,
@@ -109,10 +102,6 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-// Test value (#11278): exercise the production host/proxy/retry chain, which the
-// mocked codexProxyHost tests cannot cover. Minimal failure: a historic tool MP3
-// followed by attachment-free text receives this exact 400. Unit tier, ephemeral
-// loopback upstream only; no native transcript, account or provider is accessed.
 const AUDIO_ERROR = { error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } };
 const AUDIO_PART = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
 const AUDIO_HISTORY = {
@@ -179,7 +168,6 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
       await postReplay({ ...AUDIO_HISTORY, model: 'gpt-audio' });
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
-      // Switching back cannot resurrect the old marker.
       await postReplay(AUDIO_HISTORY);
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
 
@@ -195,7 +183,6 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       acceptsAudio = false;
       await postReplay(AUDIO_HISTORY);
       acceptsAudio = true;
-      // Same wire model on a different upstream must be tried with intact audio.
       proxyUpstream.url += '/alternate';
       await postReplay(AUDIO_HISTORY);
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
@@ -260,7 +247,6 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
     { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...AUDIO_ERROR }, rejectedField: 'input_audio' },
   ])('repairs $reason on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
     const httpBodies: string[] = [];
-    // 模拟 ChatGPT 订阅后端：WS 回 400 错误帧；HTTP 对同样的历史回 200 + SSE error，不给 400。
     const upstream = createServer(async (req, res) => {
       const body = await readBody(req);
       httpBodies.push(body);
@@ -296,7 +282,6 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
         message: JSON.stringify(JSON.parse(frame.toString())),
       })).toBe(reason);
 
-      // Codex 收到 426 后改发 HTTP，带着同一份历史。
       const replay = await new Promise<string>((resolve, reject) => {
         const req = httpRequest(`${proxyUrl}/v1/responses`, {
           method: 'POST',
@@ -315,7 +300,6 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
         expect(sent.input[2]).toEqual(AUDIO_HISTORY.input[2]);
         expect(sent.input[3]).toEqual(AUDIO_HISTORY.input[3]);
       }
-      // 可读的对话内容保持原样，只丢掉解不开的密文。
       expect(sent.input.filter((item) => item.type === 'message')).toEqual(
         history.input.filter((item) => item.type === 'message'),
       );
@@ -344,6 +328,71 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
     tool_choice: { type: 'web_search' },
   };
   const rejected = "Invalid JSON data: tools[1].type: unknown variant `web_search`, expected one of `function`, `web_search_preview`, `mcp`";
+
+  it.each([false, true])('completes Agnes search on the first outbound request (frozen=%s)', async frozen => {
+    const host = await import('../codex-proxy-host.desktop');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { getActiveCatalog, setCustomProviders } = await import('../active-catalog.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { clearSessionProvider, setSessionProvider } = await import('../session-provider-store.js');
+    const model = 'agnes-3.0-flash';
+    const provider = buildUserProvider({ id: 'cprov-agnes-fixture', name: 'Fixture', runtimes: { codex: {
+      baseUrl: agnesBase, wireProtocol: 'openai-responses', supportsImageGeneration: frozen, models: [{ id: model, name: model }],
+    } } });
+    const history = [{ role: 'user', content: 'look up the fixture' }];
+    const sent: Record<string, unknown>[] = [];
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req));
+      sent.push(body);
+      const accepted = req.url === '/v1/responses' && body.tools[1]?.type === 'web_search_preview'
+        && (body.tool_choice?.type !== 'allowed_tools' || body.tool_choice.tools[0]?.type === 'web_search_preview');
+      res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(accepted ? { id: 'resp_ok', output: [] } : { error: { message: rejected } }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'synthetic-key');
+      const routes = deriveCodexCustomProviderRoutes(getActiveCatalog()).filter(r => r.providerId === provider.id);
+      if (frozen) expect(routes).toHaveLength(1);
+      registerComposed('session-search', 'thread-search', '');
+      setSessionProvider('session-search', provider.id);
+      if (frozen) await host.ensureCodexCustomContextProxyReady('agnes-frozen', 'env-key', routes);
+      else await ensureCodexProxyReady();
+      const url = frozen ? host.getCodexCustomContextProxyEndpoint('agnes-frozen') + '/_cindy/custom-provider/' + routes[0]!.routeId + '/responses'
+        : getCodexProxyEndpoint() + '/v1/responses';
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: history, model }) });
+      expect(await response.text()).toContain('resp_ok');
+      expect(response.status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ model, input: history, tools: [ordinaryTool, { ...search, type: 'web_search_preview' }],
+        tool_choice: { type: 'web_search_preview' } });
+      const plain = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: 'hello', model, tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {} }] }) });
+      expect(await plain.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ input: 'hello', tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {}, type: 'web_search_preview' }] });
+      const restricted = { ...search, filters: { allowed_domains: ['example.org'] } };
+      const choice = { type: 'allowed_tools', mode: 'required', tools: [{ type: 'web_search' }] };
+      const negotiated = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ model, input: history, tools: [ordinaryTool, restricted], tool_choice: choice }) });
+      expect(await negotiated.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(4);
+      expect(sent[2]).toMatchObject({ input: history, tools: [ordinaryTool, restricted], tool_choice: choice });
+      expect(sent[3]).toMatchObject({ input: history, tools: [ordinaryTool, { ...restricted, type: 'web_search_preview' }],
+        tool_choice: { ...choice, tools: [{ type: 'web_search_preview' }] } });
+    } finally {
+      clearSessionProvider('session-search');
+      if (frozen) await host.releaseCodexCustomContextProxy('agnes-frozen');
+      setCustomProviderKeyReader(() => null);
+      setCustomProviders([]);
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 
   it.each([
     ['legacy', 200, 2],
@@ -389,8 +438,6 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
   });
 });
 
-// #9928: real host and loopback proxy. A WS rejection followed by a missing-ID
-// HTTP 404 must preserve the user's choice when the next error names ciphertext.
 it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted retry enabled=%s', async (enabled) => {
   const error = {
     type: 'error', status: 400,
@@ -544,7 +591,6 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
     const sibling = connect('thread-sibling');
     await Promise.all([once(socket, 'open'), once(sibling, 'open')]);
 
-    // Full replay drops reasoning items without encrypted_content while preserving native reasoning and compaction.
     const firstReply = once(socket, 'message');
     socket.send(JSON.stringify(fullReplay));
     await firstReply;
@@ -553,8 +599,6 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
       input: [nativeReasoning, compaction, userMessage],
     });
 
-    // Incremental frames (with previous_response_id) are left untouched; if Rustponses still rejects them
-    // (e.g. due to hosted-tool, compaction, or foreign ciphertext), armCodexHttpRecovery falls back to HTTP.
     const rejection = once(socket, 'message');
     socket.send(JSON.stringify(incrementalContinuation));
     const [frame] = await rejection;
@@ -569,7 +613,6 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
     })).toBe('unsupported_persisted_item_context');
     await closed;
 
-    // Next WS upgrade for this thread gets 426 so Codex switches to stateless HTTP; sibling WS stays open.
     const status = await new Promise<number | undefined>((resolve, reject) => {
       const retry = connect('thread-rustponses');
       retry.once('open', () => reject(new Error('expected HTTP fallback')));

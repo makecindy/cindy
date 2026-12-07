@@ -331,6 +331,9 @@
     "groupSentNamed": "Sent from group “{{name}}”",
     "groupSent": "Sent from a group",
     "sourceGroupId": "Group ID: {{id}}",
+    "groupRequestSent": "From group “{{group}}” · {{name}}",
+    "groupThreadSent": "Sent by “{{name}}” in a thread of “{{group}}”",
+    "groupViewChat": "View group chat",
     "selectText": "Select Text",
     "you": "You",
     "recentActivity": "Recent activity"
@@ -498,7 +501,12 @@
     "learnBusyBody": "A learning task is already running. Try again after it finishes.",
     "learnFailedBody": "Failed to start: {{detail}}",
     "unknownError": "Unknown error",
-    "goalNetworkResumed": "Network restored — resuming the goal"
+    "goalNetworkResumed": "Network restored — resuming the goal",
+    "taskMove": {
+      "moved": "Moved from {{from}} to {{to}}",
+      "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "anotherComputer": "another computer"
+    }
   },
   "queuePresentation": {
     "panel": {

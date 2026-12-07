@@ -1,19 +1,5 @@
 import { createHash } from 'node:crypto';
 
-/**
- * PluginHostToolPollGuard — 宿主侧对外部插件空载高频轮询 `cindy_helper` 历史工具的防护与观测。
- *
- * 仅在以下条件同时满足时触发温和节流（绝不返回错误引发插件死循环重试）：
- *  1. 目标是 `cindy_helper` 的只读历史查询工具；
- *  2. 插件当前没有活跃用户手势且没有在途 Agent `ghost_call`；
- *  3. 同一插件在滑动窗口内以**完全相同参数**连续调用达到阈值（分页拉取每次 cursor 不同，
- *     不受影响）。
- *
- * 触发后：
- *  - 将后续同参空载轮询平滑节流到最小间隔（默认 2.5s），把 ~0.55s 轮询压低 ≥4 倍；
- *  - 每 60s 最多输出一条结构化 WARN 诊断（只含 pluginId / server / tool / 频率，不含参数正文）；
- *  - 抑制重复的逐次 INFO 返回日志，避免主日志被空载轮询刷屏。
- */
 export const READONLY_HISTORY_HELPER_TOOLS: ReadonlySet<string> = new Set([
   'list_sessions',
   'get_chat_history',
@@ -32,7 +18,6 @@ export const DEFAULT_POLL_MAX_DELAY_MS = 30_000;
 const MAX_TRACKED_KEYS = 256;
 
 export interface PluginHostToolPollGuardOptions {
-  /** True when the plugin currently has a foreground user gesture or in-flight agent tool call. */
   isForegroundActive?: (pluginId: string) => boolean;
   windowMs?: number;
   threshold?: number;
@@ -46,11 +31,8 @@ export interface PluginHostToolPollGuardOptions {
 
 interface PollBucket {
   timestamps: number[];
-  /** Sticky latch: stays true while identical idle polls continue without a full quiet window. */
   pollingActive: boolean;
-  /** Earliest timestamp the next execution is allowed (re-checked on wake even under backlog cap). */
   nextExecAt: number;
-  /** Staggered wake hint for concurrent arrivals, bounded by maxDelayMs. */
   nextWakeAt: number;
   lastTouchedAt: number;
 }
@@ -119,7 +101,6 @@ export class PluginHostToolPollGuard {
     const nowMs = this.now();
     const key = `${input.pluginId}\0${input.server}\0${input.tool}\0${hashArgs(input.argsJson)}`;
     const bucket = this.getOrCreateBucket(key, nowMs);
-    // Only exit sticky idle-poll state after a full quiet window with zero arrivals.
     if (bucket.pollingActive && nowMs - bucket.lastTouchedAt >= this.windowMs) {
       bucket.pollingActive = false;
     }
@@ -149,8 +130,6 @@ export class PluginHostToolPollGuard {
       });
     }
 
-    // Re-check and claim `nextExecAt` on wake so even when concurrent unawaited setInterval
-    // polls saturate `maxDelayMs`, consecutive executions are strictly >= minIntervalMs apart.
     let totalDelayMs = 0;
     while (input.current()) {
       const curNow = this.now();
