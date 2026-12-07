@@ -5,13 +5,15 @@ import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupCha
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
-import type { HostCompanionReadSource } from '../agent/companion-runtime.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
+import type { CompanionReadAdmission, CompanionReadAuthority, HostCompanionReadSource } from '../agent/companion-runtime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
 type Active = HostCompanionReadSource;
 
 export interface CompanionCloudReadDeps {
   runtime(): Active | null;
+  readAuthority(): CompanionReadAuthority | undefined;
   assertWritable(): void;
   holdGeneration(): number;
   readDb?(): ReturnType<typeof getCurrentDbClientSnapshot>;
@@ -35,32 +37,38 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
 
   return {
     captureReplyScope() {
-      const scope = capture();
-      const authorization = deps.runtime()?.replyAuthorization();
-      return () => scope.ownerCurrent() && deps.runtime()?.replyAuthorization() === authorization;
+      return captureReplyIdentity(readDb, deps.readAuthority, () => deps.readAuthority()?.capabilityRevision);
     },
-    async read<T>(ctx: HostIpcHandlerContext, read: (runtime: Active, access: {
-      signal: AbortSignal; assertCurrent(): void; assertWritable(): void;
-    }) => Promise<T>) {
+    async read<T>(ctx: HostIpcHandlerContext, read: (runtime: Active, access: CompanionReadAdmission) => Promise<T>, botId?: string) {
       const scope = capture();
       const assertCurrent = () => {
         ctx.signal.throwIfAborted();
         if (!scope.ownerCurrent() || !matchesHostIpcOwnerStamp(scope.owner, ctx.owner)) throw new HostIpcOwnerScopeChangedError();
       };
       assertCurrent();
+      const readIdentity = () => {
+        const authority = deps.readAuthority();
+        return botId === undefined ? authority?.revision : authority?.actors.get(botId);
+      };
+      const authorizationCurrent = captureReplyIdentity(deps.readAuthority, () => deps.readAuthority()?.capabilityRevision, readIdentity);
+      ctx.registerReplyCheck?.(authorizationCurrent);
       const runtime = deps.runtime();
       if (!scope.db || scope.db.userId !== scope.owner?.dataOwnerId || !runtime) {
         deps.assertWritable();
         throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       }
-      const assertWritable = () => {
+      const assertAuthorized = () => {
         assertCurrent();
+        if (!authorizationCurrent()) throw new HostIpcOwnerScopeChangedError();
+      };
+      const assertWritable = () => {
+        assertAuthorized();
         deps.assertWritable();
         if (deps.holdGeneration() !== scope.hold)
           throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed; retry the companion read');
       };
       try {
-        return await read(runtime, { signal: ctx.signal, assertCurrent, assertWritable });
+        return await read(runtime, { signal: ctx.signal, assertCurrent: assertAuthorized, assertWritable, registerReplyCheck: ctx.registerReplyCheck });
       } catch (error) {
         assertCurrent();
         const status = (error as { status?: unknown } | null)?.status;
@@ -114,7 +122,7 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
   return {
     'maker:companion-cloud:state': (_args, ctx) => reads().read(ctx, active => active.readCloudState()),
     'maker:companion-cloud:home-choices': ([id], ctx) => reads().read(ctx,
-      (active, access) => active.readCloud(access, runtime => runtime.homeChoices(id as string))),
+      (active, access) => active.readCloud(access, runtime => runtime.homeChoices(id as string)), id as string),
     'maker:companion-cloud:cindy-copies': (_args, ctx) => reads().read(ctx,
       (active, access) => active.readCloud(access, runtime => runtime.cindyCopies())),
     'maker:companion-cloud:transcript': ([id, cursor], ctx) => {
@@ -122,7 +130,7 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
         throwIpcError('INVALID_PARAMS', 'Invalid cursor');
       }
       return reads().read(ctx, (active, access) => active.readCloud(access,
-        (runtime, write) => runtime.transcript(id as string, typeof cursor === 'string' ? cursor : undefined, write)));
+        (runtime, write) => runtime.transcript(id as string, typeof cursor === 'string' ? cursor : undefined, write)), id as string);
     },
     'maker:companion-cloud:attachment': ([id, mediaId], ctx) => {
       if (typeof mediaId !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(mediaId)) {
@@ -131,7 +139,7 @@ export function companionCloudBindings(getReads: () => CompanionCloudReadPort | 
       return reads().read(ctx, (active, access) => active.readCloud(access, async (runtime, write) => {
         const { name, category, mimeType, size, url, path } = await runtime.attachment(id as string, mediaId, write);
         return { id: mediaId, name, category, mimeType, size, url, path };
-      }));
+      }), id as string);
     },
   };
 }

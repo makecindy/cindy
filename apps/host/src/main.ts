@@ -3055,6 +3055,7 @@ const imBindingReads = createHostImBindingReads({
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const companionCloudReads = createHostCompanionCloudReadPort({
   runtime: () => companionAssembly?.cloudReads() ?? null,
+  readAuthority: () => companionAssembly?.readAuthority(),
   assertWritable: assertHostIpcWritable,
   readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   holdGeneration: taskWriteAdmission.profileHoldGeneration,

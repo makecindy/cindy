@@ -137,15 +137,19 @@ export function createHostIpcRoute(deps) {
     }
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
+    const replyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      registerReplyCheck(check) { replyChecks.push(check); },
     });
     let result;
     let isReplyCurrent;
+    const replyScopeIsCurrent = () => ownerIsCurrent(ctx.owner)
+      && (isReplyCurrent?.() ?? true) && replyChecks.every(check => check());
     try {
       if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
@@ -156,7 +160,7 @@ export function createHostIpcRoute(deps) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return { ...handlerFailure(error, signal), replyScopeIsCurrent: () => ownerIsCurrent(ctx.owner) };
+      return { ...handlerFailure(error, signal), replyScopeIsCurrent };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.
@@ -165,8 +169,8 @@ export function createHostIpcRoute(deps) {
     }
     // Names the field, never the value.
     const mismatch = checkHostIpcValue(entry.result, result, 'result');
-    const replyScopeIsCurrent = isReplyCurrent && (() => ownerIsCurrent(ctx.owner) && isReplyCurrent());
-    return { status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent };
+    return { status: 200, body: { ok: true, result }, mismatch,
+      replyScopeIsCurrent: isReplyCurrent || replyChecks.length ? replyScopeIsCurrent : undefined };
   }
 
   return {

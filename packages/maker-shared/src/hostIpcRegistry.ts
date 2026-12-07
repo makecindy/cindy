@@ -97,6 +97,7 @@ export interface HostIpcHandlerContext {
   readonly nativeHostInstance?: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
 }
 
 /**

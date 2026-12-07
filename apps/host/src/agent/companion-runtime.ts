@@ -1,3 +1,4 @@
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
@@ -20,6 +21,7 @@ type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string 
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
 type RoomMedia = ReturnType<typeof createChatMediaCore> & { dispose?(): void };
 
+const REPLY_ROOM_LIMIT = 1024;
 const REGISTRY_REFRESH_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 30_000;
 const RETIREMENT_RETRY_MS = 60_000;
@@ -66,11 +68,19 @@ export interface CompanionReadAdmission {
   signal: AbortSignal;
   assertCurrent(): void;
   assertWritable(): void;
+  registerReplyCheck?(check: () => boolean): void;
 }
 
-type ReadAuthority = { key: string; revision: number };
+type ActorAuthority = { key: string };
+export function createHostCompanionAuthority() {
+  return {
+    key: '', revision: 0, capability: '', capabilityRevision: 0,
+    actors: new Map<string, ActorAuthority>(), rooms: new Map<string, object>(),
+  };
+}
+export type CompanionReadAuthority = ReturnType<typeof createHostCompanionAuthority>;
+
 export interface HostCompanionReadSource {
-  replyAuthorization(): string;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
   readCloudState(): ReturnType<typeof companionCloudView>;
 }
@@ -78,7 +88,7 @@ export interface HostCompanionReadSource {
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
   endpoint: string;
-  readAuthority?: ReadAuthority;
+  readAuthority?: CompanionReadAuthority;
   selfDeviceId: string;
   current(): boolean;
   request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
@@ -121,30 +131,71 @@ export function startHostCompanionRuntime(ports: {
   const retirements = new Map<string, Promise<boolean>>();
   const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
-  const readAccess = new AsyncLocalStorage<CompanionReadAdmission>();
+  const readAccess = new AsyncLocalStorage<RoomRead>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
   const assertActionAccess = () => {
     const action = actionAccess.getStore();
     if (action?.active) action.assertAccess();
   };
-  const authority = ports.readAuthority ?? { key: '', revision: 0 };
+  const authority = ports.readAuthority ?? createHostCompanionAuthority();
   function publishReadAuthority(next: Registry | null) {
-    const key = next && JSON.stringify([ports.endpoint, ports.selfDeviceId, next.humanActorId, next.enabled,
-      next.companionStore, next.directRoomClaim, next.registeredActors.filter(actor => actor.kind === 'bot')
-        .map(actor => JSON.stringify([actor.externalId, actor.id, actor.homeDeviceId ?? null, !!actor.disabled])).sort()]);
-    if ((key ?? '') === authority.key) return;
-    authority.key = key ?? '';
-    authority.revision++;
+    const capability = next ? JSON.stringify([ports.endpoint, ports.selfDeviceId, next.humanActorId, next.enabled,
+      next.companionStore, next.directRoomClaim]) : '';
+    if (capability !== authority.capability) {
+      authority.capability = capability;
+      authority.capabilityRevision++;
+    }
+    const actors = new Map<string, ActorAuthority>();
+    const keys: string[] = [];
+    for (const actor of next?.registeredActors ?? []) {
+      if (actor.kind !== 'bot' || actor.disabled) continue;
+      const key = JSON.stringify([actor.id, actor.externalId, actor.homeDeviceId ?? null]);
+      const previous = authority.actors.get(actor.id);
+      const identity = previous?.key === key ? previous : { key };
+      if (!actors.has(actor.id)) actors.set(actor.id, identity);
+      if (!actors.has(actor.externalId)) actors.set(actor.externalId, identity);
+      keys.push(key);
+    }
+    authority.actors = actors;
+    const key = JSON.stringify(keys.sort());
+    if (key !== authority.key) {
+      authority.key = key;
+      authority.revision++;
+    }
   }
-  const replyAuthorization = () => JSON.stringify([authority.key, authority.revision]);
+  type RoomRead = CompanionReadAdmission & { rooms: Map<string, { isCurrent(): boolean }> };
+  function scopeRoom(route: string, read: RoomRead | undefined) {
+    const room = /^\/conversations\/([0-9a-f-]{1,64})\/(?:messages\?|media\/)/i.exec(route)?.[1];
+    if (!room) return;
+    let guard = read?.rooms.get(room);
+    if (read && !guard) {
+      if (!authority.rooms.has(room)) {
+        const oldest = authority.rooms.keys().next().value;
+        if (authority.rooms.size >= REPLY_ROOM_LIMIT && oldest !== undefined) authority.rooms.delete(oldest);
+        authority.rooms.set(room, {});
+      }
+      guard = { isCurrent: captureReplyIdentity(() => authority.rooms.get(room)) };
+      const captured = guard;
+      read.rooms.set(room, captured);
+      read.registerReplyCheck?.(() => captured.isCurrent());
+    }
+    return (error: unknown) => {
+      const status = (error as { status?: number } | null)?.status;
+      if (status !== 403 && status !== 404) return;
+      if (authority.rooms.has(room)) authority.rooms.set(room, {});
+      // This request may report its own denial. Older replies keep the old proof.
+      if (guard) guard.isCurrent = captureReplyIdentity(() => authority.rooms.get(room));
+    };
+  }
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
   const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
     check();
     assertActionAccess();
     gate.check();
+    const read = readAccess.getStore();
+    const denied = method === 'GET' ? scopeRoom(path, read) : undefined;
     try {
-      const read = readAccess.getStore();
       const beforeDispatch = read && (() => {
         if (method === 'GET') read.assertCurrent();
         else read.assertWritable();
@@ -157,6 +208,7 @@ export function startHostCompanionRuntime(ports: {
       read?.assertCurrent();
       return result;
     } catch (error) {
+      denied?.(error);
       gate.observe(error);
       throw error;
     }
@@ -644,20 +696,19 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy, replyAuthorization,
+    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
     async readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>) {
       admission.assertCurrent();
       const active = runtime;
-      const authorization = replyAuthorization();
       const assertCurrent = () => {
         admission.assertCurrent();
-        if (!current() || identityBlocked || !registry?.isFresh() || replyAuthorization() !== authorization)
+        if (!current() || identityBlocked || !registry?.isFresh())
           throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       };
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       assertCurrent();
       const assertWritable = () => { assertCurrent(); admission.assertWritable(); };
-      const result = await readAccess.run({ ...admission, assertCurrent, assertWritable }, () => read(active, assertWritable));
+      const result = await readAccess.run({ ...admission, assertCurrent, assertWritable, rooms: new Map() }, () => read(active, assertWritable));
       assertCurrent();
       return result;
     },
@@ -719,11 +770,9 @@ export function startHostCompanionRuntime(ports: {
           : [];
       }));
       const transcripts = createCompanionTranscriptCache();
-      const heldAuthorization = replyAuthorization();
       const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
       const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
       return {
-        replyAuthorization: () => heldAuthorization,
         readCloudState() {
           check();
           const disk = ports.host.openState(ports.endpoint, authority.humanActorId, isHeldScopeCurrent);
@@ -741,12 +790,15 @@ export function startHostCompanionRuntime(ports: {
             async transcript(botId, before) {
               const room = known.get(botId);
               if (!room) return unavailable();
+              const read = { ...admission, rooms: new Map() };
               const api: CompanionApi = async <T>(route: string) => {
                 assertCurrent();
                 gate.check();
+                const denied = scopeRoom(route, read);
                 try {
                   return await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true);
                 } catch (error) {
+                  denied?.(error);
                   gate.observe(error);
                   throw error;
                 }

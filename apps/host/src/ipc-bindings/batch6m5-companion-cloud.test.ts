@@ -26,9 +26,9 @@ import { readHostCompanionDirectory } from '../agent/companion-directory.js';
 import { createHostServerApi } from '../server-api.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createCompanionAttachmentStage, createHostCompanionMedia } from '../agent/companion-media.js';
-import { startHostCompanionRuntime } from '../agent/companion-runtime.js';
+import { createHostCompanionAuthority, startHostCompanionRuntime } from '../agent/companion-runtime.js';
 import { holdError } from '../agent/profile-hold.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { createEventHub } from '../events.mjs';
 import { createHostServer } from '../server.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
@@ -66,6 +66,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let db = { client: {} as DbClient, clientEpoch: 1, userId: owner.dataOwnerId };
   let held = false;
   let enabled = true;
+  let other = cold;
   let messageStatus = 200;
   let deviceError: string | undefined;
   let renewals = 0;
@@ -123,11 +124,12 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   const devices = [{ deviceId: 'remote-home', name: 'Office', online: true, remoteControlEnabled: true }, {
     deviceId: 'local', name: 'Laptop', online: true, remoteControlEnabled: true, isSelf: true,
   }] as DeviceLinkDeviceView[];
+  const authority = createHostCompanionAuthority();
   const runtime = startHostCompanionRuntime({
     entry: {
       async readRegistry() {
         return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: enabled && !options.empty ? [known, cold] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
+          registeredActors: enabled && !options.empty ? [known, other] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -136,7 +138,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       invokeSettingsAction: async () => assert.fail('read invoked settings action'),
       dispose() {},
     },
-    endpoint: cloudBase, selfDeviceId: 'local', current: () => activeOwner === owner,
+    endpoint: cloudBase, selfDeviceId: 'local', readAuthority: authority, current: () => activeOwner === owner,
     async request<T>(route: string, signal: AbortSignal, method = 'GET', body?: unknown, _actor?: string,
       assertCurrent?: () => void, readOnly?: boolean, _prepare?: () => Promise<void> | void, beforeDispatch?: () => void) {
       assertCurrent?.();
@@ -181,14 +183,14 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let source: import('../agent/companion-runtime.js').HostCompanionReadSource | null = runtime;
   const assertWritable = () => { if (held) throw holdError('Fixture profile held'); };
   const port = createHostCompanionCloudReadPort({
-    runtime: () => source, readOwner: () => activeOwner, readDb: () => db, holdGeneration: () => holdGeneration, assertWritable,
+    runtime: () => source, readAuthority: () => authority, readOwner: () => activeOwner, readDb: () => db, holdGeneration: () => holdGeneration, assertWritable,
   });
   const assembly = testAssemblyContext({ profileDir: profile, assertWritable, companionCloudReads: () => port });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['companion-cloud'];
   assert.ok(bindings);
   const route = createSkillhubHostIpcRoute({
     instanceId, entries: HOST_IPC_FAMILIES['companion-cloud'], bindings,
-    readOwnerStamp: () => activeOwner, captureReplyScope: port.captureReplyScope, assertWritable,
+    readOwnerStamp: () => activeOwner, captureReplyScope: createHostReplyScopes(assembly), assertWritable,
   });
   const auth = () => ({ ...activeOwner, canEnterApp: true });
   const events = createEventHub();
@@ -233,6 +235,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     },
     async disableCloud() { enabled = false; await runtime.refresh(); },
     refresh: runtime.refresh,
+    async moveOther() { other = { ...cold, homeDeviceId: 'other-home' }; await runtime.refresh(); },
     setMessageStatus(status: number) { messageStatus = status; },
     setDeviceError(code?: string) { deviceError = code; },
     directoryEffects: () => [renewals, invalidations],
@@ -501,3 +504,62 @@ test('held state observes a notice cleared by a separate embedded profile writer
   assert.equal(await notices(), undefined);
   assert.deepEqual(f.fingerprint(), bytes);
 });
+
+
+test('an already disabled state read survives only a profile hold', async t => {
+  const f = await fixture(t, { empty: true });
+  await f.disableCloud();
+  const gate = f.beforeFinalReply();
+  const pending = f.request('state');
+  await gate.entered;
+  f.holdAndDispose();
+  gate.release();
+  assert.equal((await pending as { enabled: boolean }).enabled, false);
+  assert.equal(f.replies.at(-1), 200);
+  assert.deepEqual(f.cloudTraffic, []);
+});
+
+test('moving a different companion preserves the selected home choices reply', async t => {
+  const f = await fixture(t);
+  const expected = await f.request('home-choices', 'known');
+  const gate = f.beforeFinalReply();
+  const pending = f.request('home-choices', 'known');
+  await gate.entered;
+  await f.moveOther();
+  assert.deepEqual(await f.request('home-choices', 'known'), expected);
+  gate.release();
+  assert.deepEqual(await pending, expected);
+});
+
+for (const held of [false, true]) {
+  test(`a denied room fences an older HTTP transcript reply (held=${held})`, async t => {
+    const f = await fixture(t);
+    if (held) f.holdAndDispose();
+    const gate = f.beforeFinalReply();
+    const pending = Promise.allSettled([f.request('transcript', 'known')]);
+    await gate.entered;
+    f.setMessageStatus(403);
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    assert.equal(f.replies.at(-1), 403);
+    gate.release();
+    const [settled] = await pending;
+    assert.equal(f.replies.at(-1), 409);
+    assert.equal(settled?.status, 'rejected');
+    assert.match(String(settled.reason), /OWNER_CHANGED/);
+  });
+}
+
+for (const change of ['changeDb', 'disableCloud'] as const) {
+  test(`a business error rechecks companion scope at HTTP write (${change})`, async t => {
+    const f = await fixture(t);
+    const gate = f.beforeFinalReply();
+    const pending = Promise.allSettled([f.request('transcript', 'absent')]);
+    await gate.entered;
+    await f[change]();
+    gate.release();
+    const [settled] = await pending;
+    assert.equal(f.replies.at(-1), 409);
+    assert.equal(settled?.status, 'rejected');
+    assert.match(String(settled.reason), /OWNER_CHANGED/);
+  });
+}

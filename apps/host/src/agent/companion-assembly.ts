@@ -15,7 +15,7 @@ import type { createInputQueue } from './input-queue.mjs';
 import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
 import { createHostCompanionLocal } from './companion-local.js';
-import { startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
+import { createHostCompanionAuthority, startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
 import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
@@ -71,7 +71,7 @@ export function createHostCompanionAssembly(ports: {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
   let heldReads: HostCompanionReadSource | null = null;
   let attachmentStage = createCompanionAttachmentStage();
-  let readAuthority = { key: '', revision: 0 };
+  let readAuthority = createHostCompanionAuthority();
   let knownSnapshot: CurrentDbClientSnapshot | null = null;
   const knownSessions = new Map<string, string>();
 
@@ -99,10 +99,11 @@ export function createHostCompanionAssembly(ports: {
       stop();
       attachmentStage.dispose();
       attachmentStage = createCompanionAttachmentStage();
-      readAuthority = { key: '', revision: 0 };
+      readAuthority = createHostCompanionAuthority();
     },
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
+    readAuthority: () => readAuthority,
     hold() {
       const scope = capture(true);
       const previous = bound;
