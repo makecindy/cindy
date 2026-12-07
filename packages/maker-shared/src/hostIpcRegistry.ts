@@ -112,6 +112,7 @@ export const HOST_IPC_PROTOCOL = 1;
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
+export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;

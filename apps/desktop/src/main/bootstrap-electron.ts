@@ -523,6 +523,7 @@ import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { createHostGitWatchClient } from './host-git-watch';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -1694,6 +1695,7 @@ function installHostClientMode(): boolean {
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
   hostManagementIpcProxy = ipcProxy;
+  const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp);
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1723,6 +1725,10 @@ function installHostClientMode(): boolean {
       if (entry.channel === 'ghosts:ui-prompts') {
         const result = await ipcProxy.invoke(entry, args, document);
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
+      if (entry.channel === 'git-context:watch' || entry.channel === 'git-context:unwatch') {
+        if (args.length !== 1) throwIpcError('INVALID_PARAMS', 'Expected one workdir');
+        return gitWatchClient.change(document, args[0], entry.channel === 'git-context:watch');
       }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);
@@ -1965,6 +1971,7 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
+    onGitWatchStream: gitWatchClient.update,
     beforeEvents: async (signal) => {
       ipcProxy.invalidate();
       const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
@@ -2042,12 +2049,12 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected') {
+      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
           }
         }
         return;

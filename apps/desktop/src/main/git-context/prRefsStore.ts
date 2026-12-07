@@ -59,9 +59,9 @@ function prRefColumns() {
   return { ...getTableColumns(sessionPrRefs), priority: manualPrPriority().as('priority') };
 }
 
-let onRefsChanged: ((sessionId: string) => void) | null = null;
+let onRefsChanged: ((sessionId: string, client: DbClient) => void) | null = null;
 
-export function setPrRefsChangedListener(cb: (sessionId: string) => void): void {
+export function setPrRefsChangedListener(cb: (sessionId: string, client: DbClient) => void): void {
   onRefsChanged = cb;
 }
 
@@ -396,7 +396,7 @@ async function reconcilePrRefsForSession(
     if (scope && !scope.isCurrent()) return;
     const after = await readRefs();
     if ((!scope || scope.isCurrent()) && JSON.stringify(before) !== JSON.stringify(after)) {
-      onRefsChanged?.(sessionId);
+      onRefsChanged?.(sessionId, dbClient);
     }
   } finally {
     release?.();
@@ -678,6 +678,6 @@ async function managePrRefsWithinWrite(
       desc(sessionPrRefs.lastSeenAt),
     );
   assertScope();
-  if (action.action !== 'list') onRefsChanged?.(sessionId);
+  if (action.action !== 'list') onRefsChanged?.(sessionId, dbClient);
   return result.map(rowToSessionPrRef);
 }

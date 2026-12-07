@@ -6,18 +6,17 @@ import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_CHANGED } from '../../../desktop
 import type { HostAssemblyEvent, HostFamilyAssembly } from './context.ts';
 import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 
-const GITHUB_CONNECTED = 'git-context:github-connected';
+const GITHUB_PUSH_CHANNELS = ['git-context:github-connected', 'git-context:changed', 'git-context:pr-refs-changed'];
 
-const before = (event: HostAssemblyEvent) => (event.type === 'plugin_push' && event.channel === GITHUB_CONNECTED)
-  || (event.type === 'plugin_push' && event.channel === IM_BINDING_CHANGED);
+const expectedChannels = [...GITHUB_PUSH_CHANNELS, IM_BINDING_CHANGED];
 
-test('the composed predicate answers every event as the main.ts predicate before the move did', () => {
+test('the composed predicate protects the declared GitHub and IM pushes', () => {
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.nativeOwnerPushChannels)
     .map(entry => [entry.family, entry.nativeOwnerPushChannels]),
-  [['git-github', [GITHUB_CONNECTED]], ['im-bindings', [IM_BINDING_CHANGED]]]);
+  [['git-github', GITHUB_PUSH_CHANNELS], ['im-bindings', [IM_BINDING_CHANGED]]]);
   const requiresNativeOwnerEvent = createHostNativeOwnerEvents();
   const channels = [
-    GITHUB_CONNECTED, IM_BINDING_CHANGED, 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
+    ...expectedChannels, 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
     ...Object.values(HOST_IPC_FAMILIES).flat().map(entry => entry.channel),
   ];
   const events: HostAssemblyEvent[] = [{ type: 'plugin_push' }, { type: 'plugin_push', channel: 7 }];
@@ -25,8 +24,7 @@ test('the composed predicate answers every event as the main.ts predicate before
     for (const type of ['plugin_push', 'session_update', 'host_status']) events.push({ type, channel });
   }
   const admitted = events.filter(requiresNativeOwnerEvent);
-  assert.deepEqual(events.map(requiresNativeOwnerEvent), events.map(before));
-  assert.deepEqual(admitted.map(event => event.channel), [GITHUB_CONNECTED, IM_BINDING_CHANGED]);
+  assert.deepEqual(admitted, expectedChannels.map(channel => ({ type: 'plugin_push', channel })));
 });
 
 test('a push channel declared by two families, or an empty declaration, stops startup', () => {
