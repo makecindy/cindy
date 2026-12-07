@@ -62,7 +62,11 @@ const h = vi.hoisted(() => ({
   prepareSharedTaskClosure: vi.fn(async (_sessionId: string, _database: unknown): Promise<{ sessionId: string; marker: number; rowIds: number[] } | null> => null),
   rollbackSharedTaskClosure: vi.fn(async (_database: unknown, _prepared: unknown) => undefined),
   finalizeSharedTaskClosure: vi.fn(async (_database: unknown, _prepared: unknown) => undefined),
-  commitBotProfileDeletion: vi.fn(async (): Promise<{ status: 'archived' | 'deleted'; sessionIds: string[] }> => ({ status: 'archived', sessionIds: [] })),
+  commitBotProfileDeletion: vi.fn(async (): Promise<{
+    status: 'archived' | 'deleted';
+    sessionIds: string[];
+    sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+  }> => ({ status: 'archived', sessionIds: [], sessionStates: [] })),
   tapWindowBroadcast: vi.fn(),
   windows: [] as Array<{
     trusted?: boolean;
@@ -484,7 +488,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.commitBotProfileDeletion.mockReset();
   h.relocate.mockImplementation(async () => ({ persistedSdkSessionId: null }));
-  h.commitBotProfileDeletion.mockResolvedValue({ status: 'archived', sessionIds: [] });
+  h.commitBotProfileDeletion.mockResolvedValue({ status: 'archived', sessionIds: [], sessionStates: [] });
   h.closeSession.mockClear();
   h.routeLock.mockImplementation(async (_sessionId, task) => task());
   h.touchRecentWorkdir.mockImplementation(async () => true);
@@ -971,23 +975,77 @@ describe('local-db:sessions:update handler wiring', () => {
       .rejects.toThrow('write failed');
     expect(getAttentionCount()).toBe(2);
 
-    h.commitBotProfileDeletion.mockResolvedValueOnce({ sessionIds: ['bot-task'], status: 'deleted' });
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-task'],
+      status: 'deleted',
+      sessionStates: [{ id: 'bot-task', status: 'deleted', source: 'desktop' }],
+    });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], false);
     expect(getAttentionCount()).toBe(1);
   });
 
   it('preserves attention when Bot history is retained or the owner changes', async () => {
     markSessionNeedsAttention('bot-task');
-    h.commitBotProfileDeletion.mockResolvedValueOnce({ sessionIds: ['bot-task'], status: 'archived' });
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-task'],
+      status: 'archived',
+      sessionStates: [{ id: 'bot-task', status: 'archived', source: 'desktop' }],
+    });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], true);
     expect(getAttentionCount()).toBe(1);
 
     h.captureOwnerScope = true;
     h.commitBotProfileDeletion.mockImplementationOnce(async () => {
       h.ownerCurrent = false;
-      return { sessionIds: ['bot-task'], status: 'deleted' };
+      return {
+        sessionIds: ['bot-task'],
+        status: 'deleted',
+        sessionStates: [{ id: 'bot-task', status: 'deleted', source: 'desktop' }],
+      };
     });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], false);
+    expect(getAttentionCount()).toBe(1);
+  });
+
+  // #16278 / #10688: a single keepTaskHistory=true deletion commits mixed
+  // per-session terminal states (blank canonical tasks and hidden lanes stay
+  // source='bot' and become 'deleted', interacted tasks become archived desktop
+  // history, and project tasks retain their original source). Broadcasts and
+  // attention clearing must follow each task's committed state.
+  it('broadcasts and cleans up per-session committed states during Bot deletion', async () => {
+    markSessionNeedsAttention('bot-blank');
+    markSessionNeedsAttention('bot-used');
+    markSessionNeedsAttention('bot-lane');
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-used', 'bot-blank', 'bot-lane', 'project-sched'],
+      status: 'archived',
+      sessionStates: [
+        { id: 'bot-used', status: 'archived', source: 'desktop' },
+        { id: 'bot-blank', status: 'deleted', source: 'bot' },
+        { id: 'bot-lane', status: 'deleted', source: 'bot' },
+        { id: 'project-sched', status: 'archived', source: 'scheduler' },
+      ],
+    });
+
+    await deleteBotProfileAndDetachSessionsInDb(
+      'bot',
+      ['bot-used', 'bot-blank', 'bot-lane'],
+      true,
+      ['project-sched'],
+    );
+
+    const patches = h.tapWindowBroadcast.mock.calls
+      .filter((call) => call[0] === 'local-db:sessions:patched')
+      .map((call) => call[1] as { sessionId?: string; patch?: Record<string, unknown> });
+    expect(patches).toEqual(
+      expect.arrayContaining([
+        { sessionId: 'bot-used', patch: { status: 'archived', source: 'desktop' } },
+        { sessionId: 'bot-blank', patch: { status: 'deleted', source: 'bot' } },
+        { sessionId: 'bot-lane', patch: { status: 'deleted', source: 'bot' } },
+        { sessionId: 'project-sched', patch: { status: 'archived', source: 'scheduler' } },
+      ]),
+    );
+    // Only soft-deleted sessions clear attention; retained archived history keeps it.
     expect(getAttentionCount()).toBe(1);
   });
 
@@ -2166,6 +2224,7 @@ describe('local-db:sessions:update handler wiring', () => {
     h.commitBotProfileDeletion.mockResolvedValue({
       status: keepTaskHistory ? 'archived' : 'deleted',
       sessionIds: ['bot-local', 'bot-local'],
+      sessionStates: [{ id: 'bot-local', status: keepTaskHistory ? 'archived' : 'deleted', source: 'desktop' }],
     });
 
     await deleteBotProfileAndDetachSessionsInDb('bot-1', ['bot-local'], keepTaskHistory);
@@ -3568,6 +3627,7 @@ describe('task snooze persistence', () => {
       broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
       resolvePermissionMode: (_target, saved) => saved,
       getLiveSession: () => ({ stablePermissionModeState: { mode: 'default' }, setPermissionMode }),
+      closeSession: vi.fn(async () => {}),
     });
 
     // Mismatched expected baseline must no-op.
@@ -3592,6 +3652,49 @@ describe('task snooze persistence', () => {
         runtimeBaselineRecoveryPending: false,
       }),
     });
+  });
+
+  // 测试价值：活跃引擎拒绝恢复的权限档时，createRetireScheduledBaseline 曾吞掉错误，基线已清、
+  // 界面显示恢复档，引擎却继续按定时档跑后续回合；须关闭该实例，让下一回合按落定的档重建。tier：unit。
+  it('closes the live session when it rejects the restored permissionMode', async () => {
+    const sessionId = 'retire-sched-live-reject';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retire-reject',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'plan',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retire Reject', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'acceptEdits', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+
+    const live = {
+      stablePermissionModeState: { mode: 'acceptEdits' },
+      setPermissionMode: vi.fn(async () => { throw new Error('set_config_option failed'); }),
+    };
+    const closeSession = vi.fn(async () => {});
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retire = createRetireScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+      resolvePermissionMode: (_target, saved) => saved,
+      getLiveSession: () => live,
+      closeSession,
+    });
+
+    expect(await retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(true);
+
+    expect(live.setPermissionMode).toHaveBeenCalledWith('plan');
+    expect(closeSession).toHaveBeenCalledWith(sessionId);
+    expect(h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(sessionId)).toEqual({ baseline: null, permissionMode: 'plan' });
   });
 
   // 2026-11-27 回归：globalMemoryTidyRuntime 曾向 broadcastSessionPatched 传数字 updatedAt，

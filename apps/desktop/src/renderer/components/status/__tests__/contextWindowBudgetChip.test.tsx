@@ -356,6 +356,27 @@ describe('ContextWindowBudgetChip', () => {
     expect(container.querySelector('span')?.textContent).toBe(`${pct}%`);
   });
 
+  // #16167: a configured local window alone is not a usage reading. The next
+  // request and a later compacted request replace the count in the open panel.
+  it('shows unknown before a sample and updates remaining local context per request', async () => {
+    const ring = (contextTokens: number) => <ContextCapacityRing sessionId={SESSION_ID}
+      model="local" vendorKey="pi" sdkContextWindow={40960} contextTokens={contextTokens} />;
+    const view = render(ring(0));
+    const trigger = document.querySelector('[data-context-window-budget-chip]')!;
+    expect(trigger.textContent).toBe('—');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('ccAgent.contextRingPanel.unknownHint')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    for (const [used, remaining, percent] of [[33375, 7585, 81], [41007, 0, 100], [5200, 35760, 13]]) {
+      view.rerender(ring(used));
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(percent));
+      const text = screen.getByText(/ccAgent.contextRingPanel.tokens#/).textContent!;
+      expect(JSON.parse(text.slice(text.indexOf('#') + 1))).toMatchObject({
+        used: used.toLocaleString(), remaining: remaining.toLocaleString(), total: (40960).toLocaleString(),
+      });
+    }
+  });
+
   it('keeps budget choices inside the ring details and compacts only on explicit action', async () => {
     // User decision 2026-10-27: one ring entry, with budget controls inside its details.
     // Existing tests only covered the standalone chip; this exercises the merged surface.

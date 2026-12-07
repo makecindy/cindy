@@ -20,6 +20,7 @@ export interface HostDeferredCodexRestartDeps {
   maker: Pick<Maker, 'listActiveSessions' | 'closeSession'>;
   codex: Pick<CodexAgent, 'beginLocalHostCredentialChange' | 'disposeLocalHostForCredentialChange'> | null;
   isCurrent: () => boolean;
+  assertWritable?: () => void;
   isSessionInTurn: (sessionId: string) => boolean;
   wakeSession: (sessionId: string, reason: string) => void;
   prepareCodexMcp?: () => Promise<unknown>;
@@ -50,7 +51,13 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       .listActiveSessions()
       .filter((session) => session.agentKind === 'codex' && !session.remoteHostId);
 
+  function assertRuntimeWritable() {
+    if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    deps.assertWritable?.();
+  }
+
   const prepare = async (options: { allLocalHosts?: boolean } = {}): Promise<void> => {
+    assertRuntimeWritable();
     if (activeGuard || preparing) {
       throw new Error('Codex credential mode change is already in progress');
     }
@@ -64,10 +71,18 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
             busyError: () => new CodexCredentialModeSwitchBusyError([]),
           })
         : null;
+      assertRuntimeWritable();
       await prepareLocalCodexCredentialModeSwitch({
-        maker: deps.maker,
+        maker: {
+          listActiveSessions: () => deps.maker.listActiveSessions(),
+          closeSession: (...args) => {
+            assertRuntimeWritable();
+            return deps.maker.closeSession(...args);
+          },
+        },
         isSessionInTurn: deps.isSessionInTurn,
       });
+      assertRuntimeWritable();
       guard?.assertIdle();
       if (options.allLocalHosts) {
         await guard?.retireActiveHost();
@@ -79,6 +94,48 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       if (!prepared) {
         guard?.release();
       }
+    }
+  };
+
+  /**
+   * Desktop prepareCodexForCustomProviderHostChange: hold the change guard and force-retire the
+   * shared local Codex Host before a custom provider route or credential is persisted, so no old
+   * Host keeps running with the previous key. The caller finalizes after the commit or cancels.
+   */
+  const prepareCustomProviderHostChange = async (assertAdmission: () => void) => {
+    const assertWritable = () => {
+      assertAdmission();
+      if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    };
+    if (activeGuard || preparing) {
+      throw new Error('Codex credential mode change is already in progress');
+    }
+    preparing = true;
+    let guard: LocalCodexChangeGuard | null = null;
+    let prepared = false;
+    try {
+      guard = deps.codex
+        ? await deps.codex.beginLocalHostCredentialChange(
+            'Codex custom Provider route or credential changed',
+            { allLocalHosts: true, forceRetire: true },
+          )
+        : null;
+      assertWritable();
+      await guard?.retireActiveHost(assertWritable);
+      assertWritable();
+      activeGuard = guard;
+      prepared = true;
+      return {
+        finalize: async () => {
+          if (!guard || activeGuard !== guard) return;
+          assertWritable();
+          await finalize();
+        },
+        cancel: () => { if (guard && activeGuard === guard) cancel(); },
+      };
+    } finally {
+      preparing = false;
+      if (!prepared) guard?.release();
     }
   };
 
@@ -96,9 +153,11 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
       return;
     }
     try {
+      assertRuntimeWritable();
       if (options.prepareMcpEnvironment && deps.prepareCodexMcp) {
         await deps.prepareCodexMcp();
       }
+      if (deps.isCurrent()) deps.assertWritable?.();
     } catch (error) {
       if (activeGuard === guard) activeGuard = null;
       guard?.release();
@@ -126,8 +185,10 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     await prepare({ allLocalHosts: true });
     const ownedGuard = activeGuard;
     try {
+      assertRuntimeWritable();
       if ((await applyRuntime()) === false) return;
       if (!deps.isCurrent()) return;
+      assertRuntimeWritable();
       await deps.shutdownCodexEnvironment?.();
       if (!deps.isCurrent() || activeGuard !== ownedGuard) return;
       await finalize({ prepareMcpEnvironment: true });
@@ -222,5 +283,12 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     service,
     applyCodexSpawnConfigChangeWithRestart,
     refreshMcpEnvironment,
+    customProviderHostChange: {
+      prepare: prepareCustomProviderHostChange,
+      /** Busy local Codex turns only; remote Codex and other agents are excluded. */
+      listBusyLocalSessionIds: () => listLocalCodexSessions()
+        .filter((session) => isLocalSessionBusy(session, deps.isSessionInTurn))
+        .map((session) => session.id),
+    },
   };
 }

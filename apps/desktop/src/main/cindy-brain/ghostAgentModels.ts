@@ -87,7 +87,7 @@ export function withGhostModelDescriptions(
 }
 
 /** Plugin GET /agent-models caches successful locations and per-device catalogs for 60s. */
-export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs?: number } = {}) {
+export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs?: number; accessRevision?: (deviceId?: string) => string | undefined } = {}) {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? GHOST_AGENT_MODELS_CACHE_MS;
   let locations: { owner: string; at: number; value: GhostAgentLocation[] } | null = null;
@@ -116,6 +116,8 @@ export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs
       owner: string,
       read: () => Promise<GhostAgentLocationsReadResult>,
     ): Promise<GhostAgentLocation[] | undefined> {
+      const revision = options.accessRevision?.();
+      owner = JSON.stringify([owner, revision]);
       if (locations && locations.owner === owner && now() - locations.at < ttlMs) {
         return Promise.resolve(locations.value);
       }
@@ -126,7 +128,7 @@ export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs
       pending = Promise.resolve()
         .then(read)
         .then((result) => {
-          if (result.status !== 'complete') return undefined;
+          if (result.status !== 'complete' || revision !== options.accessRevision?.()) return undefined;
           const value = result.locations;
           locations = { owner, at: now(), value };
           return value;
@@ -143,7 +145,8 @@ export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs
       agentDeviceId: string,
       read: () => Promise<ProviderView[]>,
     ): Promise<GhostAgentModelsResult> {
-      const key = `${owner}\0${agentDeviceId}`;
+      const revision = options.accessRevision?.(agentDeviceId);
+      const key = JSON.stringify([owner, agentDeviceId, revision]);
       const requestedAt = now();
       pruneExpiredCatalogs(requestedAt);
       const hit = catalogs.get(key);
@@ -159,6 +162,9 @@ export function createGhostAgentModelsCache(options: { now?: () => number; ttlMs
       pending = Promise.resolve()
         .then(read)
         .then((views): GhostAgentModelsResult => {
+          if (revision !== options.accessRevision?.(agentDeviceId)) {
+            return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model source access changed' };
+          }
           const projected = projectGhostAgentModels(views, GHOST_REMOTE_AGENT_MODELS);
           if (!projected.ok) return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' };
           const value = { ...projected, agentDeviceId };

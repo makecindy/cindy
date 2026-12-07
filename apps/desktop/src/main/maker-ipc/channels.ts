@@ -622,6 +622,7 @@ export const MAKER_INVOKE = {
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
   PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
+  PROVIDER_QIANFAN_QUOTA_CONNECTION: 'maker:provider:qianfan-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET
@@ -697,6 +698,8 @@ export const MAKER_INVOKE = {
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
   SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
+  SCHEDULE_GROUP_DELIVERY: 'maker:schedule:group-delivery',
+  SCHEDULE_GROUP_DELIVERY_TARGETS: 'maker:schedule:group-delivery-targets',
   /** 这台电脑现在能不能接收 Webhook：决定是否显示开关。 */
   SCHEDULE_WEBHOOK_RECEIVER: 'maker:schedule:webhook-receiver',
   SCHEDULE_WEBHOOK_SET_SECRET: 'maker:schedule:webhook-set-secret',
@@ -847,6 +850,7 @@ export const MAKER_INVOKE = {
   CHAT_SERVER_REFRESHPROFILE: 'maker:chat-server:refreshProfile',
   CHAT_SERVER_STATUS: 'maker:chat-server:status',
   CHAT_SERVER_THREAD: 'maker:chat-server:thread',
+  CHAT_SERVER_LISTTHREADS: 'maker:chat-server:listThreads',
   CHAT_SERVER_FOLLOWTHREAD: 'maker:chat-server:followThread',
   CHAT_SERVER_REPLY: 'maker:chat-server:reply',
   CHAT_SERVER_SHARETOMAIN: 'maker:chat-server:shareToMain',
@@ -1156,6 +1160,7 @@ export const TERMINAL_INVOKE = {
   RESIZE: 'terminal:resize',
   DISPOSE: 'terminal:dispose',
   RESTART: 'terminal:restart',
+  READ: 'terminal:read',
   LIST_AVAILABLE_SHELLS: 'terminal:list-available-shells',
   GET_DEFAULT_SHELL_PREF: 'terminal:get-default-shell-pref',
   SET_DEFAULT_SHELL_PREF: 'terminal:set-default-shell-pref',
@@ -1167,4 +1172,5 @@ export const TERMINAL_PUSH = {
   DATA: 'terminal:data',
   /** payload: { id: string; exit: { code: number | null; signal: string | null } }。 */
   EXIT: 'terminal:exit',
+  RECOVER: 'terminal:recover',
 } as const;

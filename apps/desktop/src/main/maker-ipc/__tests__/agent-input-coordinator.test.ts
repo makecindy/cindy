@@ -1,5 +1,6 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
@@ -103,7 +104,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind } from '../../../shared/agentInputQueue.js';
+import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -1302,7 +1303,6 @@ describe('queued welcome dispatch receipts', () => {
       recordTurnAttempt: async () => ({ anchor, attemptId: `attempt-${++snapshotAttempt}` }),
       createShadowSavepoint: createSavepoint,
       createShadowMarker: async () => 'marker',
-      oneShot: async () => 'label',
       logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
     });
     // #10021, unit: the real snapshot FIFO must be settled between attempts,
@@ -1695,6 +1695,28 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       recovery: { kind: 'queue-head', clientId: 'queued' },
       errorRetryText: 'queued input',
     });
+  });
+
+  it('identifies each failed working-directory retry separately without changing its error text', async () => {
+    const h = createHarness();
+    const sid = 'workdir-blocked-retry';
+    h.sendToAgent.mockResolvedValue(hostSendFailure('WORKDIR_MISSING', 'working directory is missing'));
+    h.coordinator.enqueue(sid, makeItem('queued', 'queued input'));
+    await flush();
+
+    const first = h.coordinator.getProjection(sid);
+    expect(first.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
+    expect(h.coordinator.getProjection(sid).recovery).toEqual(first.recovery);
+    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation: async () => {} }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => ({ status: 'compacted' }),
+    });
+    await flush();
+
+    const second = h.coordinator.getProjection(sid);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(second.error).toBe(first.error);
+    expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
+    expect(second.recovery).not.toEqual(first.recovery);
   });
   // Unit / #13364: a cross-session pre-accept rejection leaves the original head
   // in place. The workdir case doesn't cover this error or ordered recovery.
@@ -2827,6 +2849,7 @@ function createHarness(opts?: {
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
+  onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2994,6 +3017,7 @@ function createHarness(opts?: {
     onRejectedUserTurn,
     onQueueEmptied,
     persistTerminalSendError,
+    onPersistedSendRejected: opts?.onPersistedSendRejected,
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
@@ -3765,14 +3789,14 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
     const h = createHarness();
     h.setScreenUserMessage(async () => ({
       action: 'rewrite',
-      text: 'compare cindy://session/replacement',
+      text: 'compare cindy://session/replacement?message=m-2',
       ghostId: 'ghost-1',
       ghostName: 'rewrite-test',
     }));
     h.coordinator.enqueue(
       'target-session',
-      makeItem('quoted-4', 'compare cindy://session/source-session', {
-        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+      makeItem('quoted-4', 'compare cindy://session/source-session?message=m-1', {
+        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device', messageClientId: 'm-1' }],
         trustedSessionReferenceContexts: [trustedContext],
         sessionReferencesRequireTrustedSnapshot: true,
       }),
@@ -7913,6 +7937,29 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  // #16039: a local queue survives a home change after enqueue. Explicit retry
+  // uses the identical input and persists it only once after admission succeeds.
+  it('retains a home-rejected input until its original clientId can be retried', async () => {
+    const h = createHarness();
+    const sid = 'macbook-old-conversation';
+    h.sendToAgent.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${SHADOWED_COMPANION_INPUT_MESSAGE}`));
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('original-client', 'Message for my companion'));
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'original-client' }],
+      error: expect.stringContaining(SHADOWED_COMPANION_INPUT_MESSAGE),
+      recovery: { kind: 'queue-head', clientId: 'original-client' },
+    });
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+      .toEqual(['original-client', 'original-client']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
+  });
+
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
     const h = createHarness();
     const sid = 'send-rollback';
@@ -8193,7 +8240,9 @@ describe('AgentInputCoordinator send transaction', () => {
 
     const projection = latestProjection(h.projections);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
-    expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1' });
+    expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1',
+      ...(code === 'WORKDIR_MISSING' ? { workdirFailureId: expect.any(String) } : {}),
+    });
     expect(projection.error).toContain(code);
     expect(projection.error).toContain('session preparation failed');
     expect(h.coordinator.hasActiveTurnForRewind(sid)).toBe(false);
@@ -16307,6 +16356,22 @@ describe('AgentInputCoordinator scheduler 排队心跳(撞忙排队桥)', () => 
     expect(bySchedule('sch-C')).toBe(false);
   });
 
+  it('reports the move fence that rejected a scheduled prompt before acceptance, without requeueing the prompt', async () => {
+    const onPersistedSendRejected = vi.fn();
+    const harness = createHarness({ onPersistedSendRejected });
+    const sessionId = 'moving-schedule-target';
+    const item = makeItem('scheduled-input', 'reminder', { origin: schedulerOrigin('reminder-schedule') });
+    harness.sendToAgent.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] TASK_MOVING: please wait'));
+
+    harness.coordinator.enqueue(sessionId, item);
+    await flush();
+
+    expect(onPersistedSendRejected).toHaveBeenCalledExactlyOnceWith(sessionId, 'TASK_MOVING: please wait',
+      expect.objectContaining({ clientId: item.clientId, origin: item.origin }), false);
+    expect(harness.coordinator.hasQueuedItemWhere(sessionId, (queued) => queued.clientId === item.clientId,
+      { includeRecovery: true })).toBe(false);
+  });
+
   it('drain 派发把自动来源写入持久化 metadata,仅 scheduler 进入 turn origin', async () => {
     const h = createHarness();
     h.coordinator.enqueue('s-sched', makeItem('c1', 'hb', { origin: schedulerOrigin('sch-1') }));
@@ -19305,10 +19370,10 @@ describe('Orca report durable recovery', () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], () => false, sanitizeSourceMessageClientId);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');

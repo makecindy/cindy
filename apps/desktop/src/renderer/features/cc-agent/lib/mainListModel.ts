@@ -26,7 +26,7 @@
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
-import { isImSidebarSession } from '@cindy/maker-shared/session-list';
+import { belongsInImSidebarGroup, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { isCindyMakeFamilySource } from '../../../../shared/cindyMakeMerge';
@@ -411,13 +411,15 @@ export function partitionAutomationSessions({
 
 /**
  * 「IM 归为一组」:按统一 IM 来源(个人 / 官方含 X 与 Slack / 伙伴 IM 专线 / IM 插件任务)
- * 抽出任务,不看标题或目录。只因抽走任务而变空的项目随之消失;本机登记过的持久项目保留。
+ * 抽出任务；按项目分组时，已绑定项目的个人企微任务留在项目里。抽空的项目随之消失;本机登记过的持久项目保留。
  */
 export function partitionImSessions({
+  groupByProject,
   projects,
   dialogues,
   unclassified,
 }: {
+  groupByProject: boolean;
   projects: readonly ProjectNode[];
   dialogues: readonly Session[];
   unclassified: readonly Session[];
@@ -428,14 +430,14 @@ export function partitionImSessions({
   im: Session[];
 } {
   const im = new Map<string, Session>();
-  const regular = (sessions: readonly Session[]) =>
+  const regular = (sessions: readonly Session[], inProjectGroup = false) =>
     sessions.filter((session) => {
-      if (!isImSidebarSession(session)) return true;
+      if (!belongsInImSidebarGroup(session, inProjectGroup)) return true;
       im.set(sessionRowKey(session), session);
       return false;
     });
   const regularProjects = projects.flatMap((project) => {
-    const sessions = regular(project.sessions);
+    const sessions = regular(project.sessions, groupByProject);
     if (sessions.length === project.sessions.length) return [project];
     return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
   });
@@ -565,6 +567,7 @@ export function buildMainListEntries({
   }
   if (groupIm) {
     const imPartition = partitionImSessions({
+      groupByProject: groupBy === 'project',
       projects,
       dialogues,
       unclassified,

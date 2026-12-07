@@ -23,14 +23,14 @@ import type {
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
 } from '../types.js';
-import { normalizePreRunPlugin, SCRIPT_CAPABILITIES } from '../types.js';
+import { normalizePreRunPlugin, normalizeScheduleGroupDelivery, SCRIPT_CAPABILITIES } from '../types.js';
 import {
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -424,8 +424,11 @@ const DEFAULT_TICK_MS = 1_000;
  */
 export const DEFAULT_MAX_CONCURRENT_RUNS = 8;
 
-/** 并发闸门「有任务在排队」日志的节流间隔 —— tick 每秒一次,不节流会刷屏。 */
-const GATE_LOG_THROTTLE_MS = 30_000;
+/** 并发闸门「有任务在排队」日志的最小节流间隔 —— tick 每秒一次,状态频繁变更时也按此下限节流。 */
+export const GATE_LOG_THROTTLE_MS = 30_000;
+
+/** 并发闸门状态未变化时的低频心跳间隔 —— 避免在途与排队集合长达数小时不变时每 30 秒重复打印完整快照。 */
+export const GATE_LOG_HEARTBEAT_MS = 5 * 60_000;
 
 /**
  * 预闸门存储等待的缺省上限(#11490):DB 同步 / 僵尸清扫 / 补排重试这些发生在
@@ -889,7 +892,10 @@ export class Scheduler extends EventEmitter {
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
   private readonly manualContinuations = new Set<string>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
-  private lastGateLogAt = 0;
+  private lastGateLogAt: number | null = null;
+  private lastGateLogSignature: string | null = null;
+  private gateLogSuppressedCount = 0;
+  private lastGateLogSuppressedAt: number | null = null;
   /**
    * 已被卡死守卫强制收口的 runId。这些 run 的槽位已收回、run 行已落终态、schedule
    * 已重排 —— 若 runner 事后才 settle(可能几小时后),它的终态落库与事件广播必须整体
@@ -1207,6 +1213,9 @@ export class Scheduler extends EventEmitter {
     }
     this.inflightAttempts.clear();
     this.waitingSchedules.clear();
+    this.resetGateLogState({ resetThrottle: true });
+    this.lastPreGateTimeoutLogAt = 0;
+    this.lastExpireWriteBackoffLogAt = 0;
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
     this.consecutiveDeferrals.clear();
@@ -1472,6 +1481,7 @@ export class Scheduler extends EventEmitter {
     }
     if (due.length === 0) {
       this.syncWaitingSchedules([]);
+      this.resetGateLogState();
       return;
     }
     // 并发闸门:只放行「上限 - 当前 in-flight」个触发,等得最久的优先。未放行的
@@ -1494,24 +1504,93 @@ export class Scheduler extends EventEmitter {
     // 日志，日志里的 inFlightRuns 就同时包含本 tick 刚占槽的 run，不再出现 0/1 却 gated。
     const firePromises = toFire.map((schedule) => this.fireOne(schedule, tickHandle));
     this.syncWaitingSchedules(gatedSchedules);
-    if (gated > 0 && now - this.lastGateLogAt >= GATE_LOG_THROTTLE_MS) {
-      this.lastGateLogAt = now;
-      this.logger?.info?.('scheduler: concurrency gate holding due fires', {
-        schedulerInstanceId: this.schedulerInstanceId,
-        processId: this.processId,
-        inFlight: this.inflightAttempts.size,
-        slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
-        inFlightRuns: this.describeInflightRuns(now),
-        gatedSchedules: gatedSchedules.map((schedule) => ({
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          waitingMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
-        })),
-      });
+    if (gated > 0) {
+      this.logConcurrencyGateHolding(gatedSchedules);
+    } else {
+      this.resetGateLogState();
     }
     if (firePromises.length === 0) return;
     await Promise.all(firePromises);
+  }
+
+  /**
+   * 复位并发闸门日志去重状态。
+   * - 拥塞解除（`due.length === 0` 或 `gated === 0`）时仅清签名与抑制计数、保留 `lastGateLogAt`，
+   *   既确保下一次重新拥塞不被历史 5 分钟心跳签名误抑制，又在快速抖动（<30s 反复进出拥塞）时
+   *   维持 `GATE_LOG_THROTTLE_MS` 节流上限。
+   * - `stop()` 换代时连同 `lastGateLogAt` 一并清零，保证新生命周期首次拥塞立即记录。
+   */
+  private resetGateLogState(options?: { resetThrottle?: boolean }): void {
+    this.lastGateLogSignature = null;
+    this.gateLogSuppressedCount = 0;
+    this.lastGateLogSuppressedAt = null;
+    if (options?.resetThrottle) {
+      this.lastGateLogAt = null;
+    }
+  }
+
+  /**
+   * 构造并发闸门状态的确定性签名：仅覆盖在途 `(runId, phase)` 与排队 `scheduleId` 集合，
+   * 显式排除随 tick / `onProgress` 持续变化的 `durationMs`、`waitingMs`、`lastProgressAt`，
+   * 并排序以屏蔽 DB 同步重灌时的行序抖动。
+   */
+  private buildGateLogSignature(gatedSchedules: readonly Schedule[]): string {
+    const inFlight = [...this.inflightAttempts.values()]
+      .map((attempt) => [attempt.runId, attempt.phase] as const)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const gated = gatedSchedules.map((schedule) => schedule.id).sort();
+    return JSON.stringify([inFlight, gated]);
+  }
+
+  /**
+   * 状态变化 + 低频心跳抑制的并发闸门诊断日志：
+   * - 首次进入拥塞或状态签名变化：受 `GATE_LOG_THROTTLE_MS`（30s）保护，尽快反映在途/队列变化；
+   * - 状态签名完全不变：抑制 30s 重复刷屏，按 `GATE_LOG_HEARTBEAT_MS`（5min）重发心跳并附带 `suppressedCount`。
+   */
+  private logConcurrencyGateHolding(gatedSchedules: readonly Schedule[]): void {
+    if (!this.logger?.info) return;
+    const now = this.clock.now();
+    const clockSteppedBack = this.lastGateLogAt !== null && now < this.lastGateLogAt;
+    const elapsedMs =
+      this.lastGateLogAt === null || clockSteppedBack
+        ? Number.POSITIVE_INFINITY
+        : now - this.lastGateLogAt;
+    if (elapsedMs < GATE_LOG_THROTTLE_MS) return;
+
+    const signature = this.buildGateLogSignature(gatedSchedules);
+    const unchanged = !clockSteppedBack && this.lastGateLogSignature === signature;
+    if (unchanged && elapsedMs < GATE_LOG_HEARTBEAT_MS) {
+      if (this.lastGateLogSuppressedAt !== null && now < this.lastGateLogSuppressedAt) {
+        this.lastGateLogSuppressedAt = now;
+      } else if (
+        this.lastGateLogSuppressedAt === null ||
+        now - this.lastGateLogSuppressedAt >= GATE_LOG_THROTTLE_MS
+      ) {
+        this.gateLogSuppressedCount += 1;
+        this.lastGateLogSuppressedAt = now;
+      }
+      return;
+    }
+
+    const suppressedCount = this.gateLogSuppressedCount;
+    this.lastGateLogAt = now;
+    this.lastGateLogSignature = signature;
+    this.gateLogSuppressedCount = 0;
+    this.lastGateLogSuppressedAt = now;
+    this.logger.info('scheduler: concurrency gate holding due fires', {
+      schedulerInstanceId: this.schedulerInstanceId,
+      processId: this.processId,
+      inFlight: this.inflightAttempts.size,
+      slotsInUse: this.countSlotsInUse(),
+      maxConcurrentRuns: this.maxConcurrentRuns,
+      inFlightRuns: this.describeInflightRuns(now),
+      gatedSchedules: gatedSchedules.map((schedule) => ({
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        waitingMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
+      })),
+      ...(suppressedCount > 0 ? { suppressedCount } : {}),
+    });
   }
 
   /**
@@ -2274,7 +2353,9 @@ export class Scheduler extends EventEmitter {
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
+        ...(deferReason !== TASK_MOVING_DEFER_REASON || (plannedFireAt !== undefined &&
+          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual)
+          ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
       }));
       if (updated && updated.status === 'active') {
@@ -2808,7 +2889,8 @@ export class Scheduler extends EventEmitter {
       }
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
-      const deferral = options?.deferToCaller
+      const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
+      const deferral = keepTiming
         ? null
         : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
@@ -2818,7 +2900,7 @@ export class Scheduler extends EventEmitter {
       // ② 对 recurring=false 的 Once 任务,lastFiredAt 一旦落地,重启时
       // computeNextFireAt 会因 lastFiredAt 已设而返回 undefined → 顺延的重试被吞掉。
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, options?.deferToCaller ? current.nextFireAt : retryAt),
+        ...(keepTiming ? {} : { nextFireAt: beforeDeadline(current, retryAt) }),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
         ...(current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
       }));
@@ -2978,6 +3060,28 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
+    return this.createSchedule(input);
+  }
+
+  async restoreMovedSchedule(
+    input: CreateScheduleInput,
+    move: { id: string; paused: boolean; pendingFireAt?: number },
+  ): Promise<Schedule> {
+    if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
+    return this.serializeScheduleMutation(move.id, async () => {
+      const existing = await this.storage.get(move.id);
+      if (!existing) return this.createSchedule(input, move);
+      if (existing.targetSessionId !== input.targetSessionId || existing.source === 'bot') {
+        throw new Error('Invalid moved schedule identity');
+      }
+      return existing;
+    });
+  }
+
+  private async createSchedule(
+    input: CreateScheduleInput,
+    move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+  ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
@@ -2997,7 +3101,7 @@ export class Scheduler extends EventEmitter {
     }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = this.generateId();
+    const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     // intervalMs 只决定下一次何时触发，不会让 cronExpr / timezone 变成可跳过的
     // 元数据。否则用户能先持久化一个坏表达式，等未来清掉 intervalMs 时才在调度
@@ -3009,10 +3113,11 @@ export class Scheduler extends EventEmitter {
     //   - 其它 → 第一个壁钟 cron 槽位
     let firstFireAt: number | undefined;
     if (!manual) {
-      firstFireAt =
+      const pendingFireAt = input.recurring ? undefined : move?.pendingFireAt;
+      firstFireAt = pendingFireAt ?? (
         input.intervalMs !== undefined
           ? now + input.intervalMs
-          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
+          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone));
     }
     // 未显式传 workspaceKind 时按目标推断:非 heartbeat、不开 worktree、也没给
     // workingDir → 视为对话任务(runner 分配 app 管理的工作区,会话归入"对话"分组)。
@@ -3023,9 +3128,10 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const status = move?.paused ? 'paused' : hasExpired(input, now) ? 'expired' : 'active';
     const schedule: Schedule = {
-      id,
       ...input,
+      id,
       // Script callers may omit prompt. Agent-mode validation below still requires text.
       prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
@@ -3034,6 +3140,7 @@ export class Scheduler extends EventEmitter {
       // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
       preRunHook: input.preRunHook ?? undefined,
       preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
+      groupDelivery: normalizeScheduleGroupDelivery(input.groupDelivery) ?? undefined,
       agentDeviceId: input.agentDeviceId ?? undefined,
       modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
@@ -3044,10 +3151,10 @@ export class Scheduler extends EventEmitter {
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
       expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      status,
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: status === 'active' ? beforeDeadline(input, firstFireAt) : undefined,
     };
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {
@@ -3131,6 +3238,9 @@ export class Scheduler extends EventEmitter {
         ? this.resolveNewPreRunPlugin(next)
         : next;
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'groupDelivery')) {
+      updates.groupDelivery = normalizeScheduleGroupDelivery(patch.groupDelivery) ?? undefined;
+    }
     assertScheduleMutationGuard(expected, existing);
     // Old clients can rename an automation without losing its route. A model edit,
     // however, must carry the location once one has been explicitly selected.
@@ -3190,12 +3300,21 @@ export class Scheduler extends EventEmitter {
     // task without selecting a model should follow that task's current route.
     const routeFields = ['modelAgentKind', 'model', 'providerId', 'effort', 'fastMode',
       'modelAgentDeviceId', 'agentDeviceId', 'modelGroup'] as const;
+    const hasRoutePatch = routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key));
     if (existing.modelAgentKind === 'acp' && !existing.targetSessionId && !existing.persistentSession
       && patch.targetSessionId && !patch.persistentSession
-      && !routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key))
+      && !hasRoutePatch
       && (patch.agentKind === undefined || patch.agentKind === existing.agentKind)) {
       for (const key of routeFields) updates[key] = undefined;
       updates.fastMode = false;
+    }
+    // On a binding-only detach the target can no longer supply its engine. Keep
+    // any explicit selection, or use the schedule form's fresh-task default.
+    if (existing.agentKind === 'acp' && existing.targetSessionId && !existing.persistentSession
+      && Object.prototype.hasOwnProperty.call(patch, 'targetSessionId') && patch.targetSessionId == null
+      && patch.agentKind === undefined && !hasRoutePatch
+      && (existing.modelAgentKind || (!existing.model && !existing.providerId))) {
+      updates.agentKind = existing.modelAgentKind ?? 'claude-code';
     }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(

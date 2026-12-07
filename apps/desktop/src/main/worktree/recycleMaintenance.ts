@@ -14,6 +14,7 @@ import {
 } from './recycleJournal';
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
 import { isEmptiedWorktree } from './emptiedWorktree';
+import { isExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -766,6 +767,7 @@ async function readCurrentRootByGroup(
 export async function releaseObsoleteRecoverySnapshots(
   readRows: () => Promise<readonly LocalWorktreeReference[]>,
   canContinue: () => boolean = () => true,
+  isDirectory: (dirPath: string) => Promise<boolean> = isExistingDirectory,
 ): Promise<number> {
   const records = await listRecycleRecordsWithHistory();
   if (!records || !canContinue()) return 0;
@@ -924,6 +926,7 @@ export async function releaseObsoleteRecoverySnapshots(
   await runWithLowPriorityGit(async () => {
     for (const [baseRepo, candidates] of byRepo) {
       if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      if (!(await isDirectory(baseRepo))) continue;
       let existing: Map<string, string>;
       try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
       for (const candidate of candidates) {

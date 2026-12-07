@@ -136,6 +136,20 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+async function sameNormalizedPath(a: string, b: string): Promise<boolean> {
+  const norm = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  if (norm(a) === norm(b)) return true;
+  try {
+    const [realA, realB] = await Promise.all([fs.realpath(a), fs.realpath(b)]);
+    return norm(realA) === norm(realB);
+  } catch {
+    return false;
+  }
+}
+
 // Checkout and quarantine markers do not own the session's canonical path.
 const metadataOnlyWrite = { syncDb: false };
 
@@ -492,15 +506,15 @@ async function withPrecreatedWorktreeOperationQueue<T>(
  * 列出 baseRepo 的所有本地分支 + 当前分支。
  * 用 `git branch --format=%(refname:short)` 拿干净的分支列表。
  */
-export async function listBranches(baseRepo: string): Promise<ListBranchesResp> {
-  const { stdout } = await gitExec(['branch', '--format=%(refname:short)'], baseRepo);
+export async function listBranches(baseRepo: string, exec = gitExec): Promise<ListBranchesResp> {
+  const { stdout } = await exec(['branch', '--format=%(refname:short)'], baseRepo);
   const branches = stdout
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
   let current = '';
   try {
-    const { stdout: cur } = await gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], baseRepo);
+    const { stdout: cur } = await exec(['rev-parse', '--abbrev-ref', 'HEAD'], baseRepo);
     current = cur.trim();
   } catch {
     // ignore
@@ -525,10 +539,16 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
  * 列出已被本仓库占用的名字: store 里 sessionId → name + 当前/历史托管分支去前缀。
  * 用于 nameGenerator 冲突避让 + create 阶段二次校验。
  */
-async function getTakenNames(baseRepo: string): Promise<string[]> {
+interface WorktreeNameReadSources {
+  exec: typeof gitExec;
+  entries: readonly WorktreeMeta[];
+  recycleRecords: typeof listRecycleRecords;
+}
+
+async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
   const taken = new Set<string>();
   // store
-  for (const meta of store.getAll()) {
+  for (const meta of sources?.entries ?? store.getAll()) {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
@@ -537,7 +557,7 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
   // worktree does not collide with an archived worktree whose zero-commit branch was cleaned up.
   try {
     const resolvedBaseRepo = path.resolve(baseRepo);
-    for (const record of await listRecycleRecords()) {
+    for (const record of await (sources?.recycleRecords ?? listRecycleRecords)()) {
       if (record.phase === 'restored' || record.meta.ephemeral) continue;
       if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
       if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
@@ -553,11 +573,12 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
   // refs/heads/origin/cindy，也可能是 refs/remotes/origin/cindy，不能靠字符串去前缀猜。
   let branchesOutput: string;
   try {
-    ({ stdout: branchesOutput } = await gitExec(
+    ({ stdout: branchesOutput } = await (sources?.exec ?? gitExec)(
       ['branch', '--all', '--format=%(refname)'],
       baseRepo,
     ));
-  } catch {
+  } catch (error) {
+    if (sources) throw error;
     // ignore — 拿不到 git 分支时仅用 store
     return [...taken];
   }
@@ -589,8 +610,8 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
 /**
  * 给 worktree 创建表单用的"建议名"。已避让 baseRepo 内已用名字。
  */
-export async function suggestName(baseRepo: string): Promise<string> {
-  const taken = await getTakenNames(baseRepo);
+export async function suggestName(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string> {
+  const taken = await getTakenNames(baseRepo, sources);
   return generateUniqueName(taken);
 }
 
@@ -1343,6 +1364,45 @@ async function createWorktreeInner(
       if (await revParseCommit(baseRepo, localRef)) sourceBranch = localRef;
     }
 
+    // 1b. Idempotent replay by (sessionId, recoveryKey): if a previous remote create
+    // already committed its worktree and only the reply was lost on weak network,
+    // return the exact existing metadata instead of spawning a duplicate worktree.
+    if (recoveryKey) {
+      const existing = store.get(req.sessionId);
+      if (existing) {
+        const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
+        const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
+        const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
+        const sameBranch = sameKey
+          && (existing.sourceBranch === sourceBranch || existing.sourceBranch === req.sourceBranch);
+        if (sameKey && sameRepo && sameBranch && !existing.quarantinePath && (await pathExists(existing.path))) {
+          if (options?.awaitFullCheckout) {
+            releaseRepoQueue();
+            await ensureBackgroundCheckoutReady(req.sessionId, signal);
+          }
+          throwIfCreateAborted(signal);
+          options?.assertWriteAllowed?.();
+          worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+          options?.assertCurrent?.();
+          const latest = store.get(req.sessionId);
+          if (latest && latest.ownerStamp?.dataOwnerId === owner.dataOwnerId
+            && latest.recoveryKey === recoveryKey && latest.path === existing.path
+            && latest.baseRepo === existing.baseRepo && latest.sourceBranch === existing.sourceBranch
+            && !latest.quarantinePath && (await pathExists(latest.path))) {
+            log.info(`[worktree:create] idempotent replay reused existing worktree for session ${req.sessionId}`);
+            return { ok: true, meta: latest };
+          }
+        }
+        return {
+          ok: false,
+          error: {
+            kind: 'unknown',
+            message: '该任务已关联其他 worktree，或其目录已不可用',
+          },
+        };
+      }
+    }
+
     // 2. branches — sourceBranch 既可以是本地分支(常规 schedule),也可以是
     //    任意 commit-ish。
     //    本地分支命中优先,否则用 rev-parse 校验是不是合法 commit-ish。
@@ -1768,7 +1828,13 @@ export async function getRemovalPreview(
   sessionId: string,
   options?: RemovalPreviewOptions,
 ): Promise<WorktreeRemovalPreview> {
-  const meta = store.get(sessionId);
+  return inspectRemovalPreview(store.get(sessionId), options);
+}
+
+export async function inspectRemovalPreview(
+  meta: WorktreeMeta | null,
+  options?: RemovalPreviewOptions & { gitDir?: string; exec?: typeof gitExec },
+): Promise<WorktreeRemovalPreview> {
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
   const discardFlag = meta.quarantinePath ? {} : { canDiscardChanges: true as const };
@@ -1793,7 +1859,7 @@ export async function getRemovalPreview(
 
       // Fast path (~0.5-1ms): read `<worktreePath>/.git` and inspect operation markers
       // directly before spawning `git status --porcelain`.
-      const fastGitDir = await operationWait(resolveWorktreeGitDirFast(worktreePath));
+      const fastGitDir = options?.gitDir ?? await operationWait(resolveWorktreeGitDirFast(worktreePath));
       let gitOpState: GitOperationStateKind | null = null;
       if (fastGitDir) {
         gitOpState = await operationWait(inspectGitOperationStateInDir(fastGitDir));
@@ -1802,7 +1868,7 @@ export async function getRemovalPreview(
         }
       }
 
-      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false });
+      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false }, options?.exec);
       if (status.status === 'timed-out') {
         return { hasWorktree: true, dirty: true, state: 'timed-out' };
       }

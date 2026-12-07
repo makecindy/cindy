@@ -10,14 +10,14 @@ const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve();
 let stop: (() => void) | undefined;
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => { stop?.(); await tick(); vi.useRealTimers(); });
-function harness(confirmations = false) {
+function harness(confirmations = false, onEvent?: () => void) {
   const states: HostConnectionState[] = [];
   const events: Record<string, unknown>[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const open = vi.fn(async (_query: string, _signal: AbortSignal) => new Response(new ReadableStream<Uint8Array>({
     start(controller) { streams.push(controller); },
   }), { headers: { 'x-cindy-event-protocol': '2' } }));
-  const client = startHostEventStream({ confirmations, open, onEvent: e => events.push(e), onState: s => states.push(s) });
+  const client = startHostEventStream({ confirmations, open, onEvent: e => { events.push(e); onEvent?.(); }, onState: s => states.push(s) });
   stop = client.stop;
   const frame = (data: object) => streams.at(-1)!.enqueue(encode.encode(`data: ${JSON.stringify(data)}\n\n`));
   const control = (runtime: string, seq: number, reason: string | null, phase = 'start') =>
@@ -66,6 +66,14 @@ describe('Host event transport', () => {
     await tick();
     expect(h.events.map(e => e.seq)).toEqual([5, 7]);
     expect(h.states.at(-1)).toMatchObject({ status: 'connected', recovery: 1 });
+  });
+
+  it('does not commit frames buffered after a callback reconnects the stream', async () => {
+    const h = harness(false, () => h.client.reconnect());
+    h.control('run-a', 4, 'initial'); h.ready('run-a', 4, 'initial');
+    h.streams[0].enqueue(encode.encode('data: {"seq":5,"type":"auth_changed"}\n\ndata: {"seq":6,"type":"host_event_hidden"}\n\n'));
+    await tick(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.open.mock.calls[1][0]).toBe('?protocol=2&since=5&runtime=run-a');
   });
 
   it.each(['restarted', 'history-lost', 'invalid-cursor'])(

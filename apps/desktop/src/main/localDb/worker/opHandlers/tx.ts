@@ -567,7 +567,7 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
       // their next runtime bootstrap. Route/worker links remain pinned to their
       // creation version.
       db.prepare(`UPDATE bot_session_links SET profile_version = ?
-        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL`)
+        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine', 'collab') AND archived_at IS NULL`)
         .run(nextVersion, id);
     }
     if (permissionMode !== undefined) {
@@ -1330,7 +1330,11 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
-): { sessionIds: string[]; status: 'archived' | 'deleted' } {
+): {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+} {
   const p = asRecord(args, 'bots.deleteProfile args');
   const botId = expectString(p.botId, 'botId');
   const sessionIds = [...new Set(expectArray(p.sessionIds, 'sessionIds').map((value, index) =>
@@ -1382,10 +1386,27 @@ function botsDeleteProfile(
             (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))`)
           .run(at, ...sessionIds, botId);
       }
-      db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
-        WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
-          (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
-        .run(status, at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      if (keepTaskHistory) {
+        // Blank teammate sessions have no conversation history to retain. Turning
+        // them into source='desktop' archives exposes them as startable entries in
+        // Mobile's "All tasks" list after the teammate is deleted (#16278, #10688);
+        // only sessions with real interaction become archived desktop history, while
+        // never-used sessions remain source='bot' and are soft-deleted.
+        const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
+          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id))`;
+        db.prepare(`UPDATE sessions
+          SET source = CASE WHEN ${hasInteraction} THEN 'desktop' ELSE sessions.source END,
+              status = CASE WHEN ${hasInteraction} THEN 'archived' ELSE 'deleted' END,
+              updated_at = ?
+          WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
+            (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
+          .run(at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      } else {
+        db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
+          WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
+            (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
+          .run(status, at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+      }
     }
     // The teammate's project goes with it: its other tasks follow the same keep-or-delete choice.
     let projectChanged: string[] = [];
@@ -1416,7 +1437,23 @@ function botsDeleteProfile(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
     );
-    return { sessionIds: [...allSessionIds, ...projectChanged], status };
+    // A single deletion commits heterogeneous per-session states (blank sessions
+    // and hidden lanes are soft-deleted as source='bot', interacted sessions are
+    // archived as source='desktop', and project tasks keep their original source).
+    // Read back the committed states inside the same transaction in deterministic order.
+    const changed = [...allSessionIds, ...projectChanged];
+    const stateById = new Map(
+      (changed.length === 0
+        ? []
+        : db.prepare(
+          `SELECT id, status, source FROM sessions WHERE id IN (${changed.map(() => '?').join(',')})`,
+        ).all(...changed) as Array<{ id: string; status: 'archived' | 'deleted'; source: string }>
+      ).map((row) => [row.id, row]),
+    );
+    const sessionStates = changed
+      .map((id) => stateById.get(id))
+      .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
+    return { sessionIds: changed, status, sessionStates };
   })();
 }
 

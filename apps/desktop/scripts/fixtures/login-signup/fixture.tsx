@@ -9,6 +9,12 @@ type Login = ReturnType<typeof useLogin>;
 function stateFor(ctx: UiPageContext): DesktopLoginState {
   const data = ctx.data as { step: string; channel?: string };
   switch (data.step) {
+    case 'saved-login-retry':
+      return {
+        step: 'identifier',
+        canRetrySavedLogin: true,
+        providers: { region: 'cn', attribution: 'phone', email: false, phone: true, social: ['wechat', 'apple'] },
+      };
     case 'identifier':
       return {
         step: 'identifier',
@@ -24,6 +30,12 @@ function stateFor(ctx: UiPageContext): DesktopLoginState {
 }
 
 void mountPage({
+  host: () => ({
+    windowBehavior: {
+      onWindowsCloseBehaviorRequested: () => () => {},
+      onLinuxCloseBehaviorRequested: () => () => {},
+    },
+  }),
   render: (ctx) => {
     const login: Login = {
       isLoading: false,
@@ -39,7 +51,7 @@ void mountPage({
       dispatch: async () => false,
       dispatchWithResult: async () => ({ success: false, code: 'UI_PAGE_FIXTURE', state: null }),
       clearError: () => {},
-      enterLocalMode: null,
+      enterLocalMode: ctx.case === 'saved-login-retry' ? async () => {} : null,
     } as unknown as Login;
     return <LoginPageView login={login} />;
   },

@@ -1,0 +1,790 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { createServer, type RequestListener } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+} from '@cindy/maker-shared/host-ipc-registry';
+import { GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { ghArtifact } from '../../../desktop/src/main/git-context/ghArtifact.js';
+import { githubInstallationAccess } from '../../../desktop/src/main/git-context/githubInstallationAccess.js';
+import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.js';
+import { toolInstallRecordPath } from '../../../desktop/src/main/managed-tools/installed.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createHostWriteAdmission } from '../agent/profile-hold.js';
+import { gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
+import { createHostReplyScopes } from '../assembly/manifest.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
+import { createHostServerApi } from '../server-api.js';
+import { createHostServer } from '../server.mjs';
+import { createHostGithubService, type GithubHostDeps } from './github.js';
+
+// 依据：Host IPC owner/hold 与 GitHub 凭证隔离。缺口：原来只测了嵌入进程的
+// GitHub handler。最小输入：一次带旧 owner、非法 options 或 token 读取后 hold 的调用。
+// tier: unit，走生产 HTTP、合同和适配器。上游走回环，工具与凭证用替身。
+const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
+const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
+const ipcToken = 'fixture-local-api';
+const deadline = { timeout: 7_000 };
+
+async function serve(t: TestContext, server: ReturnType<typeof createServer>) {
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return 'http://127.0.0.1:' + address.port;
+}
+
+async function fixture(t: TestContext, options: {
+  upstream?: RequestListener;
+  onServerToken?: () => void;
+  beforeReply?: () => Promise<void>;
+  prepareProfile?: (profile: string) => Promise<void>;
+  github?: Partial<GithubHostDeps>;
+} = {}) {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-github-'));
+  configureUserDataDir(profile);
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  await options.prepareProfile?.(profile);
+  let upstream = options.upstream ? await serve(t, createServer(options.upstream)) : null;
+  let owner = ownerA;
+  let hold = false;
+  let generation = 0;
+  const { assertWritable } = createHostWriteAdmission(() => hold ? 'Profile held by Desktop' : null, () => false);
+  const entries = HOST_IPC_FAMILIES['git-github'];
+  const mismatches: string[] = [];
+  const github = createHostGithubService({
+    owner: () => owner, isBoundaryPending: () => false,
+    profileHoldGeneration: () => generation, held: () => hold, assertWritable, profileDir: profile,
+    readGhToken: async () => ({ ok: false, reason: 'gh-missing' }),
+    credentials: async () => ({ read: () => null, write: () => assert.fail('unexpected write'), remove: () => assert.fail('unexpected removal') }),
+    webhookBaseUrl: () => upstream,
+    serverApi: createHostServerApi({
+      token() { options.onServerToken?.(); return 'fixture-cindy-token'; },
+      locale: () => 'en', refresh: async () => false, invalidate: async () => {},
+    }),
+    openExternal: async () => assert.fail('unexpected browser open'),
+    changed: () => {},
+    ...options.github,
+  });
+  t.after(github.cancelBackground);
+  const ipcRoute = createSkillhubHostIpcRoute({
+    instanceId: 'fixture-host', bindings: gitGithubIpcBindings({ github }), entries,
+    readOwnerStamp: () => owner, assertWritable,
+    // The same registry main.ts passes, with the claim bound to this fixture's service.
+    captureReplyScope: createHostReplyScopes(testAssemblyContext(), [], [gitGithubReplyClaim(() => github)]),
+    log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.detail ?? 'unknown'); },
+  });
+  const baseUrl = await serve(t, createHostServer({
+    token: ipcToken, instanceId: 'fixture-host', probe: () => ({}), isOwnerReady: () => true,
+    ipcRoute: {
+      ...ipcRoute,
+      async handle(request: Parameters<typeof ipcRoute.handle>[0]) {
+        const reply = await ipcRoute.handle(request);
+        await options.beforeReply?.();
+        return reply;
+      },
+    },
+  }) as ReturnType<typeof createServer>);
+  t.after(() => assert.deepEqual(mismatches, []));
+  return {
+    profile, github,
+    disconnectEndpoint() { upstream = null; },
+    setOwner(next: typeof ownerA) { owner = next; },
+    enterHold() { hold = true; generation++; },
+    releaseHold() { hold = false; },
+    async invoke(channel: string, args: unknown[] = [], stamp = owner, signal?: AbortSignal) {
+      const entry = findHostIpcEntry(channel);
+      assert.ok(entry);
+      const response = await fetch(baseUrl + hostIpcPath(channel), {
+        method: 'POST', signal,
+        headers: {
+          Authorization: 'Bearer ' + ipcToken, 'Content-Type': 'application/json',
+          [HOST_INSTANCE_HEADER]: 'fixture-host', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+        },
+        body: JSON.stringify({ owner: stamp, args }),
+      });
+      return { status: response.status, ...await response.json() };
+    },
+  };
+}
+
+const channel = (suffix: string) => 'git-context:github-' + suffix;
+
+test('Host startup restores the installed gh directory after existing PATH entries', deadline, async t => {
+  const artifact = ghArtifact(process.platform, process.arch);
+  assert.ok(artifact);
+  const pathKey = Object.keys(process.env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
+  const originalPath = process.env[pathKey];
+  t.after(() => {
+    if (originalPath === undefined) delete process.env[pathKey];
+    else process.env[pathKey] = originalPath;
+  });
+  let binaryDir = '';
+  const { github } = await fixture(t, {
+    async prepareProfile(profile) {
+      const record = toolInstallRecordPath(path.join(profile, 'managed-tools'), artifact);
+      const generation = '00000000-0000-0000-0000-000000000001';
+      const binary = path.join(path.dirname(record), generation, ...artifact.executable.split('/'));
+      binaryDir = path.dirname(binary);
+      await fs.mkdir(binaryDir, { recursive: true });
+      await fs.writeFile(binary, 'fixture');
+      await fs.writeFile(record, JSON.stringify({ sha256: artifact.sha256, generation }));
+    },
+  });
+  const expected = [originalPath, binaryDir].filter(Boolean).join(path.delimiter);
+  await github.managedGhReady;
+  assert.equal(process.env[pathKey], expected);
+});
+
+test('star rechecks hold generation in the transport after reading its token', deadline, async t => {
+  const enteredProxy = Promise.withResolvers<void>();
+  const dispatch = Promise.withResolvers<void>();
+  let sent = 0;
+  const transport = createOutboundTransport(async () => {
+    enteredProxy.resolve();
+    await dispatch.promise;
+    return null;
+  }, { warn() {}, debug() {} });
+  const transportFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url: URL | string, init?: RequestInit) => {
+    if (String(url).startsWith('https://api.github.com/')) {
+      sent++;
+      assert.equal(init?.method, 'PUT');
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return transportFetch(url, init);
+  });
+  const host = await fixture(t, {
+    github: { readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }), outbound: transport },
+  });
+  const pending = host.invoke(channel('star:add'));
+  await enteredProxy.promise;
+  queueMicrotask(() => {
+    host.enterHold();
+    host.releaseHold();
+    dispatch.resolve();
+  });
+  const rejected = await pending;
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.error.code, 'PRECONDITION_FAILED');
+  assert.equal(sent, 0);
+  assert.deepEqual(await host.invoke(channel('star:add')), { status: 200, ok: true, result: true });
+  assert.equal(sent, 1);
+});
+
+test('star discards credentials read across an owner switch', deadline, async t => {
+  const reading = Promise.withResolvers<void>();
+  const credential = Promise.withResolvers<{ ok: true; token: string }>();
+  let sent = 0;
+  const host = await fixture(t, { github: {
+    readGhToken() { reading.resolve(); return credential.promise; },
+    outbound: { guardedOutboundFetch: async () => assert.fail('unexpected download'),
+      async outboundFetch(_url, _init, beforeDispatch) {
+        beforeDispatch?.();
+        sent++;
+        return new Response(null, { status: 204 });
+      } },
+  } });
+  const pending = host.invoke(channel('star:add'));
+  await reading.promise;
+  host.setOwner(ownerB);
+  credential.resolve({ ok: true, token: 'fixture-old-owner-token' });
+  assert.deepEqual(await pending, {
+    status: 409, ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+  });
+  assert.equal(sent, 0);
+  assert.equal((await host.invoke(channel('setup:status'), [], ownerA)).status, 409);
+});
+
+test('app disconnect rechecks hold in the dispatch turn after reading the Cindy token', deadline, async t => {
+  const requests: string[] = [];
+  let afterToken = () => {};
+  const host = await fixture(t, {
+    upstream(req, res) { requests.push(req.method!); res.end(JSON.stringify({ available: true })); },
+    onServerToken: () => afterToken(),
+  });
+  afterToken = () => queueMicrotask(() => host.enterHold());
+  const rejected = await host.invoke(channel('app:disconnect'));
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.error.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await host.invoke(channel('app:status')), { status: 200, ok: true, result: { available: true } });
+  assert.deepEqual(requests, ['GET']);
+});
+
+test('held app access skips refresh, recovery writes and owner-crossing reads', deadline, async t => {
+  const keys: string[] = [];
+  const host = await fixture(t, {
+    upstream() { assert.fail('held access refreshed a credential'); },
+    github: {
+      credentials: async () => ({
+        read(key) {
+          keys.push(key);
+          return JSON.stringify({ userId: '1', login: 'fixture', accessToken: 'fixture-expired',
+            refreshToken: 'fixture-refresh', expiresAt: 1, refreshExpiresAt: Date.now() + 180_000 });
+        },
+        write() { assert.fail('held access wrote a credential'); },
+        remove() { assert.fail('held access removed a credential'); },
+      }),
+    },
+  });
+  host.enterHold();
+  assert.deepEqual(await host.invoke(channel('app:access')), { status: 200, ok: true, result: { status: 'missing' } });
+  host.setOwner(ownerB);
+  assert.equal((await host.invoke(channel('app:access'), [], ownerA)).status, 409);
+  assert.deepEqual(await host.invoke(channel('app:access')), { status: 200, ok: true, result: { status: 'missing' } });
+  assert.equal(keys.length, 2);
+  assert.match(keys[0]!, /^owner_/);
+  assert.notEqual(keys[0], keys[1]);
+  await assert.rejects(fs.stat(path.join(host.profile, 'safe-storage')), { code: 'ENOENT' });
+});
+
+test('setup preserves legacy and SSO options and refuses login after an awaited account probe enters hold', deadline, async t => {
+  const probing = Promise.withResolvers<void>();
+  const account = Promise.withResolvers<boolean>();
+  let loginCount = 0;
+  const setup = new GithubSetup({
+    resolveBinary: async () => 'fixture-gh',
+    available: async () => true,
+    authenticated: async () => { probing.resolve(); return account.promise; },
+    install: async () => assert.fail('unexpected install'),
+    login: async () => { loginCount++; },
+    connected() {},
+  });
+  const host = await fixture(t, { github: { setup } });
+  assert.equal((await host.invoke(channel('setup:start'), [{ organization: 'x/y' }])).status, 400);
+  assert.equal((await host.invoke(channel('setup:start'), [{ token: 'fixture-invalid' }])).status, 400);
+  assert.deepEqual(await host.invoke(channel('setup:status')), { status: 200, ok: true, result: { phase: 'idle' } });
+  assert.deepEqual(await host.invoke(channel('setup:start'), [{ mode: 'refresh', organization: ' example-org ' }]), {
+    status: 200, ok: true, result: { phase: 'checking', mode: 'refresh', organization: 'example-org' },
+  });
+  await probing.promise;
+  queueMicrotask(() => {
+    host.enterHold();
+    account.resolve(true);
+  });
+  await account.promise;
+  assert.equal((await host.invoke(channel('setup:cancel'))).status, 200);
+  assert.equal(loginCount, 0);
+  host.releaseHold();
+  const retry = await host.invoke(channel('setup:start'));
+  assert.deepEqual(retry, { status: 200, ok: true, result: { phase: 'checking' } });
+  assert.deepEqual(await host.invoke(channel('setup:status')), { status: 200, ok: true, result: { phase: 'connected' } });
+  assert.equal(loginCount, 0);
+});
+
+test('app browser callback keeps its grant in the initiating owner store and rejects unsafe install URLs', deadline, async t => {
+  const records = new Map<string, string>();
+  const requests: string[] = [];
+  let redirect = '';
+  let state = '';
+  let opened = '';
+  let installUrl = 'https://example.invalid/apps/fixture/installations/new';
+  const future = Date.now() + 600_000;
+  const grant = { userId: '1', login: 'fixture', accessToken: 'fixture-app-token',
+    refreshToken: 'fixture-app-refresh', expiresAt: future, refreshExpiresAt: future };
+  const host = await fixture(t, {
+    async upstream(req, res) {
+      requests.push(req.method + ' ' + req.url);
+      switch (req.url) {
+        case '/api/v1/github/connect': {
+          const { state: received, redirectUri } = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
+          state = received;
+          redirect = redirectUri;
+          res.end(JSON.stringify({ url: 'https://github.com/login/oauth/authorize?code_challenge_method=S256&state=' + state }));
+          return;
+        }
+        case '/api/v1/github/connect/complete':
+          res.end(JSON.stringify({ url: installUrl, grant }));
+          return;
+        default:
+          res.end(JSON.stringify({ available: true, userAuthorization: true, installUrl,
+            accessToken: grant.accessToken, authentication: grant }));
+      }
+    },
+    github: {
+      openExternal: async url => { opened = url; },
+      credentials: async () => ({
+        read: key => records.get(key) ?? null,
+        write: (key, value) => { records.set(key, value); },
+        remove: key => { records.delete(key); },
+      }),
+    },
+  });
+  assert.equal((await host.invoke(channel('app:install'))).status, 400);
+  assert.equal(opened, '');
+  installUrl = 'https://github.com/apps/fixture/installations/new';
+  assert.deepEqual(await host.invoke(channel('app:install')), { status: 200, ok: true, result: { opened: true } });
+  assert.equal(opened, installUrl);
+  assert.deepEqual(await host.invoke(channel('app:connect')), { status: 200, ok: true, result: { opened: true } });
+  assert.match(opened, /^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  const callback = await fetch(redirect + '?code=fixture-code&state=' + state, { redirect: 'manual' });
+  assert.equal(callback.status, 303);
+  assert.equal(callback.headers.get('location'), installUrl);
+  assert.deepEqual([...records.values()].map(value => JSON.parse(value)), [grant]);
+  assert.deepEqual(await host.invoke(channel('app:status')), {
+    status: 200, ok: true, result: { available: true, userAuthorization: true },
+  });
+  assert.deepEqual(await host.invoke(channel('app:connect')), { status: 200, ok: true, result: { opened: true } });
+  host.enterHold();
+  const denied = await fetch(redirect + '?code=fixture-hold&state=' + state, { redirect: 'manual' });
+  assert.equal(denied.status, 410);
+  assert.equal(requests.filter(request => request === 'POST /api/v1/github/connect/complete').length, 1);
+  assert.equal(records.size, 1);
+  host.releaseHold();
+  assert.deepEqual(await host.invoke(channel('app:disconnect')), {
+    status: 200, ok: true, result: { available: true, userAuthorization: true },
+  });
+  assert.equal(records.size, 0);
+});
+
+test('star passes the client abort signal through to an in-flight dispatch', deadline, async t => {
+  const dispatch = Promise.withResolvers<AbortSignal>();
+  const done = Promise.withResolvers<void>();
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+    outbound: {
+      guardedOutboundFetch: async () => assert.fail('unexpected download'),
+      async outboundFetch(_input, init, beforeDispatch) {
+        beforeDispatch?.();
+        const signal = init?.signal;
+        assert.ok(signal);
+        dispatch.resolve(signal);
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        done.resolve();
+        signal.throwIfAborted();
+        throw new Error('expected cancellation');
+      },
+    },
+  } });
+  const abort = new AbortController();
+  const pending = host.invoke(channel('star:add'), [], ownerA, abort.signal);
+  await dispatch.promise;
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await done.promise;
+  assert.equal((await dispatch.promise).aborted, true);
+});
+
+for (const boundary of ['owner', 'endpoint'] as const) {
+  test(`app status is withheld when the ${boundary} changes just before HTTP writes the reply`, deadline, async t => {
+    const handled = Promise.withResolvers<void>();
+    const send = Promise.withResolvers<void>();
+    const host = await fixture(t, {
+      upstream(_req, res) { res.end(JSON.stringify({ available: true, login: 'fixture-owner' })); },
+      async beforeReply() { handled.resolve(); await send.promise; },
+    });
+    const pending = host.invoke(channel('app:status'));
+    await handled.promise;
+    if (boundary === 'owner') host.setOwner(ownerB);
+    else host.disconnectEndpoint();
+    send.resolve();
+    assert.deepEqual(await pending, {
+      status: 409, ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+    });
+    const result = boundary === 'owner'
+      ? { available: true, login: 'fixture-owner' }
+      : { available: false };
+    assert.deepEqual(await host.invoke(channel('app:status')), { status: 200, ok: true, result });
+  });
+}
+
+
+const fixtureGrant = (expiresAt = Date.now() + 500_000) => ({
+  userId: '1', login: 'fixture', accessToken: 'fixture-access', refreshToken: 'fixture-old',
+  expiresAt, refreshExpiresAt: Date.now() + 3_600_000,
+});
+const fixtureInstall = (index: number) => ({
+  id: index + 1, account: { login: 'fixture-org' }, app_slug: 'fixture-app',
+  repository_selection: 'all', permissions: {}, suspended_at: '2026-01-01',
+});
+const appAccess = channel('app:access');
+const emptyInstallations = {
+  guardedOutboundFetch: async () => assert.fail('unexpected download'),
+  async outboundFetch(_url: unknown, _init: unknown, check?: () => void) {
+    check?.();
+    return Response.json({ total_count: 0, installations: [] });
+  },
+};
+
+async function disconnectFixture(t: TestContext, expiresAt?: number) {
+  const refreshAccepted = Promise.withResolvers<void>();
+  const releaseRefresh = Promise.withResolvers<void>();
+  const disconnectStarted = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let raw: string | null = JSON.stringify(fixtureGrant(expiresAt));
+  let openings = 0;
+  t.after(() => releaseRefresh.resolve());
+  const host = await fixture(t, {
+    async upstream(req, res) {
+      if (req.method === 'DELETE') {
+        events.push('delete');
+        res.writeHead(204).end();
+      } else if (req.method === 'POST' && req.url === '/api/v1/github/user-token/refresh') {
+        refreshAccepted.resolve();
+        await releaseRefresh.promise;
+        events.push('refresh-reply');
+        res.end(JSON.stringify(fixtureGrant()));
+      } else {
+        assert.equal(req.method, 'GET');
+        res.end(JSON.stringify({ available: true }));
+      }
+    },
+    github: {
+      async credentials() {
+        if (++openings === 2) disconnectStarted.resolve();
+        return {
+          read: () => raw,
+          write(_key, value) { events.push('write'); raw = value; },
+          remove() { events.push('clear'); raw = null; },
+        };
+      },
+      outbound: emptyInstallations,
+    },
+  });
+  return { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record: () => raw };
+}
+
+test('disconnect sends no DELETE when refresh holds the credential lock and succeeds on retry', deadline, async t => {
+  const { host, refreshAccepted, releaseRefresh, events, record } = await disconnectFixture(t, 1);
+  const refresh = host.invoke(appAccess);
+  await refreshAccepted.promise;
+  try {
+    const busy = await host.invoke(channel('app:disconnect'));
+    assert.equal(busy.status, 409);
+    assert.equal(busy.error.code, 'PRECONDITION_FAILED');
+    assert.match(busy.error.message, /GitHub credentials are busy/);
+    assert.deepEqual([...events], ['write']);
+  } finally {
+    releaseRefresh.resolve();
+    await refresh;
+  }
+  assert.equal((await host.invoke(channel('app:disconnect'))).status, 200);
+  assert.deepEqual(events, ['write', 'refresh-reply', 'write', 'delete', 'clear']);
+  assert.equal(record(), null);
+});
+
+test('disconnect deletes upstream once before removing the local grant', deadline, async t => {
+  const { host, events, record } = await disconnectFixture(t);
+  assert.equal((await host.invoke(channel('app:disconnect'))).status, 200);
+  assert.deepEqual(events, ['delete', 'clear']);
+  assert.equal(record(), null);
+});
+
+test('disconnect queues behind a delayed refresh reply so it cannot restore cleared authorization', deadline, async t => {
+  const { host, refreshAccepted, releaseRefresh, disconnectStarted, events, record } = await disconnectFixture(t, 1);
+  const refresh = host.invoke(appAccess);
+  await refreshAccepted.promise;
+  const disconnect = host.invoke(channel('app:disconnect'));
+  await disconnectStarted.promise;
+  releaseRefresh.resolve();
+  assert.equal((await disconnect).status, 200);
+  await refresh;
+  assert.deepEqual(events, ['write', 'refresh-reply', 'write', 'delete', 'clear']);
+  assert.equal((await host.invoke(appAccess)).result.status, 'missing');
+  assert.equal(record(), null);
+});
+
+test('an accepted refresh settles its locked record across hold and is recoverable after restart', deadline, async t => {
+  const accepted = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const records = new Map<string, string>();
+  const writes: unknown[] = [];
+  const submissions: unknown[] = [];
+  let removed = 0;
+  const upstream = await serve(t, createServer(async (req, res) => {
+    const submitted = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
+    submissions.push(submitted);
+    if (submitted.recovery === 'fixture-sealed') {
+      res.end(JSON.stringify({ ...fixtureGrant(), refreshToken: 'fixture-renewed' }));
+    } else if (submissions.length === 1) {
+      accepted.resolve();
+      await reply.promise;
+      res.end(JSON.stringify({ recovery: 'fixture-sealed' }));
+    } else {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: { code: 'GITHUB_AUTHORIZATION_EXPIRED' } }));
+    }
+  }));
+  const deps = {
+    webhookBaseUrl: () => upstream,
+    credentials: async () => ({
+      read: (key: string) => records.get(key) ?? null,
+      write(key: string, value: string) { records.set(key, value); writes.push(JSON.parse(value)); },
+      remove(key: string) { removed++; records.delete(key); },
+    }),
+    outbound: emptyInstallations,
+  };
+  const { ownerStoragePrefix } = await import('../../../desktop/src/main/secrets/providerSecretOwnerKey.js');
+  const { providerOAuthStorageKey } = await import('../../../desktop/src/shared/providerSecrets.js');
+  const key = ownerStoragePrefix(ownerA.dataOwnerId)
+    + providerOAuthStorageKey('cindy-github-app-' + createHash('sha256').update(upstream).digest('hex'));
+  records.set(key, JSON.stringify(fixtureGrant(1)));
+  const original = await fixture(t, { github: deps });
+  const pending = original.invoke(appAccess);
+  await accepted.promise;
+  assert.equal(JSON.parse(records.get(key)!).refreshPending, true);
+  original.enterHold();
+  reply.resolve();
+  assert.equal((await pending).result.status, 'unavailable');
+  assert.equal(JSON.parse(records.get(key)!).recovery, 'fixture-sealed');
+
+  const heldRead = await original.invoke(appAccess);
+  assert.equal(heldRead.result.status, 'unavailable');
+  assert.equal(writes.length, 2, 'held reads create no new writes after settlement');
+  original.releaseHold();
+
+  const restarted = await fixture(t, { github: deps });
+  assert.deepEqual((await restarted.invoke(appAccess)).result, { status: 'ready', installations: [] });
+  assert.deepEqual(submissions, [{ refreshToken: 'fixture-old' }, { recovery: 'fixture-sealed' }]);
+  assert.equal(removed, 0);
+  assert.equal(JSON.parse(records.get(key)!).refreshToken, 'fixture-renewed');
+});
+
+for (const [status, body] of [[503, '{}'], [401, '{"error":{"code":"UNAUTHORIZED"}}']] as const) {
+  test(`an ambiguous one-use refresh (${status}) survives restart without replaying the token`, deadline, async t => {
+    let raw = JSON.stringify(fixtureGrant(1));
+    let requests = 0;
+    const upstream = await serve(t, createServer((_req, res) => {
+      requests++;
+      res.writeHead(status);
+      res.end(body);
+    }));
+    const deps = {
+      webhookBaseUrl: () => upstream,
+      credentials: async () => ({
+        read: () => raw, write: (_key: string, value: string) => { raw = value; },
+        remove: () => assert.fail('ambiguous outcomes must preserve the authorization'),
+      }),
+    };
+    const host = await fixture(t, { github: deps });
+    assert.equal((await host.invoke(appAccess)).result.status, 'unavailable');
+    const restarted = await fixture(t, { github: deps });
+    assert.equal((await restarted.invoke(appAccess)).result.status, 'unavailable');
+    assert.equal(requests, 1);
+    assert.equal(JSON.parse(raw).refreshPending, true);
+  });
+}
+
+test('same-owner disconnect retires an in-flight installation response', deadline, async t => {
+  const reading = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  let raw: string | null = JSON.stringify(fixtureGrant());
+  const host = await fixture(t, {
+    upstream(_req, res) { res.end(JSON.stringify({ available: true })); },
+    github: {
+      credentials: async () => ({ read: () => raw, write() {}, remove: () => { raw = null; } }),
+      outbound: {
+        ...emptyInstallations,
+        async outboundFetch(_url, _init, check) {
+          check?.();
+          reading.resolve();
+          await reply.promise;
+          return Response.json({ total_count: 1, installations: [fixtureInstall(0)] });
+        },
+      },
+    },
+  });
+  const pending = host.invoke(appAccess);
+  await reading.promise;
+  assert.equal((await host.invoke(channel('app:disconnect'))).status, 200);
+  assert.equal(raw, null);
+  reply.resolve();
+  assert.deepEqual(await pending, {
+    status: 409, ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+  });
+  assert.equal((await host.invoke(appAccess)).result.status, 'missing');
+});
+
+test('installation count accepts 99 and 100 and refuses 101 at the first page', deadline, async t => {
+  let total = 99;
+  let requests = 0;
+  const host = await fixture(t, { github: {
+    webhookBaseUrl: () => 'https://fixture.invalid',
+    credentials: async () => ({ read: () => JSON.stringify(fixtureGrant()), write() {}, remove() {} }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(_url, _init, check) {
+        check?.();
+        requests++;
+        return Response.json({ total_count: total, installations: Array.from({ length: Math.min(total, 100) }, (_, i) => fixtureInstall(i)) });
+      },
+    },
+  } });
+  for (const count of [99, 100, 101]) {
+    total = count;
+    const { result } = await host.invoke(appAccess);
+    assert.equal(result.status, count <= 100 ? 'ready' : 'unavailable');
+    assert.equal(result.installations?.length, count <= 100 ? count : undefined);
+  }
+  assert.equal(requests, 3);
+});
+
+test('repository count budget preserves the installation list and completed counts', deadline, async () => {
+  const budget = new AbortController();
+  const requested: string[] = [];
+  const result = await githubInstallationAccess(async () => 'fixture-token', async (input, init) => {
+    const route = new URL(String(input)).pathname;
+    requested.push(route);
+    if (route === '/user/installations') {
+      return Response.json({ total_count: 3, installations: [0, 1, 2].map(index => ({ ...fixtureInstall(index), suspended_at: null })) });
+    }
+    if (route === '/user/installations/1/repositories') return Response.json({ total_count: 7 });
+    budget.abort();
+    init?.signal?.throwIfAborted();
+    return Response.json({ total_count: 9 });
+  }, () => true, { maxPages: 2, maxInstallations: 100, repositoryCountSignal: budget.signal });
+  assert.deepEqual(requested, ['/user/installations', '/user/installations/1/repositories', '/user/installations/2/repositories']);
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(result.installations.map(item => item.visibleRepositories), [7, null, null]);
+});
+
+test('unreadable App credential keeps its temporary error and still permits a fallback PAT', deadline, async t => {
+  let fallback: string | null = null;
+  const host = await fixture(t, { github: {
+    webhookBaseUrl: () => 'https://fixture.invalid',
+    credentials: async () => ({
+      read(key) { if (key.includes('oauth')) throw new Error('temporary read failure'); return fallback; },
+      write() {}, remove() {},
+    }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(_url, init, check) {
+        check?.();
+        assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-fallback');
+        return Response.json({ login: 'fixture' });
+      },
+    },
+  } });
+  assert.deepEqual((await host.invoke(channel('setup:connection'))).result, { status: 'network', source: 'github-app' });
+  fallback = 'fixture-fallback';
+  assert.deepEqual((await host.invoke(channel('setup:connection'))).result, {
+    status: 'connected', source: 'token', login: 'fixture',
+  });
+});
+
+test('queued refresh does not create a profile lock in hold', deadline, async t => {
+  const base = 'https://fixture.invalid';
+  const raw = JSON.stringify(fixtureGrant(1));
+  const host = await fixture(t, { github: {
+    webhookBaseUrl: () => base,
+    credentials: async () => ({ read: () => raw, write: () => assert.fail(), remove: () => assert.fail() }),
+  } });
+  const dir = path.join(host.profile, 'safe-storage', 'github-app-locks');
+  const lock = path.join(dir, createHash('sha256').update(ownerA.dataOwnerId + ':' + base).digest('hex') + '.lock');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now(), nonce: 'fixture-nonce' }));
+  const tried = Promise.withResolvers<void>();
+  let held = false;
+  let published = 0;
+  const open = fs.open.bind(fs);
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const acquisition = args[0] === lock && args[1] === 'wx';
+    try {
+      const handle = await open(...args);
+      if (held && acquisition) published++;
+      return handle;
+    } catch (error) {
+      if (acquisition) tried.resolve();
+      throw error;
+    }
+  });
+  const pending = host.invoke(appAccess);
+  await tried.promise;
+  host.enterHold();
+  held = true;
+  await fs.unlink(lock);
+  assert.equal((await pending).result.status, 'unavailable');
+  assert.equal(published, 0);
+});
+
+test('Cindy session rejection preserves an unspent GitHub grant across sign-in', deadline, async t => {
+  let raw = JSON.stringify(fixtureGrant(1));
+  let calls = 0;
+  let rotations = 0;
+  let sessionValid = false;
+  const upstream = await serve(t, createServer((_req, res) => {
+    calls++;
+    if (!sessionValid) {
+      res.writeHead(401);
+      res.end(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }));
+      return;
+    }
+    rotations++;
+    res.end(JSON.stringify(fixtureGrant()));
+  }));
+  const github = {
+    webhookBaseUrl: () => upstream,
+    credentials: async () => ({
+      read: () => raw, write: (_key: string, value: string) => { raw = value; },
+      remove: () => assert.fail('Cindy session expiry must preserve the GitHub grant'),
+    }),
+    outbound: emptyInstallations,
+  };
+  const host = await fixture(t, { github });
+  assert.equal((await host.invoke(appAccess)).result.status, 'unavailable');
+  sessionValid = true;
+  const restarted = await fixture(t, { github });
+  assert.equal((await restarted.invoke(appAccess)).result.status, 'ready');
+  assert.equal(calls, 2);
+  assert.equal(rotations, 1);
+  assert.equal(JSON.parse(raw).refreshPending, undefined);
+});
+
+test('an accepted recovery receipt settles for the original owner during account handoff', deadline, async t => {
+  const accepted = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const records = new Map<string, string>();
+  let originalKey = '';
+  const calls: unknown[] = [];
+  const upstream = await serve(t, createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'));
+    calls.push(body);
+    if (body.recovery === 'fixture-sealed') {
+      res.end(JSON.stringify(fixtureGrant()));
+      return;
+    }
+    accepted.resolve();
+    await reply.promise;
+    res.end(JSON.stringify({ recovery: 'fixture-sealed' }));
+  }));
+  const github = {
+    webhookBaseUrl: () => upstream,
+    credentials: async () => ({
+      read(key: string) {
+        if (!originalKey) {
+          originalKey = key;
+          records.set(key, JSON.stringify(fixtureGrant(1)));
+        }
+        return records.get(key) ?? null;
+      },
+      write(key: string, value: string) { records.set(key, value); },
+      remove: () => assert.fail('handoff must preserve the original grant'),
+    }),
+    outbound: emptyInstallations,
+  };
+  const host = await fixture(t, { github });
+  const pending = host.invoke(appAccess);
+  await accepted.promise;
+  const { beginAppSessionBoundary } = await import('../../../desktop/src/main/appSessionState.js');
+  const releaseBoundary = beginAppSessionBoundary();
+  host.setOwner(ownerB);
+  reply.resolve();
+  assert.equal((await pending.finally(releaseBoundary)).status, 409);
+  assert.equal((await host.invoke(appAccess)).result.status, 'missing');
+  host.setOwner({ ...ownerA, ownerGeneration: 3 });
+  assert.equal((await host.invoke(appAccess)).result.status, 'ready');
+  assert.deepEqual(calls, [{ refreshToken: 'fixture-old' }, { recovery: 'fixture-sealed' }]);
+  assert.equal(records.size, 1);
+});

@@ -306,6 +306,39 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  // #16278 / #10688: when a desktop/host deletes a blank teammate and broadcasts
+  // { status: 'deleted', source: 'bot' }, the blank session leaves the mirror
+  // immediately and never reappears on a fresh reload after sign-out/sign-in,
+  // whereas an interacted teammate archived as source='desktop' remains readable
+  // when archived history is loaded.
+  it('hides soft-deleted blank companion sessions across live patch and fresh reload while retaining archived history', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('blank-bot', { source: 'bot', status: 'active' }),
+      session('used-bot', { source: 'bot', status: 'active' }),
+      session('ordinary', { source: 'desktop', status: 'active' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    // Live patch emitted by desktop/host deletion (keepTaskHistory=true).
+    remoteSessionStore.applySessionPatch('dev-1', 'blank-bot', { status: 'deleted', source: 'bot' });
+    remoteSessionStore.applySessionPatch('dev-1', 'used-bot', { status: 'archived', source: 'desktop' });
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+    expect(remoteSessionStore.getHomeSessions().map(row => row.id)).toEqual(['ordinary']);
+
+    // Simulate logout + re-login: store clears and reloads from host snapshot
+    // (deleted blank session is absent; archived interacted history is retained).
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Windows', [
+      session('ordinary', { source: 'desktop', status: 'active' }),
+      session('used-bot', { source: 'desktop', status: 'archived' }),
+    ]);
+    expect(remoteSessionStore.getHomeSessions().map(row => ({ id: row.id, status: row.status, source: row.source }))).toEqual([
+      { id: 'ordinary', status: 'active', source: 'desktop' },
+      { id: 'used-bot', status: 'archived', source: 'desktop' },
+    ]);
+    expect(remoteSessionStore.getSessions().some(row => row.id === 'blank-bot')).toBe(false);
+  });
+
   it.each(['superseded', 'resolved', 'session_closed'])('releases an edited async question on %s', (reason) => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const item: PendingInteraction = { request: { kind: 'ask_user_question', requestId: 'q1', delivery: 'async', questions: [{ question: 'Q?' }] } };
@@ -1134,6 +1167,46 @@ describe('remoteSessionStore', () => {
 
     expect(remoteSessionStore.getMessages('s1').map((item) => item.clientId)).toEqual(['m1']);
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
+  });
+
+  // #16034, unit: the detail composer reads live execution independently of
+  // paged transcript metadata. A missed done is repaired by the resume read.
+  it('keeps old streaming flags out of the composer across reopen, pagination and foreground recovery', () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 's1';
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session(sessionId)]);
+      const historyRow = { ...message('saved', sessionId), agentMeta: { isStreaming: true } };
+      const first = remoteSessionStore.enterSessionMessageDetail(sessionId);
+      remoteSessionStore.setMessages(sessionId, [historyRow]);
+      remoteSessionStore.leaveSessionMessageDetail(sessionId, 'session-switch', first);
+      const reopened = remoteSessionStore.enterSessionMessageDetail(sessionId);
+      const streaming = () => remoteSessionStore.isCurrentReplyStreaming(sessionId);
+      expect(streaming()).toBe(false);
+      const earlier = Array.from({ length: 2000 }, (_, i) => ({
+        ...message(`old-${i}`, sessionId), createdAt: new Date(i).toISOString(),
+      }));
+      expect(remoteSessionStore.mergeEarlierMessages(sessionId, earlier, { before: 'saved' })).toBe(true);
+      expect(streaming()).toBe(false);
+
+      pushMakerText(sessionId, 'live', 'Writing', false);
+      vi.runOnlyPendingTimers();
+      expect(streaming()).toBe(true);
+      expect(remoteSessionStore.isCurrentReplyStreaming('other')).toBe(false);
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId, event: { type: 'done', data: {} } });
+      expect(streaming()).toBe(false);
+
+      pushMakerText(sessionId, 'next', 'Second reply', false);
+      vi.runOnlyPendingTimers();
+      expect(streaming()).toBe(true);
+      remoteSessionStore.leaveSessionMessageDetail(sessionId, 'app-background', reopened);
+      remoteSessionStore.enterSessionMessageDetail(sessionId);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', { format: 'active-sessions-v2', sessions: [] });
+      expect(streaming()).toBe(false);
+    } finally {
+      remoteSessionStore.clear();
+      vi.useRealTimers();
+    }
   });
 
   it('repairs a missing streaming prefix on reopen and keeps subsequent deltas exactly once', () => {

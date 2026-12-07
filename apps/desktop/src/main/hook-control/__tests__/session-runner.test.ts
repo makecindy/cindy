@@ -292,6 +292,8 @@ vi.mock('../../maker-ipc/agentHandoffPendingSingleton.js', () => ({
     consume: h.consumePendingHandoff,
   },
 }));
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../../im/shared/taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../goal-host/inactiveNote.js', () => ({
   peekGoalInactiveNote: h.peekGoalInactiveNote,
 }));
@@ -785,6 +787,69 @@ describe('hook task model selection on next send', () => {
     expect(fakeMaker.createSession).not.toHaveBeenCalled();
   });
 
+  // #16251 (unit, production hook runner): parity with personal IM turnRunner when companion
+  // prepareSend throws [SUBSCRIPTION_ACCOUNT_LIMITED] before dispatch.
+  it('localizes companion prepareSend subscription quota errors and uses authorized Smart Routing fallback once', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'feishu' } });
+    const quotaErr = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${Date.now() + 3_600_000}\nsecret=sk-ant-hook`,
+    );
+
+    // Without authorization: returns sanitized localized quota copy, never switches or starts session.
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    const rejected = await runner.run(req);
+    expect(rejected.status).toBe('error');
+    expect(rejected.errorMessage).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+    expect(rejected.errorMessage).not.toContain('sk-ant-hook');
+    expect(rejected.errorMessage).toMatch(/订阅账号|subscription account|usage limit|用量已达上限/i);
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).not.toHaveBeenCalled();
+
+    // With authorized Smart Routing candidate: switches once and dispatches once.
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude · A', to: 'Claude · B' },
+    });
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    const recovered = await runner.run(req);
+    expect(recovered.status).toBe('ok');
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+
+    // Local/IPC errors must never trigger fallback even when Smart Routing is enabled.
+    h.tryChannelModelGroupOverloadFallback.mockClear();
+    h.prepareBot.mockRejectedValueOnce(Object.assign(new Error('local precondition'), { code: 'PRECONDITION_FAILED' }));
+    await expect(runner.run(req)).rejects.toThrow('local precondition');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+
+    // New-session (req.isNew) startup subscription errors that do not enter fallback still localize cleanly.
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+    fakeMaker.createSession.mockRejectedValueOnce(new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] raw secret=tok'));
+    const newSessionRejected = await runner.run(baseReq({ isNew: true, source: { im: 'feishu' } }));
+    expect(newSessionRejected.status).toBe('error');
+    expect(newSessionRejected.errorMessage).not.toContain('CODEX_ACCOUNT_SERVICE_UNREACHABLE');
+    expect(newSessionRejected.errorMessage).not.toContain('secret=tok');
+    expect(newSessionRejected.errorMessage).toMatch(/Codex|账号服务|unreachable|connect/i);
+
+    // ImAccountScopeClosedError thrown inside pre-dispatch fallback or pool switch must propagate
+    // without swallowing into a localized subscription-limit reply or cascading into further account ops.
+    const { ImAccountScopeClosedError } = await import('../../im/accountBoundary.js');
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockRejectedValueOnce(new ImAccountScopeClosedError());
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    await expect(runner.run(req)).rejects.toBeInstanceOf(ImAccountScopeClosedError);
+
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+    h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+    h.prepareUnhealthy.mockRejectedValueOnce(new ImAccountScopeClosedError());
+    h.tryChannelModelGroupOverloadFallback.mockClear();
+    h.prepareBot.mockRejectedValueOnce(quotaErr);
+    await expect(runner.run(req)).rejects.toBeInstanceOf(ImAccountScopeClosedError);
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+  });
+
   it('runs default following under the send lock before reading metadata', async () => {
     const readMeta = fakeMaker.getSessionMeta.getMockImplementation()!;
     h.acquirePendingAgentSwitch.mockImplementationOnce(async (id, sync) => {
@@ -797,6 +862,15 @@ describe('hook task model selection on next send', () => {
       return readMeta();
     });
     await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+  });
+
+  it('tells the chat where a task that moved to another computer went, without running it', async () => {
+    taskMove.notice.mockReturnValueOnce('moved to Office Mac');
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result).toMatchObject({ status: 'error', errorMessage: 'moved to Office Mac' });
+    expect(taskMove.notice).toHaveBeenCalledWith('sess-new');
+    expect(h.acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(fakeMaker.getSessionMeta).not.toHaveBeenCalled();
   });
 
   it('uses current local workspace defaults instead of stale dispatch model hints', async () => {
@@ -6610,6 +6684,40 @@ describe('official hook plugin engine (acp) sessions', () => {
     }
   });
 
+  // Rule: a Slack channel thread shares the 'dm' lane kind, but members can read it, so the owner
+  // scope must not call it a private chat (owner-only sign-in codes stay out of it).
+  // Minimal failing input: production-shaped Slack channel-thread and DM keys (unit).
+  it.each([
+    ['slack:T1:C1:1700000000.000100', 'group'],
+    ['slack:dm:T1:U1:g0', 'direct'],
+    ['dm:T1:U1:g2', 'direct'],
+  ])('reports Slack hook key %s as a %s chat', async (externalKey, chatKind) => {
+    let observedScope: ReturnType<typeof readChannelToolScope> = null;
+    const session = makeFakeSession('sess-slack-scope');
+    session.send.mockImplementation(async (_msg: unknown, opts?: {
+      beforeProviderStart?: () => Promise<void> | void;
+      onAccepted?: () => Promise<void> | void;
+    }) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      observedScope = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+      queueMicrotask(() => {
+        h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+      });
+      return { accepted: true, sessionId: session.id };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+    const outcome = await createMakerHookSessionRunner({ log }).run(baseReq({
+      sessionId: 'sess-slack-scope',
+      source: { im: 'slack', userText: 'hello' } as never,
+      origin: { connectionId: 'slack:account:slack', connectionName: 'Cindy Slack', externalKey },
+    }));
+
+    expect(outcome.status).toBe('ok');
+    expect(observedScope).toMatchObject({ channel: 'hook', hookSource: 'slack', requesterIsOwner: true, chatKind });
+  });
+
   // PR #14735 review / unit: official hook numeric/boolean/JSON plain-text replies ("1", "true",
   // '{"ok":true}', '[1,2]') must preserve prior owner authorization and restrictions even when
   // onAccepted has already persisted the current row to history before resolveAutoReviewUserIntent runs.
@@ -6905,5 +7013,160 @@ describe('official hook external-IM cindy-ui degradation', () => {
       finalText: expect.stringContaining('## 状态总览'),
     }));
     expect(onEnd.mock.calls[0]?.[0]?.finalText).not.toContain('cindy-ui');
+  });
+
+  // Production entry: createMakerHookSessionRunner().run for reused remote sessions (!req.isNew).
+  // Gap: (1) pinned offline remote sessions leaked raw [REMOTE_AGENT_OFFLINE] diagnostics and logged reason=unclassified;
+  // (2) Smart Routing sessions failed directly at startSession without releasing the send lock and switching off the offline device. Tier: unit.
+  it('localizes offline remote startup error with device name and /new for pinned Feishu sessions without silent fallback', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const { resolveSessionErrorContext } = await import('../../im/shared/sessionProviderLabel.js');
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: 'peer-mac-mini',
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-6',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-offline-pinned',
+      agentDeviceId: 'peer-mac-mini',
+    });
+    vi.mocked(resolveSessionErrorContext).mockResolvedValueOnce({
+      providerLabel: 'Anthropic',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy（285484a6）',
+      deviceLabel: 'Cindy’s Mac mini',
+    });
+    fakeMaker.createSession.mockRejectedValueOnce(
+      new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1'),
+    );
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({
+      isNew: false,
+      sessionId: '285484a6-91aa-4c15-a5f4-a834c21545f2',
+      source: { im: 'feishu', userText: '帮我搞' } as never,
+      origin: { connectionId: 'conn-1', connectionName: 'Feishu', externalKey: 'feishu:g1' },
+    }));
+
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorReason).toBe('remote_agent_offline');
+    expect(outcome.errorMessage).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+    expect(outcome.errorMessage).toContain('Claude Opus 4.6');
+    expect(outcome.errorMessage).toContain('Cindy（285484a6）');
+    expect(outcome.errorMessage).toContain('/new');
+    expect(outcome.errorMessage).not.toContain('REMOTE_AGENT_OFFLINE');
+    expect(outcome.errorMessage).not.toContain('requestedTarget=');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+  });
+
+  it('localizes and classifies an in-turn remote failure carried only by the observer rejection', async () => {
+    setMainLocale('zh-CN');
+    const observerModule = await import('../turnObserver.js');
+    const observe = observerModule.observeHookTurn;
+    const spy = vi.spyOn(observerModule, 'observeHookTurn').mockImplementationOnce((...args) => {
+      const observer = observe(...args);
+      return Object.create(observer, {
+        finished: { value: observer.finished.catch(() => {
+          throw new Error('[REMOTE_AGENT_OFFLINE] target device offline; requestedTarget=peer-mac-mini');
+        }) },
+      });
+    });
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-terminal-offline'));
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: 'sess-terminal-offline', source: { im: 'feishu', userText: '开始' } as never,
+      }));
+      await flush();
+      h.eventCbs.get('sess-terminal-offline')!({
+        type: 'error', data: { message: 'Provider failed', reason: 'turn-failed', isTerminal: true },
+      });
+      const outcome = await run;
+      expect(outcome.errorReason).toBe('remote_agent_offline');
+      expect(outcome.errorMessage).toContain('/new');
+      expect(outcome.errorMessage).not.toContain('requestedTarget=');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('releases the send lock and switches Smart Routing off an offline remote computer during reused session startup', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    let lockHeld = false;
+    h.acquirePendingAgentSwitch.mockImplementationOnce(async () => {
+      lockHeld = true;
+      return () => { lockHeld = false; };
+    });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      lockHeld = true;
+      return () => { lockHeld = false; };
+    });
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: 'peer-mac-mini',
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-6',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-offline-switch',
+      agentDeviceId: 'peer-mac-mini',
+    });
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockImplementationOnce(async () => {
+      expect(lockHeld).toBe(false);
+      return {
+        outcome: 'switched',
+        sourceSwitch: { from: 'Claude Opus · Mac mini', to: 'Claude Opus · Mac Studio' },
+      };
+    });
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active',
+      agentKind: 'cc',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      effort: null,
+      fastMode: false,
+      sdkSessionId: null,
+      workingDir: 'D:/repo',
+    } as never);
+    const localSession = makeManualSession('sess-offline-switch');
+    fakeMaker.createSession
+      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'))
+      .mockResolvedValueOnce(localSession);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({
+      isNew: false,
+      sessionId: 'sess-offline-switch',
+      source: { im: 'feishu', userText: '帮我搞' } as never,
+    }));
+    await vi.waitFor(() => expect(fakeMaker.createSession).toHaveBeenCalledTimes(2));
+
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+      'sess-offline-switch',
+      expect.objectContaining({
+        accountUnavailable: true,
+        locationUnavailable: true,
+        fallbackReason: 'unavailable',
+      }),
+    );
+    expect(fakeMaker.createSession.mock.calls[0]?.[0]).toMatchObject({ agentDeviceId: 'peer-mac-mini' });
+    expect(fakeMaker.createSession.mock.calls[1]?.[0]).not.toHaveProperty('agentDeviceId');
+
+    h.eventCbs.get('sess-offline-switch')!({ type: 'text', data: { text: '已切到在线电脑完成。', isFinal: true } });
+    h.eventCbs.get('sess-offline-switch')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('已切到在线电脑完成。');
+    expect(lockHeld).toBe(false);
   });
 });

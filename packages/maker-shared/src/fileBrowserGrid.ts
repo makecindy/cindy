@@ -187,17 +187,17 @@ export function filterFileNameMatches(
   query: string,
   limit = 50,
 ): FileBrowserNameMatch[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearchText(query.trim());
   if (!q) return [];
   const ranked: Array<{ rank: number; match: FileBrowserNameMatch }> = [];
   for (const relPath of files) {
     const segments = splitRelPath(relPath);
     const name = segments.pop() ?? relPath;
-    const lowerName = name.toLowerCase();
+    const searchName = normalizeSearchText(name);
     let rank: number;
-    if (lowerName.startsWith(q)) rank = 0;
-    else if (lowerName.includes(q)) rank = 1;
-    else if (relPath.toLowerCase().includes(q)) rank = 2;
+    if (searchName.startsWith(q)) rank = 0;
+    else if (searchName.includes(q)) rank = 1;
+    else if (normalizeSearchText(relPath).includes(q)) rank = 2;
     else continue;
     ranked.push({ rank, match: { name, dirRelPath: segments.join('/'), relPath } });
   }
@@ -207,6 +207,11 @@ export function filterFileNameMatches(
     return a.match.relPath.localeCompare(b.match.relPath);
   });
   return ranked.slice(0, limit).map((item) => item.match);
+}
+
+// 只规范化用于搜索的文本；显示和打开文件仍使用索引里的原始路径。
+function normalizeSearchText(text: string): string {
+  return text.toLowerCase().normalize('NFC');
 }
 
 function splitRelPath(relPath: string): string[] {

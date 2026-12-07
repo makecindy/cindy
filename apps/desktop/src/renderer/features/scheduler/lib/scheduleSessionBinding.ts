@@ -65,10 +65,18 @@ function subscribeFollowUpSources(listener: () => void): () => void {
 
 /**
  * 跳到自动化页并 focus 指定任务的路由(与侧边栏自动化分组"编辑"同款 query
- * 机制,SchedulerPage 读 ?focus= 选中条目;任务已删除时页面兜底回退首条)。
+ * 机制,SchedulerPage 读 ?device=&focus= 选中条目;任务已删除时页面兜底回退首条)。
  */
-export function scheduleFocusPath(scheduleId: string): string {
-  return `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`;
+export function scheduleFocusPath(scheduleId: string, deviceId?: string | null): string {
+  const params = new URLSearchParams();
+  if (deviceId) params.set('device', deviceId);
+  params.set('focus', scheduleId);
+  return `/cc-agent/scheduled?${params.toString().replace(/\+/g, '%20')}`;
+}
+
+/** 跳到自动化页并定位到指定远程设备的路由。 */
+export function scheduleDevicePath(deviceId: string): string {
+  return `/cc-agent/scheduled?device=${encodeURIComponent(deviceId)}`;
 }
 
 /**

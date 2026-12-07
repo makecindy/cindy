@@ -359,6 +359,7 @@ export function createRetireScheduledBaseline(ports: {
     stablePermissionModeState?: { mode?: string | null } | null;
     setPermissionMode(mode: ScheduledBaselinePermissionMode): Promise<unknown>;
   } | null | undefined;
+  closeSession: (sessionId: string) => Promise<unknown>;
 }) {
   return async (
     sessionId: string,
@@ -389,7 +390,10 @@ export function createRetireScheduledBaseline(ports: {
     if (nextPermissionMode) {
       const live = ports.getLiveSession?.(sessionId);
       if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {
-        await live.setPermissionMode(nextPermissionMode).catch(() => {});
+        let rejected = false;
+        await live.setPermissionMode(nextPermissionMode).catch(() => { rejected = true; });
+        // The restored mode stands; the next turn must not run on the engine's old one.
+        if (rejected && ports.getLiveSession?.(sessionId) === live) await ports.closeSession(sessionId);
       }
     }
     await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });

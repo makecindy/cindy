@@ -80,13 +80,14 @@ export async function setProviderConnectionIcon(
   icon: ConnectionArtwork | null,
   options?: { assertWritable?: () => void },
 ): Promise<void> {
+  // The guard also runs before each lock attempt and under the lock right before the write.
   await store.updateAtomic(({ value }) => {
     options?.assertWritable?.();
     if (icon !== null) return { connectionIcons: { ...value.connectionIcons, [providerId]: icon } };
     if (!value.connectionIcons || !Object.hasOwn(value.connectionIcons, providerId)) return null;
     const { [providerId]: _removed, ...remaining } = value.connectionIcons;
     return { connectionIcons: remaining };
-  });
+  }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 
 export function readProviderPresentation(providerId: string, options?: { allowSideEffects?: boolean }): ProviderPresentation {
@@ -111,7 +112,6 @@ export async function setProviderPresentation(
     throw new Error('Invalid provider name');
   const normalized = normalizePresentation(patch);
   await store.updateAtomic(({ value }) => {
-    options?.assertWritable?.();
     if (providerId === 'openai') {
       return {
         ...(patch.name === null ? { name: undefined } : {}),
@@ -124,7 +124,7 @@ export async function setProviderPresentation(
     if (Object.keys(nextEntry).length > 0) providers[providerId] = nextEntry;
     else delete providers[providerId];
     return { providers };
-  });
+  }, options);
 }
 export const onProviderPresentationChanged = (listener: () => void): (() => void) =>
   store.onChanged(listener);

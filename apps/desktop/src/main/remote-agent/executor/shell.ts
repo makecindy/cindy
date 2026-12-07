@@ -337,13 +337,20 @@ export interface LocalBackgroundTaskLifecycleUpdate {
   taskId: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
   backgroundCommandKind: 'work' | 'service';
+  /** Agent 给的一句话说明；没有时为命令原文。 */
   title: string;
+  /** 命令原文。 */
+  command: string;
+  /** 结束时的退出码说明(「Exit code N」)，与 Claude Code 后台命令摘要同一写法，界面按同一规则解析。 */
+  summary?: string;
   outputFile: string;
 }
 
 interface BackgroundJob {
   id: string;
   command: string;
+  /** Agent 给的一句话说明(Bash 的 description)；没有时界面显示命令原文。 */
+  label?: string;
   kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
@@ -470,6 +477,7 @@ export class ShellSession {
     startCwd: string,
     startedEpochOverride?: number,
     timeoutMs?: number,
+    label?: string,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     // 在任何异步准备（mkdir / 写临时脚本）之前快照停止代次，避免停止期间启动的旧作业落到新代次。
@@ -521,6 +529,7 @@ export class ShellSession {
     const job: BackgroundJob = {
       id,
       command,
+      ...(label ? { label } : {}),
       kind,
       outputPath,
       child,
@@ -716,11 +725,18 @@ export class ShellSession {
       job.terminalTaskUpdateEmitted = true;
     }
     try {
+      const exitSummary = status === 'completed' || status === 'failed'
+        ? job.timedOut
+          ? 'Timed out'
+          : job.exitCode !== null ? `Exit code ${job.exitCode}` : undefined
+        : undefined;
       this.opts.onBackgroundTaskUpdate?.({
         taskId: job.id,
         status,
         backgroundCommandKind: job.kind,
-        title: job.command,
+        title: job.label ?? job.command,
+        command: job.command,
+        ...(exitSummary ? { summary: exitSummary } : {}),
         outputFile: job.outputPath,
       });
     } catch {
@@ -745,11 +761,17 @@ export class ShellSession {
         taskId: job.id,
         taskType: 'local_bash',
         backgroundCommandKind: job.kind,
-        title: job.command,
+        title: job.label ?? job.command,
         outputFile: job.outputPath,
       });
     }
     return snapshots;
+  }
+
+  /** 后台命令(运行中，或已结束但输出尚未被清理)的输出文件；不属于本会话时返回 undefined。 */
+  findBackgroundTaskOutputFile(id: string): string | undefined {
+    if (this.closed) return undefined;
+    return this.jobs.get(id)?.outputPath;
   }
 
   /**

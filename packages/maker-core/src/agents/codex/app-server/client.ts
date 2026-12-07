@@ -794,6 +794,13 @@ export class AppServerClient {
       return;
     }
 
+    // JSON scalars and arrays are not RPC envelopes. Skip them without retiring
+    // the shared connection or logging their potentially sensitive contents.
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+      this.logger.warn('invalid incoming message envelope');
+      return;
+    }
+
     // 三类区分 (jsonrpc_lite.rs untagged enum 顺序: Request → Notification → Response → Error)
     // - id 存在 + method 存在 → ServerRequest
     // - id 存在 + result 存在 → 我们 request 的 SuccessResponse

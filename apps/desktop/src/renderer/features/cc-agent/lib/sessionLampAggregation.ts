@@ -18,21 +18,71 @@
  * 依赖,否则跟不上被控端 relay 推送(RailNav / CCAgentSidebarUpper 同款先例)。
  */
 
-import { getRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { useSyncExternalStore } from 'react';
+import {
+  getRemoteSessionActivity,
+  getRemoteSessionActivityRevision,
+  subscribeRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
-import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 
 const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 1 };
+
+// Workers are deliberately absent from ordinary sidebar rows. Project their
+// running state onto the corresponding remote Lead, so all collapsed groups
+// aggregate the same visible row. Keep device identity to avoid ID collisions.
+let cachedWorkerRows: ReturnType<typeof remoteProjectsStore.getMergedRemoteSessions> | undefined;
+let cachedWorkerActivityRevision = -1;
+let runningRemoteLeads = new Set<string>();
+
+function remoteLeadKey(id: string, deviceId: string): string {
+  return JSON.stringify([deviceId, id]);
+}
+
+function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
+  // Use the authoritative rows: a hidden Worker can still run under a visible Lead.
+  const rows = remoteProjectsStore.getMergedRemoteSessions();
+  const revision = getRemoteSessionActivityRevision();
+  if (rows !== cachedWorkerRows || revision !== cachedWorkerActivityRevision) {
+    cachedWorkerRows = rows;
+    cachedWorkerActivityRevision = revision;
+    runningRemoteLeads = new Set();
+    for (const row of rows) {
+      const owner = row.deviceLinkDeviceId;
+      if (!row.orcaLeadSessionId || row.status !== 'active' || !owner
+        || row.deviceLinkConnectionStatus === 'disconnected' || row.deviceLinkConnectionStatus === 'connecting') continue;
+      if (getRemoteSessionActivity(row.id, owner)?.phase === 'running') {
+        runningRemoteLeads.add(remoteLeadKey(row.orcaLeadSessionId, owner));
+      }
+    }
+  }
+  return runningRemoteLeads.has(remoteLeadKey(id, deviceId));
+}
+
+function subscribeRemoteLeadWorkerActivity(listener: () => void): () => void {
+  const unsubscribeActivity = subscribeRemoteSessionActivity(listener);
+  const unsubscribeRows = remoteProjectsStore.subscribe(listener);
+  return () => { unsubscribeActivity(); unsubscribeRows(); };
+}
+
+const subscribeNoRemoteLead = () => () => {};
+
+export function useRemoteLeadWorkerRunning(id: string, deviceId: string | null | undefined): boolean {
+  const read = () => Boolean(deviceId && remoteLeadHasRunningWorker(id, deviceId));
+  return useSyncExternalStore(deviceId ? subscribeRemoteLeadWorkerActivity : subscribeNoRemoteLead, read, read);
+}
 
 /** device-link 远程会话的灯语补充。phase → 灯语映射与 SessionItem.remoteRightStatus
  *  同一张表;镜像里 completed/error 条目仅在未读(attention)期间存在,存在即未读。 */
 export function remoteLampOf(id: string, deviceId: string | null | undefined): { running: boolean; tone: AttentionKind | null } | null {
   const remote = getRemoteSessionActivity(id, deviceId);
-  if (!remote) return null;
+  const workerRunning = Boolean(deviceId && remoteLeadHasRunningWorker(id, deviceId));
+  if (!remote) return workerRunning ? { running: true, tone: null } : null;
   if (remote.phase === 'running') return { running: true, tone: null };
   return {
-    running: false,
+    running: workerRunning,
     tone:
       remote.phase === 'error' ? 'error' : remote.phase === 'needs-interaction' ? 'awaiting' : 'done',
   };

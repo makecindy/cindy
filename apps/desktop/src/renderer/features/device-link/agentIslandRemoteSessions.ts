@@ -45,7 +45,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { useRemoteProjectSessions, useRemoteScheduleIndex } from './remoteProjectsStore';
+import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -87,7 +87,7 @@ export function buildAgentIslandRemoteSessionInputs(
     const deviceId = session.deviceLinkDeviceId;
     // Archived tasks stay in history, but the island must forget them: a turn closed before
     // its terminal event leaves a truncation error behind that outlives the archive (#13473).
-    if (session.status === 'archived') continue;
+    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
     // `connecting` rows are cached/unverified (cold start, relay reconnect): their retained
     // activity may be stale, so it must not be presented as live in the island.
     const status = session.deviceLinkConnectionStatus;
@@ -171,7 +171,6 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 export function useAgentIslandRemoteSessionsSync(): void {
   const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
   const remoteSessions = useRemoteProjectSessions();
-  const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
@@ -270,7 +269,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
       hiddenProjectKeys,
       pinnedProjectKeys,
       taskCreatorIndex,
-      remoteScheduleIndex,
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
@@ -284,7 +282,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
-    remoteScheduleIndex,
     teammatesElsewhere,
   ]);
 

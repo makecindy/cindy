@@ -244,8 +244,12 @@ import { UnreadFailedScheduleBanner } from '@/components/chat/UnreadFailedSchedu
 import { TaskLiveScreenNotices } from '@/features/remote-desktop/TaskLiveScreenButtons';
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
-import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
-import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
+import {
+  formatScheduleReadSyncError,
+  markScheduleRunsReadAndSync,
+} from '../scheduler/lib/scheduleRunReadSync';
+import { countWorkingBashTasks, useBackgroundBashTasks, type RunningBashTask } from '@/hooks/useBackgroundBashTasks';
+import { BackgroundCommandsPopover } from './BackgroundCommandsPopover';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
 import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
@@ -261,6 +265,7 @@ import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
+import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -268,6 +273,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
@@ -310,6 +316,9 @@ import {
   resolveManualCompactChannel,
   useAgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud';
+import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
+import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -363,7 +372,9 @@ import {
 } from '@/lib/makerChatStore';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
 import { BotOpeningPending } from '@/features/bots/BotOpeningPending';
 import {
@@ -473,7 +484,7 @@ import {
   getDroppedFileItems,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
-import { getCollaborationStartErrorMessage, workerAgentDeviceErrorMessage } from './collaborationErrors';
+import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
@@ -492,7 +503,7 @@ import {
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
 import { RunningIndicator } from './RunningIndicator';
-import { RunningText, runningTextClass, useSparkleAccent } from './RunningStatusText';
+import { RunningText, runningTextClass, useIndicatorAccent } from './RunningStatusText';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
@@ -1068,6 +1079,22 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
   </div>;
 }
 
+const carriedCompanionCollabSourceByLead = new Map<
+  string,
+  { sessionId: string; companionName: string; messageCount: number }
+>();
+
+function rememberCarriedCompanionCollabSource(
+  leadSessionId: string,
+  source: { sessionId: string; companionName: string; messageCount: number },
+): void {
+  carriedCompanionCollabSourceByLead.set(leadSessionId, source);
+  if (carriedCompanionCollabSourceByLead.size > 50) {
+    const oldest = carriedCompanionCollabSourceByLead.keys().next().value;
+    if (oldest) carriedCompanionCollabSourceByLead.delete(oldest);
+  }
+}
+
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const inheritedNavigationMode = useSessionNavigationMode();
@@ -1122,7 +1149,7 @@ function CCAgentSessionContent({
   disableAutofocus = false,
   focusComposerOnOpen = false,
   shortcutFocusKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   botMentions,
   botIdentity,
   botInvitationStage,
@@ -1335,7 +1362,6 @@ function CCAgentSessionContent({
   // 用户跟 IM 端 race; permission/ask/plan 三个 prompt 不替换 — 它们是 SDK 反向触
   // 发, 飞书那边的 setInteractionListener 会接管, 这里渲染保持兜底视觉一致
   // (实际接管期间 desktop renderer 收不到 INTERACTION_REQUEST 广播)。
-  const sessionBinding = useSessionBinding(sessionId);
 
   // ---------------------------------------------------------------------------
   // Session data: always fetch from server on sessionId change (requirement 1).
@@ -1377,6 +1403,8 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
+  // Moving to, or continued on, another computer: this copy takes no input (the host enforces it).
+  const readOnly = readOnlyProp || !!session?.taskMove;
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -1481,6 +1509,7 @@ function CCAgentSessionContent({
   // 「视图这份热了、模块那份还是冷的」—— 用户在**首次开启协同之前**撞上 relay 瞬断,
   // makerApiForSticky 就会退回本机,在控制端建出 team。一份缓存,不会有两份各自预热的问题。
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
   // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
   const rightSidebarDeviceLinkDeviceId =
@@ -2217,6 +2246,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
     disposedErrorPersistId,
@@ -2288,6 +2318,11 @@ function CCAgentSessionContent({
   });
   // 待切到插件引擎(docs/plans/acp-plugin-bridge.md)的意图只交给模型选择器呈现；内置引擎的展示、
   // 能力、登录检查与发送只看切到内置引擎的意图，与没有插件引擎时一致。
+  const rejectedByCompanionHome = !!error?.includes(SHADOWED_COMPANION_INPUT_MESSAGE);
+  useEffect(() => {
+    // The queue projection and the companion-home notification arrive independently.
+    if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
+  }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -2660,7 +2695,8 @@ function CCAgentSessionContent({
     : undefined;
   const activePluginEngineCatalogueKey = modelCatalogKey(pluginEngineAgentDeviceId, activePluginEngineCatalogueHost);
   const pluginEngineAgentIsThisComputer = !!pluginEngineAgentDeviceId && pluginEngineAgentDeviceId === selfDeviceId;
-  const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer);
+  const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer ||
+    (!!selfDeviceId && pendingAgentDeviceId === selfDeviceId && !!remoteDeviceId));
   const agentPluginCatalogue = useRemotePluginEngines(
     pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable && !awaitingCreation
       ? activePluginEngineCatalogueKey : undefined,
@@ -2872,24 +2908,25 @@ function CCAgentSessionContent({
     : null;
   // 底部用量 chip 按意图显示下一轮的模型与来源;余量同样读下一轮 Agent 所在那台的账号
   // (远程 Agent,本机任务或远程控制的任务都一样),不读任务所在电脑的同名账号。
-  const pluginUsageKey = pluginEngineKeyFromProviderId(pluginEngineSwitchIntent?.providerId ??
-    (pluginEngineTask && !agentSwitchIntent ? session?.providerId : null));
   const usageChipProviderId = agentSwitchIntent
     ? agentSwitchIntent.providerId
     : (pluginEngineSwitchIntent?.providerId ?? session?.providerId ?? null);
+  const pluginUsageKey = pluginEngineKeyFromProviderId(
+    pluginEngineSwitchIntent || (pluginEngineTask && !agentSwitchIntent) ? usageChipProviderId : null,
+  );
   const usageAccount = useMemo(
     () =>
       resolveUsageAccountLocation({
-        taskDeviceId: remoteDeviceId,
+        taskDeviceId: pluginEngineDeviceId,
         agentDeviceId: session?.agentDeviceId,
         pendingAgentDeviceId,
         providerId: usageChipProviderId,
         selfDeviceId,
-        sharedTaskGuest: !!remoteDeviceId && isSharedTaskPeer(remoteDeviceId),
+        sharedTaskGuest: isSharedTaskPeer(pluginEngineDeviceId),
         remoteHostId: session?.remoteHostId,
       }),
     [
-      remoteDeviceId,
+      pluginEngineDeviceId,
       session?.agentDeviceId,
       pendingAgentDeviceId,
       usageChipProviderId,
@@ -2903,16 +2940,17 @@ function CCAgentSessionContent({
     usageAccount.kind === 'device'
       ? usageAccount.deviceId
       : usageAccount.kind === 'task'
-        ? (remoteDeviceId ?? null)
+        ? (pluginEngineDeviceId ?? null)
         : null;
   // A third computer viewing a task with a borrowed engine cannot identify itself as its owner.
-  const borrowedPluginEngine = usageAccount.kind === 'device' && !remoteDeviceId;
+  const hostedForDeviceId = usageAccount.kind === 'local' ? pluginEngineDeviceId : undefined;
+  const borrowedPluginEngine = (usageAccount.kind === 'device' && !pluginEngineDeviceId) || !!hostedForDeviceId;
   const pluginUsageSessionId = usageAccount.kind === 'task' || borrowedPluginEngine ? sessionId : undefined;
   const usageCatalogue = taskAccountDeviceId
     ? (taskAccountDeviceId === pluginEngineAgentDeviceId && agentDevicePluginEngines !== undefined
       ? agentDevicePluginEngines
       : taskAccountDeviceId === pluginEngineDeviceId ? remotePluginCatalogue.engines : null)
-    : localPluginEngines;
+    : hostedForDeviceId ? thisComputerPluginEngines : localPluginEngines;
   const usageEngine = pluginUsageKey ? usageCatalogue?.find(engine => engine.key === pluginUsageKey) : undefined;
   const catalogDeviceId = modelCatalogKey(
     controlledAgentDeviceId ?? remoteDeviceId ?? agentDeviceId, controlledModelRoute.catalogHostDeviceId,
@@ -3166,11 +3204,11 @@ function CCAgentSessionContent({
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
     if (!currentUnreadFailedRunId) return true;
-    const { failed, firstError } = await markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined);
+    const { failed, firstError, refreshResult } = await markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined);
     if (failed.length === 0 && firstError === undefined) return true;
     toast.error(
       t('ccAgent.layout.markAllReadFailed', {
-        error: firstError ?? failed[0],
+        error: formatScheduleReadSyncError(t, { failed, firstError, refreshResult }),
       }),
     );
     return false;
@@ -3358,6 +3396,21 @@ function CCAgentSessionContent({
       }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
     taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
+  const historyIncludesInheritedUsage = Boolean(
+    session?.parentSessionId || session?.forkedAtMessageId || session?.source === 'side-chat' || session?.sideChatPromoted,
+  );
+  const sessionQuotaRoutingContext = useMemo<SessionQuotaRoutingContext>(() => ({
+    binding: usageSwitchPending ? null : effectiveManagedBinding,
+    modelGroupsConfig,
+    lastRouteChange: session?.runtimeLastRouteChange ?? null,
+    clearedAt: session?.clearedAt,
+    historyIncludesInheritedUsage,
+    deviceNameFor: modelGroupSwitchLocationName,
+    taskHostDeviceName: controlledDeviceName ?? (remoteDeviceId ? t('bots.cloud.unknownDevice') : null),
+    providers,
+    pluginEngines: usageCatalogue ?? pluginEngines,
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange,
+    session?.clearedAt, historyIncludesInheritedUsage, modelGroupSwitchLocationName, controlledDeviceName, remoteDeviceId, providers, usageCatalogue, pluginEngines, t]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
@@ -3924,9 +3977,66 @@ function CCAgentSessionContent({
     leadAgentKind === 'acp' ? session?.providerId : null,
     session?.agentDeviceId || remoteDeviceId || undefined,
   );
-  const leadPaneLabel = t('orca.split.leadLabel', {
-    agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
-  });
+  const allBotProfiles = useBotProfiles();
+  const leadCompanionId = session?.companion?.id ?? null;
+  const leadCompanion = useMemo(
+    () => (leadCompanionId ? allBotProfiles.find((bot) => bot.id === leadCompanionId) ?? null : null),
+    [allBotProfiles, leadCompanionId],
+  );
+  const leadPaneLabel = leadCompanion
+    ? t('orca.split.leadCompanionLabel', { name: leadCompanion.name })
+    : t('orca.split.leadLabel', {
+        agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
+      });
+  const carriedSourceContext = useMemo(() => {
+    const raw = (location.state as {
+      carriedSourceContext?: { sessionId?: unknown; companionName?: unknown; messageCount?: unknown };
+    } | null)?.carriedSourceContext;
+    if (raw && typeof raw.sessionId === 'string' && raw.sessionId) {
+      return {
+        sessionId: raw.sessionId,
+        companionName: typeof raw.companionName === 'string' ? raw.companionName : leadCompanion?.name ?? '',
+        messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : 0,
+      };
+    }
+    return sessionId ? (carriedCompanionCollabSourceByLead.get(sessionId) ?? null) : null;
+  }, [leadCompanion?.name, location.state, sessionId]);
+  const companionLaunchContext = useMemo(() => {
+    if (!botChatIdentity) return null;
+    const extractTiptapText = (node: { text?: string; content?: Array<{ text?: string; content?: unknown[] }> } | null | undefined): string => {
+      if (!node) return '';
+      if (typeof node.text === 'string') return node.text;
+      if (!Array.isArray(node.content)) return '';
+      return node.content
+        .map((child) => extractTiptapText(child as { text?: string; content?: Array<{ text?: string; content?: unknown[] }> }))
+        .filter(Boolean)
+        .join('\n');
+    };
+    const conversationMessages = messages.filter(
+      (msg) => (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string' && msg.content.trim().length > 0,
+    );
+    let latestTopic: string | null = null;
+    for (let i = conversationMessages.length - 1; i >= 0; i -= 1) {
+      const msg = conversationMessages[i];
+      if (msg.role !== 'user') continue;
+      const firstLine = msg.content
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      if (firstLine) {
+        latestTopic = firstLine.replace(/\s+/g, ' ').slice(0, 48);
+        break;
+      }
+    }
+    const draftDoc = createWorkerOpen && composerDraftKey ? getComposerDraft(composerDraftKey)?.text : null;
+    const initialDraft = extractTiptapText(draftDoc as { text?: string; content?: Array<{ text?: string; content?: unknown[] }> } | null).trim();
+    return {
+      companionName: botChatIdentity.name,
+      messageCount: Math.min(conversationMessages.length, 10),
+      latestTopic,
+      initialDraft,
+    };
+  }, [botChatIdentity, composerDraftKey, createWorkerOpen, messages]);
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
   const routeWorkerHint = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -4079,9 +4189,13 @@ function CCAgentSessionContent({
     // 协同策略退回查控制端本机,读到的是另一台机器的开关。
     deviceLinkDeviceId: remoteDeviceId,
   });
-  // A teammate is already a Bot-owned orchestration surface. Exposing generic
-  // Orca here creates an unrelated Worker tree and breaks Bot ownership.
-  const collabPolicyEligible = !orcaMode && !botChatIdentity && collabEntry.eligible;
+  // 本地活跃的伙伴主对话允许从「+」拉起一条由该伙伴作为 Lead 的独立协同任务，
+  // 原主聊天保持干净，底层完全复用标准 Orca 协同。
+  const canStartCollabFromBotChat = Boolean(
+    botChatIdentity && !readOnly && !remoteDeviceId && !session?.remoteHostId,
+  );
+  const collabPolicyEligible =
+    !orcaMode && (!botChatIdentity || canStartCollabFromBotChat) && collabEntry.eligible;
   const collabPolicy = useCollabProjectPolicy(session?.workingDir, collabPolicyEligible, {
     workspaceKind: collabWorkspaceKind,
     // SSH 远端会话的 workingDir 是远端主机路径, 跳过项目级查询; 用户级/全局级 collab
@@ -4174,8 +4288,11 @@ function CCAgentSessionContent({
       if (!collabSessionId || enableBusy) return;
       setEnableBusy(true);
       const previousWorker = collabWorker;
+      const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
+      const remoteProject = !!orcaDeviceId && hasWorkerProjectFields(form);
       let workersTabOpened = false;
-      const revealWorkersTab = !isCompactRail
+      const launchingFromBotChat = Boolean(botChatIdentity);
+      const revealWorkersTab = !isCompactRail && !launchingFromBotChat
         ? revealOrcaWorkersWithRetry({
             reveal: () => revealOrcaWorkersTab(collabSessionId),
           })
@@ -4195,7 +4312,7 @@ function CCAgentSessionContent({
         const workerAgent = form.agent;
         const normalizedWorker = normalizeDbAgentKind(workerAgent);
         setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
-        setCreateWorkerOpen(false);
+        if (!remoteProject) setCreateWorkerOpen(false);
         // 粘滞归属(codex review P2):入口与协同策略查询都按粘滞 remoteDeviceId 指向被控端,
         // mutation 必须同口径 —— 非粘滞的 makerApiFor 在 relay 瞬断窗口内会退回本机
         // enableOrca,在**控制端**建出一个 team(本机恰有同 id 会话时还会操作错对象)。
@@ -4203,6 +4320,7 @@ function CCAgentSessionContent({
           workerAgent,
           role: form.role,
           label: createWorkerLabel(form.role, []),
+          ...(form.botId ? { botId: form.botId } : {}),
           model: form.model,
           ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
           effort: form.effort as
@@ -4223,7 +4341,73 @@ function CCAgentSessionContent({
           // 首个 Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
-        const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
+        if (launchingFromBotChat && botChatIdentity) {
+          const defaultContinuePrompt = t('orca.createWorker.companionDefaultContinueTask', {
+            name: botChatIdentity.name,
+          });
+          const trimmedTask = form.initialTask.trim();
+          const leadTitle =
+            (trimmedTask && trimmedTask !== defaultContinuePrompt
+              ? trimmedTask.replace(/\s+/g, ' ').slice(0, 48)
+              : companionLaunchContext?.latestTopic)
+            || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
+          const createdLead = await sessionService.create({
+            title: leadTitle,
+            ...(!form.executionDeviceId && form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
+              ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
+              workspaceKind:
+                session?.workspaceKind === 'project'
+                || Boolean(session?.workingDir && teammateFolderOfProjectPath(session.workingDir))
+                  ? 'project' as const
+                  : 'dialogue' as const,
+            }),
+            agentKind: session?.agentKind,
+            model: session?.model,
+            effort: session?.effort,
+            permissionMode: session?.permissionMode,
+            fastMode: session?.fastMode,
+            providerId: session?.providerId ?? undefined,
+            agentDeviceId: session?.agentDeviceId ?? undefined,
+          });
+          try {
+            await window.electronAPI.maker.enableOrca(createdLead.id, {
+              ...enableOptions,
+              leadBotId: botChatIdentity.id,
+              sourceSessionId: collabSessionId,
+              carrySourceContext: form.carrySourceContext !== false,
+            });
+          } catch (enableErr) {
+            await sessionService.setStatus(createdLead.id, 'archived').catch(() => undefined);
+            throw enableErr;
+          }
+          if (composerDraftKey && companionLaunchContext?.initialDraft) {
+            clearComposerDraftAndNotify(composerDraftKey);
+          }
+          void sessionsStore.forceRefresh('active');
+          if (!isCompactRail) {
+            void revealOrcaWorkersWithRetry({
+              reveal: () => revealOrcaWorkersTab(createdLead.id),
+            }).catch((err) => {
+              log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
+            });
+          }
+          const carriedSource =
+            form.carrySourceContext !== false && companionLaunchContext && companionLaunchContext.messageCount > 0
+              ? {
+                  sessionId: collabSessionId,
+                  companionName: botChatIdentity.name,
+                  messageCount: companionLaunchContext.messageCount,
+                }
+              : null;
+          if (carriedSource) {
+            rememberCarriedCompanionCollabSource(createdLead.id, carriedSource);
+          }
+          navigate(
+            `/cc-agent/${createdLead.id}`,
+            carriedSource ? { state: { carriedSourceContext: carriedSource } } : undefined,
+          );
+          return;
+        }
         if (orcaDeviceId) {
           await enableRemoteCollabForSession({
             deviceId: orcaDeviceId,
@@ -4234,6 +4418,7 @@ function CCAgentSessionContent({
         } else {
           await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions);
         }
+        if (remoteProject) setCreateWorkerOpen(false);
         void sessionsStore.forceRefresh('active');
         // 远程会话:enableOrca 在被控端起了 worker session,先把该设备会话列表重拉进 store
         // (注册 worker sessionId),否则 orca split 视图按 ?worker= 加载会 404。
@@ -4250,17 +4435,14 @@ function CCAgentSessionContent({
         }
         setCollabWorker(previousWorker);
         log.error('enableOrca failed', err);
-        toast.error(
-          (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-            || getCollaborationStartErrorMessage(err, t, {
-              remoteDevice: Boolean(remoteDeviceId),
-            }),
-        );
+        if (remoteProject && remoteWorkerProjectFailure(err, form)) throw err;
+        if (remoteProject) setCreateWorkerOpen(false);
+        toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)));
       } finally {
         setEnableBusy(false);
       }
     },
-    [collabSessionId, collabWorker, enableBusy, isCompactRail, remoteDeviceId, t],
+    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
   );
 
   // "本次会话改动文件列表"已迁移到 RSB review tab(单一入口),原 SessionDiffPanel
@@ -5905,7 +6087,7 @@ function CCAgentSessionContent({
   const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
-    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
+    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached || sessionBinding.unavailable
     || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
   // The host reads these live through the composer slot, so a pause cannot be undone by Resume.
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
@@ -6815,7 +6997,7 @@ function CCAgentSessionContent({
   // 底部操作条会随之卸载 —— 那样用户就失去了退出选择模式的入口(Esc 监听在条上)。
   // 所以这些态一出现就主动退出:分享是轻量的一次性动作,重新点一次即可。
   const shareSelectionBlocked =
-    Boolean(sessionBinding.attached) ||
+    Boolean(sessionBinding.attached || sessionBinding.unavailable) ||
     worktreePreparing ||
     cindyMakeInputLocked ||
     Boolean(
@@ -6992,6 +7174,8 @@ function CCAgentSessionContent({
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
     ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
+            {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
+              ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
                 能 hide Retry (走 syncCodexAuth 引导), 本地 codex session 401 也能
@@ -7487,16 +7671,30 @@ function CCAgentSessionContent({
           />
         )}
         {showOrcaLeadIdentityBar && (
-          <div className="flex h-8 shrink-0 select-none items-center border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
+          <div className="flex h-8 shrink-0 select-none items-center justify-between gap-2 border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
             <span className="min-w-0 flex flex-1 items-center gap-1.5 truncate">
-              <VendorIcon
-                vendor={leadVendor}
-                size={leadVendor === 'cc' ? 14 : 13}
-                className="text-current"
-                iconDataUrl={leadAgentKind === 'acp' ? leadPluginIdentity.iconDataUrl : undefined}
-              />
+              {leadCompanion ? (
+                <BotAvatar bot={leadCompanion} size="xs" className="h-[18px] w-[18px] text-10" />
+              ) : (
+                <VendorIcon
+                  vendor={leadVendor}
+                  size={leadVendor === 'cc' ? 14 : 13}
+                  className="text-current"
+                  iconDataUrl={leadAgentKind === 'acp' ? leadPluginIdentity.iconDataUrl : undefined}
+                />
+              )}
               <span className="min-w-0 truncate">{leadPaneLabel}</span>
             </span>
+            {leadCompanion && carriedSourceContext && (
+              <button
+                type="button"
+                onClick={() => navigate(`/cc-agent/${carriedSourceContext.sessionId}`)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-normal text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                <span>{t('orca.split.carriedSourceContextBadge')}</span>
+                <span aria-hidden>↗</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -7657,6 +7855,11 @@ function CCAgentSessionContent({
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
+                  backgroundCommands={
+                    sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
+                      ? { sessionId, tasks: backgroundBashTasks }
+                      : undefined
+                  }
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
                     // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
@@ -7675,12 +7878,17 @@ function CCAgentSessionContent({
             {/* worktree 恢复横幅(P1):worktree 已被回收(目录缺失、分支还在)时
               提供一键恢复。组件自查 restore-status,非 restorable 自渲染 null;
               与 error/streaming 互斥条件从轻——目录缺失是持续状态,不依赖错误出现。 */}
+            {viewVisible && session && !readOnlyProp && (
+              <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
                 deviceId={rightSidebarDeviceLinkDeviceId}
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
+                recheckKey={worktreeRestoreRecheckKey}
                 style={{ width: inputWidth }}
               />
             )}
@@ -7848,8 +8056,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。 */}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && <GoalIndicator sessionId={sessionId} />}
+              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。
+                  A task moving or moved to another computer took its goal along: nothing to act on here. */}
+              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {/* Only the compact bar reserves composer space; its transcript is a
                   dismissible popover, so expansion does not move the main timeline. */}
               {voiceSurfaceAvailable && sessionId ? (
@@ -7870,12 +8079,13 @@ function CCAgentSessionContent({
               pendingPluginSetup ||
               (pendingIssueConfirm && !remoteDeviceId) ||
               pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : sessionBinding.attached && sessionId ? (
+              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
                 <TakeoverMask
                   sessionId={sessionId}
                   channel={sessionBinding.identity?.channel ?? 'feishu'}
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
+                  unavailable={sessionBinding.unavailable}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
@@ -7999,6 +8209,10 @@ function CCAgentSessionContent({
                   // Without same-turn input (or while execution-paused), Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
+                  completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
+                    && (session.activeTurnStartedAt ?? 0) < session.lastTurnEndedAt
+                    && sideChatMessages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+                    ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
                     botChatIdentity
@@ -8235,19 +8449,29 @@ function CCAgentSessionContent({
                     )}
                     {/* 路由或有几个账号的供应商：指示器写成员的平均余额，由这里读好交进去(TaskMixedBalance.tsx)。 */}
                     <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
-                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
+                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
+                      && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
-                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
+                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
+                        providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+                        hostedForDeviceId={hostedForDeviceId}
+                        taskSessionId={sessionId}
+                        sessionInitialMoney={session?.totalMoney ?? null}
+                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
+                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
+                        sessionInitialTokens={session?.totalTokenUsage ?? null}
+                        routingContext={sessionQuotaRoutingContext}
                         mixedBalance={mixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                        modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
                         sessionId={sessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
@@ -8258,6 +8482,7 @@ function CCAgentSessionContent({
                         deviceLinkDeviceId={remoteDeviceId ?? null}
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
+                        routingContext={sessionQuotaRoutingContext}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
@@ -8375,9 +8600,19 @@ function CCAgentSessionContent({
             if (isDataOwnerGenerationCurrent(owner)) await requestEnableCollab(form);
           });
         }}
-        title={t('orca.createWorker.enableCollabTitle')}
-        description={t('orca.createWorker.enableCollabDescription')}
+        title={
+          botChatIdentity
+            ? t('orca.createWorker.enableBotCollabTitle', { name: botChatIdentity.name })
+            : t('orca.createWorker.enableCollabTitle')
+        }
+        description={
+          botChatIdentity
+            ? t('orca.createWorker.enableBotCollabDescription', { name: botChatIdentity.name })
+            : t('orca.createWorker.enableCollabDescription')
+        }
         submitLabel={t('orca.createWorker.enableCollabSubmit')}
+        excludeBotId={botChatIdentity?.id ?? leadCompanion?.id ?? null}
+        companionLaunchContext={companionLaunchContext}
         requireWorkerPermissionModeSupport
         deviceId={remoteDeviceId}
         // SSH 远程 Lead:worker 在远端 spawn,模型清单按 SSH 口径过滤(订阅直连 /
@@ -8386,8 +8621,10 @@ function CCAgentSessionContent({
         sshRemote={!!session?.remoteHostId}
         // Lead 的 Agent 位置独立于 Worker 的工作电脑；SSH Lead 仍沿用原限制。
         executionDevicesEnabled={
-          !remoteDeviceId && !session?.remoteHostId
+          !!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)
+          && !session.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
         }
+        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}
         // Worker 的 Agent 默认跟 Lead 的 Agent 所在电脑(远程供应商)，模型目录也先按那台读；
         // 面板里列出与输入框同一份其他电脑 / 分享的供应商，可以换到本机或别处。
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}
@@ -8518,6 +8755,7 @@ export function RunningStatusBar({
   backgroundBashWorkCount = backgroundBashOnlyCount,
   backgroundStopping = false,
   onStopBackgroundTasks,
+  backgroundCommands,
   rightLeadingSlot = null,
   centeredSlot,
   composerHeaderRef,
@@ -8587,6 +8825,11 @@ export function RunningStatusBar({
   backgroundStopping?: boolean;
   /** 「全部停止」入口(关闭常驻 CC 子进程,会话可续)。 */
   onStopBackgroundTasks?: () => void;
+  /**
+   * 仍在运行的后台命令(只有后台命令在跑、没有模型调用时由调用方给出)。给出时状态文字可点,
+   * 弹出「后台命令」浮层查看每条命令的说明、输出与单独停止。
+   */
+  backgroundCommands?: { sessionId: string; tasks: readonly RunningBashTask[] };
   /** 独立于运行态淡出的右侧前置槽位；折叠后的被控呼吸灯固定在 token 统计左侧。 */
   rightLeadingSlot?: ReactNode;
   centeredSlot?: ReactNode;
@@ -8610,7 +8853,7 @@ export function RunningStatusBar({
   // 文字的 cadenced 呼吸只在闪光下保留;光球 / 像素猫自己的动画已足够醒目。
   const { style: indicatorStyle } = useRunningIndicatorPreference();
   const shimmerText = indicatorStyle === 'sparkle';
-  const sparkleAccent = useSparkleAccent(indicatorStyle);
+  const indicatorAccent = useIndicatorAccent(indicatorStyle);
   // `showContent` controls whether real content is rendered. During the short
   // linger/fade window we keep the row's height stable; once it is fully idle the
   // component returns null below so the composer does not retain an empty line.
@@ -8796,6 +9039,50 @@ export function RunningStatusBar({
         !sideTaskRunning &&
         !backgroundTasksRunning &&
         (elapsedText !== null || displayTokens > 0) && usageMeta.kind === 'rate'));
+  // 状态动画 + 状态文案。只剩后台命令在跑时整段包成浮层触发器,其余情况原样渲染。
+  const statusLabelContent = (
+    <>
+      {reconnecting ? (
+        <Spinner size={14} />
+      ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
+      // 一个在等,一个在干活(#11299)。等待时不放状态动画。
+      queuedWaiting && !isDone ? (
+        <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
+      ) : (
+        // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
+        // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+        // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
+        <RunningIndicator
+          variant={indicatorStyle}
+          phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
+          reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
+        />
+      )}
+      <span
+        // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
+        // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
+        key={shimmerCycle}
+        onAnimationEnd={handleShimmerEnd}
+        data-running-status-text
+        className={cn(
+          'truncate text-13 font-medium',
+          statusActive && shimmerText && 'status-bar-shimmer',
+          textState && runningTextClass(indicatorStyle, textState),
+        )}
+      >
+        <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+      </span>
+    </>
+  );
+  const backgroundCommandsTrigger =
+    backgroundCommands &&
+    backgroundCommands.tasks.length > 0 &&
+    backgroundTasksRunning &&
+    backgroundBashOnlyCount > 0 &&
+    !reconnecting &&
+    !isHidden
+      ? backgroundCommands
+      : null;
   // Keep the composer anchor and the plan mounted across turns, while an idle
   // row with no controls takes up no space. A pinned rate panel retains its anchor.
   const showRuntime = Boolean(rightLeadingSlot) || (!suppressContent && (!isHidden || ratePanelPinned));
@@ -8825,41 +9112,20 @@ export function RunningStatusBar({
           // 段落很宽,以中心缩放会让图标往左一跳。
           showDone && shimmerText && 'status-bar-done',
         )}
-        // 闪光颜色改写 --status-bar-accent:星星、呼吸与完成都取这个变量,一处生效。
-        style={textState && sparkleAccent ? { ...fadeStyle, ...sparkleAccent } : fadeStyle}
+        // 闪光 / 点阵颜色改写 --status-bar-accent:图标、文字、呼吸与完成都取这个变量,一处生效。
+        style={textState && indicatorAccent ? { ...fadeStyle, ...indicatorAccent } : fadeStyle}
         aria-hidden={isHidden}
         data-running-status-label
       >
-        {reconnecting ? (
-          <Spinner size={14} />
-        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
-        // 一个在等,一个在干活(#11299)。等待时不放状态动画。
-        queuedWaiting && !isDone ? (
-          <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
-        ) : (
-          // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
-          // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
-          // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
-          <RunningIndicator
-            variant={indicatorStyle}
-            phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
-            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
-          />
-        )}
-        <span
-          // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
-          // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
-          key={shimmerCycle}
-          onAnimationEnd={handleShimmerEnd}
-          data-running-status-text
-          className={cn(
-            'truncate text-13 font-medium',
-            statusActive && shimmerText && 'status-bar-shimmer',
-            textState && runningTextClass(indicatorStyle, textState),
-          )}
-        >
-          <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
-        </span>
+        {backgroundCommandsTrigger ? (
+          // 只有后台命令在跑时,状态文字本身就是「查看后台命令」入口(浮层见 BackgroundCommandsPopover)。
+          <BackgroundCommandsPopover
+            sessionId={backgroundCommandsTrigger.sessionId}
+            tasks={backgroundCommandsTrigger.tasks}
+          >
+            {statusLabelContent}
+          </BackgroundCommandsPopover>
+        ) : statusLabelContent}
       </div>}
       {centeredSlot && <ComposerCenterGroup>{centeredSlot}</ComposerCenterGroup>}
       {composerHeaderRef && <div ref={composerHeaderRef}

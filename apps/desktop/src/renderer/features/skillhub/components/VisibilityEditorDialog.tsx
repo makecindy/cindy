@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
  * 归属由新服务根据当前 membership 固定：个人 Skill 只允许
  * public/private，组织 Skill 只允许 public/shared。客户端不再提供归属转移。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Globe, Lock, Users, X } from 'lucide-react';
@@ -16,7 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSkillhubIdentityPolicy } from '../hooks/useSkillhubIdentityPolicy';
 
 import { VisibilityCard } from '../PublishDialog';
-import { marketActionErrorMessage } from '../lib/marketErrors';
+import { isMarketActionResultUnknown, marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 
 export type VisibilityTier = 'public' | 'team' | 'private';
 
@@ -32,6 +32,7 @@ type VisibilityEditorDialogProps = {
   publicReview?: { status: 'pending' | 'rejected'; reason?: string };
   /** 保存成功后回调(父组件刷新详情) */
   onSaved: () => void;
+  onUnconfirmed: () => void;
   /** viewer 等无写权限时:弹窗只读打开(控件禁用 + 顶部提示),不能保存。 */
   readOnly?: boolean;
 };
@@ -44,6 +45,7 @@ export function VisibilityEditorDialog({
   currentOwnerType,
   publicReview,
   onSaved,
+  onUnconfirmed,
   readOnly = false,
 }: VisibilityEditorDialogProps) {
   const { t } = useTranslation();
@@ -55,6 +57,7 @@ export function VisibilityEditorDialog({
   // 避免"先弹出矮窗再撑开"的跳变(设计规范:拿到数据后一次成型)。
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tier, setTier] = useState<VisibilityTier>(currentTier);
 
@@ -101,6 +104,8 @@ export function VisibilityEditorDialog({
   const handleSave = async () => {
     const publishVisibility = tier === 'team' ? 'DEPARTMENT_SCOPED' : tier.toUpperCase();
     if (!identityPolicy.allowedVisibilities.includes(publishVisibility as 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE')) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const visibility = tier === 'team' ? 'shared' as const : tier;
@@ -114,9 +119,10 @@ export function VisibilityEditorDialog({
         name: skillName,
         visibility,
         previousCatalogScope,
-      });
+      }).catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!visRes.success) {
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
+        if (isMarketActionResultUnknown(visRes.errorCode)) onUnconfirmed();
         return;
       }
       toast.success(visRes.result?.reviewStatus === 'pending'
@@ -125,6 +131,7 @@ export function VisibilityEditorDialog({
       onOpenChange(false);
       onSaved();
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

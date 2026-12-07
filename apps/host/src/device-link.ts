@@ -15,6 +15,7 @@ import WebSocket from 'ws';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
@@ -115,6 +116,7 @@ import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../desktop/s
 import { registerPrecreatedWorktreeDiscardHandler } from '../../desktop/src/main/maker-ipc/precreatedWorktreeDiscardHandler.js';
 import type { IpcHandlerRegistry } from '../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
 import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import { movedTaskRejection } from '../../desktop/src/main/task-migration/moveFence.js';
 import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
@@ -291,6 +293,8 @@ export interface HostDeviceLinkPorts {
   };
   /** Coexistence plan A: the refusal while a desktop uses this profile, or null. */
   profileHold?(): ProfileHold | null;
+  /** Host write admission, including owner handoff. Device controls keep their desktop hold policy. */
+  businessWriteHold?(): ProfileHold | null;
   profileHoldGeneration?(): number;
   /** The remote plugin OAuth entry; the desktop's plugin-oauth runtime unless a test passes its own. */
   requestPluginOauth?(peer: string, raw: unknown): Promise<unknown>;
@@ -620,10 +624,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('maker:usage:model-pricing', async () => toLegacyUsdModelPricing(await call('/api/usage/model-pricing', {})));
   // Coexistence plan A: while a desktop uses this profile, a new task's runtime and a plugin page's
   // calls (they write through the plugin) are refused, as the service refuses other writes.
-  const refuseWhileHeld = () => {
-    const held = deps.profileHold?.();
+  const businessWriteHold = deps.businessWriteHold ?? deps.profileHold;
+  const assertWritable = (held: ProfileHold | null | undefined) => {
     if (held) throw holdError(held);
   };
+  const refuseWhileHeld = () => assertWritable(businessWriteHold?.());
+  const refuseControlWhileHeld = () => assertWritable(deps.profileHold?.());
   if (deps.schedules) {
     for (const [channel, handler] of Object.entries(deps.schedules)) {
       registry.register(channel, async args => {
@@ -820,7 +826,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return assertOutbound;
   }
 
-  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal) {
+  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal, beforeDispatch?: () => void) {
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
@@ -832,7 +838,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch });
     // A poll can contain new requests for files, commands or MCP on this
     // computer. Recheck the same authority before the poller consumes them.
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
@@ -999,6 +1005,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   if (handoff) {
     registerSessionHandoffHandlers(ipcRegistry, {
       ...handoff,
+      // As on the desktop (register.ts): the sender learns where a moved task continues.
+      movedTask: movedTaskRejection,
       captureAccess: (peer, write = true) => {
         assertPeerAccess(peer);
         if (write) refuseWhileHeld();
@@ -1393,6 +1401,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     sameAccountCapabilities: () => [
       DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
       ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
+      // The Host tracker relays Worker activity edges through the shared dispatcher's capability gate.
+      CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     ],
     app: { getVersion: () => deps.version },
     ...tags, TASK_TAG_CHANNEL,
@@ -1682,7 +1692,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     current,
     assertCurrent,
     refuseWhileHeld,
-    isProfileHeld: () => Boolean(deps.profileHold?.()),
+    isProfileHeld: () => Boolean(businessWriteHold?.()),
     isControllerAuthorized: controllerAllowed,
     emitScoped,
     defaultCatalogLocations: async () => {
@@ -1948,7 +1958,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         supportsHostToolsOnly: providerId => pluginHost.supportsHostToolsOnly(providerId),
         isOffered: (providerId, controller, model) =>
           !isProviderSharePeer(controller)
-          && !deps.profileHold?.()
+          && !businessWriteHold?.()
           && isControllerAuthorized(controller)
           && pluginHost.isOffered(providerId, model),
         start: (input) => {
@@ -2178,7 +2188,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     writeEnabledOverride: async (value) => {
       await settings.updateDeviceLinkSetting('sshAccessEnabled', () => {
         assertCurrent();
-        refuseWhileHeld();
+        refuseControlWhileHeld();
         return value;
       });
     },
@@ -2274,7 +2284,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }));
     },
     async getCompanionReceiveVersion(peer: string) {
-      const check = () => { assertPeerAccess(peer); refuseWhileHeld(); };
+      const check = () => { assertPeerAccess(peer); refuseControlWhileHeld(); };
       check();
       await openReceiptLink(peer);
       const response = await client.invoke(peer, { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [] },
@@ -2301,6 +2311,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    },
+    invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
+      return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
+        undefined, undefined, guards.beforeDispatch);
     },
     captureRemoteAgentAccess: (peer: string) => captureSameAccountDeviceAccess(peer, true),
     invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
@@ -2431,12 +2445,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       // Turning remote control on writes the profile's device-link settings outside the service gate, so it
       // refuses a held profile as setAgentNetEnabled does: at entry and again inside the settings lock.
       // Turning it off keeps its current path (disable and revoke under a hold are decided separately).
-      if (enabled) refuseWhileHeld();
+      if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
       if (enabled) {
         await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
           assertCurrent();
-          refuseWhileHeld();
+          refuseControlWhileHeld();
           return true;
         });
       } else await settings.writeDeviceLinkSetting('remoteControlEnabled', false);
@@ -2450,7 +2464,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
      */
     async setAgentNetEnabled(enabled: boolean) {
       assertCurrent();
-      refuseWhileHeld();
+      refuseControlWhileHeld();
       if (!agentNet) throw new Error('Agent-Net is not available on this Host.');
       const removed = enabled && settings.readDeviceLinkSettings().agentNetEnabled !== true && await agentNet.removedFromAccount();
       assertCurrent();
@@ -2458,7 +2472,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertCurrent();
       await settings.updateDeviceLinkSetting('agentNetEnabled', () => {
         assertCurrent();
-        refuseWhileHeld();
+        refuseControlWhileHeld();
         return enabled;
       });
       sync(); return { ...this.state(), ...(rejoin ? { rejoin } : {}) };
@@ -2472,7 +2486,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async rejoin(options?: { agentNet?: boolean }) {
       try {
         assertCurrent();
-        refuseWhileHeld();
+        refuseControlWhileHeld();
         if (!deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
         const officialFetch = deps.officialDeviceLinkFetch;
         if (!officialFetch) throw new Error('This Host has no official Device Link service to rejoin.');

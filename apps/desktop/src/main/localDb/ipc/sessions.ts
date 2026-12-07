@@ -2178,18 +2178,14 @@ export async function updateSessionInDb(
       // sidebar-card-mode(codex review):summary 是基于 clear 前内容生成的,clear 后
       // 已过时;置顶卡片优先用 summary 而非 preview,不清就会继续显示旧任务摘要。
       // 与 clearedAt 同一句 UPDATE 置空，避免崩溃后非 NULL 缓存绕过 clear 边界。
+      if (isOwnerScopeCurrent(ownerScope)) {
+        broadcastSessionPatched(sid, { summary: null, preview: null }, ownerScope);
+      }
       void recomputePrRefsForSession(sid).catch(() => undefined);
     }
     const row = await selectSessionWithCount(db, sid);
     moveGuard?.assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    if (p.clearedAt !== undefined && isOwnerScopeCurrent(ownerScope)) {
-      broadcastSessionPatched(sid, {
-        summary: null,
-        preview: null,
-        lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation),
-      }, ownerScope);
-    }
     // 取消置顶后摘要不再有展示面,立刻清掉,避免列表/再次置顶前继续吃旧句。
     if (p.pinnedAt !== undefined && row.pinnedAt == null) {
       await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sid));
@@ -3009,6 +3005,9 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
+  const finalStates = new Map(
+    committed.sessionStates.map((row) => [row.id, { status: row.status, source: row.source }]),
+  );
 
   for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
@@ -3022,14 +3021,21 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   }
 
   for (const id of committedSessionIds) {
-    if (status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
+    // Each session in a profile deletion may commit to a different terminal
+    // status/source (e.g. blank canonical tasks and group/channel lanes stay
+    // source='bot' and become 'deleted' while interacted tasks become
+    // 'archived' desktop history). Always clean up and broadcast per-session.
+    const final = finalStates.get(id);
+    const sessionStatus = final?.status ?? status;
+    const sessionSource = final?.source ?? 'desktop';
+    if (sessionStatus === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
       clearSessionAttention(id, 'explicit');
     }
-    notifyAgentIslandSessionPatch(id, { status });
-    broadcastSessionPatched(id, { status, source: 'desktop' }, ownerScope);
-    notifyGhostSessionStatusChange(id, status, null);
-    removeHookAttachmentDir(id, status);
-    if (status === 'deleted') {
+    notifyAgentIslandSessionPatch(id, { status: sessionStatus });
+    broadcastSessionPatched(id, { status: sessionStatus, source: sessionSource }, ownerScope);
+    notifyGhostSessionStatusChange(id, sessionStatus, null);
+    removeHookAttachmentDir(id, sessionStatus);
+    if (sessionStatus === 'deleted') {
       void imageCacheStore.removeSession(id).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });

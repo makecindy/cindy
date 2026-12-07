@@ -592,7 +592,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     const candidateLabel = (candidate: ModelGroupCandidate) => {
       const names = namesOf(candidate);
       const merged = mergedOf(candidate);
-      if (merged) return [merged.modelName, merged.name, t('modelGroups.kinds.byProvider')].join(' · ');
+      if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
@@ -874,7 +874,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                               marker={{ 'data-model-group-merged-link': merged.owner.id }}
                               onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
                           ) : merged.name}
-                          {` · ${t('modelGroups.kinds.byProvider')}`}
+                          {` · ${t('modelGroups.settings.routeTypeProvider')}`}
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}

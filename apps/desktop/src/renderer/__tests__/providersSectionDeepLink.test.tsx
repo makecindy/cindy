@@ -423,7 +423,8 @@ describe('ProvidersSection — 深链定位', () => {
       cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
     }] });
     renderAt('?tab=providers');
-    await waitFor(() => expect(window.electronAPI.maker.scanLocalCli).toHaveBeenCalled());
+    await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
     expect(screen.queryByText('Deleted local account')).toBeNull();
   });
 
@@ -1560,13 +1561,10 @@ it('routes a custom-name search through the existing wizard and resumes its draf
 
 // #8065 r4435752676: unit/jsdom, real parent state with child boundary stubs.
 // Prior deferred-refresh coverage kept drafts/selections but did not reopen a wizard.
-// Complete, reopen through either entry while refreshing, then settle the old refresh:
+// Complete, reopen through the add entry while refreshing, then settle the old refresh:
 // the completed instance must unmount and the new instance must survive.
-it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the completed wizard refreshes', async entry => {
+it('mounts a fresh wizard from add while the completed wizard refreshes', async () => {
   providersState.providers.push(makeProvider('openai', { name: 'OpenAI' }));
-  vi.mocked(window.electronAPI.maker.scanLocalCli).mockResolvedValue({ detections: [{
-    cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
-  }] });
   renderAt('?tab=providers&wizard=1');
   const completedWizard = await screen.findByTestId('wizard-stub');
   let release!: () => void;
@@ -1574,12 +1572,10 @@ it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the
   let completion!: Promise<void>;
   act(() => { completion = wizardPropsSpy.mock.lastCall![0].onDone(); });
   expect(screen.queryByTestId('wizard-stub')).toBeNull();
-  fireEvent.click(await screen.findByRole('button', {
-    name: entry === 'add' ? 'settings.providers.addProvider' : /settings.providers.detect.action/,
-  }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.addProvider' }));
   const reopenedWizard = screen.getByTestId('wizard-stub');
   expect(reopenedWizard).not.toBe(completedWizard);
-  expect(wizardSpy).toHaveBeenLastCalledWith(entry === 'add' ? undefined : { kind: 'builtin', providerId: 'openai' });
+  expect(wizardSpy).toHaveBeenLastCalledWith(undefined);
   await act(async () => { release(); await completion; });
   expect(screen.getByTestId('wizard-stub')).toBe(reopenedWizard);
 });
@@ -1959,6 +1955,53 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       await act(async () => deliver([dsh, agy]));
       await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
       expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  // 2026-12-06 用户要求：纯宿主路由 Harness（如 Grok Harness，含未安装 CLI 态）不进入「模型供应商」列表
+  // 且不响应 ?pluginEngine= 深链；自带账号/模型的 Antigravity（Google Gemini）与 DeepSeek Harness 照常保留。
+  // tier: unit。
+  it('excludes pure host-routed harnesses (even when unavailable) while keeping Antigravity accounts and standalone engines', async () => {
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    const grokUnavailable = {
+      key: 'grok-acp:grok',
+      providerId: 'acp-plugin:grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'unavailable', reason: 'not-installed', message: 'Grok CLI not installed' },
+      models: [],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+      defaultPermissionMode: 'ask',
+      hostModelRoutingDeclared: true,
+    };
+    const grokReady = {
+      ...grokUnavailable,
+      key: 'grok-acp:grok-ready',
+      providerId: 'acp-plugin:grok-acp:grok-ready',
+      harnessId: 'grok-ready',
+      name: 'Grok Ready',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const agyWithAccounts = {
+      ...agy,
+      accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+    };
+    try {
+      serveEngines(async () => [agyWithAccounts, grokUnavailable, grokReady]);
+      renderAt('?tab=providers&pluginEngine=grok-acp%3Agrok');
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      const rows = screen.getAllByTestId('plugin-engine-provider-row');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.getAttribute('data-plugin-engine')).toBe('agy-plugin:agy');
+      expect(screen.queryByText('Grok Harness')).toBeNull();
+      expect(screen.queryByText('Grok Ready')).toBeNull();
+      expect(openedEngine()).toBeNull();
+      expect(anthropicCurrent()).toBe('true');
     } finally {
       cleanup();
       resetPluginEnginesStoreForTests();

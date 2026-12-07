@@ -4,7 +4,7 @@
  * client and the OpenSSH `ssh` command read from the same file. Writing the files (location, 0600) is the caller's
  * job; nothing here touches the disk.
  */
-import { utils } from 'ssh2';
+import ssh2 from 'ssh2';
 
 export interface OpenSshKeyPair {
   /** Unencrypted OpenSSH private-key block with a trailing newline. */
@@ -24,7 +24,7 @@ const MAX_ATTEMPTS = 8;
 type Generate = (comment: string) => Promise<{ public: string; private: string }>;
 
 const ssh2Generate: Generate = (comment) => new Promise((resolve, reject) => {
-  utils.generateKeyPair('ed25519', { comment }, (error, pair) => {
+  ssh2.utils.generateKeyPair('ed25519', { comment }, (error, pair) => {
     if (error) reject(error);
     else resolve(pair);
   });

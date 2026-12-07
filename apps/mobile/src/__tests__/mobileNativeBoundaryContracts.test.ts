@@ -79,7 +79,7 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
     const settings = readFileSync(
-      resolve(process.cwd(), 'app/settings.tsx'),
+      resolve(process.cwd(), 'app/settings/about.tsx'),
       'utf8',
     );
 
@@ -263,20 +263,36 @@ describe('mobile native boundary contracts', () => {
     expect(existingSessionSource).toContain('cancelVoiceForAppBackground();');
   });
 
-  it('releases composer focus that a covering sheet leaves without a keyboard', () => {
+  it('releases composer focus that a covering sheet or alert window leaves without a keyboard', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'modules/cindy-composer/ios/CindyComposerModule.swift'),
       'utf8',
     );
+    const nativeInputSource = readFileSync(
+      resolve(process.cwd(), 'src/session/ComposerNativeInput.ios.tsx'),
+      'utf8',
+    );
 
+    expect(source).toContain('Constant("keyboardRecovery") { true }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     // A SwiftUI sheet is registered as presented only by the time the keyboard
     // has finished hiding, and it may be presented by a child hosting controller.
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
+    // React Native Alert.alert (RCTAlertController) presents in a separate UIWindow.
+    expect(source).toContain('if let scene = window.windowScene');
     expect(source).toContain('guard editor.isFirstResponder, coveredByPresentation else { return }');
+    expect(source).toContain('AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }');
     expect(source).toContain('AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }');
     expect(source).toContain('guard !releasingForPresentation else { return }');
+    expect(source).toContain('isSoftwareKeyboardFrame');
+    expect(source).toContain('let wasVisible = softwareKeyboardVisible');
+    expect(source).toContain('DispatchQueue.main.async { [weak self] in');
+    expect(source).toContain('recoverKeyboardIfNeeded()');
+    expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
+    // Older native binaries without keyboardRecovery fall back to JS OTA recovery.
+    expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
   it('wires first-party Apple, public Google, and the minimal official WeChat bridge', () => {
@@ -413,7 +429,7 @@ describe('mobile native boundary contracts', () => {
 it('keeps content OTA independent while suppressing website APK checks on Google Play installs', () => {
 const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
 expect(layout).toContain('const otaReady = useStartupOtaGate(channel);');
-const settings = readFileSync(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+const settings = readFileSync(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
 expect(settings).toContain('isGooglePlayInstallation: playManagedUpdates,');
 expect(settings).toContain('checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,');
 expect(settings).toContain('const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;');

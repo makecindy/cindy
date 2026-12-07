@@ -35,6 +35,7 @@ function findLastErrorBoundary(messages: readonly ChatMessage[]): ChatMessage | 
       message.systemCardType === 'agent-switch' ||
       message.systemCardType === 'context-rebuild' ||
       message.systemCardType === 'session-import' ||
+      message.systemCardType === 'task-move' ||
       message.systemCardType === 'compact'
     )) continue;
     // A dismissed/disposed error is itself a terminal boundary. Never scan past

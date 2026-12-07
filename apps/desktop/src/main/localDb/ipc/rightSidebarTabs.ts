@@ -240,19 +240,22 @@ export function createRightSidebarTabsService(deps: {
     return { ok: true };
   },
 
-  'close': async (payload: unknown) => {
+  'close': async (payload: unknown, context?: { trustedNativeClient?: boolean }) => {
     const obj = requireObject(payload, 'close payload');
     const id = requireString(obj.id, 'id');
     const db = deps.getDb();
     // SELECT 验证存在再 DELETE,不用 `.delete().returning()` —— 本仓 SQLite 上不使用
     // drizzle 的 update/delete `.returning()`(grep 验证全仓 0 处)。
     const exists = await db
-      .select({ id: rightSidebarTabs.id, sessionId: rightSidebarTabs.sessionId })
+      .select({ id: rightSidebarTabs.id, sessionId: rightSidebarTabs.sessionId, kind: rightSidebarTabs.kind })
       .from(rightSidebarTabs)
       .where(eq(rightSidebarTabs.id, id))
       .limit(1);
     if (exists.length === 0) {
       throwIpcError('NOT_FOUND', `tab ${id} not found`);
+    }
+    if (exists[0].kind === 'terminal' && context?.trustedNativeClient !== true) {
+      throwIpcError('PERMISSION_DENIED', 'A trusted native window is required to close a terminal');
     }
     await db.delete(rightSidebarTabs).where(eq(rightSidebarTabs.id, id));
     deps.changed(exists[0].sessionId);

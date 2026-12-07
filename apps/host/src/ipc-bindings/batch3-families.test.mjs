@@ -26,6 +26,7 @@ import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ip
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { makerUsageIpcBindings } from './maker-usage.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createProviderCatalog } from '../agent/providers.mjs';
@@ -332,7 +333,7 @@ async function setupBatch3Harness(t, opts = {}) {
     broadcastReferenceModelPricingChanged: () => { referencePricingChangedCount += 1; },
     getUsageService: () => usageService,
     isProfileHeld: () => held,
-  });
+  }, testAssemblyContext({ profileDir, assertWritable }));
 
   const ipcRoute = createHostIpcRoute({
     instanceId: 'batch3-test',

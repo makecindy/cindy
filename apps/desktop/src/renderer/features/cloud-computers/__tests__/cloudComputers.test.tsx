@@ -115,6 +115,58 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(result.current.machines[0]?.power?.failed).toBe(true);
   });
 
+  it.each(['power', 'reconnect'] as const)('reconciles an unknown %s receipt with a fresh read and no replay', async (action) => {
+    const machine = makeMachine();
+    const cloudComputerList = vi.fn().mockResolvedValue({ supported: true, maxComputers: 2, machines: [machine] });
+    const cloudComputerPower = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    const cloudComputerReconnect = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower, cloudComputerReconnect },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines).toHaveLength(1));
+    await act(async () => {
+      const outcome = action === 'power'
+        ? await result.current.runPower(machine, 'reboot')
+        : await result.current.requestReconnect(machine);
+      expect(outcome).toEqual({ ok: false, code: 'RESULT_UNKNOWN' });
+    });
+    expect(cloudComputerList).toHaveBeenCalledTimes(2);
+    expect(cloudComputerPower).toHaveBeenCalledTimes(action === 'power' ? 1 : 0);
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(action === 'reconnect' ? 1 : 0);
+  });
+
+  it.each([
+    { ipcCode: 'ACCOUNT_REAUTH_REQUIRED', powerCode: 'ACCOUNT_REAUTH_REQUIRED', reconnectCode: 'ACCOUNT_REAUTH_REQUIRED', rereads: 0 },
+    { ipcCode: 'PRECONDITION_FAILED', powerCode: 'PRECONDITION_FAILED', reconnectCode: 'PRECONDITION_FAILED', rereads: 0 },
+    { ipcCode: 'CLOUD_COMPUTER_STATE_CHANGED', powerCode: 'STATE_CHANGED', reconnectCode: 'UNAVAILABLE', rereads: 3 },
+  ])('distinguishes $ipcCode from an unknown write receipt', async ({ ipcCode, powerCode, reconnectCode, rereads }) => {
+    const machine = makeMachine();
+    const cloudComputerList = vi.fn().mockResolvedValue({ supported: true, maxComputers: 2, machines: [machine] });
+    const cloudComputerPower = vi.fn().mockRejectedValue(new Error(`[${ipcCode}] Write rejected`));
+    const cloudComputerReconnect = vi.fn().mockRejectedValue(new Error(`[${ipcCode}] Write rejected`));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower, cloudComputerReconnect },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines).toHaveLength(1));
+    for (const attempt of [1, 2]) {
+      await act(async () => {
+        expect(await result.current.runPower(machine, 'reboot')).toEqual({ ok: false, code: powerCode });
+      });
+      expect(cloudComputerPower).toHaveBeenCalledTimes(attempt);
+    }
+    await act(async () => {
+      expect(await result.current.requestReconnect(machine)).toEqual({ ok: false, code: reconnectCode });
+    });
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(1);
+    expect(cloudComputerList).toHaveBeenCalledTimes(1 + rereads);
+    const [firstId, secondId] = cloudComputerPower.mock.calls.map(([request]) => request.operationId);
+    expect(firstId).toEqual(expect.any(String));
+    if (powerCode === 'STATE_CHANGED') expect(secondId).not.toBe(firstId);
+    else expect(secondId).toBe(firstId);
+  });
+
   it('offers a retry when the first cloud host list read fails with no cached machines', async () => {
     const cloudComputerList = vi.fn()
       .mockRejectedValueOnce(new Error('Network disconnected'))
@@ -203,7 +255,7 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     const cloudComputerReconnect = vi.fn(async () => {
       reconnectExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       return { expiresAt: reconnectExpiresAt };
-    });
+    }).mockRejectedValueOnce(new Error('[ACCOUNT_REAUTH_REQUIRED] Sign in again'));
 
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       deviceLink: {
@@ -269,9 +321,13 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(screen.getByText('cloudComputer.reconnect.steps.verifyTitle')).toBeTruthy();
     expect(screen.getByText('cloudComputer.reconnect.steps.restoreTitle')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'cloudComputer.reconnect.startAction' }));
+    const startReconnect = screen.getByRole('button', { name: 'cloudComputer.reconnect.startAction' });
+    fireEvent.click(startReconnect);
+    expect(await screen.findByText('logic.confirm.sessionExpiredDescription')).toBeTruthy();
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(1);
+    fireEvent.click(startReconnect);
     await waitFor(() => {
-      expect(cloudComputerReconnect).toHaveBeenCalledWith(COMPUTER_ID);
+      expect(cloudComputerReconnect).toHaveBeenNthCalledWith(2, COMPUTER_ID);
     });
     expect(await screen.findByRole('button', { name: 'cloudComputer.reconnect.runInBackground' })).toBeTruthy();
   });

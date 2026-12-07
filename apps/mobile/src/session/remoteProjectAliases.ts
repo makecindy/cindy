@@ -10,6 +10,7 @@ import {
   parseSyncedProjectOrderOwnerStamp,
   type SyncedProjectOrderOwnerStamp,
 } from '@cindy/maker-shared/project-order-sync';
+import { evictMobileProjectIconDiskCacheForDevice } from './projectIconDiskCacheExpo';
 
 const mirror = createProjectAliasMirror();
 let account: { ownerId: string | null; generation: number } = { ownerId: null, generation: -1 };
@@ -111,6 +112,7 @@ export function removeRemoteProjectAliases(deviceId: string): void {
   knownDevices.delete(deviceId);
   deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
   mirror.remove(deviceId);
+  void evictMobileProjectIconDiskCacheForDevice(deviceId);
 }
 
 export function hydrateRemoteProjectAliases(ownerId: string, deviceId: string, cached: CachedProjectAliases): void {

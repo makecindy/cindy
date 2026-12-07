@@ -1307,26 +1307,26 @@ describe('a task running on a plugin engine', () => {
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
       showAllModels();
-      // Header focuses on the single active/first visible model's pool (Gemini 8% usable / 89% cycle with 5h low),
+      // Header focuses on the single active/first visible model's pool (Gemini 89% weekly with 5h low note),
       // without surfacing unrelated Claude & GPT balances in the header.
-      const quotaHeader = await screen.findByLabelText(/Gemini · 8%/);
+      const quotaHeader = await screen.findByLabelText(/Gemini · 89%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
       expect(within(quotaHeader).queryByRole('progressbar')).toBeNull();
 
       const groupParts = [...quotaHeader.querySelectorAll('[data-plugin-engine-quota-group]')];
       expect(groupParts).toHaveLength(1);
       expect(groupParts[0]?.textContent).toContain('Gemini');
-      expect(groupParts[0]?.textContent).toContain('8%');
       expect(groupParts[0]?.textContent).toContain('89%');
+      expect(groupParts[0]?.textContent).toContain('subscriptionAccounts.quotaFiveHourRemaining');
       expect(groupParts[0]?.textContent).not.toContain('Claude & GPT');
       expect(groupParts[0]?.querySelector('[data-quota-warning]')).toBeTruthy();
 
-      // Each model row shows its own pool's quota on L2, matching built-in ModelSourceDetails.
+      // Each model row shows its own pool's weekly quota on L2 while 5h is healthy, matching built-in ModelSourceDetails.
       const geminiRow = screen.getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = screen.getByRole('option', { name: /Claude Sonnet 5\.5/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('89%');
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('84%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('89%');
 
       // Left rail tab keeps one single 22×3px weekly bar for the tightest available pool (Claude & GPT 84%)
       // and carries the low-5h warning dot for Gemini.
@@ -1424,7 +1424,7 @@ describe('a task running on a plugin engine', () => {
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
       showAllModels();
       await act(async () => { await Promise.resolve(); });
-      const quotaButton = screen.getByLabelText(/Weekly · 8%/);
+      const quotaButton = screen.getByLabelText(/Weekly · 82%/);
       expect(quotaButton.querySelector('[data-quota-warning]')).toBeTruthy();
 
       await act(async () => {
@@ -1491,44 +1491,44 @@ describe('a task running on a plugin engine', () => {
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
       showAllModels();
-      // Rail button renders dual-layer bar (Claude & GPT: 8% usable now, 60% cycle) + short-low warning dot.
+      // Rail button stays on weekly cycle (Claude & GPT: 60%, no cycle-remaining layer while 5h > 0%)
+      // + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
-      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('8');
-      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-cycle-remaining')).toBe('60');
+      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('60');
+      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-cycle-remaining')).toBeNull();
       expect(railButton.querySelector('[data-quota-warning="low"]')).toBeTruthy();
 
       // Group header uses clickable [data-pool-quota-summary] focused on the single visible/active
-      // pool (Gemini 80% usable / 95% cycle), without pulling unrelated Claude & GPT quota or warning into the header.
-      const headerQuota = screen.getByLabelText(/Gemini · 80%/);
+      // pool (Gemini 95% weekly while 5h=80% is healthy), without pulling unrelated Claude & GPT quota or warning into the header.
+      const headerQuota = screen.getByLabelText(/Gemini · 95%/);
       expect(headerQuota.tagName).toBe('BUTTON');
       expect(headerQuota.hasAttribute('data-pool-quota-summary')).toBe(true);
-      expect(headerQuota.textContent).toContain('80%');
       expect(headerQuota.textContent).toContain('95%');
       expect(headerQuota.textContent).not.toContain('Claude & GPT');
       const poolParts = [...headerQuota.querySelectorAll('[data-plugin-engine-quota-group]')];
       expect(poolParts).toHaveLength(1);
       expect(poolParts[0]?.querySelector('[data-quota-warning]')).toBeNull();
 
-      // In All view, each model row displays its own model group's tightest quota via [data-model-source-details],
+      // In All view, each model row displays its own model group's weekly quota while 5h is healthy,
       // and an unmatched model shows only the engine label without borrowing another group's quota.
       const list = screen.getByRole('listbox', { name: 'Models' });
       const agyGroup = within(list).getByRole('group', { name: 'Antigravity' });
       const geminiRow = within(agyGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = within(agyGroup).getByRole('option', { name: /Claude Opus 4\.7/ });
       const unmatchedRow = within(agyGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('60%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('60%');
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
-      // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
+      // Favorite rows mirror strict matching: Gemini keeps 95% weekly, unmatched Orchestrator shows only Antigravity.
       showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
       await act(async () => { await Promise.resolve(); });
-      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
+      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
       // Single-engine rail tab omits redundant [data-model-source-details] on model rows.
@@ -2322,6 +2322,62 @@ describe('plugin engine favorites', () => {
       },
     }));
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
+  });
+
+  // A merged ACP row supplies a real member and its route to the settings callback in one click.
+  it('passes a merged ACP model and its route through one settings callback', async () => {
+    const local = { ...agy, models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+    ], defaultModelAllowed: false };
+    const remote = { ...local, deviceId: 'mac-studio', deviceName: 'Mac Studio' };
+    const sourceRoute = { id: 'auto:antigravity', name: 'Antigravity' };
+    const sources = [
+      { providerId: local.providerId, agentDeviceId: remote.deviceId },
+      { providerId: local.providerId },
+    ];
+    const onSelect = vi.fn();
+    const onSelectMerged = vi.fn();
+    const onAttach = vi.fn();
+    render(React.createElement(ModelSelector, {
+      purpose: 'task-config',
+      modelId: 'claude-opus-5',
+      effort: '',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      currentProviderId: 'anthropic',
+      onUnifiedSelect: vi.fn(),
+      vendorKey: 'cc',
+      actualRoute: true,
+      remoteAgent: undefined,
+      pluginEngines: { engines: [local, remote], active: null, onSelect, onSelectMerged },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{ ...sourceRoute, sources, strategy: 'expiring', auto: true }],
+          routes: [{
+            id: 'src:agy-neon',
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: sourceRoute,
+            candidates: sources.map(source => ({ ...source, agentKind: 'acp' as const, model: 'gemini-4-neon' })),
+          }],
+        },
+        active: null,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    }));
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Select model/ })); });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="model-groups"]')!);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]')!);
+    const row = screen.getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.click(row); });
+
+    expect(onSelectMerged).toHaveBeenCalledExactlyOnceWith({
+      providerId: local.providerId, modelId: 'gemini-4-neon', deviceId: 'mac-studio',
+    }, 'src:agy-neon');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onAttach).not.toHaveBeenCalled();
   });
 
   // 测试价值：旧来源已断开(sourceDisconnected: true)时，切入待生效智能路由(pendingSwitch: true)后，

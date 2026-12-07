@@ -102,6 +102,10 @@ const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
  */
 const RELAY_QUEUE_STALL_MS = 1_000;
 const RELAY_SEND_DEAD_MS = 45_000;
+/** 高 RTT 弱网（如机载卫星 Wi-Fi ~1000-2000ms）下连续握手超时后适度放宽等待，与 DeviceLinkClient 对齐。 */
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const SLOW_HANDSHAKE_TIMEOUT_MS = 20_000;
+const SLOW_HANDSHAKE_AFTER_TIMEOUTS = 2;
 export class PortableAgentNetClient implements SocketClient {
   readonly base: string;
   readonly identity: AgentNetSigner['identity'];
@@ -113,6 +117,8 @@ export class PortableAgentNetClient implements SocketClient {
   private readonly directReads = new Map<string, { request: DirectMediaRequest; until: number }>();
   /** Until then this client's network could not reach the storage, so media goes through the relay. */
   private directUnreachableUntil = 0;
+  /** Consecutive WebSocket hello handshake timeouts; widens timeout after threshold on slow links. */
+  private handshakeTimeoutStreak = 0;
   get certificate(): DeviceCertificate { return this.activeCertificate; }
   constructor(base: string, private signer: AgentNetSigner, certificate: DeviceCertificate,
     readonly rootPublicKey: string, readonly options: PortableClientOptions) {
@@ -410,7 +416,23 @@ export class PortableAgentNetClient implements SocketClient {
     const url = this.base.replace(/^http/, 'ws') + path, askUdp = this.options.relayUdpEnabled?.() === true && udpCredentialsAllowed(url);
     const ws = this.options.createWebSocket(url, { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) });
     ws.binaryType = 'arraybuffer';
-    return PortableUplink.open(ws, this, askUdp);
+    const timeoutMs = this.handshakeTimeoutStreak >= SLOW_HANDSHAKE_AFTER_TIMEOUTS
+      ? SLOW_HANDSHAKE_TIMEOUT_MS
+      : HANDSHAKE_TIMEOUT_MS;
+    return PortableUplink.open(ws, this, askUdp, timeoutMs).then(
+      (uplink) => {
+        this.handshakeTimeoutStreak = 0;
+        return uplink;
+      },
+      (error) => {
+        if (error instanceof Error && error.message === 'AGENT_NET_HANDSHAKE_TIMEOUT') {
+          this.handshakeTimeoutStreak += 1;
+        } else {
+          this.handshakeTimeoutStreak = 0;
+        }
+        throw error;
+      },
+    );
   }
 }
 
@@ -419,6 +441,8 @@ function bufferedBytes(ws: BinarySocket): number {
 }
 
 const RELAY_PROBE_TIMEOUT_MS = 15_000;
+/** React Native WebSocket 不发控制帧 ping；中继声明 `relayProbe` 时空闲定期发应用层探测，识别半开假活。 */
+const RELAY_KEEPALIVE_INTERVAL_MS = 25_000;
 
 class PortableUplink extends SocketEvents implements SocketUplink {
   readonly kind = 'agent-net';
@@ -428,7 +452,9 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   notifications = false;
   private supportsRelayProbe = false;
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private lastProbeAt = -Infinity;
+  private lastInboundAt = -Infinity;
 
   probeRelay(): void {
     const now = performance.now();
@@ -441,11 +467,26 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       this.close();
       this.emitClose(1006);
     }, RELAY_PROBE_TIMEOUT_MS);
+    (this.probeTimer as { unref?: () => void }).unref?.();
     try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); }
   }
   private clearProbe(): void {
     if (this.probeTimer !== null) clearTimeout(this.probeTimer);
     this.probeTimer = null;
+  }
+  private startKeepalive(): void {
+    if (this.keepaliveTimer !== null || this.closed || !this.supportsRelayProbe) return;
+    this.keepaliveTimer = setInterval(() => {
+      if (this.closed) { this.clearKeepalive(); return; }
+      if (this.probeTimer !== null) return;
+      if (performance.now() - this.lastInboundAt < RELAY_KEEPALIVE_INTERVAL_MS) return;
+      this.probeRelay();
+    }, RELAY_KEEPALIVE_INTERVAL_MS);
+    (this.keepaliveTimer as { unref?: () => void }).unref?.();
+  }
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer !== null) clearInterval(this.keepaliveTimer);
+    this.keepaliveTimer = null;
   }
   /** This session's relay UDP credentials when the relay offered them; null keeps every relayed datagram on the WebSocket. */
   udp: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null = null;
@@ -484,16 +525,18 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       this.armDeadCheck();
     }, Math.max(50, RELAY_SEND_DEAD_MS - (this.stallSince === null ? 0 : performance.now() - this.stallSince)));
   }
-  static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false): Promise<PortableUplink> {
+  static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS): Promise<PortableUplink> {
     const uplink = new PortableUplink(ws);
     return new Promise((resolve, reject) => {
       let established = false, receivedHello = false;
-      const timer = setTimeout(() => fail(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')), 10_000);
+      const timer = setTimeout(() => fail(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')), handshakeTimeoutMs);
       const fail = (error: Error) => {
         clearTimeout(timer);
         if (!established) reject(error);
         uplink.close();
-        if (established && ws.readyState === 3) queueMicrotask(() => uplink.emitClose(1006));
+        // React Native WS on a dead TCP path can sit in CLOSING (readyState 2) without ever firing onclose.
+        // emitClose is idempotent, so a synchronous onclose still wins while a missing onclose never strands the socket.
+        if (established) queueMicrotask(() => uplink.emitClose(1006));
       };
       let chain = Promise.resolve(), waiting = 0;
       ws.onerror = event => {
@@ -503,6 +546,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       ws.onclose = event => {
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + event.code));
         uplink.clearProbe();
+        uplink.clearKeepalive();
         uplink.closed = true;
         uplink.clearStall();
         if (established) uplink.emitClose(event.code);
@@ -518,6 +562,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             if (utf8(event.data).length > MAX_CONTROL_BYTES) throw new Error('INVALID_CONTROL');
             const message = JSON.parse(event.data) as { type: string; deviceId: string; protocolVersion?: number; notifications?: boolean; relayProbe?: boolean; devices: DeviceView[]; delegations: Delegation[]; delegationRequests?: DelegationRequest[] };
             if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
+              uplink.lastInboundAt = performance.now();
               uplink.clearProbe();
               return;
             }
@@ -533,9 +578,12 @@ class PortableUplink extends SocketEvents implements SocketUplink {
               uplink.supportsRelayProbe = !client.delegation && message.relayProbe === true;
               uplink.notifications = message.notifications === true;
               uplink.udp = askUdp ? udpCredentials((message as { udp?: unknown }).udp) : null;
+              uplink.lastInboundAt = performance.now();
+              if (uplink.supportsRelayProbe) uplink.startKeepalive();
               receivedHello = true; established = true; clearTimeout(timer); resolve(uplink);
             } else {
               if (!receivedHello) throw new Error('INVALID_HELLO');
+              uplink.lastInboundAt = performance.now();
               uplink.emit('directory');
             }
             return;
@@ -547,6 +595,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
           else throw new Error('INVALID_DATAGRAM_FRAME');
           const frame = decodeDatagrams(bytes);
           if (!frame) throw new Error('INVALID_DATAGRAM_FRAME');
+          uplink.lastInboundAt = performance.now();
           for (const packet of frame.datagrams) {
             if (uplink.receiver) uplink.receiver(frame.deviceId, packet);
             else {
@@ -614,6 +663,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   }
   close(): void {
     this.clearProbe();
+    this.clearKeepalive();
     if (this.closed) return;
     this.closed = true;
     this.clearStall();

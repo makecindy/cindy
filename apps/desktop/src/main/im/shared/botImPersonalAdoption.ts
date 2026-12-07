@@ -19,6 +19,7 @@
  * 传输层装配由 im/index.ts 注入(configureBotImPersonalAdoption), 这里不 import host.ts。
  */
 
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { ipcMain } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -191,6 +192,18 @@ function snapshotPersonalSecrets(channel: BotImChannel): Map<string, string | nu
 }
 
 function restorePersonalSecrets(snapshot: Map<string, string | null>): void {
+  const { token, owner } = PERSONAL_KEYS.discord;
+  const discordToken = snapshot.get(token);
+  if (discordToken && ownerScopedImSecrets.prepareDiscordBinding) {
+    const receiver = snapshot.get(owner) ?? '';
+    const current = ownerScopedImSecrets.readDiscordBinding?.('');
+    if (current?.token !== discordToken || (current.ownerUserId ?? '') !== receiver) {
+      const commit = ownerScopedImSecrets.prepareDiscordBinding('', discordToken, receiver);
+      if (!commit?.()) log.warn('restore personal Discord binding failed');
+    }
+    snapshot.delete(token);
+    snapshot.delete(owner);
+  }
   for (const [key, value] of snapshot) {
     if (value === null) ownerScopedImSecrets.remove(key);
     else if (!ownerScopedImSecrets.write(key, value)) log.warn(`restore personal bot key ${key} failed`);
@@ -222,6 +235,7 @@ export async function switchPersonalBotReplyTarget(
   apply: () => void,
   options?: { allowWhileBusy?: boolean },
 ): Promise<void> {
+  assertDesktopImWritable(channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (inFlight) throwIpcError('PRECONDITION_FAILED', 'ADOPT_IN_PROGRESS');
@@ -257,6 +271,7 @@ export async function switchPersonalBotReplyTarget(
 
 /** 把个人 bot 移给伙伴: 先停个人 bot, 再按添加平台建连; 失败把个人 bot 恢复原样。 */
 export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promise<BotImConnectionAddResult> {
+  assertDesktopImWritable(input.channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (!ownerScopedImSecrets.isAvailable()) throwIpcError('PRECONDITION_FAILED', 'SECRET_STORAGE_UNAVAILABLE');

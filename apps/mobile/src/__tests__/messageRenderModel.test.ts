@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import {
   buildMobileMessageRenderItems,
   extractTodosFromMessage,
@@ -37,6 +38,84 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
     createdAt: at(seconds),
   });
 }
+
+describe('my questions', () => {
+  // Unit / DESIGN.md 提问导航: actual durable render projection, not role=user alone.
+  // Existing rendering tests don't check source ownership or the viewport's earlier question.
+  it('includes only own questions and finds the previous own question at the reading anchor', () => {
+    const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
+      message({ id, role: 'user', createdAt: at(idx), agentMeta, content });
+    const items = buildMobileMessageRenderItems([
+      user('first', 1, null, 'first\n> quoted\nsecond'),
+      user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
+      user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
+      user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
+      user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
+      user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
+      user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
+      user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
+    ]);
+    const all = deriveMyQuestions(items);
+    const questions = all.filter(q => q.isOwn);
+    expect(all.filter(q => !q.isOwn).map(q => q.clientId)).toEqual(['worker','task','timer','plugin','shared','guest']);
+    expect(currentMyQuestion(all, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('guest');
+    expect(questions.map(q => [q.clientId, q.preview])).toEqual([
+      ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],
+    ]);
+    expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('first');
+    expect(currentMyQuestion(questions, items, { atEnd: true, anchor: null })).toBe('phone');
+  });
+  // Unit / DESIGN.md 提问导航: session-origin previews show the request, not
+  // the provenance heading that normalization retains in the chat body.
+  it('previews the delegated request from a session-origin envelope without exposing metadata', () => {
+    const origin = { origin: { kind: 'session', senderSessionId: 'other' } };
+    const envelope = [
+      '[Source] Original words are context; the current request is in the Agent supplement.',
+      'User’s original words:"Review the log"',
+      'Agent supplement:"Check the failure\\nThen report back"',
+    ].join('\n');
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'forwarded', role: 'user', content: envelope, agentMeta: origin }),
+      message({ id: 'structured', role: 'user', content: { text: envelope, images: [], files: [] }, agentMeta: origin }),
+      message({ id: 'plain', role: 'user', content: 'Plain delegated question', agentMeta: origin }),
+      message({ id: 'context', role: 'user', content: [
+        '[来源] 原话', '用户原话："看看日志"', 'Agent补充：""',
+      ].join('\n'), agentMeta: origin }),
+    ]);
+    // The full chat still renders provenance and both texts; only the directory
+    // preview chooses the readable current request.
+    expect(items[0]).toMatchObject({
+      type: 'message',
+      message: { body: [
+        '[Source] Original words are context; the current request is in the Agent supplement.',
+        '', 'User’s original words:', '', 'Review the log', '', 'Agent supplement:', '',
+        'Check the failure', 'Then report back',
+      ].join('\n') },
+    });
+    expect(deriveMyQuestions(items).map(q => [q.clientId, q.preview, q.isOwn])).toEqual([
+      ['forwarded', 'Check the failure', false],
+      ['structured', 'Check the failure', false],
+      ['plain', 'Plain delegated question', false],
+      ['context', '看看日志', false],
+    ]);
+  });
+  // Unit / iOS native details: a glyph describes an attachment-only question,
+  // not every message that happens to carry an attachment. Mixed files use file glyph.
+  it('distinguishes image-only and mixed attachment previews from text questions', () => {
+    const image = { originalName: 'image.png', url: 'https://example.com/image.png', mimeType: 'image/png' };
+    const file = { originalName: 'notes.md', path: '/tmp/notes.md', mimeType: 'text/markdown' };
+    const items = buildMobileMessageRenderItems([
+      message({ id: 'image', role: 'user', content: { text: '', images: [image], files: [] } }),
+      message({ id: 'mixed', role: 'user', content: { text: '', images: [image], files: [file] } }),
+      message({ id: 'text', role: 'user', content: { text: 'Look at this', images: [image], files: [file] } }),
+    ]);
+    expect(deriveMyQuestions(items).map(q => [q.clientId, q.attachmentKind])).toEqual([
+      ['image', 'image'], ['mixed', 'file'], ['text', undefined],
+    ]);
+  });
+});
 
 describe('messageRenderModel', () => {
   // #6351: remote JSON must reach the actual work fold, not only normalization.

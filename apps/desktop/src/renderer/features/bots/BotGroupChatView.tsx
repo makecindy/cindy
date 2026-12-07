@@ -113,7 +113,7 @@ import { ChatReactionReads } from './useChatReactions';
 import { messageReactionRevision } from './ChatServerControls';
 import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { GroupMentionHistoryButton } from './GroupMentionHistoryButton';
-import { ChatThreadListPanel } from './ChatThreadListPanel';
+import { ChatThreadListPanel, type ServerThreadListPageCache } from './ChatThreadListPanel';
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
 import {
   botGroupSidebarSessionId,
@@ -174,6 +174,11 @@ import {
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
 import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import {
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
@@ -530,6 +535,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     let hasTimeline = stateRef.current.kind === 'ready';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let readAfter = 0;
+    let haltedAuthCode: string | null = null;
+    let authRecoveryEpoch = 0;
     const clearRetry = () => {
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -556,6 +563,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const readToken = beginBotGroupTimelineRead();
       const settleReactions = reactionReads.beginRead();
       const owner = getDataOwnerGeneration();
+      const requestAuthRecovery = authRecoveryEpoch;
+      const settleAuthFailure = (code: string) => {
+        clearRetry();
+        haltedAuthCode = null;
+        if (!isRecoverableOnAuthStateChange(code)) return;
+        if (authRecoveryEpoch !== requestAuthRecovery) load(additionalSources, changedIds);
+        else haltedAuthCode = code;
+      };
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
       // Reads run one at a time, so a result is never older than what is on screen; only the
@@ -593,7 +608,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         ])];
         // Older pages are not re-read, so their shares ask for the reply's current state.
         const shownShares = shown ? botGroupShownShares([...displayed.older, ...readingMessages]) : [];
-        const includeHistoricalThreads = !direct && threadListOpenRef.current;
+        const supportsServerThreadIndex = shown && displayed.group.supportsGroupThreadIndex === true;
+        const includeHistoricalThreads = !direct && threadListOpenRef.current && !supportsServerThreadIndex;
         const result = sourceMessageIds.length || shownShares.length || includeHistoricalThreads
           ? await api.getBotGroup(groupId, {
               ...(direct ? { conversationKind: 'direct' as const } : {}),
@@ -607,6 +623,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         // the already queued read starts after the delta and reconciles everything.
         if (result.ok && readDeltaVersion !== deltaVersion) return;
         if (result.ok) {
+          haltedAuthCode = null;
           hasTimeline = true;
           const nextGroup = applyBufferedAttachmentsToGroup(result.group, readAttachmentSeq);
           cacheDetail(nextGroup);
@@ -654,7 +671,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const refreshed = await refreshPendingBotGroupAttachments(displayed.older, latestFrom, async (before) => {
               const pageSeq = attachmentSeqRef.current;
               const page = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before });
-              if (!page.ok || !isCurrent() || !acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
+              if (!isCurrent()) return null;
+              if (!page.ok) {
+                if (isRecoverableOnAuthStateChange(page.errorCode)) settleAuthFailure(page.errorCode);
+                return null;
+              }
+              if (!acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
               const patched = applyBufferedAttachments(page.group.messages, pageSeq);
               for (const message of patched) received.add(message);
               return patched;
@@ -668,6 +690,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             }
           }
         } else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') {
+          haltedAuthCode = null;
           // A disk read started beside this request may finish after the rejection.
           // It must never restore a conversation whose access was just revoked.
           forgetBotGroupDetail(groupId);
@@ -682,17 +705,28 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           // Keep a timeline that is already on screen; only a first read fails loudly.
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
+            haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds, result.retryAt);
+          } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
+            settleAuthFailure(result.errorCode);
+          } else {
+            haltedAuthCode = null;
           }
         }
-      } catch {
+      } catch (error) {
         if (isApplicable()) {
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
-          retryRead(owner, additionalSources, changedIds);
+          const authCode = nonRetryableChatAuthErrorCode(error);
+          if (!authCode) {
+            haltedAuthCode = null;
+            retryRead(owner, additionalSources, changedIds);
+          } else {
+            settleAuthFailure(authCode);
+          }
         }
       } finally {
         inFlight = false;
-        if (queued && !cancelled && !readAfter) load();
+        if (queued && !haltedAuthCode && !cancelled && isDataOwnerGenerationCurrent(owner)) load();
       }
     };
     /**
@@ -704,8 +738,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (inFlight || readAfter > Date.now()) {
         queued = { sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
           changed: [...new Set([...(queued?.changed ?? []), ...changedIds])] };
+        if (!inFlight && retryTimer === undefined) retryRead(getDataOwnerGeneration(), [], [], readAfter);
         return;
       }
+      readAfter = 0;
       const pending = queued;
       queued = null;
       void run([...(pending?.sources ?? []), ...additionalSources], [...(pending?.changed ?? []), ...changedIds]);
@@ -860,6 +896,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         }
         load();
       }) ?? (() => {});
+    const unsubscribeAuth = window.electronAPI?.onAuthStateChange?.((authState) => {
+      if (cancelled) return;
+      if (!isSameOwnerAuthenticatedState(authState, getDataOwnerGeneration())) return;
+      if (isRecoverableOnAuthStateChange(haltedAuthCode)) {
+        haltedAuthCode = null;
+        authRecoveryEpoch += 1;
+        load();
+      } else if (inFlight) {
+        authRecoveryEpoch += 1;
+      }
+    }) ?? (() => {});
     return () => {
       cancelled = true;
       queued = null;
@@ -870,6 +917,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       loadRef.current = () => {};
       resetHistoryRef.current = () => {};
       unsubscribe();
+      unsubscribeAuth();
     };
   }, [groupId, reloadVersion, navigate, acceptHistoryPage, reactionReads, applyBufferedAttachments, applyBufferedAttachmentsToGroup, recordBufferedMessageUpdates]);
 
@@ -1272,9 +1320,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
   }, []);
+  const threadListPageCacheRef = useRef<Map<string, ServerThreadListPageCache>>(new Map());
   const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!threadListOpen || !group?.serverBacked || direct) {
+    if (!threadListOpen || !group?.serverBacked || direct || group.supportsGroupThreadIndex) {
       threadListHydratedGroupRef.current = null;
       return;
     }
@@ -1288,7 +1337,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (threadListHydratedGroupRef.current === group.id) return;
     threadListHydratedGroupRef.current = group.id;
     loadRef.current();
-  }, [direct, group?.id, group?.serverBacked, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
+  }, [direct, group?.id, group?.serverBacked, group?.supportsGroupThreadIndex, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
   useLayoutEffect(() => () => {
     threadCloseAnimationRef.current?.cancel();
     threadCloseAnimationRef.current = null;
@@ -2343,6 +2392,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       <ChatThreadListPanel key={`${group.id}:list`} groupId={group.id} threads={group.threads ?? []} members={members}
         filter={threadListFilter} onFilterChange={setThreadListFilter}
         syncing={group.threadsSyncing === true}
+        serverIndexed={group.supportsGroupThreadIndex === true}
+        historyRevision={group.historyRevision}
+        threadReadSignature={group.threadReadSignature}
+        threadMutationSignature={group.threadMutationSignature}
+        pageCache={threadListPageCacheRef.current}
         onOpenThread={openThreadFromList} onLocateRoot={locateThreadRoot}
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />
     ) : null}

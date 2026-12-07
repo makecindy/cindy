@@ -54,6 +54,8 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       effortByModel: { 'claude-opus-4-8': 'high' }, // 整表透传,供控制端切模型还原
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false, // 旧 renderer 快照缺字段 → false 兜底
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -67,6 +69,8 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       effortByModel: { 'claude-opus-4-8': 'high' }, // map 不按 vendor 过滤,按 model id 区分
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false,
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -81,14 +85,108 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
 
   it('该 vendor 无草稿 model → 只回 vendor 无关字段(控制端按 capabilities 默认兜底)', () => {
     seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} });
-    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({ worktreeEnabled: false });
+    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
+      worktreeEnabled: false,
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
+    });
   });
 
   it('worktreeEnabled 勾选记忆:vendor 无关,该 vendor 无草稿 model 的早返回也必须携带', () => {
     // 空草稿的工作端上手机/控制端也要能读到勾选态,否则永远播种不出 ON。
     seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {}, worktreeEnabled: true });
-    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({ worktreeEnabled: true });
-    expect(getRemoteNewMakerDefaults('codex')).toEqual({ worktreeEnabled: true });
+    expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
+      worktreeEnabled: true,
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
+    });
+    expect(getRemoteNewMakerDefaults('codex')).toEqual({
+      worktreeEnabled: true,
+      selectedModelGroup: null,
+      selectedPluginEngine: null,
+    });
+  });
+
+  // 依据：跨端新建任务自定义路由默认同步（protocol-compatibility.md）。
+  // 覆盖缺口：getRemoteNewMakerDefaults 此前未投影 selectedModelGroup，且需过滤 src:/auto:/跨机路由。
+  // 最小失败输入（unit）：依次写入本机自定义路由、src: 合并路由、auto: 路由与带 deviceId 的跨机路由。
+  it('mirrors only local custom model groups across all vendors in getRemoteNewMakerDefaults', () => {
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedModelGroup: { type: 'route', id: 'route-fast' },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
+    expect(getRemoteNewMakerDefaultsByVendor().pi.selectedModelGroup).toEqual({ type: 'route', id: 'route-fast' });
+
+    for (const excluded of [
+      { type: 'route' as const, id: 'src:anthropic:opus' },
+      { type: 'route' as const, id: 'auto:anthropic' },
+      { type: 'route' as const, id: 'route-fast', deviceId: 'studio-mac' },
+    ]) {
+      seed({
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+        selectedModelGroup: excluded,
+      });
+      expect(getRemoteNewMakerDefaults('codex').selectedModelGroup).toBeNull();
+    }
+  });
+
+  // 依据：跨端新建任务插件引擎默认同步（protocol-compatibility.md）。
+  // 覆盖缺口：getRemoteNewMakerDefaults 此前未投影 selectedPluginEngine，导致控制端切到
+  // 正选着插件引擎的被控电脑时显示旧内置模型；同时须校验合法 providerId / modelId / effort。
+  // 最小失败输入（unit）：写入合法插件引擎与非法 providerId / 空 modelId / 非法 effort。
+  it('mirrors validated selectedPluginEngine across all vendors and drops malformed entries', () => {
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+        deviceId: 'studio-mac',
+      },
+    });
+    const expected = {
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      deviceId: 'studio-mac',
+    };
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual(expected);
+    expect(getRemoteNewMakerDefaultsByVendor().codex.selectedPluginEngine).toEqual(expected);
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'invalid-effort' as 'high',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('pi').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+
+    for (const invalid of [
+      { providerId: 'anthropic', modelId: 'claude-opus-4-6' },
+      { providerId: 'acp-plugin:agy-plugin:agy', modelId: '   ' },
+    ]) {
+      seed({
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+        selectedPluginEngine: invalid,
+      });
+      expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toBeNull();
+    }
   });
 
   it('每个 vendor 槽都带被控端新建任务当前的引擎，控制端据此跟随', () => {

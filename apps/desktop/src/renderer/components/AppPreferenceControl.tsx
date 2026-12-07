@@ -4,7 +4,7 @@ import { getUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
-import { setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
+import { observeMemorySettingsChanges, setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
@@ -111,12 +111,7 @@ export function AppPreferenceControl() {
     });
     return applyOtherFields();
   } };
-  useEffect(() => window.electronAPI?.appPreferenceControl?.onSettingsChanged(event => {
-    if (event.section !== 'memory' || !isDataOwnerPushStampCurrent(event.ownerStamp)) return;
-    void window.electronAPI.maker.memoryGetSettings().then(settings => {
-      if (isDataOwnerPushStampCurrent(event.ownerStamp)) setMakerMemoryEnabled(settings.maker);
-    }).catch(() => {});
-  }), []);
+  useEffect(observeMemorySettingsChanges, []);
   useEffect(() => {
     const bridge = window.electronAPI?.appPreferenceControl;
     if (!bridge) return;
