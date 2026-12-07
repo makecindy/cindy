@@ -377,6 +377,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
 import { BotOpeningPending } from '@/features/bots/BotOpeningPending';
+import { CompanionComposerFooter } from './CompanionComposerFooter';
 import {
   botComposerPlaceholderKey,
   isBotOpeningPending,
@@ -7516,6 +7517,48 @@ function CCAgentSessionContent({
     </>
   );
 
+  const sessionQuotaIndicator = (
+    <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
+      {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
+        && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
+        && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
+        <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
+          engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
+          providerId={usageChipProviderId}
+          modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
+          modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
+          running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+          hostedForDeviceId={hostedForDeviceId}
+          taskSessionId={botChatIdentity ? undefined : sessionId}
+          sessionInitialMoney={botChatIdentity ? null : (session?.totalMoney ?? null)}
+          sessionInitialCostUsd={botChatIdentity ? null : (session?.totalCostUsd ?? null)}
+          sessionInitialUsdApproximate={botChatIdentity ? false : session?.totalCostUsdIsApproximate}
+          sessionInitialTokens={botChatIdentity ? null : (session?.totalTokenUsage ?? null)}
+          routingContext={sessionQuotaRoutingContext}
+          mixedBalance={mixedBalance} />
+      )}
+      {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
+        <TodaySpendChip
+          vendorKey={normalizeDbAgentKind(displayAgentKind)}
+          modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+          modelName={taskMixedModelName}
+          providerId={usageChipProviderId}
+          sessionId={sessionId}
+          sessionInitialMoney={session?.totalMoney ?? null}
+          sessionInitialCostUsd={session?.totalCostUsd ?? null}
+          sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
+          sessionInitialTokens={session?.totalTokenUsage ?? null}
+          remoteHostId={session?.remoteHostId ?? null}
+          deviceLinkDeviceId={remoteDeviceId ?? null}
+          usageAccount={usageAccount}
+          mixedBalance={mixedBalance}
+          routingContext={sessionQuotaRoutingContext}
+          quotaOnly={Boolean(botChatIdentity)}
+        />
+      )}
+    </>)}</TaskMixedBalanceScope>
+  );
+
   const content = (
     // Layout: single scroll container (full height) + sticky input overlay at bottom.
     // FP-7: when the Plan Viewer is expanded/edit, the viewer needs to occupy
@@ -8451,44 +8494,7 @@ function CCAgentSessionContent({
                       </Tip>
                     )}
                     {/* 路由或有几个账号的供应商：指示器写成员的平均余额，由这里读好交进去(TaskMixedBalance.tsx)。 */}
-                    <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
-                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
-                      && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
-                      && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
-                      <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
-                        engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
-                        providerId={usageChipProviderId}
-                        modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
-                        modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
-                        running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
-                        hostedForDeviceId={hostedForDeviceId}
-                        taskSessionId={sessionId}
-                        sessionInitialMoney={session?.totalMoney ?? null}
-                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
-                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
-                        sessionInitialTokens={session?.totalTokenUsage ?? null}
-                        routingContext={sessionQuotaRoutingContext}
-                        mixedBalance={mixedBalance} />
-                    )}
-                    {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
-                      <TodaySpendChip
-                        vendorKey={normalizeDbAgentKind(displayAgentKind)}
-                        modelId={agentSwitchIntent?.model ?? session?.model ?? null}
-                        modelName={taskMixedModelName}
-                        providerId={usageChipProviderId}
-                        sessionId={sessionId}
-                        sessionInitialMoney={session?.totalMoney ?? null}
-                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
-                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
-                        sessionInitialTokens={session?.totalTokenUsage ?? null}
-                        remoteHostId={session?.remoteHostId ?? null}
-                        deviceLinkDeviceId={remoteDeviceId ?? null}
-                        usageAccount={usageAccount}
-                        mixedBalance={mixedBalance}
-                        routingContext={sessionQuotaRoutingContext}
-                      />
-                    )}
-                    </>)}</TaskMixedBalanceScope>
+                    {sessionQuotaIndicator}
                     <ContextCapacityRing
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
@@ -8535,7 +8541,17 @@ function CCAgentSessionContent({
                   </div>
                 </div>
               ) : (
-                <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                <CompanionComposerFooter
+                  hasPluginStatusbar={hasPluginStatusbar}
+                  pluginStatusbar={
+                    <PluginUiSlot
+                      position="statusbar"
+                      sessionId={sessionId}
+                      disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId}
+                    />
+                  }
+                  quotaIndicator={!isCompactRail && viewVisible ? sessionQuotaIndicator : null}
+                />
               )}
             </div>
           </div>

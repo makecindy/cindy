@@ -2039,3 +2039,100 @@ describe('TodaySpendChip mixed balance', () => {
     expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
   });
 });
+
+// 伙伴聊天底栏仅展示剩余额度，不附加本次会话费用/价值估算，也不为纯消费会话渲染费用占位。
+// 真实入口：TodaySpendChip 的 quotaOnly prop。
+// 覆盖缺口：此前 TodaySpendChip 总是在已有 sessionInitialCostUsd 时追加 sessionSegment，且无额度时渲染美元符号/花费。
+// 最小失败输入：传入 sessionInitialCostUsd={1.25} + quotaOnly，检查订阅/混合余额/纯消费三种形态。Tier: unit。
+describe('TodaySpendChip quotaOnly (companion footer)', () => {
+  it('suppresses session dollar spend and cost-breakdown read inside popover when quotaOnly is set', () => {
+    const estimatedSessionValue = vi.fn(() => Promise.resolve({ ok: true, data: { entries: [], costBreakdown: [] } }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        ...window.electronAPI,
+        localDb: { messages: { estimatedSessionValue } },
+      },
+    });
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+    render(
+      <TodaySpendChip
+        vendorKey="cc"
+        providerId="anthropic"
+        modelId="claude-opus-5[1m]"
+        sessionId="companion-session-1"
+        sessionInitialCostUsd={1.25}
+        quotaOnly
+      />,
+    );
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('5h 剩余 88%');
+    expect(trigger.textContent).not.toContain('$1.25');
+
+    const { card } = openCardFromHover();
+    expect(card.textContent).not.toContain('$1.25');
+    expect(card.querySelector('[data-testid="usage-cost-details"]')).toBeNull();
+    expect(estimatedSessionValue).not.toHaveBeenCalled();
+
+    // Control: without quotaOnly on the same session, opening the popover reads and renders cost details.
+    cleanup();
+    render(
+      <TodaySpendChip
+        vendorKey="cc"
+        providerId="anthropic"
+        modelId="claude-opus-5[1m]"
+        sessionId="companion-session-1"
+        sessionInitialCostUsd={1.25}
+      />,
+    );
+    const { card: normalCard } = openCardFromHover();
+    expect(normalCard.querySelector('[data-testid="usage-cost-details"]')).not.toBeNull();
+    expect(estimatedSessionValue).toHaveBeenCalledWith('companion-session-1', { includeBreakdown: true });
+  });
+
+  it('suppresses session dollar spend when mixed balance is shown in quotaOnly mode', () => {
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+    const balance: RouteBalance = {
+      name: 'Anthropic',
+      left: 42,
+      usageCard: {
+        title: 'Anthropic',
+        windows: [{ key: 'a', title: 'ada@example.com', showRemaining: true, window: { utilization: 58 } }],
+      },
+      resetSoon: [],
+    };
+    render(
+      <TodaySpendChip
+        vendorKey="cc"
+        providerId="anthropic"
+        modelId="claude-opus-5[1m]"
+        sessionId="companion-session-2"
+        sessionInitialCostUsd={2.5}
+        mixedBalance={balance}
+        quotaOnly
+      />,
+    );
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('剩余 42%');
+    expect(trigger.textContent).not.toContain('$2.50');
+    expect(trigger.textContent).not.toContain('$2.5');
+  });
+
+  it('renders nothing for non-quota sessions with prior dollar spend when quotaOnly is set', () => {
+    mocks.claudeSnapshot = null;
+    mocks.gatewaySnapshot = null;
+    const { container } = render(
+      <TodaySpendChip
+        vendorKey="cc"
+        providerId="custom-api"
+        modelId="custom-model"
+        sessionId="companion-session-3"
+        sessionInitialCostUsd={1.25}
+        quotaOnly
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+});
