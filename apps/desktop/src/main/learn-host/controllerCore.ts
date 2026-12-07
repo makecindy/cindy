@@ -666,7 +666,7 @@ export class LearnController {
 
   private async runEmbeddedDistillTurn(
     runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     let assistantText = '';
     const turnFinished = new Promise<void>((resolve, reject) => {
       let off: () => void = () => undefined;
@@ -701,6 +701,9 @@ export class LearnController {
     let baselineStarted = false;
     try {
       const pendingHandoff = await this.deps.peekPendingHandoff?.(session.id) ?? null;
+      // Stop can clear this turn while the lookup waits, before Session.send has anything to abort.
+      if (this.disposed || this.active?.runId !== runId) return;
+
       const outgoingMessage = pendingHandoff
         ? (prependHandoffToUserMessage({ type: 'user', content: prompt }, pendingHandoff) as { type: 'user'; content: string })
         : { type: 'user' as const, content: prompt };
