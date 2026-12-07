@@ -361,3 +361,30 @@ it('rejects non-image icon URIs returned over IPC and falls back to the monogram
     __resetProjectIconCacheForTests();
   }
 });
+
+it('accepts host-returned base64 PNG icons up to 300,000 decoded bytes (>300,000 data-URL chars)', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'large-host-png' };
+  const largePng = `data:image/png;base64,${'A'.repeat(320_000)}`; // 240,000 decoded bytes
+  h.read.mockResolvedValue(largePng);
+  Object.assign(window, { electronAPI: { hostClientMode: true, deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'d'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelector('img')?.getAttribute('src')).toBe(largePng);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});

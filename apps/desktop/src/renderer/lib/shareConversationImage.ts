@@ -167,6 +167,8 @@ function isSafeDeferredImageSrc(value: string): boolean {
       protocol === 'https:'
       || protocol === 'http:'
       || protocol === 'cindy-media:'
+      || protocol === 'cindy-remote-media:'
+      || protocol === 'xdt-image:'
       || protocol === 'xdt-file:'
       || protocol === 'blob:'
       || protocol === 'file:'

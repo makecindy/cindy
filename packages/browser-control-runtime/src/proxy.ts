@@ -405,11 +405,16 @@ export function redactBrowserProxyText(value: unknown): string {
       schemeStart += 1;
     }
     const restStart = sep + 3;
+    if (schemeStart >= sep) {
+      out += text.slice(cursor, restStart);
+      cursor = restStart;
+      continue;
+    }
     let restEnd = restStart;
     while (restEnd < text.length && !/\s/.test(text[restEnd]!)) {
       restEnd += 1;
     }
-    if (schemeStart < sep && restEnd > restStart) {
+    if (restEnd > restStart) {
       const scheme = text.slice(schemeStart, restStart);
       const rest = text.slice(restStart, restEnd);
       // Use the last delimiter so even malformed/unescaped @ in credentials is

@@ -6,6 +6,7 @@ import {
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { useEffect, useState } from 'react';
 import { Folder } from 'lucide-react';
+import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import {
   parseProjectSymbol,
   parseProjectLetters,
@@ -14,6 +15,7 @@ import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_ICON_IMAGE_CHANNEL,
+  PROJECT_ICON_UPLOAD_LIMIT,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   getDataOwnerGeneration,
@@ -27,8 +29,26 @@ function cachedProjectIconApi() {
   return api?.hostClientMode ? undefined : api?.localDb?.projectAliases;
 }
 
+const MAX_PROJECT_ICON_BASE64_CHARS = Math.ceil(PROJECT_ICON_UPLOAD_LIMIT / 3) * 4;
+
+function decodedBase64Bytes(payload: string): number {
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  return Math.floor((payload.length * 3) / 4) - padding;
+}
+
 function parseProjectIconImageSource(value: unknown): string | null {
-  return isProjectImage(value) || isProjectImageDraft(value) ? value : null;
+  if (isProjectImage(value)) return value;
+  if (typeof value !== 'string') return null;
+  const parsed = parseBase64DataUrl(value, /^data:image\/(png|jpeg|webp);base64$/);
+  if (
+    !parsed
+    || parsed.payload.length > MAX_PROJECT_ICON_BASE64_CHARS
+    || !isStrictBase64Chars(parsed.payload)
+    || decodedBase64Bytes(parsed.payload) > PROJECT_ICON_UPLOAD_LIMIT
+  ) {
+    return null;
+  }
+  return value;
 }
 
 export function ProjectIcon({
