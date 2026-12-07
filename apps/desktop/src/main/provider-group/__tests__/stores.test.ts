@@ -853,6 +853,90 @@ describe('provider group bindings', () => {
     expect(bindings.listProviderGroupBindings()).toEqual(expectedLocal);
   });
 
+  async function lateCleanupFailure(owner: string, action: 'move' | 'clear') {
+    const files = bindingFiles(owner);
+    const marker = { revision: 'kept' };
+    const other = { ...files.remoteBinding, at: 1, futureBindingField: true };
+    fs.writeFileSync(files.remoteFile, JSON.stringify({ marker, sessions: { moving: files.remoteBinding, other } }));
+    const nextBinding = action === 'move' ? files.localBinding : null;
+    let published = 0;
+    const rename = onLocalBindingPublished(files.localFile, () => { published++; });
+    const originalOpen = fs.openSync;
+    const denied = { on: true };
+    const open = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (denied.on && published && args[0] === files.remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+      return originalOpen(...args);
+    });
+    let error: unknown;
+    try {
+      await bindings.writeProviderGroupBinding('moving', nextBinding, 2).catch((caught: unknown) => { error = caught; });
+    } finally {
+      rename.mockRestore();
+    }
+    expect(published).toBe(1);
+    expect(error).toBeInstanceOf(bindings.ProviderGroupCleanupIncompleteError);
+    expect(error).toMatchObject({ code: 'CLEANUP_INCOMPLETE', sessionId: 'moving', cause: { code: 'UNREADABLE' } });
+    const readUnmocked = (file: string) => {
+      denied.on = false;
+      try { return fs.readFileSync(file); } finally { denied.on = true; }
+    };
+    return { ...files, marker, other, nextBinding, denied, open, readUnmocked, error: error as InstanceType<typeof bindings.ProviderGroupCleanupIncompleteError> };
+  }
+
+  it.each(['move', 'clear'] as const)('retries only the remote cleanup after a late failure during %s', async (action) => {
+    const f = await lateCleanupFailure('retry-cleanup-' + action, action);
+    const remoteBytes = f.readUnmocked(f.remoteFile);
+    await expect(f.error.retryCleanup()).rejects.toMatchObject({ code: 'CLEANUP_INCOMPLETE', cause: { code: 'UNREADABLE' } });
+    expect(f.readUnmocked(f.remoteFile)).toEqual(remoteBytes);
+    f.denied.on = false;
+    f.open.mockRestore();
+    const localBytes = fs.readFileSync(f.localFile);
+    let republished = 0;
+    const rename = onLocalBindingPublished(f.localFile, () => { republished++; });
+    try {
+      await f.error.retryCleanup();
+      await f.error.retryCleanup();
+    } finally {
+      rename.mockRestore();
+    }
+    expect(republished).toBe(0);
+    expect(fs.readFileSync(f.localFile)).toEqual(localBytes);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8'))).toEqual({ marker: f.marker, sessions: { other: f.other } });
+    expect(bindings.listProviderGroupBindings()).toEqual({
+      keep: f.keepLocal, ...(f.nextBinding ? { moving: { ...f.nextBinding, at: 2 } } : {}),
+    });
+  });
+
+  it('refuses a cleanup retry after the account changes and touches neither account', async () => {
+    const f = await lateCleanupFailure('retry-cleanup-owner', 'move');
+    f.denied.on = false;
+    f.open.mockRestore();
+    const next = bindingFiles('retry-cleanup-owner-next');
+    const bytes = [f.localFile, f.remoteFile, next.localFile, next.remoteFile].map((file) => fs.readFileSync(file));
+    await expect(f.error.retryCleanup()).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect([f.localFile, f.remoteFile, next.localFile, next.remoteFile].map((file) => fs.readFileSync(file))).toEqual(bytes);
+  });
+
+  it('does not undo a later assignment: a changed local binding or a newer remote binding stays', async () => {
+    const moved = await lateCleanupFailure('retry-cleanup-local-changed', 'move');
+    moved.denied.on = false;
+    moved.open.mockRestore();
+    const later = { providerId: 'anthropic', memberKey: 'local-2' };
+    await bindings.writeProviderGroupBinding('moving', later, 5);
+    const stale = JSON.stringify({ sessions: { moving: moved.remoteBinding } });
+    fs.writeFileSync(moved.remoteFile, stale);
+    await moved.error.retryCleanup();
+    expect(fs.readFileSync(moved.remoteFile, 'utf8')).toBe(stale);
+    expect(bindings.listProviderGroupBindings().moving).toEqual({ ...later, at: 5 });
+
+    const cleared = await lateCleanupFailure('retry-cleanup-remote-newer', 'clear');
+    cleared.denied.on = false;
+    cleared.open.mockRestore();
+    await bindings.writeProviderGroupBinding('moving', { ...cleared.localBinding, groupDeviceId: 'desk' }, 5);
+    await cleared.error.retryCleanup();
+    expect(bindings.listRemoteProviderGroupBindings().moving).toEqual({ ...cleared.localBinding, groupDeviceId: 'desk', at: 5 });
+  });
+
   it.each([
     { action: 'move', boundary: 'owner change' },
     { action: 'move', boundary: 'teardown' },

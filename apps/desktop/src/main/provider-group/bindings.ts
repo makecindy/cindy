@@ -33,6 +33,14 @@ interface ReleaseFile {
   sessions: Record<string, ProviderGroupRelease>;
 }
 
+export class ProviderGroupCleanupIncompleteError extends Error {
+  readonly code = 'CLEANUP_INCOMPLETE';
+  constructor(readonly sessionId: string, readonly retryCleanup: () => Promise<void>, cause: unknown) {
+    super('The local binding update completed, but remote binding cleanup failed', { cause });
+    this.name = 'ProviderGroupCleanupIncompleteError';
+  }
+}
+
 export function createProviderGroupBindings(ports: {
   completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void>;
   listProviderGroupBindingCleanups: typeof import('./store.js').listProviderGroupBindingCleanups;
@@ -218,6 +226,51 @@ async function writeIn(
     }
     return { sessions: prune(sessions) };
   });
+}
+async function removeRemoteBinding(sessionId: string, assertCurrent: () => void, newerThan?: number): Promise<void> {
+  await remoteStore.commitAtomic((_current, { sessions }) => {
+    if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.hasOwn(sessions, sessionId)) return {};
+    const entry = (sessions as Record<string, { at?: unknown } | null>)[sessionId];
+    if (newerThan !== undefined && typeof entry?.at === 'number' && entry.at > newerThan) return {};
+    const remaining = { ...sessions };
+    delete remaining[sessionId];
+    return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
+  }, { assertCurrent, compactIfOversized: true });
+}
+
+async function cleanRemoteBinding(
+  sessionId: string,
+  committed: ProviderGroupBinding | null,
+  writtenAt: number,
+  assertCurrent: () => void,
+  retrying = false,
+): Promise<void> {
+  try {
+    await removeRemoteBinding(sessionId, assertCurrent, retrying ? writtenAt : undefined);
+  } catch (error) {
+    assertCurrent();
+    throw new ProviderGroupCleanupIncompleteError(
+      sessionId, () => retryRemoteCleanup(sessionId, committed, writtenAt, assertCurrent), error);
+  }
+}
+
+async function retryRemoteCleanup(
+  sessionId: string,
+  committed: ProviderGroupBinding | null,
+  writtenAt: number,
+  assertCurrent: () => void,
+): Promise<void> {
+  assertCurrent();
+  await withProviderGroupMutation(async () => {
+    assertCurrent();
+    const local = readLocalFile().sessions[sessionId] ?? null;
+    const unchanged = committed === null ? local === null
+      : local !== null && local.providerId === committed.providerId && local.memberKey === committed.memberKey && local.at === committed.at;
+    if (!unchanged) return;
+    await cleanRemoteBinding(sessionId, committed, writtenAt, assertCurrent, true);
+    await dropReassignedRelease(sessionId, committed, assertCurrent);
+  });
+  assertCurrent();
 } async function writeProviderGroupBinding(
   sessionId: string,
   binding: { providerId: string; memberKey: string; groupDeviceId?: string | null } | null,
@@ -242,33 +295,26 @@ async function writeIn(
     if (remote) {
       await writeIn(store, sessionId, null, assertCurrent);
     } else {
-      try {
-        await remoteStore.commitAtomic((_current, { sessions }) => {
-          if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.hasOwn(sessions, sessionId)) return {};
-          const remaining = { ...sessions };
-          delete remaining[sessionId];
-          return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
-        }, { assertCurrent, compactIfOversized: true });
-      } catch (error) {
-        assertCurrent();
-        throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
-      }
+      await cleanRemoteBinding(sessionId, normalized, now, assertCurrent);
     }
-    assertCurrent();
-    const release = normalized ? releasedStore.read().sessions[sessionId] : undefined;
-    if (normalized && release && sameGroup(release, normalized)) {
-      await releasedStore.updateAtomic(({ value }) => {
-        assertCurrent();
-        const current = value.sessions[sessionId];
-        if (!current || !sameGroup(current, normalized)) return {};
-        const sessions = { ...value.sessions };
-        delete sessions[sessionId];
-        return { sessions };
-      });
-      assertCurrent();
-    }
+    await dropReassignedRelease(sessionId, normalized, assertCurrent);
   });
   assertCurrent();
+}
+async function dropReassignedRelease(sessionId: string, normalized: ProviderGroupBinding | null, assertCurrent: () => void): Promise<void> {
+  assertCurrent();
+  const release = normalized ? releasedStore.read().sessions[sessionId] : undefined;
+  if (normalized && release && sameGroup(release, normalized)) {
+    await releasedStore.updateAtomic(({ value }) => {
+      assertCurrent();
+      const current = value.sessions[sessionId];
+      if (!current || !sameGroup(current, normalized)) return {};
+      const sessions = { ...value.sessions };
+      delete sessions[sessionId];
+      return { sessions };
+    });
+    assertCurrent();
+  }
 } function isProviderGroupReleased(sessionId: string, group: ProviderGroupRef): boolean {
   if (!SESSION_ID_PATTERN.test(sessionId)) return false;
   const cleanups = listProviderGroupBindingCleanups();
