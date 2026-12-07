@@ -28,6 +28,7 @@ import { holdError } from '../agent/profile-hold.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostIpcBindings } from './index.ts';
 
@@ -87,7 +88,7 @@ async function fixture(t) {
       },
       broadcastBotReadStateChanged() {},
       skillhub: { getMaker: () => null },
-    }),
+    }, testAssemblyContext({ profileDir, assertWritable })),
   });
   const server = createHostServer({ token: TOKEN, instanceId: INSTANCE, getAuthState,
     ipcRoute, probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true });
