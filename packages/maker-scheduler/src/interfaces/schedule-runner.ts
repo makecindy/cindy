@@ -94,6 +94,13 @@ export interface FireContext {
     result: PreRunHookRunResult,
   ) => Promise<PreRunHookCompletionOutcome | void> | PreRunHookCompletionOutcome | void;
   /**
+   * 轻量前置检查（phase === 'precheck'）通过（exit 0）后，在启动重型 Agent 会话前原子申请一个
+   * Agent 执行槽。返回 true 表示成功切到 'running' 并占槽；返回 false 表示当前 Agent 并发槽已满，
+   * runner 必须立刻按 deferred 收口、不得启动 Agent，并已把 attempt 切到 'cancelling'。
+   * 对未从 'precheck' 进入的 run 返回 true（幂等）。
+   */
+  acquireExecutionSlot?: () => boolean;
+  /**
    * Runner 进入「纯等待」状态时上报。目前唯一的纯等待场景:心跳 prompt 撞上正忙的
    * 目标会话被排进队列,等会话空闲后派发 —— 此刻没有 agent 子进程、没有 MCP 注册、
    * 不烧 token。
@@ -177,6 +184,11 @@ export interface FireResult {
    * resultText 可携带跳过原因摘要(脚本 stdout),落进 run 记录供历史回顾。
    */
   skipped?: boolean;
+  /**
+   * 可选：前置检查在跳过（exit 2）时经 `CINDY_NEXT_CHECK_AT=<ms>` 上报的下一次精确检查时刻。
+   * 调度器在重排 recurring 定时任务时直接采用该时刻（封顶 24 小时），避免无意义空跑 Node。
+   */
+  nextCheckAt?: number;
 }
 
 export interface ScheduleRunner {

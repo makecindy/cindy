@@ -118,6 +118,8 @@ export interface ScriptScheduleRunnerDeps {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Node Host injects a per-fire environment without its service credentials. */
   hookEnv?: () => NodeJS.ProcessEnv;
+  /** True when the host's GitHub App webhook delivery for this schedule's PR(s) is healthy. */
+  isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
 
 interface CompleteFrame {
@@ -280,6 +282,7 @@ export class ScriptScheduleRunner {
       const effectiveHookCommand = this.deps.resolvePluginSkillProjection
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
+      const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
@@ -296,6 +299,7 @@ export class ScriptScheduleRunner {
           workingDir: schedule.workingDir,
           lastFinishedAt: schedule.lastFinishedAt,
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
+          ...(webhookHealthy ? { webhookHealthy: true } : {}),
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
@@ -319,6 +323,7 @@ export class ScriptScheduleRunner {
           sessionId: '',
           skipped: true,
           resultText: buildSkipResultText(hook),
+          ...(hook.nextCheckAt !== undefined ? { nextCheckAt: hook.nextCheckAt } : {}),
         };
       }
       if (hook.decision === 'block') {
@@ -340,6 +345,10 @@ export class ScriptScheduleRunner {
         durationMs: hook.durationMs,
         stdout: hook.stdout.slice(0, 200),
       });
+    }
+
+    if (ctx.acquireExecutionSlot && !ctx.acquireExecutionSlot()) {
+      return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'concurrency-gate' };
     }
 
     // A hook or owner lookup may outlive the deadline. Once spawned, the script

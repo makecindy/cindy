@@ -20,7 +20,7 @@ const SCHEDULE_STATUS: HostIpcSchema = { type: 'string', enum: ['active', 'pause
 const RUN_STATUS: HostIpcSchema = { type: 'string', enum: ['running', 'success', 'failed', 'aborted', 'interrupted', 'skipped'] };
 const RUN_PHASE: HostIpcSchema = {
   type: 'string',
-  enum: ['loading', 'claiming', 'persisting', 'running', 'queued', 'cancelling', 'finalizing'],
+  enum: ['loading', 'claiming', 'persisting', 'precheck', 'running', 'queued', 'cancelling', 'finalizing'],
 };
 const EXECUTION_MODE: HostIpcSchema = { type: 'string', enum: ['agent', 'script'] };
 const WORKSPACE_KIND: HostIpcSchema = { type: 'string', enum: ['project', 'dialogue'] };
@@ -223,6 +223,8 @@ const RUNTIME_SNAPSHOT: HostIpcSchema = {
     inFlight: { type: 'number' },
     slotsInUse: { type: 'number' },
     maxConcurrentRuns: { type: 'number' },
+    prechecksInUse: { type: 'number', optional: true },
+    maxConcurrentPrechecks: { type: 'number', optional: true },
     inFlightRuns: { type: 'array', items: INFLIGHT_RUN },
     waitingSchedules: { type: 'array', items: WAITING_SCHEDULE },
     processId: { type: 'number', optional: true },

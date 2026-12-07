@@ -15,7 +15,7 @@ import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cos
  *   - snake↔camel 全部走 `localDb/mapper.ts`，本文件不写字段转换代码。
  */
 
-import { eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -1499,6 +1499,40 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .run();
     const changes = (result as unknown as { changes?: number }).changes;
     return typeof changes === 'number' ? changes : 0;
+  }
+
+  /**
+   * Prune old skipped runs (`fired_at < olderThanMs`) while retaining the latest
+   * `keepPerSchedule` skipped runs per schedule and preserving every non-skipped run.
+   */
+  async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 10): Promise<number> {
+    const db = this.getDb();
+    const keep = Math.max(0, Math.floor(keepPerSchedule));
+    this.admitWrite();
+    const result = await db
+      .delete(scheduleRuns)
+      .where(
+        and(
+          eq(scheduleRuns.status, 'skipped'),
+          lt(scheduleRuns.firedAt, olderThanMs),
+          sql`${scheduleRuns.id} NOT IN (
+            SELECT id FROM (
+              SELECT ${scheduleRuns.id} AS id,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ${scheduleRuns.scheduleId}
+                  ORDER BY ${scheduleRuns.firedAt} DESC, ${scheduleRuns.id} DESC
+                ) AS rn
+              FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.status} = 'skipped'
+            ) WHERE rn <= ${keep}
+          )`,
+        ),
+      )
+      .run();
+    const changes = (result as unknown as { changes?: number }).changes;
+    const removed = typeof changes === 'number' ? changes : 0;
+    if (removed > 0) this.bumpSidebarIndexCache();
+    return removed;
   }
 
   /**

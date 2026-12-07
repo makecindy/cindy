@@ -10,10 +10,12 @@ import path from 'node:path';
 import { safeStorage } from 'electron';
 import {
   ScheduleWebhookQueue,
+  isGithubPrTriggerUrl,
   isManagedWebhookSource,
   sameManagedWebhookScope,
   pluginEventSubscriptions,
   type PluginPublishedEvent,
+  schedulePrTriggers,
   scheduleWebhookEventMatches,
   isValidWebhookSecret,
   resolveScheduleWebhookFormat,
@@ -162,6 +164,8 @@ export class ScheduleWebhookHost {
   private readonly deliver: ReturnType<typeof createWebhookIngress>;
   private readonly remote: ScheduleWebhookRemote | null;
   private byEndpoint = new Map<string, Schedule>();
+  private trackedGithubPrUrls = new Set<string>();
+  private healthyGithubPrUrls = new Set<string>();
   private server: Server | null = null;
   private port: number | undefined;
   private stopped = false;
@@ -185,7 +189,10 @@ export class ScheduleWebhookHost {
           onBatch: (batch) => this.acceptBatch(batch),
           onGithubBatch: (batch, isCurrent) => this.acceptGithubBatch(batch, isCurrent),
           onInvalidated: (id) => this.queue.forget(id),
-          ...(options.onStatusChanged ? { onChanged: options.onStatusChanged } : {}),
+          onChanged: () => {
+            this.reconcileGithubPrHealth();
+            options.onStatusChanged?.();
+          },
           ...(options.onQuotaExhausted ? { onQuotaExhausted: options.onQuotaExhausted } : {}),
         })
       : null;
@@ -286,6 +293,9 @@ export class ScheduleWebhookHost {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    const previouslyHealthy = [...this.healthyGithubPrUrls];
+    this.trackedGithubPrUrls.clear();
+    this.healthyGithubPrUrls.clear();
     this.releasePluginEvents?.();
     this.releasePluginEvents = null;
     this.scheduler.off('changed', this.onChanged);
@@ -293,6 +303,9 @@ export class ScheduleWebhookHost {
     this.queue.stop();
     this.secrets.clear();
     await this.closeServer();
+    if (previouslyHealthy.length > 0) {
+      void this.scheduler.rearmDeferredPrSchedules(previouslyHealthy).catch(() => undefined);
+    }
   }
 
   receiver(): ScheduleWebhookReceiver {
@@ -517,6 +530,14 @@ export class ScheduleWebhookHost {
       }
     }
     this.byEndpoint = next;
+    const trackedPrs = new Set<string>();
+    for (const schedule of schedules) {
+      if (schedule.status !== 'active') continue;
+      for (const rule of schedulePrTriggers(schedule)) {
+        if (isGithubPrTriggerUrl(rule.url)) trackedPrs.add(rule.url.toLowerCase());
+      }
+    }
+    this.trackedGithubPrUrls = trackedPrs;
     if (this.releasePluginEvents) setPluginEventSubscriptions(pluginEventSubscriptions(schedules));
     if (this.options.local) {
       const addressable = [...next.values()].some((schedule) => !isManagedWebhookSource(schedule.webhookTrigger?.source));
@@ -526,6 +547,28 @@ export class ScheduleWebhookHost {
     }
     if (this.receiver() === 'cloud') await this.remote?.sync(schedules);
     else this.remote?.pause();
+    this.reconcileGithubPrHealth();
+  }
+
+  /**
+   * Detect GitHub PRs whose webhook health degraded (disconnect, suspension, batch error, auth loss)
+   * and immediately pull back any long-deferred fallback timers to normal polling cadence.
+   */
+  private reconcileGithubPrHealth(): void {
+    const nextHealthy = new Set<string>();
+    for (const url of this.trackedGithubPrUrls) {
+      if (this.githubEventsHealthy(url)) nextHealthy.add(url);
+    }
+    const degraded: string[] = [];
+    for (const url of this.healthyGithubPrUrls) {
+      if (!nextHealthy.has(url)) degraded.push(url);
+    }
+    this.healthyGithubPrUrls = nextHealthy;
+    if (degraded.length > 0 && !this.stopped) {
+      void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
+        this.logger.warn?.('[schedule-webhook] failed to rearm deferred PR schedules', { error: String(error) });
+      });
+    }
   }
 
   /**

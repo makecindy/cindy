@@ -37,6 +37,11 @@ export type ScheduleRunPhase =
   | 'loading'
   | 'claiming'
   | 'persisting'
+  /**
+   * 轻量前置检查（preRunHook）阶段：在独立于重型 Agent 并发池的轻量配额里运行，
+   * 不占用 Agent 执行槽；仅当检查返回 exit 0 且成功占到执行槽时才切到 'running'。
+   */
+  | 'precheck'
   | 'running'
   | 'queued'
   /**
@@ -103,6 +108,9 @@ export interface SchedulerRuntimeSnapshot {
    */
   slotsInUse: number;
   maxConcurrentRuns: number;
+  /** 正在运行轻量前置检查（preRunHook）的条数（独立于 Agent 执行槽）。 */
+  prechecksInUse?: number;
+  maxConcurrentPrechecks?: number;
   inFlightRuns: SchedulerInflightRun[];
   waitingSchedules: SchedulerWaitingSchedule[];
   /** 当前处于连续顺延状态的调度列表；旧端快照可能省略。 */
@@ -334,6 +342,8 @@ export interface PreRunHookRunResult {
   automationHost?: PluginAutomationHostCheck;
   /** Explicit successful check, including a healthy no-work skip. Optional for old hooks. */
   checkSucceeded?: true;
+  /** Optional exact next check timestamp (epoch ms) reported via `CINDY_NEXT_CHECK_AT=<ms>` on skip. */
+  nextCheckAt?: number;
   /** Transient auto-retrying precheck failure suppressed within its grace window (born read, no notify/bump). */
   transientQuiet?: true;
   /** Optional structured PR check output, annotated on the executing host. */

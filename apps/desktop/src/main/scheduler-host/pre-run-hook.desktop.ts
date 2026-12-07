@@ -10,9 +10,13 @@ import { PRE_RUN_HOOK_UTILITY_SERVICE_NAME } from './pre-run-hook-protocol.js';
 
 /** Reuse the shipped utilityProcess bootstrap in raw child mode: no plugin APIs or broker
  * authorization are exposed. RunAsNode stays disabled. stdin remains a normal byte stream. */
-configurePreRunNodeScriptSpawner((script, cwd) => {
+configurePreRunNodeScriptSpawner((script, cwd, env) => {
+  const baseEnv = pluginNodeEnvironment('schedule-hook');
+  const childEnv = env?.CINDY_PR_WEBHOOK_HEALTHY === '1'
+    ? { ...baseEnv, CINDY_PR_WEBHOOK_HEALTHY: '1' }
+    : baseEnv;
   const child = utilityProcess.fork(path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
-    [script, GHOST_NODE_CHILD_MODE_FLAG], { cwd, env: pluginNodeEnvironment('schedule-hook'),
+    [script, GHOST_NODE_CHILD_MODE_FLAG], { cwd, env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'], serviceName: PRE_RUN_HOOK_UTILITY_SERVICE_NAME });
   const worker = adaptPluginNodeProcess(child, true);
   const events = new EventEmitter();

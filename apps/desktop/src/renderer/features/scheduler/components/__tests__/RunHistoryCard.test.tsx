@@ -371,6 +371,22 @@ describe('RunHistoryCard 费用展示', () => {
     expect(screen.getByText('scheduler.runs.runCost')).toBeTruthy();
   });
 
+  it('费用为零但存在真实 Token 消耗时优先显示 Token 用量', () => {
+    renderRun({
+      id: 'run-zero-cost-with-tokens',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'success',
+      costAttribution: 'zero',
+      costUsd: 0,
+      totalTokens: 45_200,
+    });
+
+    expect(screen.getByText('scheduler.runs.runTokens')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
+  });
+
   it.each([
     ['auto-resume english', 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.'],
     ['structured envelope', '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.'],

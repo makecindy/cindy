@@ -365,6 +365,16 @@ export interface SchedulerOptions {
    */
   maxConcurrentRuns?: number;
   /**
+   * 可选动态并发上限求值器（例如宿主机按内存/CPU 与内存压力动态调整）。
+   * 未传时回落静态 `maxConcurrentRuns`（缺省 `DEFAULT_MAX_CONCURRENT_RUNS`）。
+   */
+  getMaxConcurrentRuns?: () => number;
+  /**
+   * 轻量前置检查（preRunHook）的独立并发池上限（默认 DEFAULT_MAX_CONCURRENT_PRECHECKS）。
+   * 前置检查在启动重型 Agent 之前运行，不占用 Agent 并发槽，避免长跑修复轮次堵死其余任务的巡检与收尾。
+   */
+  maxConcurrentPrechecks?: number;
+  /**
    * 卡死判定阈值:一条占槽的 run 连续这么久没有任何进展信号(见
    * FireContext.onProgress)就被视为卡死并 abort。默认 RUN_STALL_MS。
    * 判"无反馈"而非"总时长"——真在干活的长任务持续有事件,不会被误砍。
@@ -423,6 +433,17 @@ const DEFAULT_TICK_MS = 1_000;
  * run 占用,4 个显著偏紧。
  */
 export const DEFAULT_MAX_CONCURRENT_RUNS = 8;
+
+/** 轻量 preRunHook 并发池缺省上限（与重型 Agent 执行槽解耦）。 */
+export const DEFAULT_MAX_CONCURRENT_PRECHECKS = 24;
+
+/** 钩子上报的 CINDY_NEXT_CHECK_AT 最大提前推迟上限（24 小时），防止异常脚本把调度无限推远。 */
+export const MAX_NEXT_CHECK_AHEAD_MS = 24 * 60 * 60_000;
+
+/** 旧 skipped run 定期清理窗口：保留最近 48 小时 + 每条调度最近 10 条 skipped，每 6 小时最多清理一次。 */
+const SKIPPED_RUN_PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+const SKIPPED_RUN_RETENTION_MS = 48 * 60 * 60_000;
+const SKIPPED_RUN_KEEP_PER_SCHEDULE = 10;
 
 /** 并发闸门「有任务在排队」日志的节流间隔 —— tick 每秒一次,不节流会刷屏。 */
 const GATE_LOG_THROTTLE_MS = 30_000;
@@ -647,6 +668,8 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  /** 本次 fire 经轻量 preRunHook 池准入；进入 'running' 前不计入重型 Agent 并发槽。 */
+  precheckOnly?: boolean;
   completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
   /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
@@ -874,6 +897,10 @@ export class Scheduler extends EventEmitter {
   // fireOne / runNow 包装层在第一次 await 前同步写入 attempts，tick 直接读取 Map.size。
   // 这样既保留原计数的无超发窗口，又让每个占用都能追溯到具体 run/source/phase。
   private readonly maxConcurrentRuns: number;
+  private readonly getMaxConcurrentRuns?: () => number;
+  private readonly maxConcurrentPrechecks: number;
+  private lastSkippedPruneAt = 0;
+  private inFlightSkippedPrune = false;
   private readonly runStallMs: number;
   private readonly runStallAbortGraceMs: number;
   private readonly suspendGapMs: number;
@@ -1011,6 +1038,11 @@ export class Scheduler extends EventEmitter {
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
     this.passive = opts.passive ?? false;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS);
+    this.getMaxConcurrentRuns = opts.getMaxConcurrentRuns;
+    this.maxConcurrentPrechecks = Math.max(
+      1,
+      opts.maxConcurrentPrechecks ?? DEFAULT_MAX_CONCURRENT_PRECHECKS,
+    );
     // 0 / 负值 = 关闭卡死守卫(逃生阀:守卫误伤时宿主可一键停掉,不必回滚版本)。
     this.runStallMs = opts.runStallMs ?? RUN_STALL_MS;
     this.runStallAbortGraceMs = Math.max(
@@ -1461,6 +1493,7 @@ export class Scheduler extends EventEmitter {
     // 把它捞进 due,不必再等一整个 tick 间隔。
     await this.runPreGatePhase('retryPendingReplans', preGateDeadline, () => this.retryPendingReplans(now));
     if (this.tickHandle !== tickHandle) return;
+    this.maybePruneOldSkippedRuns(now);
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
@@ -1482,9 +1515,29 @@ export class Scheduler extends EventEmitter {
     // 不消耗 agent 子进程 / MCP 注册 / token,让它们占配额等于让一个卡住的会话拖死
     // 整个调度器(见 ScheduleRunPhase 注释的 2026-07-29 事故)。
     due.sort((a, b) => (a.nextFireAt ?? 0) - (b.nextFireAt ?? 0));
-    const slots = Math.max(0, this.maxConcurrentRuns - this.countSlotsInUse());
-    const toFire = due.slice(0, slots);
-    const gatedSchedules = due.slice(slots);
+    // 两级并发准入：
+    // - 带 preRunHook 的调度先进入轻量前置检查池（maxConcurrentPrechecks），不与重型 Agent 争槽；
+    //   只有 preRunHook 真正放行（exit 0）时才通过 acquireExecutionSlot 原子申请重型 Agent 槽。
+    // - 不带 preRunHook 的调度直接受 Agent 执行槽（effectiveMaxConcurrentRuns）约束。
+    let remainingExecSlots = Math.max(0, this.effectiveMaxConcurrentRuns() - this.countSlotsInUse());
+    let remainingPrecheckSlots = Math.max(0, this.maxConcurrentPrechecks - this.countPrechecksInUse());
+    const toFire: Schedule[] = [];
+    const gatedSchedules: Schedule[] = [];
+    for (const sch of due) {
+      if (this.usesPrecheckPool(sch)) {
+        if (remainingPrecheckSlots > 0) {
+          remainingPrecheckSlots -= 1;
+          toFire.push(sch);
+        } else {
+          gatedSchedules.push(sch);
+        }
+      } else if (remainingExecSlots > 0) {
+        remainingExecSlots -= 1;
+        toFire.push(sch);
+      } else {
+        gatedSchedules.push(sch);
+      }
+    }
     const gated = gatedSchedules.length;
     for (const sch of toFire) {
       // Synchronous removal prevents another concurrent tick from picking the same one.
@@ -1501,7 +1554,9 @@ export class Scheduler extends EventEmitter {
         processId: this.processId,
         inFlight: this.inflightAttempts.size,
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+        prechecksInUse: this.countPrechecksInUse(),
+        maxConcurrentPrechecks: this.maxConcurrentPrechecks,
         inFlightRuns: this.describeInflightRuns(now),
         gatedSchedules: gatedSchedules.map((schedule) => ({
           scheduleId: schedule.id,
@@ -2063,6 +2118,7 @@ export class Scheduler extends EventEmitter {
       executionMode: schedule.executionMode ?? 'agent',
       slotWaitMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
       phase: 'claiming',
+      ...(this.usesPrecheckPool(schedule) ? { precheckOnly: true } : {}),
     });
     // Track edits across claim/persistence awaits, before runner.fire exists.
     this.automaticDispatchSchedules.set(runId, schedule);
@@ -2194,12 +2250,29 @@ export class Scheduler extends EventEmitter {
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
     let skipped = false;
+    let nextCheckAt: number | undefined;
     let preRunCheckSucceeded = false;
     // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
     let knownSessionId: string | undefined;
-    this.updateInflightAttempt(runId, 'running');
+    const enterPrecheck = this.usesPrecheckPool(schedule);
+    if (enterPrecheck) {
+      this.updateInflightAttempt(runId, 'precheck');
+    } else {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt?.precheckOnly) {
+        // 调度在认领窗口内移除了 preRunHook：需重新占重型执行槽，满槽则顺延。
+        if (!this.tryPromotePrecheckToRunning(runId)) {
+          deferred = true;
+          deferRetryMs = 15_000;
+          deferReason = 'concurrency-gate';
+        }
+      } else {
+        this.updateInflightAttempt(runId, 'running');
+      }
+    }
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     try {
+      if (!deferred) {
       assertAgentContext?.();
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
@@ -2215,7 +2288,9 @@ export class Scheduler extends EventEmitter {
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
         onPreRunHookCompleted: this.buildOnPreRunHookCompleted(schedule.id, runId, firedAt, (hook) => {
           preRunCheckSucceeded = hook.checkSucceeded === true;
+          if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
         }),
+        acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: this.buildOnTurnActive(runId),
         createChildRun: this.buildCreateChildRun(schedule.id, firedAt),
         onQueueWaitStart: this.buildOnQueueWaitStart(runId),
@@ -2229,6 +2304,8 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
@@ -2415,7 +2492,7 @@ export class Scheduler extends EventEmitter {
 
     const finish = () =>
       this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
-        replanInterruptedQueue && !stallAborted);
+        replanInterruptedQueue && !stallAborted, skipped ? nextCheckAt : undefined);
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
@@ -2484,7 +2561,14 @@ export class Scheduler extends EventEmitter {
     plannedFireAt?: number,
     scheduledIntervalMs?: number,
     interruptedAutomaticRun = false,
+    hintNextCheckAt?: number,
   ): Promise<Schedule | null> {
+    const validHintNextCheckAt =
+      typeof hintNextCheckAt === 'number' &&
+      Number.isFinite(hintNextCheckAt) &&
+      hintNextCheckAt > finishedAt
+        ? Math.min(Math.ceil(hintNextCheckAt), finishedAt + MAX_NEXT_CHECK_AHEAD_MS)
+        : undefined;
     // Update the schedule row (schedules table — different from schedule_runs above).
     // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
     // "Last X ago" 用本字段，避免显示出 fired vs finished 间的间隙感。
@@ -2506,7 +2590,11 @@ export class Scheduler extends EventEmitter {
           : firedAt;
         if (current.recurring) {
           let nextAt: number;
-          if (current.intervalMs !== undefined) {
+          if (validHintNextCheckAt !== undefined) {
+            // 前置检查通过 CINDY_NEXT_CHECK_AT=<ms> 告知了下一次精确检查时间点
+            //（短窗如 30s auto-merge 缓冲 / 4m quiet settle / 20m settle 封顶，或长窗如健康 Webhook 下 60m–4h 兜底）。
+            nextAt = validHintNextCheckAt;
+          } else if (current.intervalMs !== undefined) {
             const intervalMs = current.intervalMs;
             // When an automatic interval run was delayed past its planned fire time (e.g. sleep
             // or maxConcurrentRuns backlog drain) and finished quickly, realign to its original
@@ -2544,7 +2632,9 @@ export class Scheduler extends EventEmitter {
         // Merge duplicate checks ONLY when a PR-status watch run just checked the exact
         // single PR this schedule's fallback timer watches (and no independent webhookTrigger
         // is attached). Ordinary webhook + interval tasks keep their independent timer untouched.
-        if (current.intervalMs !== undefined) {
+        if (validHintNextCheckAt !== undefined) {
+          patch.nextFireAt = beforeDeadline(current, validHintNextCheckAt);
+        } else if (current.intervalMs !== undefined) {
           patch.nextFireAt = beforeDeadline(current, finishedAt + current.intervalMs);
         } else if (current.nextFireAt <= finishedAt) {
           patch.nextFireAt = beforeDeadline(
@@ -2589,13 +2679,21 @@ export class Scheduler extends EventEmitter {
       if (automaticRunNow) return { runId, deferred: true };
       throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
     }
+    const expectedPrecheck = Boolean(
+      options?.expectedSchedule && this.usesPrecheckPool(options.expectedSchedule),
+    );
     if (automaticRunNow && (this.inflightByschedule.has(id)
-      || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
+      || (expectedPrecheck
+        ? this.countPrechecksInUse() >= this.maxConcurrentPrechecks
+        : this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()))) {
+      return { runId, deferred: true };
+    }
     this.beginInflightAttempt({
       scheduleId: id,
       runId,
       source: 'run-now',
       phase: 'loading',
+      ...(expectedPrecheck ? { precheckOnly: true } : {}),
     });
     try {
       return await this.runNowInner(id, runId, options);
@@ -2724,11 +2822,29 @@ export class Scheduler extends EventEmitter {
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
     let skipped = false;
+    let nextCheckAt: number | undefined;
     let preRunCheckSucceeded = false;
     // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
     let knownSessionId: string | undefined;
-    this.updateInflightAttempt(runId, 'running');
+    const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
+    if (enterPrecheck) {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt) attempt.precheckOnly = true;
+      this.updateInflightAttempt(runId, 'precheck');
+    } else {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt?.precheckOnly) {
+        if (!this.tryPromotePrecheckToRunning(runId)) {
+          deferred = true;
+          deferRetryMs = 15_000;
+          deferReason = 'concurrency-gate';
+        }
+      } else {
+        this.updateInflightAttempt(runId, 'running');
+      }
+    }
     try {
+      if (!deferred) {
       assertAgentContext?.();
       const targetSessionId = recovery?.sessionId ?? schedule.targetSessionId;
       if (targetSessionId) {
@@ -2750,7 +2866,9 @@ export class Scheduler extends EventEmitter {
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
         onPreRunHookCompleted: this.buildOnPreRunHookCompleted(schedule.id, runId, firedAt, (hook) => {
           preRunCheckSucceeded = hook.checkSucceeded === true;
+          if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
         }),
+        acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: (sessionId) => {
           continuationAccepted = true;
           this.buildOnTurnActive(runId)(sessionId);
@@ -2767,6 +2885,8 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
@@ -2926,7 +3046,17 @@ export class Scheduler extends EventEmitter {
       : !options?.webhook && options?.trigger?.source === 'pr-status'
         ? 'pr-watch'
         : 'run-now';
-    const finish = () => this.finishRunSchedule(schedule, firedAt, finishedAt, finishSource, options?.trigger);
+    const finish = () => this.finishRunSchedule(
+      schedule,
+      firedAt,
+      finishedAt,
+      finishSource,
+      options?.trigger,
+      undefined,
+      undefined,
+      false,
+      skipped ? nextCheckAt : undefined,
+    );
     if (skipped && !wasAborted && !stallAborted && runError === undefined) {
       await this.finishSkippedRun(schedule, runId, runSessionId ?? '', preRunCheckSucceeded, finish);
     } else {
@@ -3589,7 +3719,9 @@ export class Scheduler extends EventEmitter {
       ...(this.processId !== undefined ? { processId: this.processId } : {}),
       inFlight: this.inflightAttempts.size,
       slotsInUse: this.countSlotsInUse(),
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+      prechecksInUse: this.countPrechecksInUse(),
+      maxConcurrentPrechecks: this.maxConcurrentPrechecks,
       inFlightRuns: [...this.inflightAttempts.values()].map((attempt) => ({
         scheduleId: attempt.scheduleId,
         scheduleName: attempt.scheduleName,
@@ -3633,7 +3765,61 @@ export class Scheduler extends EventEmitter {
 
   /** A run started now would get a slot under maxConcurrentRuns (run-now itself never waits for one). */
   hasFreeSlot(): boolean {
-    return this.countSlotsInUse() < this.maxConcurrentRuns;
+    return this.countSlotsInUse() < this.effectiveMaxConcurrentRuns();
+  }
+
+  /** Lightweight pre-run hook pool has capacity (decoupled from heavy Agent execution slots). */
+  hasFreePrecheckSlot(): boolean {
+    return this.countPrechecksInUse() < this.maxConcurrentPrechecks;
+  }
+
+  /**
+   * When GitHub App webhook delivery degrades or disconnects, pull back any active recurring
+   * PR schedules whose `nextFireAt` was stretched by `CINDY_NEXT_CHECK_AT` beyond their normal
+   * fallback cadence (e.g. 5 minutes) so degraded polling recovers immediately.
+   */
+  async rearmDeferredPrSchedules(urls?: readonly string[]): Promise<number> {
+    if (this.passive || this.stopRequested || !this.started) return 0;
+    const filter = urls && urls.length > 0 ? new Set(urls.map((u) => u.toLowerCase())) : null;
+    const now = this.clock.now();
+    let rearmed = 0;
+    for (const schedule of [...this.activeSchedules.values()]) {
+      if (schedule.status !== 'active' || !schedule.recurring || schedule.manual) continue;
+      const triggers = schedulePrTriggers(schedule);
+      if (triggers.length === 0) continue;
+      if (filter && !triggers.some((t) => filter.has(t.url.toLowerCase()))) continue;
+      if (schedule.nextFireAt === undefined) continue;
+      const normalNextAt = schedule.intervalMs !== undefined
+        ? now + schedule.intervalMs
+        : nextCronOrMonthlyFire(schedule.cronExpr, now, schedule.timezone);
+      // Only pull back if deferred significantly past normal cadence (> 60s buffer).
+      if (schedule.nextFireAt <= normalNextAt + 60_000) continue;
+      const clamped = beforeDeadline(schedule, normalNextAt);
+      if (clamped === undefined || clamped >= schedule.nextFireAt) continue;
+      try {
+        const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          if (current.status !== 'active' || !current.recurring || current.manual) return {};
+          if (current.nextFireAt === undefined || current.nextFireAt <= clamped) return {};
+          return { nextFireAt: beforeDeadline(current, clamped) };
+        });
+        if (updated?.status === 'active') {
+          this.activeSchedules.set(updated.id, updated);
+          rearmed += 1;
+        }
+      } catch (err) {
+        this.logger?.warn?.('scheduler: failed to rearm deferred PR schedule on webhook degradation', {
+          scheduleId: schedule.id,
+          error: String(err),
+        });
+      }
+    }
+    if (rearmed > 0) {
+      this.logger?.info?.('scheduler: rearmed deferred PR schedules after webhook degradation', {
+        rearmed,
+        urls: urls?.length ?? 'all',
+      });
+    }
+    return rearmed;
   }
 
   getInflightCount(id: string): number {
@@ -3995,7 +4181,7 @@ export class Scheduler extends EventEmitter {
 
   /** 在第一次 await 前同步登记一次槽位占用，并输出可配对的注册日志。 */
   private beginInflightAttempt(
-    input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'>,
+    input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'> & { precheckOnly?: boolean },
   ): void {
     if (this.inflightAttempts.has(input.runId)) {
       throw new Error(`duplicate scheduler run id: ${input.runId}`);
@@ -4012,7 +4198,7 @@ export class Scheduler extends EventEmitter {
       ...this.describeInflightRun(attempt, attempt.startedAt),
       inFlightBefore: before,
       inFlightAfter: this.inflightAttempts.size,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.emitRuntimeState();
   }
@@ -4058,7 +4244,7 @@ export class Scheduler extends EventEmitter {
       ...this.describeInflightRun(attempt, now),
       inFlightBefore: before,
       inFlightAfter: this.inflightAttempts.size,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.stopHeartbeatLoopIfIdle();
     this.emitRuntimeState();
@@ -4487,7 +4673,7 @@ export class Scheduler extends EventEmitter {
         processId: this.processId,
         ...this.describeInflightRun(attempt, attempt.lastProgressAt),
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       });
       this.emitRuntimeState();
     };
@@ -4521,14 +4707,14 @@ export class Scheduler extends EventEmitter {
         this.emitRuntimeState();
         return true;
       }
-      if (this.countSlotsInUse() >= this.maxConcurrentRuns) {
+      if (this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
         this.logger?.info?.('scheduler: queued run cannot reclaim a slot, caller must stand down', {
           schedulerInstanceId: this.schedulerInstanceId,
           processId: this.processId,
           runId,
           scheduleId: attempt.scheduleId,
           slotsInUse: this.countSlotsInUse(),
-          maxConcurrentRuns: this.maxConcurrentRuns,
+          maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
         });
         return false;
       }
@@ -4539,11 +4725,87 @@ export class Scheduler extends EventEmitter {
         processId: this.processId,
         ...this.describeInflightRun(attempt, attempt.lastProgressAt),
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       });
       this.emitRuntimeState();
       return true;
     };
+  }
+
+  private usesPrecheckPool(schedule: Pick<Schedule, 'preRunHook'>): boolean {
+    return Boolean(schedule.preRunHook?.command?.trim());
+  }
+
+  private effectiveMaxConcurrentRuns(): number {
+    if (this.getMaxConcurrentRuns) {
+      try {
+        const dynamic = this.getMaxConcurrentRuns();
+        if (typeof dynamic === 'number' && Number.isFinite(dynamic) && dynamic >= 1) {
+          return Math.floor(dynamic);
+        }
+      } catch {
+        /* fallback to static maxConcurrentRuns */
+      }
+    }
+    return this.maxConcurrentRuns;
+  }
+
+  private tryPromotePrecheckToRunning(runId: string): boolean {
+    const attempt = this.inflightAttempts.get(runId);
+    if (!attempt) return true;
+    if (attempt.phase !== 'precheck' && !attempt.precheckOnly) return true;
+    if (this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
+      attempt.precheckOnly = false;
+      if (attempt.phase === 'precheck') {
+        this.transitionAttempt(attempt, 'cancelling', 'acquireExecutionSlot-full');
+      }
+      attempt.lastProgressAt = this.clock.now();
+      this.logger?.info?.('scheduler: precheck passed but Agent execution slots full; deferring run', {
+        schedulerInstanceId: this.schedulerInstanceId,
+        processId: this.processId,
+        runId,
+        scheduleId: attempt.scheduleId,
+        slotsInUse: this.countSlotsInUse(),
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+      });
+      this.emitRuntimeState();
+      return false;
+    }
+    attempt.precheckOnly = false;
+    this.transitionAttempt(attempt, 'running', 'acquireExecutionSlot');
+    attempt.lastProgressAt = this.clock.now();
+    this.emitRuntimeState();
+    return true;
+  }
+
+  private buildAcquireExecutionSlot(runId: string): () => boolean {
+    return () => this.tryPromotePrecheckToRunning(runId);
+  }
+
+  private maybePruneOldSkippedRuns(now: number): void {
+    const prune = this.storage.pruneOldSkippedRuns;
+    if (!prune || this.inFlightSkippedPrune) return;
+    if (now - this.lastSkippedPruneAt < SKIPPED_RUN_PRUNE_INTERVAL_MS) return;
+    this.lastSkippedPruneAt = now;
+    this.inFlightSkippedPrune = true;
+    void prune.call(this.storage, now - SKIPPED_RUN_RETENTION_MS, SKIPPED_RUN_KEEP_PER_SCHEDULE)
+      .then((deleted) => {
+        if (deleted > 0) {
+          this.logger?.info?.('scheduler: pruned old skipped runs', {
+            schedulerInstanceId: this.schedulerInstanceId,
+            deleted,
+            retentionMs: SKIPPED_RUN_RETENTION_MS,
+          });
+        }
+      })
+      .catch((err) => {
+        this.logger?.warn?.('scheduler: pruneOldSkippedRuns failed (non-fatal)', {
+          error: String(err),
+        });
+      })
+      .finally(() => {
+        this.inFlightSkippedPrune = false;
+      });
   }
 
   /**
@@ -4620,8 +4882,29 @@ export class Scheduler extends EventEmitter {
   private countSlotsInUse(): number {
     let n = 0;
     for (const attempt of this.inflightAttempts.values()) {
-      // 'queued' = 纯等待;'cancelling' = 已决定本轮不执行、正在收口。两者都不占槽。
-      if (attempt.phase !== 'queued' && attempt.phase !== 'cancelling') n += 1;
+      // 'queued' = 纯等待;'cancelling' = 已决定本轮不执行、正在收口;'precheck' / precheckOnly =
+      // 轻量前置检查池。这些阶段都没有重型 Agent 子进程，均不计入 Agent 并发槽。
+      if (
+        attempt.phase !== 'queued' &&
+        attempt.phase !== 'cancelling' &&
+        attempt.phase !== 'precheck' &&
+        !attempt.precheckOnly
+      ) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  private countPrechecksInUse(): number {
+    let n = 0;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (
+        attempt.phase === 'precheck' ||
+        (attempt.precheckOnly && attempt.phase !== 'cancelling' && attempt.phase !== 'finalizing')
+      ) {
+        n += 1;
+      }
     }
     return n;
   }
@@ -4722,7 +5005,7 @@ export class Scheduler extends EventEmitter {
         wedgedMs,
         runStallMs: this.runStallMs,
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       },
     );
   }
@@ -4787,7 +5070,7 @@ export class Scheduler extends EventEmitter {
       // 槽位在下面的收口结束后才释放,所以这里的 slotsInUse 仍含本条。
       slotsInUse: this.countSlotsInUse(),
       slotReleasePending: true,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.emitRuntimeState();
     // 认领 attempt 的清理权,**必须紧贴 try**:此后只有下面的 finally 能删它。

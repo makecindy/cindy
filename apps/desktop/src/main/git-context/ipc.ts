@@ -42,7 +42,7 @@ import { manageSessionPrs } from './manageSessionPrs';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { isScopedPeer } from '@cindy/device-link';
 import { getDeviceId } from '../authManager';
-import type { Schedule } from '@cindy/maker-scheduler';
+import { schedulePrTriggers, type Schedule } from '@cindy/maker-scheduler';
 import { GithubClient } from '@cindy/github-client';
 import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/maker-shared';
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime';
@@ -213,8 +213,39 @@ const prFollowWatch = new PrFollowWatch({
   hasSuccessfulPrRunSince: async (id, since) => (await getScheduleStorageIfInitialized()?.hasSuccessfulPrRunSince(id, since)) ?? false,
   lastSuccessfulMrObservation: async id => (await getScheduleStorageIfInitialized()?.lastSuccessfulMrObservation(id)) ?? null,
   inflight: (id) => getSchedulerIfInitialized()?.getInflightCount(id) ?? 0,
-  hasCapacity: () => getSchedulerIfInitialized()?.hasFreeSlot() ?? false,
+  hasCapacity: (schedule) => {
+    const scheduler = getSchedulerIfInitialized();
+    if (!scheduler) return false;
+    return schedule?.preRunHook?.command?.trim()
+      ? scheduler.hasFreePrecheckSlot()
+      : scheduler.hasFreeSlot();
+  },
   isSessionBusy: isPrWatchTargetInTurn,
+  refreshSiblingOpenPrs: async ({ owner, repo, mergedNumber }) => {
+    if (!prStatusService) return;
+    const active = (await getSchedulerIfInitialized()?.list({ status: 'active' })) ?? [];
+    const ownerLower = owner.toLowerCase();
+    const repoLower = repo.toLowerCase();
+    const seen = new Set<number>();
+    const queries: PrStatusQuery[] = [];
+    for (const s of active) {
+      for (const rule of schedulePrTriggers(s)) {
+        const ref = parseSessionPrUrl(rule.url);
+        if (!ref || ref.provider !== 'github') continue;
+        if (ref.owner.toLowerCase() !== ownerLower || ref.repo.toLowerCase() !== repoLower) continue;
+        if (ref.prNumber === mergedNumber || seen.has(ref.prNumber)) continue;
+        seen.add(ref.prNumber);
+        queries.push({ provider: 'github', owner: ref.owner, repo: ref.repo, prNumber: ref.prNumber });
+      }
+    }
+    if (queries.length === 0) return;
+    log.info('pr follow watch: refreshing sibling open PRs after base merge', {
+      repo: `${owner}/${repo}`,
+      mergedNumber,
+      siblingCount: queries.length,
+    });
+    await prStatusService.getStatuses(queries, { waitForFresh: true, refresh: true });
+  },
   runNow: async (id, trigger, expectedSchedule, mrObservation) => {
     const scheduler = getSchedulerIfInitialized();
     if (!scheduler) return null;

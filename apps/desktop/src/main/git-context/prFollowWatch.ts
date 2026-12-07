@@ -23,6 +23,8 @@ export const MIN_RETRIGGER_MS = 60_000;
 export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
 /** Short poll interval only while waiting for a free local concurrency slot / inflight run. */
 const CAPACITY_RETRY_MS = 5_000;
+/** Debounce window after a followed GitHub PR merges before batch-checking sibling open PRs for merge conflicts. */
+export const SIBLING_CONFLICT_DEBOUNCE_MS = 45_000;
 /** Bounded fallback when GitHub metadata lacks updated_at across repeated overflow batches; preserves 30m human-wait backoff. */
 export const RECONCILE_FALLBACK_MS = 30 * 60_000;
 /** How many PR baselines are kept (LRU by insertion). */
@@ -44,10 +46,14 @@ export interface PrFollowWatchDeps {
   inflight(id: string): number;
   /** False on a passive instance: automatic runs belong to another instance sharing the data. */
   autoRunAllowed(): boolean;
-  /** The scheduler has a free concurrency slot right now. */
-  hasCapacity(): boolean;
+  /** The scheduler has a free concurrency slot right now (lightweight precheck slot when schedule has preRunHook). */
+  hasCapacity(schedule?: Schedule): boolean;
   /** Optional probe for whether the schedule's bound target session is currently running a turn/busy. */
   isSessionBusy?(sessionId: string): boolean;
+  /** Optional batched refresh of sibling open PRs in the same repo after a followed GitHub PR merges. */
+  refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
+  /** Override for sibling conflict debounce delay (ms); defaults to SIBLING_CONFLICT_DEBOUNCE_MS. */
+  siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -220,6 +226,7 @@ function watchesChange(schedule: Schedule, url: string, changes: readonly WatchC
 interface PendingWakeup {
   retry: () => Promise<void>;
   notBefore: number;
+  schedule?: Schedule;
   targetSessionId?: string;
   /** True when deferred before executing (session busy / runner deferred), eligible for immediate idle wakeup. */
   busyDeferred?: boolean;
@@ -239,6 +246,8 @@ export class PrFollowWatch {
   private readonly consecutiveDeferrals = new Map<string, number>();
   /** Keep one doorbell per schedule, so retrying a busy follower cannot rerun its siblings. */
   private readonly pending = new Map<string, PendingWakeup>();
+  /** Debounced per-repo sibling merge-conflict refresh timers keyed by `owner/repo` lowercase. */
+  private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimerAt: number | undefined;
   private drainingPending = false;
@@ -257,6 +266,8 @@ export class PrFollowWatch {
     this.lastTriggered.clear();
     this.consecutiveDeferrals.clear();
     this.pending.clear();
+    for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
+    this.siblingRefreshTimers.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.retryTimerAt = undefined;
@@ -354,6 +365,34 @@ export class PrFollowWatch {
         error: error instanceof Error ? error.message : String(error),
       });
     });
+    // GitHub App PR webhooks exclude `push` to default branch; when a followed PR merges,
+    // batch-refresh sibling open followed PRs in the same repo after a short debounce so
+    // newly conflicting (`DIRTY`) PRs wake promptly even under long webhook fallback intervals.
+    if (query.provider === 'github' && changes.includes('merged') && this.deps.refreshSiblingOpenPrs) {
+      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
+    }
+  }
+
+  private scheduleSiblingConflictRefresh(owner: string, repo: string, mergedNumber: number): void {
+    if (!this.deps.autoRunAllowed() || !this.deps.refreshSiblingOpenPrs) return;
+    const repoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    const existing = this.siblingRefreshTimers.get(repoKey);
+    if (existing) clearTimeout(existing);
+    const generation = this.generation;
+    const delayMs = this.deps.siblingConflictDebounceMs ?? SIBLING_CONFLICT_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      this.siblingRefreshTimers.delete(repoKey);
+      if (generation !== this.generation || !this.deps.autoRunAllowed()) return;
+      void this.deps.refreshSiblingOpenPrs?.({ owner, repo, mergedNumber }).catch((error) => {
+        this.deps.log?.warn?.('pr follow watch sibling conflict refresh failed', {
+          repo: repoKey,
+          mergedNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.siblingRefreshTimers.set(repoKey, timer);
   }
 
   /** Following may start after CI failed or review arrived. Process existing work once, even if the status never changes. */
@@ -466,9 +505,9 @@ export class PrFollowWatch {
             if (generation !== this.generation) return;
             const entry = this.pending.get(id);
             if (!entry || entry.notBefore > now) continue;
-            if (!this.deps.hasCapacity()) {
+            if (!this.deps.hasCapacity(entry.schedule)) {
               capacityBlocked = true;
-              return;
+              continue;
             }
             this.pending.delete(id);
             await entry.retry().catch(() => undefined);
@@ -488,11 +527,12 @@ export class PrFollowWatch {
   private defer(
     id: string,
     retry: () => Promise<void>,
-    opts: { notBefore: number; targetSessionId?: string; busyDeferred?: boolean },
+    opts: { notBefore: number; schedule?: Schedule; targetSessionId?: string; busyDeferred?: boolean },
   ): void {
     this.pending.set(id, {
       retry,
       notBefore: opts.notBefore,
+      schedule: opts.schedule,
       targetSessionId: opts.targetSessionId,
       busyDeferred: opts.busyDeferred,
     });
@@ -560,14 +600,16 @@ export class PrFollowWatch {
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {
           notBefore: now + computeDeferredBackoffMs(deferCount),
+          schedule,
           targetSessionId,
           busyDeferred: true,
         });
         continue;
       }
-      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity()) {
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity(schedule)) {
         this.defer(schedule.id, retry, {
           notBefore: now + CAPACITY_RETRY_MS,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -577,6 +619,7 @@ export class PrFollowWatch {
       if (last !== undefined && now - last < minDelay) {
         this.defer(schedule.id, retry, {
           notBefore: last + minDelay,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -607,6 +650,7 @@ export class PrFollowWatch {
               this.consecutiveDeferrals.set(schedule.id, deferCount);
               this.defer(schedule.id, retry, {
                 notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                schedule,
                 targetSessionId,
                 busyDeferred: true,
               });

@@ -96,4 +96,10 @@ export interface ScheduleStorage {
     scheduleId: string,
     excludeRunId: string,
   ): Promise<TransientPrecheckOutageState>;
+  /**
+   * 周期性清理早于 `olderThanMs` 的旧 `skipped` run 行，同时为每条调度保留最近
+   * `keepPerSchedule` 条 `skipped` 记录（确保最近一次 `checkSucceeded` 恢复锚点不丢）。
+   * 永不删除 success / failed / aborted / interrupted / running 行。
+   */
+  pruneOldSkippedRuns?(olderThanMs: number, keepPerSchedule?: number): Promise<number>;
 }

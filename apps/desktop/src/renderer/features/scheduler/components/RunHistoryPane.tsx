@@ -39,12 +39,14 @@ import { describeDestination, humanizeAgentKind } from '../lib/formatters';
 import { useProjectLabel } from '../hooks/useProjectLabel';
 import { groupRunsForHistory } from '../lib/runHistoryGrouping';
 import { deferralReasonKey } from '../lib/deferralReason';
+import { formatCompactTokens } from '@/lib/usageFormat';
 
 import { RunHistoryCard } from './RunHistoryCard';
 import { WebhookTriggerPanel } from './WebhookTriggerPanel';
 import appI18n from 'i18next';
 
 const PERSISTENT_SESSION_PREVIEW_LIMIT = 3;
+const HIGH_ROUND_WARNING_THRESHOLD = 10;
 
 interface Props {
   schedule: Schedule;
@@ -466,11 +468,47 @@ export function RunHistoryPane({
           repositories={rules.filter(rule => isGithubPrTriggerUrl(rule.url)).map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
         {s.webhookTrigger && <WebhookTriggerPanel key={s.id} schedule={s} connectionSetupVisible={connectionSetupVisible} />}
 
-        {hasLoaded && (
-          <div className="pb-3 pt-5 text-13 font-medium text-[var(--text-primary)]">
-            {t('scheduler.detail.recentRuns', { count: runs.length })}
-          </div>
-        )}
+        {hasLoaded && (() => {
+          let executedCount = 0;
+          let skippedCount = 0;
+          let totalTokens = 0;
+          for (const run of runs) {
+            if (run.status === 'skipped') skippedCount += 1;
+            else executedCount += 1;
+            if (typeof run.totalTokens === 'number' && run.totalTokens > 0) {
+              totalTokens += run.totalTokens;
+            }
+          }
+          const showHighRounds = executedCount >= HIGH_ROUND_WARNING_THRESHOLD;
+          const summaryParts: string[] = [];
+          if (skippedCount > 0) {
+            summaryParts.push(
+              t('scheduler.detail.runsBreakdown', { executed: executedCount, skipped: skippedCount }),
+            );
+          }
+          if (totalTokens > 0) {
+            summaryParts.push(
+              t('scheduler.detail.totalTokensSummary', { tokens: formatCompactTokens(totalTokens) }),
+            );
+          }
+          return (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pb-3 pt-5">
+              <div className="text-13 font-medium text-[var(--text-primary)]">
+                {t('scheduler.detail.recentRuns', { count: runs.length })}
+              </div>
+              {runs.length > 0 && (summaryParts.length > 0 || showHighRounds) && (
+                <div className="flex flex-wrap items-baseline gap-x-2 text-11 tabular-nums text-[var(--text-secondary)]">
+                  {summaryParts.length > 0 && <span>{summaryParts.join(' · ')}</span>}
+                  {showHighRounds && (
+                    <span className="font-medium text-[var(--warning-fg)]">
+                      {t('scheduler.detail.highRoundsNotice', { count: executedCount })}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Run list 容器：始终挂载占位（保持滚动区高度），内容仅在 hasLoaded 后渲染 */}
         {hasLoaded &&

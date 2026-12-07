@@ -27,6 +27,7 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -738,6 +739,8 @@ function makeHarness(opts?: {
   generateId?: () => string;
   passive?: boolean;
   maxConcurrentRuns?: number;
+  getMaxConcurrentRuns?: () => number;
+  maxConcurrentPrechecks?: number;
   runStallMs?: number;
   runStallAbortGraceMs?: number;
   /** 默认 0(关闭挂起吸收):假时钟跳表与真实睡眠在壁钟上同形,见 SchedulerOptions.suspendGapMs。 */
@@ -774,6 +777,8 @@ function makeHarness(opts?: {
     validateModelSelection: opts?.validateModelSelection,
     passive: opts?.passive,
     maxConcurrentRuns: opts?.maxConcurrentRuns,
+    getMaxConcurrentRuns: opts?.getMaxConcurrentRuns,
+    maxConcurrentPrechecks: opts?.maxConcurrentPrechecks,
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
@@ -10262,6 +10267,175 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
       }),
     ).rejects.toThrow(/groupId/i);
+
+    await h.scheduler.stop();
+  });
+
+  it('decouples preRunHook precheck pool from heavy Agent slots and promotes via acquireExecutionSlot', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const agentGate = Promise.withResolvers<void>();
+    const precheckStarted = Promise.withResolvers<void>();
+    const precheckGate = Promise.withResolvers<void>();
+    let promoteMode: 'skip' | 'promote' = 'skip';
+    let slotResult: boolean | undefined;
+
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      maxConcurrentPrechecks: 4,
+      runnerImpl: async (schedule, ctx) => {
+        if (schedule.name === 'Heavy Agent') {
+          await agentGate.promise;
+          return { sessionId: 'sess-heavy' };
+        }
+        precheckStarted.resolve();
+        await precheckGate.promise;
+        if (promoteMode === 'skip') {
+          return { sessionId: '', skipped: true, resultText: 'no changes' };
+        }
+        slotResult = ctx.acquireExecutionSlot?.();
+        if (!slotResult) {
+          return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'concurrency-gate' };
+        }
+        return { sessionId: 'sess-promoted' };
+      },
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    const heavy = await h.scheduler.create({
+      ...baseInput,
+      name: 'Heavy Agent',
+      cronExpr: '*/5 * * * *',
+    });
+    const prFollow = await h.scheduler.create({
+      ...baseInput,
+      name: 'PR Gate',
+      cronExpr: '*/5 * * * *',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    // Advance to first fire where heavy Agent occupies the 1 execution slot.
+    h.clock.setTo(Math.max(heavy.nextFireAt!, prFollow.nextFireAt!) + 1000);
+    const tickPromise = h.scheduler.tick();
+    await precheckStarted.promise;
+
+    const snap = h.scheduler.getRuntimeSnapshot();
+    expect(snap.slotsInUse).toBe(1);
+    expect(snap.prechecksInUse).toBe(1);
+    expect(snap.maxConcurrentPrechecks).toBe(4);
+    expect(h.scheduler.hasFreeSlot()).toBe(false);
+    expect(h.scheduler.hasFreePrecheckSlot()).toBe(true);
+
+    // Precheck skips cleanly without ever consuming an Agent slot.
+    precheckGate.resolve();
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().prechecksInUse).toBe(0));
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    // Now test promotion while heavy slot is still full -> acquireExecutionSlot returns false & defers.
+    promoteMode = 'promote';
+    const deferredRun = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(false);
+    expect(deferredRun.deferred).toBe(true);
+    expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1);
+
+    // Release heavy slot -> promotion now succeeds.
+    agentGate.resolve();
+    await tickPromise;
+    await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+    const promoted = await h.scheduler.runNow(prFollow.id, { deferToCaller: true });
+    expect(slotResult).toBe(true);
+    expect(promoted.deferred).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  it('honors dynamic getMaxConcurrentRuns, nextCheckAt skip replanning, and rearmDeferredPrSchedules', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    let dynamicCap = 12;
+    let skipNextCheckAt: number | undefined;
+    const h = makeHarness({
+      getMaxConcurrentRuns: () => dynamicCap,
+      runnerImpl: async () => ({
+        sessionId: '',
+        skipped: true,
+        resultText: 'not-due',
+        ...(skipNextCheckAt !== undefined ? { nextCheckAt: skipNextCheckAt } : {}),
+      }),
+    });
+    h.clock.setTo(t0);
+    await h.scheduler.start();
+
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(12);
+    dynamicCap = 20;
+    expect(h.scheduler.getRuntimeSnapshot().maxConcurrentRuns).toBe(20);
+
+    const prUrl = 'https://github.com/makecindy/cindy/pull/15600';
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #15600',
+      cronExpr: '*/5 * * * *',
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    // Skip emits a 4h nextCheckAt -> schedule nextFireAt stretches to 4h ahead.
+    const fireTime = sch.nextFireAt!;
+    h.clock.setTo(fireTime);
+    skipNextCheckAt = fireTime + 4 * 3_600_000;
+    await h.scheduler.tick();
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(skipNextCheckAt);
+    });
+
+    // Excessive nextCheckAt (>24h) is clamped to now + 24h on pr-watch skip too.
+    skipNextCheckAt = fireTime + 72 * 3_600_000;
+    await h.scheduler.runNow(sch.id, {
+      trigger: { kind: 'watch', source: 'pr-status', detail: prUrl },
+      deferToCaller: true,
+    });
+    await vi.waitFor(async () => {
+      const updated = await h.scheduler.get(sch.id);
+      expect(updated?.nextFireAt).toBe(fireTime + 24 * 3_600_000);
+    });
+
+    // Webhook degrades -> rearmDeferredPrSchedules pulls nextFireAt back to normal 5m cadence.
+    const rearmed = await h.scheduler.rearmDeferredPrSchedules([prUrl]);
+    expect(rearmed).toBe(1);
+    const afterRearm = await h.scheduler.get(sch.id);
+    expect(afterRearm!.nextFireAt!).toBeLessThanOrEqual(fireTime + 5 * 60_000);
+
+    await h.scheduler.stop();
+  });
+
+  it('invokes storage.pruneOldSkippedRuns opportunistically on a 6h cadence', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const pruneCalls: Array<{ olderThanMs: number; keepPerSchedule?: number }> = [];
+    const h = makeHarness();
+    h.clock.setTo(t0);
+    h.storage.pruneOldSkippedRuns = async (olderThanMs, keepPerSchedule) => {
+      pruneCalls.push({ olderThanMs, keepPerSchedule });
+      return 5;
+    };
+    await h.scheduler.start();
+
+    // First tick triggers prune immediately.
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(1));
+    expect(pruneCalls[0]).toEqual({
+      olderThanMs: t0 - 48 * 3_600_000,
+      keepPerSchedule: 10,
+    });
+
+    // Within 6h throttle window, does not re-run.
+    h.clock.setTo(t0 + 2 * 3_600_000);
+    await h.scheduler.tick();
+    expect(pruneCalls.length).toBe(1);
+
+    // After 6h, runs again.
+    h.clock.setTo(t0 + 6 * 3_600_000 + 1);
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
 
     await h.scheduler.stop();
   });

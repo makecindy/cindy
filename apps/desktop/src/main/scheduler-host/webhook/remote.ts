@@ -1038,7 +1038,10 @@ export class ScheduleWebhookRemote {
         if (canAcknowledge() && socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'ack', batchId }));
       },
       (error) => {
-        if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) this.githubBatchFailed = true;
+        if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) {
+          this.githubBatchFailed = true;
+          this.deps.onChanged?.();
+        }
         // 不 ack：服务器保留这批事件，之后重发。
         this.deps.logger.warn?.('[schedule-webhook] batch not stored', { error: String(error) });
       },
@@ -1098,6 +1101,7 @@ export class ScheduleWebhookRemote {
       }).catch((error) => {
         if (!sameConnection()) return;
         this.githubBatchFailed = true;
+        this.deps.onChanged?.();
         this.deps.logger.warn?.('[schedule-webhook] GitHub overflow recovery failed', { error: String(error) });
         this.scheduleGithubOverflowSweep(socket, RECONCILE_RETRY_MS);
       });
