@@ -951,7 +951,7 @@ function DetailHeader({
                         : 'settings.providers.menu.hideProvider',
                     )}
                   </DropdownMenuItem>}
-                  {provider.geminiImageSettingsConnectionId === undefined && <DropdownMenuItem
+                  {can('disable') && provider.geminiImageSettingsConnectionId === undefined && <DropdownMenuItem
                     onClick={() =>
                       writeProviderDisabled(
                         pageApi,
@@ -4408,7 +4408,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                       <div className="flex shrink-0 items-center gap-2">
                         {/* 很多人停用只是不想在选择器里看到它:就地给「改为隐藏」,一步换成
                           想要的状态(显示关掉 + 恢复调用)。已经隐藏过的不再重复给。 */}
-                        {can('pickerHide') && !effectiveSelected.hidden && (
+                        {can('pickerHide') && can('disable') && !effectiveSelected.hidden && (
                           <PillButton
                             label={t('settings.providers.button.hideInstead')}
                             onClick={() => {
@@ -4421,7 +4421,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                             }}
                           />
                         )}
-                        <PillButton
+                        {can('disable') && <PillButton
                           label={t('settings.providers.button.enableProvider')}
                           onClick={() =>
                             writeProviderDisabled(
@@ -4431,7 +4431,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                               t('settings.providers.models.accessWriteFailed'),
                             )
                           }
-                        />
+                        />}
                       </div>
                     </div>
                   )}
@@ -4600,13 +4600,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                             <span style={{ color: 'var(--text-tertiary)' }}>
                               {t('newChat.modelSelector.category.image')} · {t('settings.providers.pill.suspended')}
                             </span>
-                            <PillButton
+                            {can('disable') && <PillButton
                               label={t('settings.providers.button.enableProvider')}
                               onClick={() => writeProviderDisabled(
                                 pageApi,
                                 geminiImages.id, false, t('settings.providers.models.accessWriteFailed'),
                               )}
-                            />
+                            />}
                           </div>
                         )}
                         <UnifiedModelList

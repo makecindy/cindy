@@ -60,6 +60,7 @@ export const SOURCE_PROVIDERS_PAGE_FEATURES = [
   'order',
   'rename',
   'remove',
+  'disable',
   'remoteAccess',
   'refreshModels',
   'cliScan',

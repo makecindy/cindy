@@ -329,6 +329,12 @@ describe('providers page capabilities', () => {
     expect(screen.queryByTestId('provider-usage-module')).toBeNull();
   });
 
+  it.each([false, true])('offers turning a suspended provider back on only when the source can disable: %s', async (allowed) => {
+    renderPage({ ...openai, suspended: true } as ProviderView, allowed, []);
+    await screen.findByTestId('provider-detail-scroll');
+    expect(!!screen.queryByRole('button', { name: 'settings.providers.button.enableProvider' })).toBe(allowed);
+  });
+
   // Without this the assertions above could pass because nothing was rendered at all.
   it('makes the same reads once the source offers every feature', async () => {
     const reads: Record<string, string[]> = {};
