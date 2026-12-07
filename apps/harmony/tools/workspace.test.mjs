@@ -3623,6 +3623,108 @@ test('an online companion call honors microphone permission, mute, owner scope a
   app.ready=false;await assert.rejects(app.beginCompanionCall());
 });
 
+// Tier 2. Backgrounding must pause an active companion call, stop native audio and notify the host,
+// and block any backgrounded or in-flight startup from opening the microphone.
+test('backgrounding pauses a companion call and aborts in-flight audio startup',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('companion-call-background',async()=>assert.fail());
+  app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  let permCalls=0, opened=0, stopped=0, lastCanStart=null;
+  let permHook=null, startHook=null, audioHook=null;
+  const operations=[];
+  let endResolve=null;
+  const nextEnd=()=>new Promise(resolve=>{endResolve=resolve;});
+  app.native={
+    callPermission:async()=>{
+      permCalls++;
+      return permHook?permHook():'granted';
+    },
+    callAudio:async options=>{
+      opened++;lastCanStart=options.canStart;
+      assert.ok(options.canStart());
+      if(audioHook)await audioHook(options);
+      return {stop:async()=>{stopped++;},setCaptureMuted:async()=>{},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}};
+    }
+  };
+  app.client={async invoke(peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();assert.equal(peer,'computer');operations.push(op);
+    if(op.op==='end'){const done=endResolve;endResolve=null;done?.();return {ok:true,result:{}};}
+    if(op.op==='start' && startHook)await startHook(op);
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+
+  // 1. Active call paused on background: releases mic/speaker, notifies host, blocks restart while backgrounded.
+  await app.beginCompanionCall();
+  assert.equal(app.state.callPhase,'listening');assert.equal(opened,1);assert.equal(lastCanStart(),true);
+  const pausedEnd=nextEnd();
+  app.background();
+  assert.equal(lastCanStart(),false);
+  await pausedEnd;
+  assert.equal(app.state.callPhase,'paused');assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  await assert.rejects(app.beginCompanionCall());
+  app.foreground();
+  await app.endCompanionCall();
+  assert.equal(app.state.callPhase,'');assert.equal(stopped,1);
+  assert.equal(operations.filter(op=>op.op==='end').length,1);
+
+  // 2. Backgrounding immediately after beginCompanionCall (before permission runs) aborts without prompting or opening mic.
+  const opsBeforeEarly=operations.length, permBeforeEarly=permCalls;
+  const earlyStart=app.beginCompanionCall();
+  app.background();
+  await earlyStart;
+  assert.equal(app.state.callPhase,'paused');assert.equal(permCalls,permBeforeEarly);
+  assert.equal(opened,1);assert.equal(operations.length,opsBeforeEarly);
+  app.foreground();await app.endCompanionCall();
+
+  // 3. Backgrounding during OS mic permission prompt never starts remote call or opens mic.
+  let enteredPerm, releasePerm;
+  const permGate=new Promise(r=>{enteredPerm=r;});
+  const permRelease=new Promise(r=>{releasePerm=r;});
+  permHook=async()=>{enteredPerm();return permRelease;};
+  const opsBeforePerm=operations.length;
+  const permStart=app.beginCompanionCall();
+  await permGate;
+  app.background();
+  releasePerm('granted');
+  await permStart;
+  permHook=null;
+  assert.equal(app.state.callPhase,'paused');assert.equal(opened,1);assert.equal(operations.length,opsBeforePerm);
+  app.foreground();await app.endCompanionCall();
+
+  // 4. Backgrounding while remote start RPC is in flight sends end to host and never opens mic.
+  let enteredStart, releaseStart;
+  const startGate=new Promise(r=>{enteredStart=r;});
+  const startRelease=new Promise(r=>{releaseStart=r;});
+  startHook=async()=>{enteredStart();await startRelease;};
+  const startInflight=app.beginCompanionCall();
+  await startGate;
+  const rpcEnd=nextEnd();
+  app.background();
+  releaseStart();
+  await Promise.all([startInflight,rpcEnd]);
+  startHook=null;
+  assert.equal(app.state.callPhase,'paused');assert.equal(opened,1);assert.equal(operations.at(-1).op,'end');
+  app.foreground();await app.endCompanionCall();
+
+  // 5. Backgrounding while native callAudio is opening flips canStart to false and stops the late handle.
+  let enteredAudio, releaseAudio;
+  const audioGate=new Promise(r=>{enteredAudio=r;});
+  const audioRelease=new Promise(r=>{releaseAudio=r;});
+  audioHook=async()=>{enteredAudio();await audioRelease;};
+  const audioInflight=app.beginCompanionCall();
+  await audioGate;
+  const audioEnd=nextEnd();
+  app.background();
+  assert.equal(lastCanStart(),false);
+  releaseAudio();
+  await Promise.all([audioInflight,audioEnd]);
+  audioHook=null;
+  assert.equal(app.state.callPhase,'paused');assert.equal(opened,2);assert.equal(stopped,2);
+  assert.equal(operations.at(-1).op,'end');
+  app.foreground();await app.endCompanionCall();
+});
+
 // Tier 2. The active credential shares the native store with parked accounts.
 // Selecting an expired account must not destroy the active identity or either draft.
 test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{

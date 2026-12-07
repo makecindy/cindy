@@ -1085,7 +1085,7 @@ export struct VoiceCallTranscriptSheet {
       }.width('100%').layoutWeight(1)
 
       Row({ space: 10 }) {
-        if (this.callPhase && !['error', 'idle', 'connecting', 'microphone'].includes(this.callPhase)) {
+        if (this.callPhase && !['error', 'idle', 'connecting', 'microphone', 'paused'].includes(this.callPhase)) {
           PillAction({
             label: this.callMuted ? $r('app.string.buddy_call_unmute') : $r('app.string.buddy_call_mute'),
             onTap: () => { this.onToggleMute(); },

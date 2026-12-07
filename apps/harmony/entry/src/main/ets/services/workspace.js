@@ -1011,16 +1011,25 @@ export class Workspace {
   async beginCompanionCall() {
     const buddy=this.state.taskCompanion, client=this.client, owner=this.session?.id, version=this.version;
     const deviceId=this.state.device, sessionId=this.state.task;
-    if(!buddy?.id || !deviceId || !sessionId || !this.ready || !this.state.linked || isSharedTaskPeer(deviceId) || this.recording || this.callController)
+    if(!buddy?.id || !deviceId || !sessionId || !this.ready || !this.state.linked || isSharedTaskPeer(deviceId) || this.recording || this.callController || this.backgrounded)
       throw feedbackError('action_unavailable');
     const controller=new MobileVoiceCallController({
       deviceId, botId:buddy.id, sessionId, locale:this.locale, createCallId:()=>util.generateRandomUUID(true),
-      isAudioSupported:()=>!!this.native?.callAudio, requestMicPermission:()=>this.native.callPermission(this.context),
-      startAudio:options=>this.native.callAudio(options), shouldPlayCue:()=>false, shouldEmitLevel:()=>false,
+      isAudioSupported:()=>!!this.native?.callAudio,
+      requestMicPermission:async()=>{
+        if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
+        if(this.callController!==controller)return 'dismissed';
+        const permission=await this.native.callPermission(this.context);
+        if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
+        if(this.callController!==controller)return 'dismissed';
+        return permission;
+      },
+      startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
+      shouldPlayCue:()=>false, shouldEmitLevel:()=>false,
       invoke:async(peer,channel,args,opts)=>{
         const guard=()=>{
           if(this.client!==client || this.session?.id!==owner || peer!==deviceId ||
-            (args[0]?.op!=='end' && (this.callController!==controller || this.version!==version || this.state.task!==sessionId)))throw feedbackError('host_disconnected');
+            (args[0]?.op!=='end' && (this.backgrounded || this.callController!==controller || this.version!==version || this.state.task!==sessionId)))throw feedbackError('host_disconnected');
           opts?.preSend?.();
         };
         guard();const result=await client.invoke(peer,{channel,args},undefined,{beforeDispatch:guard,noResultCache:opts?.noResultCache===true});
@@ -2555,6 +2564,7 @@ export class Workspace {
     this.peerRecovery?.pause();
     this.cancelDiscovery();
     this.cancelVoice();
+    this.callController?.pauseForBackground?.().catch(() => {});
   }
   refreshHomeOnReturn() {
     if (!this.home || !this.directoryReady || this.state.relay !== 'online' || this.homeReturn) return;
