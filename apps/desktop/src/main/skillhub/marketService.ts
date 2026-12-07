@@ -260,7 +260,10 @@ export class SkillhubMarketService {
     return { success: true as const, result };
   }
 
-  async setPublishedVisibility({ name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams) {
+  async setPublishedVisibility(
+    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams,
+    { strictCatalogScope = false } = {},
+  ) {
     await this.assertWriteAllowed();
     await this.assertVisibilityAllowed(visibility);
     const result = await this.fetch<SkillVisibilityUpdateResult>(
@@ -280,13 +283,16 @@ export class SkillhubMarketService {
     const hasEffectiveVisibility = effective === 'private' || effective === 'shared' || effective === 'public';
     const pending = visibility === 'public' && result?.requestedVisibility === 'public' && result.reviewStatus === 'pending';
     const applied = effective === visibility && result?.requestedVisibility === undefined && result?.reviewStatus === undefined;
-    if (!hasEffectiveVisibility || (!applied && !pending)) {
+    if (!hasEffectiveVisibility || (!applied && !pending) || (result.slug !== undefined && result.slug !== name)) {
       throw new ServerApiError('REMOTE_RESULT_UNKNOWN', 200, 'The visibility response did not confirm the requested state');
     }
     const catalogScope = visibility === 'shared' ? 'team' as const : undefined;
-    await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope).catch((err) => {
-      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, err);
-    });
+    try {
+      await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope);
+    } catch (error) {
+      if (strictCatalogScope) throw error;
+      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, error);
+    }
     return { success: true as const, result };
   }
 

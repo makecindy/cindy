@@ -406,6 +406,18 @@ export function createSkillhubPublication(
     };
   }
 
+  function listReceipts(work: string) {
+    return fs.readdirSync(work, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && stageName.test(entry.name))
+      .map(entry => readReceipt(path.join(work, entry.name)));
+  }
+
+  function hasPendingPublication(ctx: Context, name: string, check: () => void) {
+    const work = root(ctx, false, check);
+    return !!work && listReceipts(work).some(receipt => receipt?.name === name && !('kind' in receipt)
+      && receipt.dispatched !== false && !receipt.terminal);
+  }
+
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
     try { service.beginWrite(ctx); } catch { return; }
     if (operations.get(ctx.owner.dataOwnerId!)?.removing) return;
@@ -494,10 +506,7 @@ export function createSkillhubPublication(
       await recover(ctx);
       grant.check();
       const work = root(ctx, true, grant.check)!;
-      const existing = fs.readdirSync(work, { withFileTypes: true })
-        .filter(entry => entry.isDirectory() && stageName.test(entry.name))
-        .map(entry => readReceipt(path.join(work, entry.name)))
-        .filter(receipt => !receipt || !('kind' in receipt));
+      const existing = listReceipts(work);
       if (existing.length >= 32 || existing.some(receipt => receipt?.name === params.name)) {
         throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication still needs reconciliation');
       }
@@ -629,7 +638,7 @@ export function createSkillhubPublication(
     } catch { /* An unavailable journal cannot block remote management. */ }
     return async (scope?: PendingVisibility['previousScope']) => {
       for (const settle of candidates) {
-        try { await settle(scope); } catch { /* Leave the journal on disk for an explicit retry. */ }
+        try { await settle(scope); } catch (error) { if (visibility !== undefined) throw error; }
       }
     };
   }
@@ -653,6 +662,13 @@ export function createSkillhubPublication(
     if (!deleting && recovery?.scope === activeOwnerScopeKey()) recovery.visibilityWrites.add(name);
     operations.set(ownerId, deleting ? { removing: true } : { visibilityName: name });
     try {
+      if (!deleting && hasPendingPublication(ctx, name, check)) {
+        await recover(ctx);
+        check();
+        if (hasPendingPublication(ctx, name, check)) {
+          throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication still needs reconciliation');
+        }
+      }
       const settle = legacySettlement(ctx, name, authorId, check, visibility);
       let dispatched = false;
       const current = market(ctx, {
@@ -661,10 +677,16 @@ export function createSkillhubPublication(
         // ordering proof for a management write whose acknowledgement is lost.
         markDispatched: () => { dispatched = true; },
         updateRegistryCatalogScope: async (_, scope) => {
-          check();
-          await registryService.updateCatalogScopeForSkill(name, scope, previousScope,
-            { strict: true, authorIds: [authorId], check });
-          await settle(scope);
+          try {
+            check();
+            await registryService.updateCatalogScopeForSkill(name, scope, previousScope,
+              { strict: true, authorIds: [authorId], check });
+            await settle(scope);
+          } catch (error) {
+            service.assertCurrent(ctx);
+            if (isIpcError(error) && error.code === 'PRECONDITION_FAILED') return;
+            throwIpcError('REMOTE_RESULT_UNKNOWN', 'The visibility changed on SkillHub but the local catalog could not be updated');
+          }
         },
       });
       try {
@@ -701,7 +723,7 @@ export function createSkillhubPublication(
     },
     unpublish(ctx: Context, name: string) { checkSlug(name); return market(ctx).unpublishPublished(name); },
     visibility(ctx: Context, params: SetPublishedVisibilityParams) {
-      return manage(ctx, params.name, current => current.setPublishedVisibility(params),
+      return manage(ctx, params.name, current => current.setPublishedVisibility(params, { strictCatalogScope: true }),
         params.visibility, params.previousCatalogScope);
     },
     cancel(ctx: Context) {

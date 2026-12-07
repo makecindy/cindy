@@ -18,6 +18,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { getSnapshotPath, writeSnapshot } from '../../../desktop/src/main/skillhub/snapshot.ts';
+import { manifestPath } from '../../../desktop/src/main/skillhub/registry/manifestIO.ts';
 import * as registry from '../../../desktop/src/main/skillhub/registry/registryService.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostServer } from '../server.mjs';
@@ -76,6 +77,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   let holdGeneration = 0;
   let beforeToken: (() => void) | undefined;
   let pauseReply: (() => Promise<void>) | undefined;
+  let pauseManagementRead: (() => Promise<void>) | undefined;
   let alterReply: 'drop' | 'attachment' | undefined;
   let hubFailure: 'drop' | 'empty' | number | undefined;
   let delete404: string | undefined;
@@ -93,6 +95,9 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     const reply = (value: unknown, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.method === 'GET') {
       requests.push({ method: req.method });
+      const pause = pauseManagementRead;
+      pauseManagementRead = undefined;
+      if (pause) await pause();
       return reply({ slug: name, version: '1.0.0', visibility: options.pendingVisibility ?? visibility,
         owner: { slug: authorId, name: 'Fixture' }, isMine: true });
     }
@@ -108,6 +113,10 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
       return reply({ deleted: true });
     }
     assert.equal(req.method, 'POST');
+    if (req.url?.endsWith('/publish/init')) {
+      requests.push({ method: req.method });
+      return reply({}, 500);
+    }
     const parts: Buffer[] = [];
     for await (const chunk of req) parts.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(parts).toString());
@@ -146,7 +155,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   const token = 'fixture-loopback-token';
   const route = createSkillhubHostIpcRoute({
     instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
-    captureReplyScope: channel => captureSkillhubWriteReplyScope(channel, () => holdGeneration),
+    captureReplyScope: channel => captureSkillhubWriteReplyScope(channel, () => canPublish),
     entries: SKILLHUB_IPC, bindings, assertWritable,
   });
   const baseUrl = await listen(t, createHostServer({
@@ -197,6 +206,11 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     pauseReply() {
       const pause = pausePoint(t);
       pauseReply = pause.stop;
+      return pause;
+    },
+    pauseManagementRead() {
+      const pause = pausePoint(t);
+      pauseManagementRead = pause.stop;
       return pause;
     },
   };
@@ -250,7 +264,8 @@ for (const code of ['HUB_404', 'OTHER_NOT_FOUND', 'SKILL_NOT_FOUND']) {
   });
 }
 
-for (const response of [{}, { visibility: 'shared' }, { visibility: 'private', requestedVisibility: 'public', reviewStatus: 'pending' }]) {
+for (const response of [{}, { visibility: 'shared' }, { slug: 'other-skill', visibility: 'private' },
+  { visibility: 'private', requestedVisibility: 'public', reviewStatus: 'pending' }]) {
   test('visibility only accepts an acknowledgement of the requested target: ' + JSON.stringify(response), async t => {
     const f = await fixture(t);
     await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'team' });
@@ -262,6 +277,52 @@ for (const response of [{}, { visibility: 'shared' }, { visibility: 'private', r
     assert.deepEqual(f.requests, [{ method: 'POST', body: { visibility: 'private' } }]);
   });
 }
+
+test('an acknowledged visibility change reports a local registry failure and keeps a legacy receipt', async t => {
+  const f = await fixture(t);
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
+  const file = oldVisibilityReceipt(f);
+  const before = fs.readFileSync(file);
+  fs.writeFileSync(manifestPath(name), '{');
+
+  assert.equal((await capture(f.setVisibility('shared', { previousCatalogScope: 'market' }))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.deepEqual(f.requests, [{ method: 'POST', body: { visibility: 'shared' } }]);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('visibility does not invalidate the install expected by a pending ordinary publication', async t => {
+  const f = await fixture(t);
+  const previousInstall = { ...row, catalogScope: 'market' };
+  await registry.addInstall(name, f.absolutePath, previousInstall);
+  const dir = path.join(f.work, 'publish-ordinary');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'publication.json');
+  fs.writeFileSync(file, JSON.stringify({ name, authorId, version: '2.0.0', folderHash: 'b'.repeat(64),
+    source: f.absolutePath, identity: 'fixture', project: null, previousMd: 'c'.repeat(64),
+    editedVersion: false, previousInstall, dispatched: true }));
+  const before = fs.readFileSync(file);
+
+  assert.equal((await capture(f.setVisibility('shared', { previousCatalogScope: 'market' }))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.deepEqual(f.requests, [{ method: 'GET' }]);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'market');
+});
+
+test('publish cannot overtake a legacy visibility receipt whose management read is still in flight', async t => {
+  const f = await fixture(t, { pendingVisibility: 'shared' });
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
+  await f.refresh();
+  const file = oldVisibilityReceipt(f);
+  const pause = f.pauseManagementRead();
+  const publication = capture(f.invoke('skillhub:publish', { name, absolutePath: f.absolutePath, isFirstPublish: false }));
+  await Promise.race([pause.entered, publication.then(result => {
+    assert.fail('Publish finished before checking the legacy receipt: ' + JSON.stringify(result));
+  })]);
+  assert.equal((await publication).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.deepEqual(f.requests, [{ method: 'GET' }]);
+  assert.equal(fs.existsSync(file), true);
+  pause.release();
+});
 
 test('matching public review settles the local catalog after exactly one POST', async t => {
   const f = await fixture(t);
@@ -316,13 +377,24 @@ for (const channel of [deleteChannel, visibilityChannel] as const) {
     assert.equal(fs.readdirSync(f.profile).length, 0);
   });
 
-  test(channel + ' returns 409 when its owner or hold changes just before HTTP delivery', async t => {
+  test(channel + ' delivers a committed reply when only the hold changes before HTTP delivery', async t => {
     const f = await fixture(t);
     const pause = f.pauseReply();
     const command = capture(f.operate(channel));
     await pause.entered;
-    if (channel === deleteChannel) f.hold(true);
-    else f.switchOwner();
+    f.hold(true);
+    pause.release();
+    assert.equal((await command).success, true);
+    assert.equal(f.replies.at(-1)?.status, 200);
+    assert.equal(f.requests.length, 1);
+  });
+
+  test(channel + ' returns 409 when its owner changes just before HTTP delivery', async t => {
+    const f = await fixture(t);
+    const pause = f.pauseReply();
+    const command = capture(f.operate(channel));
+    await pause.entered;
+    f.switchOwner();
     pause.release();
     assert.equal((await command).code, 'OWNER_CHANGED');
     assert.equal(f.replies.at(-1)?.status, 409);
@@ -330,6 +402,18 @@ for (const channel of [deleteChannel, visibilityChannel] as const) {
     assert.equal(f.requests.length, 1);
   });
 }
+
+test('a committed visibility reply is withheld if the publishing authorization is revoked', async t => {
+  const f = await fixture(t);
+  const pause = f.pauseReply();
+  const command = capture(f.operate(visibilityChannel));
+  await pause.entered;
+  f.denyPublish();
+  pause.release();
+  assert.equal((await command).code, 'OWNER_CHANGED');
+  assert.equal(f.replies.at(-1)?.status, 409);
+  assert.equal(f.requests.length, 1);
+});
 
 for (const channel of [deleteChannel, visibilityChannel] as const) test(channel + ' explicitly settles a matching parent Host receipt', async t => {
   const f = await fixture(t);

@@ -3017,12 +3017,13 @@ const hostAssemblyContext = createHostAssemblyContext({
     realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
 });
+const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
   captureReplyScope: channel => captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
-    ?? captureSkillhubWriteReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
+    ?? captureSkillhubWriteReplyScope(channel, canPublishSkillhub)
     ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
@@ -3113,7 +3114,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
         }),
         memberId: () => accountUser?.id ?? null,
         ownerType: () => accountUser?.membershipKind === 'org' ? 'organization' : 'personal',
-        canPublish: () => account.authenticated && !!accountUser && !!currentSessionToken,
+        canPublish: canPublishSkillhub,
         policy: () => deriveSkillhubIdentityPolicy(accountUser),
         upload: createSkillhubPackageUpload(hostOutbound.guardedOutboundFetch, assertHostIpcWritable),
         onProfileHold: profileHolds.subscribe,
