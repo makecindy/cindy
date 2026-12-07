@@ -59,7 +59,7 @@ interface SidebarProps {
   /** Keep feature state mounted while the sidebar remains visually hidden. */
   forceMountFeatureContent?: boolean;
   /** Pointer-down handler for the resize handle. */
-  onDragStart?: (e: React.PointerEvent) => void;
+  onDragStart?: (e: React.PointerEvent, renderedWidth?: number) => void;
   /** Double-click handler to reset width to default. */
   onResetWidth?: () => void;
   /** Open the update notice dialog to review release notes. */
@@ -318,7 +318,7 @@ export function Sidebar({
       {!isCollapsed && !isPeek && (
         <div
           className="absolute right-0 top-0 z-raised h-full w-[4px] cursor-col-resize group/handle"
-          onPointerDown={onDragStart}
+          onPointerDown={(event) => onDragStart?.(event, sidebarRef.current?.getBoundingClientRect().width)}
           onDoubleClick={onResetWidth}
         >
           {/* Visual highlight line — default transparent so the frosted layer's

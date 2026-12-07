@@ -63,7 +63,7 @@ const RESIZING_PANE_CLASS = 'resizing-pane';
 export interface HorizontalResizeResult {
   width: number;
   isDragging: boolean;
-  handleDragStart: (e: React.PointerEvent) => void;
+  handleDragStart: (e: React.PointerEvent, renderedWidth?: number) => void;
   resetWidth: () => void;
   /**
    * 命令式设宽：clamp 到 [minWidth, maxWidth] 并持久化。供调用方按运行时布局
@@ -187,7 +187,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
   }, [handlePointerMove]);
 
   const handleDragStart = useCallback(
-    (e: React.PointerEvent) => {
+    (e: React.PointerEvent, renderedWidth?: number) => {
       // Only left mouse button
       if (e.button !== 0) return;
       e.preventDefault();
@@ -197,7 +197,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
       // rail 态下从 railWidth 起算——currentWidth 还停留在上次展开宽度
       const rail = railRef.current;
       railActiveRef.current = rail?.active ?? false;
-      startWidthRef.current = railActiveRef.current && rail ? rail.railWidth : currentWidthRef.current;
+      startWidthRef.current = renderedWidth ?? (railActiveRef.current && rail ? rail.railWidth : currentWidthRef.current);
       // rail 态下 width state 仍停在上次展开宽度(松手时刻意还原的),而 Sidebar 在
       // isDragging 期间按 width 渲染(visualWidth = isDragging ? width)。若不先把
       // width 拉回 railWidth,按下 handle 那一刻会从 64 跳到展开宽度、等第一个
