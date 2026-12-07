@@ -4432,8 +4432,6 @@
           "apiKeyEditPlaceholder": "変更しない(保存済み)",
           "apiKeyHelp": "任意。リクエストヘッダーで認証を管理する場合は空欄でも構いません。",
           "apiKeySaved": "保存済み",
-          "models": "モデル",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "表示名",
           "modelContextWindowPlaceholder": "コンテキスト(tokens)",
           "modelType": "モデルの種類",
@@ -4950,7 +4948,6 @@
       "wizard": {
         "title": "プロバイダーを追加",
         "titleWith": "追加 · {{name}}",
-        "closeAria": "閉じる",
         "stepPick": "プロバイダーを選択",
         "stepConnect": "接続",
         "stepModels": "モデルを選択",
@@ -4964,14 +4961,12 @@
           "subscription": "サブスクリプションアカウント"
         },
         "groupApiKey": "その他のプロバイダー",
-        "groupCustom": "カスタム",
         "metaOAuth": "サブスクリプションアカウント",
         "metaApiKey": "API key",
         "metaNoAuth": "ローカル / セルフホスト · 認証なし",
         "customAction": "見つかりませんか？カスタム追加",
         "oauthDesc": "ブラウザーでログインします。API キーは不要です。",
         "deviceOAuthDesc": "ワンタイムデバイスコードを使い、プロバイダーの認証ページで認証します",
-        "authorizeInBrowser": "ブラウザで認証",
         "authorizeWithDeviceCode": "デバイスコードを使用",
         "copilot": {
           "hostLabel": "GitHub アカウントの種類",

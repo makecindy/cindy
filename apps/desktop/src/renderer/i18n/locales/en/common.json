@@ -4492,8 +4492,6 @@
           "apiKeyEditPlaceholder": "Unchanged (saved)",
           "apiKeyHelp": "Optional. Leave empty if you manage auth via request headers.",
           "apiKeySaved": "Saved",
-          "models": "Models",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Display name",
           "modelContextWindowPlaceholder": "Context (tokens)",
           "modelType": "Model type",
@@ -5012,7 +5010,6 @@
       "wizard": {
         "title": "Add provider",
         "titleWith": "Add · {{name}}",
-        "closeAria": "Close",
         "stepPick": "Choose provider",
         "stepConnect": "Connect",
         "stepModels": "Choose models",
@@ -5026,14 +5023,12 @@
           "subscription": "Subscription account"
         },
         "groupApiKey": "More providers",
-        "groupCustom": "Custom",
         "metaOAuth": "Subscription account",
         "metaApiKey": "API key",
         "metaNoAuth": "Local / self-hosted · no authentication",
         "customAction": "Not listed? Add custom",
         "oauthDesc": "Sign in through your browser. No API key required.",
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
-        "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
         "copilot": {
           "hostLabel": "GitHub account type",

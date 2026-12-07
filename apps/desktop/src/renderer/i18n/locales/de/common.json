@@ -4492,8 +4492,6 @@
           "apiKeyEditPlaceholder": "Unverändert (gespeichert)",
           "apiKeyHelp": "Optional. Leer lassen, wenn du die Authentifizierung über Anfrage-Header verwaltest.",
           "apiKeySaved": "Gespeichert",
-          "models": "Modelle",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Anzeigename",
           "modelContextWindowPlaceholder": "Kontext (Tokens)",
           "modelType": "Modelltyp",
@@ -5012,7 +5010,6 @@
       "wizard": {
         "title": "Anbieter hinzufügen",
         "titleWith": "Hinzufügen · {{name}}",
-        "closeAria": "Schließen",
         "stepPick": "Anbieter auswählen",
         "stepConnect": "Verbinden",
         "stepModels": "Modelle auswählen",
@@ -5026,14 +5023,12 @@
           "subscription": "Abonnementkonto"
         },
         "groupApiKey": "Weitere Anbieter",
-        "groupCustom": "Benutzerdefiniert",
         "metaOAuth": "Abonnementkonto",
         "metaApiKey": "API-Schlüssel",
         "metaNoAuth": "Lokal / selbst gehostet · keine Authentifizierung",
         "customAction": "Nicht aufgeführt? Benutzerdefiniert hinzufügen",
         "oauthDesc": "Melde dich über deinen Browser an. Kein API-Schlüssel erforderlich.",
         "deviceOAuthDesc": "Auf der Verifizierungsseite des Anbieters mit einem einmaligen Gerätecode autorisieren",
-        "authorizeInBrowser": "Im Browser autorisieren",
         "authorizeWithDeviceCode": "Gerätecode verwenden",
         "copilot": {
           "hostLabel": "GitHub-Kontotyp",

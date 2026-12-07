@@ -4478,8 +4478,6 @@
           "apiKeyEditPlaceholder": "Tidak diubah (tersimpan)",
           "apiKeyHelp": "Opsional. Biarkan kosong jika autentikasi dikelola lewat header permintaan.",
           "apiKeySaved": "Tersimpan",
-          "models": "Model",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Nama tampilan",
           "modelContextWindowPlaceholder": "Konteks (token)",
           "modelType": "Jenis model",
@@ -4998,7 +4996,6 @@
       "wizard": {
         "title": "Tambah penyedia",
         "titleWith": "Tambah · {{name}}",
-        "closeAria": "Tutup",
         "stepPick": "Pilih penyedia",
         "stepConnect": "Sambungkan",
         "stepModels": "Pilih model",
@@ -5012,14 +5009,12 @@
           "subscription": "Akun langganan"
         },
         "groupApiKey": "Penyedia lainnya",
-        "groupCustom": "Kustom",
         "metaOAuth": "Akun langganan",
         "metaApiKey": "API key",
         "metaNoAuth": "Lokal / self-hosted · tanpa autentikasi",
         "customAction": "Tidak ada di daftar? Tambah kustom",
         "oauthDesc": "Masuk ke akun lewat browser. Tidak perlu API key.",
         "deviceOAuthDesc": "Otorisasi di halaman verifikasi penyedia dengan kode perangkat sekali pakai",
-        "authorizeInBrowser": "Otorisasi di browser",
         "authorizeWithDeviceCode": "Gunakan kode perangkat",
         "copilot": {
           "hostLabel": "Jenis akun GitHub",
