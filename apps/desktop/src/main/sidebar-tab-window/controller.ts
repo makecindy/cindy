@@ -29,6 +29,7 @@ import type { BrowserWindow, WebContents } from 'electron';
 
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
+  SidebarTabPluginFilePreviewPayload,
   SidebarTabReturnSnapshot,
   SidebarTabReturnedPayload,
   SidebarTabWindowAssignment,
@@ -91,7 +92,11 @@ export interface WindowSlot {
   /** 首次展示前要套用的位置(拖出窗口松手点);展示后清空。 */
   pendingPosition: { x: number; y: number } | null;
   /** 窗口冷开等待首帧期间收到的聚焦/补丁请求，待就绪交付时补发，不提前露出空白窗。 */
-  pendingReveal: { tabId: string; statePatch?: Record<string, unknown> } | null;
+  pendingReveal: {
+    tabId: string;
+    statePatch?: Record<string, unknown>;
+    pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
+  } | null;
   destroyingWindow: boolean;
   tearingDown: boolean;
   openTimeout: NodeJS.Timeout | null;
@@ -278,26 +283,27 @@ export class SidebarTabWindowsController {
   }
 
   /** 聚焦已弹出页签的窗口;未弹出 / 仍在等首份内容时保留 reveal/patch 并在就绪后补发。 */
-  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): void {
+  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): boolean {
     const slot = this.slotForTab(tabId);
-    if (!slot || slot.win.isDestroyed()) return;
+    if (!slot || slot.win.isDestroyed()) return false;
     // 仍在等首份内容（冷开 / 预热首帧尚未就绪）时避免提前露出空白窗，
-    // 但保留本次 revealTabId 与 statePatch：壳已挂上则立刻下发给 renderer，未挂上等 rendererReady 补发。
+    // 但保留本次 revealTabId 与 statePatch/pluginFilePreview：壳已挂上则立刻下发给 renderer，未挂上等 rendererReady 补发。
     if (!slot.visible && slot.pendingOpen) {
       if (slot.rendererReady) {
-        this.deliverAssignment(slot, tabId, options.statePatch);
+        this.deliverAssignment(slot, tabId, options.statePatch, options.pluginFilePreview);
       } else {
         slot.pendingReveal = {
           tabId,
           ...(options.statePatch ? { statePatch: options.statePatch } : {}),
+          ...(options.pluginFilePreview ? { pluginFilePreview: options.pluginFilePreview } : {}),
         };
       }
-      return;
+      return true;
     }
-    if (!slot.visible && options.userInitiated === false) return;
+    if (!slot.visible && options.userInitiated === false) return false;
     slot.pendingReveal = null;
-    this.deliverAssignment(slot, tabId, options.statePatch);
-    if (options.userInitiated === false) return;
+    this.deliverAssignment(slot, tabId, options.statePatch, options.pluginFilePreview);
+    if (options.userInitiated === false) return true;
     if (slot.win.isMinimized()) slot.win.restore();
     slot.win.show();
     slot.win.moveTop?.();
@@ -309,6 +315,7 @@ export class SidebarTabWindowsController {
       });
       this.broadcast();
     }
+    return true;
   }
 
   /**
@@ -427,6 +434,9 @@ export class SidebarTabWindowsController {
       handoff: slot.handoff,
       ...(pending ? { revealTabId: pending.tabId } : {}),
       ...(pending?.statePatch ? { revealStatePatch: pending.statePatch } : {}),
+      ...(pending?.pluginFilePreview
+        ? { revealPluginFilePreview: pending.pluginFilePreview }
+        : {}),
     };
   }
 
@@ -446,7 +456,12 @@ export class SidebarTabWindowsController {
     if (slot.assignment && (!slot.assignmentDelivered || slot.pendingReveal)) {
       const pending = slot.pendingReveal;
       slot.pendingReveal = null;
-      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch);
+      this.deliverAssignment(
+        slot,
+        pending?.tabId,
+        pending?.statePatch,
+        pending?.pluginFilePreview,
+      );
     }
   }
 
@@ -641,6 +656,7 @@ export class SidebarTabWindowsController {
     slot: WindowSlot,
     revealTabId?: string,
     revealStatePatch?: Record<string, unknown>,
+    revealPluginFilePreview?: SidebarTabPluginFilePreviewPayload,
   ): void {
     if (!slot.assignment || slot.win.isDestroyed()) return;
     // 壳还没挂上:等 renderer-ready 时再送(它会主动 getAssignment / 收推送)。
@@ -651,6 +667,7 @@ export class SidebarTabWindowsController {
       handoff: slot.handoff,
       ...(revealTabId ? { revealTabId } : {}),
       ...(revealStatePatch ? { revealStatePatch } : {}),
+      ...(revealPluginFilePreview ? { revealPluginFilePreview } : {}),
     };
     this.deps.sendToWindow(slot.win, SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL, payload);
   }

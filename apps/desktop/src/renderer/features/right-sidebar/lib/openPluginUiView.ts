@@ -1,7 +1,13 @@
 import { addGlobalPluginTab, setActiveGlobalTabId } from '../globalTabs';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+} from './ephemeralPluginResourceInput';
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
+import { isTabHostedHere } from './tabHosting';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { getApprovedGhostHostUi } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
@@ -39,6 +45,24 @@ export async function openPluginUiView(
           : {}),
       });
       if (!tab) throw new Error('MCP_APP_VIEW_LIMIT');
+      if (fileOpenerAuth && isTabPoppedOut(tab.id) && !isTabHostedHere(tab.id)) {
+        clearEphemeralPluginResourceInput(globalPluginResourceKey(instanceId, viewId));
+        const focus = window.electronAPI?.sidebarTabWindow?.focus;
+        const delivered = typeof focus === 'function'
+          ? await focus(tab.id, {
+            userInitiated: true,
+            pluginFilePreview: {
+              instanceId,
+              resourceViewId: viewId,
+              scope: 'global',
+              resourceInput: input ?? {},
+              fileOpenerAuth,
+            },
+          }).catch(() => false)
+          : false;
+        if (delivered !== true) throw new Error('MCP_APP_HOST_NOT_READY');
+        return;
+      }
       setActiveGlobalTabId(tab.id);
     }
     if (route === 'attached' || route === 'routed') {

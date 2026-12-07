@@ -337,6 +337,51 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it('forwards ephemeral pluginFilePreview on focus (live and pendingOpen) and returns false when unreachable', () => {
+    const h = makeHarness();
+    const pluginFilePreview = {
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+    expect(h.controller.focus('missing-tab', { userInitiated: true, pluginFilePreview })).toBe(false);
+
+    h.controller.open(request('tab-plugin', 's1'));
+    const win = h.created[0];
+    // Cold window before rendererReady: queues revealPluginFilePreview and returns true.
+    expect(h.controller.focus('tab-plugin', { userInitiated: true, pluginFilePreview })).toBe(true);
+    h.controller.markRendererReady(h.wc(win));
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-plugin',
+        revealPluginFilePreview: pluginFilePreview,
+      },
+    });
+
+    // Live visible window: delivers updated revealPluginFilePreview immediately and focuses.
+    h.controller.markPresentationReady(h.wc(win));
+    const nextPreview = {
+      ...pluginFilePreview,
+      resourceInput: { path: 'docs/next.docx', filePath: '/repo/docs/next.docx' },
+      fileOpenerAuth: { ...pluginFilePreview.fileOpenerAuth, filePath: '/repo/docs/next.docx' },
+    };
+    expect(h.controller.focus('tab-plugin', { userInitiated: true, pluginFilePreview: nextPreview })).toBe(true);
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-plugin',
+        revealPluginFilePreview: nextPreview,
+      },
+    });
+  });
+
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

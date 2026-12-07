@@ -317,4 +317,99 @@ describe('openPluginTaskTab', () => {
     ).toBeUndefined();
     expect(ephemeralInputTesting.size()).toBe(0);
   });
+
+  it('forwards ephemeral fileOpener.view inputs to already-popped-out task and global plugin tabs and falls back if unreachable', async () => {
+    ephemeralInputTesting.reset();
+    const ghost: InstalledGhost = {
+      enabled: true,
+      dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
+      manifest: {
+        schemaVersion: 3,
+        id: 'sim',
+        name: 'Sim',
+        kind: 'chip',
+        entry: 'main.js',
+        version: '1',
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: {
+            views: [
+              { id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' },
+              { id: 'global-board', title: 'Global Board', resourceUri: 'ui://board', scope: 'global' },
+            ],
+          },
+        },
+      },
+    };
+    installed.ghosts = [ghost];
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/second.docx',
+      ownerStamp: { dataOwnerId: 'tab-owner', ownerGeneration: 1 },
+      approvalToken: 'approved:one',
+    };
+    const fileInput = { path: 'docs/second.docx', filePath: '/repo/docs/second.docx' };
+
+    // Pre-create task tab and global tab, then mark both as popped out in another window.
+    await openPluginTaskTab('task-1', 'sim', { resourceViewId: 'board' });
+    const taskTab = getBucket('task-1').tabs[0]!;
+    const globalTab = addGlobalPluginTab('sim', { ghost, resourceViewId: 'global-board' })!;
+    __setSidebarTabWindowsStateForTest({
+      [taskTab.id]: { windowId: 'win-task', sessionId: 'task-1', open: true },
+      [globalTab.id]: { windowId: 'win-global', sessionId: null, open: true },
+    });
+
+    const focus = vi.fn(async () => true);
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    visibility.mockClear();
+
+    // 1. Popped-out task tab: forwards pluginFilePreview via sidebarTabWindow.focus, strips SQLite input, leaves local Map clean.
+    await expect(
+      openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth }),
+    ).resolves.toBeUndefined();
+    expect(focus).toHaveBeenLastCalledWith(taskTab.id, {
+      userInitiated: true,
+      pluginFilePreview: {
+        instanceId: 'sim',
+        resourceViewId: 'board',
+        scope: 'task',
+        resourceInput: fileInput,
+        fileOpenerAuth,
+      },
+    });
+    expect(
+      readEphemeralPluginResourceInput(taskPluginResourceKey('task-1', 'sim', 'board'), ghost),
+    ).toBeUndefined();
+    expect((rows.get(taskTab.id)?.state as { resourceInput?: unknown }).resourceInput).toBeUndefined();
+    expect(visibility).not.toHaveBeenCalled();
+
+    // 2. Popped-out global tab: forwards pluginFilePreview via sidebarTabWindow.focus, leaves local Map clean.
+    await expect(
+      openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth }),
+    ).resolves.toBeUndefined();
+    expect(focus).toHaveBeenLastCalledWith(globalTab.id, {
+      userInitiated: true,
+      pluginFilePreview: {
+        instanceId: 'sim',
+        resourceViewId: 'global-board',
+        scope: 'global',
+        resourceInput: fileInput,
+        fileOpenerAuth,
+      },
+    });
+    expect(
+      readEphemeralPluginResourceInput(globalPluginResourceKey('sim', 'global-board'), ghost),
+    ).toBeUndefined();
+
+    // 3. Unreachable popped-out window (focus returns false): fails closed so caller falls back to native preview.
+    focus.mockResolvedValueOnce(false);
+    await expect(
+      openPluginUiView('sim', 'board', 'task-1', fileInput, '/repo', { fileOpenerAuth }),
+    ).rejects.toThrow('MCP_APP_HOST_NOT_READY');
+
+    focus.mockResolvedValueOnce(false);
+    await expect(
+      openPluginUiView('sim', 'global-board', null, fileInput, '/repo', { fileOpenerAuth }),
+    ).rejects.toThrow('MCP_APP_HOST_NOT_READY');
+  });
 });

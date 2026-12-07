@@ -13,6 +13,7 @@ import {
 } from './ephemeralPluginResourceInput';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
+import { isTabHostedHere } from './tabHosting';
 
 /**
  * 在指定任务的右侧栏打开插件任务页(taskView):同一任务里每个插件实例至多一个
@@ -56,6 +57,7 @@ export async function openPluginTaskTab(
     },
     { userInitiated },
   );
+  let forwardedPoppedOutFilePreview = false;
   if (route === 'attached') {
     await ensureHydrated(sessionId);
     const bucket = getBucket(sessionId);
@@ -65,9 +67,12 @@ export async function openPluginTaskTab(
         (tab.state as PluginTaskTabState | null)?.instanceId === instanceId &&
         (tab.state as PluginTaskTabState | null)?.resourceViewId === options.resourceViewId,
     );
+    const poppedOutElsewhere = Boolean(
+      existing && isTabPoppedOut(existing.id) && !isTabHostedHere(existing.id),
+    );
     if (options.resourceViewId) {
       const ephemeralKey = taskPluginResourceKey(sessionId, instanceId, options.resourceViewId);
-      if (ephemeralFilePreview && fileOpenerAuth) {
+      if (ephemeralFilePreview && fileOpenerAuth && !poppedOutElsewhere) {
         setEphemeralPluginResourceInput(
           ephemeralKey,
           instanceId,
@@ -94,7 +99,25 @@ export async function openPluginTaskTab(
           };
         });
       }
-      await setActiveTab(sessionId, existing.id, { userInitiated });
+      if (ephemeralFilePreview && fileOpenerAuth && options.resourceViewId && poppedOutElsewhere) {
+        const focus = window.electronAPI?.sidebarTabWindow?.focus;
+        const delivered = typeof focus === 'function'
+          ? await focus(existing.id, {
+            userInitiated,
+            pluginFilePreview: {
+              instanceId,
+              resourceViewId: options.resourceViewId,
+              scope: 'task',
+              resourceInput: options.resourceInput ?? {},
+              fileOpenerAuth,
+            },
+          }).catch(() => false)
+          : false;
+        if (delivered !== true) return false;
+        forwardedPoppedOutFilePreview = true;
+      } else {
+        await setActiveTab(sessionId, existing.id, { userInitiated });
+      }
     } else {
       tabId = (await addTab(sessionId, 'plugin-task', { instanceId, ...persistedResource } satisfies PluginTaskTabState))
         .id;
@@ -110,7 +133,9 @@ export async function openPluginTaskTab(
           setActiveGlobalTabId(null);
         }
       }
-      requestRevealSessionTab(sessionId, tabId);
+      if (!forwardedPoppedOutFilePreview) {
+        requestRevealSessionTab(sessionId, tabId);
+      }
       if (usageActivation?.kind === 'task-view' && usageActivation.instanceId === instanceId &&
           isDataOwnerPushStampCurrent(usageActivation.owner) && getBucket(sessionId).tabs.some(tab => tab.id === tabId)) {
         void window.electronAPI?.ghosts?.recordViewActivation?.(usageActivation).catch(() => undefined);
@@ -118,7 +143,9 @@ export async function openPluginTaskTab(
     }
   }
   if (route === 'attached' || route === 'routed') {
-    requestRightSidebarVisibility('open', { sessionId, userInitiated });
+    if (!forwardedPoppedOutFilePreview) {
+      requestRightSidebarVisibility('open', { sessionId, userInitiated });
+    }
     return true;
   }
   // Detached sidebar queued the command for replay once ready; do not treat it as

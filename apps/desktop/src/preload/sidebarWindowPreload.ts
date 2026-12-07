@@ -494,7 +494,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>
       onPayload('maker:sidebar-tab-window:state-changed', cb),
     /** 聚焦另一扇弹出窗口(本窗口内切到被弹出页签时)。 */
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<boolean> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     /** 本窗口承载的页签已被关闭:销毁本窗口,不交回页签。 */
     closeForTab: (tabId: string): Promise<void> =>

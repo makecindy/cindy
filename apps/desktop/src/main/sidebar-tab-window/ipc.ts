@@ -16,8 +16,10 @@ import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
+  SidebarTabPluginFilePreviewPayload,
   SidebarTabReturnSnapshot,
   SidebarTabWindowContext,
   SidebarTabWindowOpenRequest,
@@ -168,6 +170,71 @@ function parseOptionalStatePatch(raw: unknown, name: string): Record<string, unk
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
+const MAX_PLUGIN_FILE_PATH_LENGTH = 4096;
+
+function parseOptionalPluginFilePreview(
+  raw: unknown,
+  name: string,
+): SidebarTabPluginFilePreviewPayload | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const obj = requireObject(raw, name);
+  if (typeof obj.instanceId !== 'string' || !obj.instanceId || obj.instanceId.length > 256) {
+    throwIpcError('INVALID_PARAMS', `${name}.instanceId is invalid`);
+  }
+  if (
+    typeof obj.resourceViewId !== 'string' ||
+    !/^[a-z][a-z0-9_-]{0,63}$/.test(obj.resourceViewId)
+  ) {
+    throwIpcError('INVALID_PARAMS', `${name}.resourceViewId is invalid`);
+  }
+  if (obj.scope !== 'global' && obj.scope !== 'task') {
+    throwIpcError('INVALID_PARAMS', `${name}.scope must be "global" or "task"`);
+  }
+  if (
+    !obj.resourceInput ||
+    typeof obj.resourceInput !== 'object' ||
+    Array.isArray(obj.resourceInput)
+  ) {
+    throwIpcError('INVALID_PARAMS', `${name}.resourceInput must be a plain object`);
+  }
+  let inputJson: string | undefined;
+  try {
+    inputJson = JSON.stringify(obj.resourceInput);
+  } catch {
+    throwIpcError('INVALID_PARAMS', `${name}.resourceInput is not JSON-serializable`);
+  }
+  if (
+    typeof inputJson !== 'string' ||
+    Buffer.byteLength(inputJson, 'utf8') > MAX_STATE_JSON_BYTES
+  ) {
+    throwIpcError('RIGHT_SIDEBAR_STATE_TOO_LARGE', `${name}.resourceInput is too large`);
+  }
+  const auth = requireObject(obj.fileOpenerAuth, `${name}.fileOpenerAuth`);
+  if (
+    typeof auth.filePath !== 'string' ||
+    auth.filePath.length === 0 ||
+    auth.filePath.length > MAX_PLUGIN_FILE_PATH_LENGTH ||
+    !isDataOwnerPushStamp(auth.ownerStamp) ||
+    typeof auth.approvalToken !== 'string' ||
+    auth.approvalToken.length === 0 ||
+    auth.approvalToken.length > 256
+  ) {
+    throwIpcError('INVALID_PARAMS', `${name}.fileOpenerAuth is invalid`);
+  }
+  const { dataOwnerId, ownerGeneration } = auth.ownerStamp;
+  return {
+    instanceId: obj.instanceId,
+    resourceViewId: obj.resourceViewId,
+    scope: obj.scope,
+    resourceInput: obj.resourceInput as Record<string, unknown>,
+    fileOpenerAuth: {
+      filePath: auth.filePath,
+      ownerStamp: { dataOwnerId, ownerGeneration },
+      approvalToken: auth.approvalToken,
+    },
+  };
+}
+
 function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
   const obj = requireObject(raw, 'open request');
   const topicKey = optionalNullableString(obj.topicKey, 'topicKey');
@@ -221,9 +288,14 @@ export function registerSidebarTabWindowIpc(opts: {
       throwIpcError('INVALID_PARAMS', 'userInitiated must be a boolean');
     }
     const statePatch = parseOptionalStatePatch(opts.statePatch, 'options.statePatch');
-    controller.focus(id, {
+    const pluginFilePreview = parseOptionalPluginFilePreview(
+      opts.pluginFilePreview,
+      'options.pluginFilePreview',
+    );
+    return controller.focus(id, {
       userInitiated: opts.userInitiated !== false,
       ...(statePatch ? { statePatch } : {}),
+      ...(pluginFilePreview ? { pluginFilePreview } : {}),
     });
   });
 

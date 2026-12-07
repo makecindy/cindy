@@ -145,6 +145,39 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
+
+    const pluginFilePreview = {
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+    controller.focus.mockReturnValueOnce(true);
+    expect(
+      await call(focus, { sender: mainSender }, 'tab-a', {
+        userInitiated: true,
+        pluginFilePreview,
+      }),
+    ).toBe(true);
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', {
+      userInitiated: true,
+      pluginFilePreview,
+    });
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: { ...pluginFilePreview, scope: 'invalid' },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(focus, { sender: mainSender }, 'tab-a', {
+        pluginFilePreview: { ...pluginFilePreview, fileOpenerAuth: { ...pluginFilePreview.fileOpenerAuth, filePath: '' } },
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

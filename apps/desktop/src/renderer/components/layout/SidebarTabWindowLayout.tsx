@@ -31,6 +31,7 @@ import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
+import { applyPoppedOutPluginFilePreview } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import {
   addHostedTabId,
   setHostedTabIds,
@@ -51,6 +52,7 @@ import {
   findGlobalTab,
   isGlobalTabId,
   removeGlobalTab,
+  setActiveGlobalTabId,
   useGlobalTabs,
   requestRevealSessionTab,
 } from '@/features/right-sidebar/globalTabs';
@@ -138,6 +140,22 @@ export function SidebarTabWindowLayout() {
     }
     for (const id of [...seenRef.current]) if (!nextIds.has(id)) seenRef.current.delete(id);
     setAssignment(next);
+    if (next.revealTabId && nextIds.has(next.revealTabId)) {
+      const revealRef = next.tabs.find((tab) => tab.tabId === next.revealTabId);
+      if (next.revealPluginFilePreview && revealRef) {
+        void applyPoppedOutPluginFilePreview({
+          tabId: next.revealTabId,
+          sessionId: revealRef.sessionId,
+          payload: next.revealPluginFilePreview,
+          isCancelled: () => tearingDownRef.current,
+        }).catch((err) =>
+          log.warn('apply popped-out plugin file preview failed', { tabId: next.revealTabId, err }),
+        );
+      }
+      if (revealRef && revealRef.sessionId === null) {
+        setActiveGlobalTabId(next.revealTabId);
+      }
+    }
     if (next.sessionId && next.revealTabId && nextIds.has(next.revealTabId)) {
       if (next.revealStatePatch) {
         const rawPatch = next.revealStatePatch;

@@ -23,10 +23,16 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import {
+  applyPoppedOutPluginFilePreview,
   findPluginFilePreviewCandidates,
   revalidateQueuedPluginFilePreviewCommand,
   tryOpenLocalFileInPluginSidebar,
 } from '../openPluginFilePreview';
+import {
+  __testing as ephemeralInputTesting,
+  readEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from '../ephemeralPluginResourceInput';
 
 function makeGhost(overrides: Record<string, unknown> = {}) {
   return {
@@ -448,5 +454,83 @@ describe('openPluginFilePreview', () => {
         fileOpenerAuth: auth,
       }),
     ).toBe(false);
+  });
+
+  it('revalidates popped-out tab file previews in the receiving window and ignores stale or unauthorized payloads', async () => {
+    ephemeralInputTesting.reset();
+    const ghost = makeGhost();
+    mocks.ghosts = [ghost];
+    const payload = {
+      instanceId: '_ns__local__doc-editor',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+
+    // 1. Mismatched scope/sessionId fails closed before IPC.
+    expect(
+      await applyPoppedOutPluginFilePreview({
+        tabId: 'tab-1',
+        sessionId: null,
+        payload,
+      }),
+    ).toBe(false);
+    expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
+
+    // 2. Authorized payload writes into this window's in-memory ephemeral store.
+    expect(
+      await applyPoppedOutPluginFilePreview({
+        tabId: 'tab-1',
+        sessionId: 'sess-1',
+        payload,
+      }),
+    ).toBe(true);
+    expect(
+      readEphemeralPluginResourceInput(
+        taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio'),
+        ghost as never,
+      ),
+    ).toEqual(payload.resourceInput);
+
+    // 3. Newer click supersedes an in-flight older click for the same popped-out tab.
+    let resolveSlow!: (value: unknown) => void;
+    mocks.resolveFileOpenerPreview
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSlow = resolve; }))
+      .mockResolvedValueOnce(makeMainResolution({ filePath: '/repo/docs/newer.docx' }));
+
+    const olderPayload = {
+      ...payload,
+      resourceInput: { path: 'docs/older.docx', filePath: '/repo/docs/older.docx' },
+      fileOpenerAuth: { ...payload.fileOpenerAuth, filePath: '/repo/docs/older.docx' },
+    };
+    const newerPayload = {
+      ...payload,
+      resourceInput: { path: 'docs/newer.docx', filePath: '/repo/docs/newer.docx' },
+      fileOpenerAuth: { ...payload.fileOpenerAuth, filePath: '/repo/docs/newer.docx' },
+    };
+    const olderPromise = applyPoppedOutPluginFilePreview({
+      tabId: 'tab-1',
+      sessionId: 'sess-1',
+      payload: olderPayload,
+    });
+    const newerPromise = applyPoppedOutPluginFilePreview({
+      tabId: 'tab-1',
+      sessionId: 'sess-1',
+      payload: newerPayload,
+    });
+    expect(await newerPromise).toBe(true);
+    resolveSlow(makeMainResolution({ filePath: '/repo/docs/older.docx' }));
+    expect(await olderPromise).toBe(false);
+    expect(
+      readEphemeralPluginResourceInput(
+        taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio'),
+        ghost as never,
+      ),
+    ).toEqual(newerPayload.resourceInput);
   });
 });

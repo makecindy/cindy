@@ -9,7 +9,21 @@
  * 镜像 store + 弹出窗口根组件)。只放纯类型与 channel 常量,不放运行时代码。
  */
 
-import type { RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+import type { RsbPluginFileOpenerAuth, RsbWindowTabSnapshot } from './rightSidebarWindow.js';
+
+/**
+ * Ephemeral `fileOpener.view` input forwarded across windows to an already-popped-out
+ * plugin tab (`plugin-task` or `plugin-view`). Never persisted to SQLite or localStorage;
+ * the receiving window revalidates `fileOpenerAuth` via Main/Host before writing into its
+ * own in-memory ephemeral store.
+ */
+export interface SidebarTabPluginFilePreviewPayload {
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  resourceInput: Record<string, unknown>;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+}
 
 /** 弹出窗口承载页签所需的会话渲染上下文,由主窗在弹出瞬间一次性交付。 */
 export interface SidebarTabWindowContext {
@@ -42,6 +56,8 @@ export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssig
   revealTabId?: string;
   /** 随聚焦一同送达目标页签的浅合并状态补丁（例如群聊话题跳到指定回复）。 */
   revealStatePatch?: Record<string, unknown>;
+  /** 随聚焦一同送达已弹出插件页签的内存态文件预览入参（仅运行期转发，不落盘）。 */
+  revealPluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 /** 聚焦已弹出页签窗口的可选参数。 */
@@ -50,6 +66,8 @@ export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
   /** 聚焦时顺带浅合并到目标页签的运行期状态（如 focusMessageId / filter）。 */
   statePatch?: Record<string, unknown>;
+  /** 聚焦已弹出插件页签时转发的内存态 `fileOpener.view` 入参及主进程授权信封。 */
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 /** 主窗 → main 的弹出 / 搬入请求。 */

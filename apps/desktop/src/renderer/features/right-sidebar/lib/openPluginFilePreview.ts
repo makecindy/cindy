@@ -12,6 +12,12 @@ import {
 } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
+import type { SidebarTabPluginFilePreviewPayload } from '../../../../shared/sidebarTabWindow';
+import {
+  globalPluginResourceKey,
+  setEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from './ephemeralPluginResourceInput';
 import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
 import { openPluginUiView } from './openPluginUiView';
 
@@ -181,6 +187,47 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
     (ghost) => installedGhostStoragePart(ghost) === instanceId,
   );
   return isLiveCandidateStillAuthorized(liveGhost, matched, resolved.filePath, hasSessionId);
+}
+
+const poppedOutPreviewGen = new Map<string, number>();
+
+/**
+ * Revalidate and apply a cross-window `fileOpener.view` preview payload delivered to an
+ * already-popped-out sidebar tab window (`SidebarTabWindowLayout`). Re-checks Main/Host
+ * authorization before writing to this window's in-memory ephemeral store and drops stale
+ * completions superseded by a newer click for the same tab.
+ */
+export async function applyPoppedOutPluginFilePreview(params: {
+  tabId: string;
+  sessionId: string | null;
+  payload: SidebarTabPluginFilePreviewPayload;
+  isCancelled?: () => boolean;
+}): Promise<boolean> {
+  const { tabId, sessionId, payload, isCancelled } = params;
+  if (payload.scope === 'task' ? !sessionId : sessionId !== null) return false;
+  const gen = (poppedOutPreviewGen.get(tabId) ?? 0) + 1;
+  poppedOutPreviewGen.set(tabId, gen);
+  const authorized = await revalidateQueuedPluginFilePreviewCommand({
+    instanceId: payload.instanceId,
+    resourceViewId: payload.resourceViewId,
+    scope: payload.scope,
+    sessionId,
+    fileOpenerAuth: payload.fileOpenerAuth,
+  });
+  if (!authorized || isCancelled?.() || poppedOutPreviewGen.get(tabId) !== gen) {
+    return false;
+  }
+  const key =
+    payload.scope === 'task'
+      ? taskPluginResourceKey(sessionId!, payload.instanceId, payload.resourceViewId)
+      : globalPluginResourceKey(payload.instanceId, payload.resourceViewId);
+  setEphemeralPluginResourceInput(
+    key,
+    payload.instanceId,
+    payload.resourceInput,
+    payload.fileOpenerAuth.approvalToken,
+  );
+  return true;
 }
 
 /**
