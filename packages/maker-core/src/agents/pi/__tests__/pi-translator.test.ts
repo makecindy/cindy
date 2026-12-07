@@ -2255,6 +2255,11 @@ describe('pi translator', () => {
       // 补发到点后不能把已经结束的工具点亮成「正在运行 bash…」。
       vi.advanceTimersByTime(500);
       expect(statuses().filter((s) => s.includes('bash'))).toEqual([]);
+      // 工具阶段被撤销后, 下一次请求开始时不能再推上一阶段(「正在生成…」),
+      // 否则模型等首个 token 的整段时间会看起来还在生成。
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Thinking...');
     } finally {
       vi.useRealTimers();
     }

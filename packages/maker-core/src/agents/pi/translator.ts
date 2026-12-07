@@ -1466,8 +1466,14 @@ function translatePiEventInternal(
       const finishedToolStatus = toolUseId ? ctx.activeToolStatusById.get(toolUseId) : undefined;
       if (toolUseId) ctx.activeToolStatusById.delete(toolUseId);
       if (finishedToolStatus && ![...ctx.activeToolStatusById.values()].includes(finishedToolStatus)) {
-        if (ctx.deferredStatusText === finishedToolStatus) clearDeferredPhaseStatus(ctx);
-        if (ctx.lastRunningStatus === finishedToolStatus) ctx.lastRunningStatus = PI_STATUS_THINKING;
+        // 工具在驻留窗内开始又结束: 补发被撤销后 lastRunningStatus 还停在上一个阶段
+        // (例如「正在生成…」), 下一轮 message_start 会把它重新推出来, 慢请求看起来还在生成。
+        // 工具阶段被撤销后回到等待模型的阶段文案。
+        const cancelledDeferred = ctx.deferredStatusText === finishedToolStatus;
+        if (cancelledDeferred) clearDeferredPhaseStatus(ctx);
+        if (cancelledDeferred || ctx.lastRunningStatus === finishedToolStatus) {
+          ctx.lastRunningStatus = PI_STATUS_THINKING;
+        }
       }
       const isError = event.isError === true;
       const rawText = toolResultFullText(event.result);
