@@ -147,19 +147,22 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
   };
   const focus = new Map<string, WindowFocus>();
   const legacyFocus = new Map<string, WindowFocus>();
-  const clearedFocus = new Map<string, number>();
-  const maxRememberedDocuments = 128;
+  const clearedFocusGenerations = new Map<string, number>();
 
-  function rememberBounded<Value>(documents: Map<string, Value>, document: string, value: Value): void {
-    documents.delete(document);
-    if (documents.size >= maxRememberedDocuments) documents.delete(documents.keys().next().value!);
-    documents.set(document, value);
+  function focusGeneration(document: string): number {
+    return focus.get(document)?.generation ?? clearedFocusGenerations.get(document) ?? 0;
+  }
+
+  function clearDocumentFocus(document: string, generation: number): void {
+    if (generation <= focusGeneration(document)) return;
+    focus.delete(document);
+    clearedFocusGenerations.set(document, generation);
   }
 
   function resetFocusTracker(): void {
     focus.clear();
     legacyFocus.clear();
-    clearedFocus.clear();
+    clearedFocusGenerations.clear();
   }
 
   function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string,
@@ -216,8 +219,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       },
     );
     const state = { runtime, current, tracker, generation: existing?.generation ?? 0 };
-    if (trackers === legacyFocus) rememberBounded(trackers, document, state);
-    else trackers.set(document, state);
+    if (trackers === legacyFocus) {
+      trackers.delete(document);
+      if (trackers.size >= 128) trackers.delete(trackers.keys().next().value!);
+    }
+    trackers.set(document, state);
     return state;
   }
 
@@ -637,6 +643,14 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
     async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal,
       document = '', request?: HostIpcFocusRequest): Promise<string | undefined> {
+      if (request && !request.ticket && sessionId === null) {
+        signal.throwIfAborted();
+        if (!deps.isOwnerCurrent(owner) || deps.isOwnerBoundaryPending()) {
+          throwIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        clearDocumentFocus(document, request.generation);
+        return;
+      }
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
       const normalized =
@@ -654,17 +668,15 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         return;
       }
       if (request) {
-        const generation = focus.get(document)?.generation ?? clearedFocus.get(document) ?? 0;
-        if (request.generation <= generation) return;
         if (normalized === null) {
-          focus.delete(document);
-          rememberBounded(clearedFocus, document, request.generation);
+          clearDocumentFocus(document, request.generation);
           return;
         }
-        clearedFocus.delete(document);
+        if (request.generation <= focusGeneration(document)) return;
       }
       const state = ensureFocusTracker(runtime, owner, document, request ? focus : legacyFocus);
       const generation = state.generation = request?.generation ?? state.generation + 1;
+      if (request) clearedFocusGenerations.delete(document);
       state.prepared = undefined;
       let ticket: string | undefined;
       await state.tracker.note(normalized, signal, request && (commit => {

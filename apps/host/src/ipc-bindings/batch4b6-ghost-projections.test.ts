@@ -268,7 +268,7 @@ function windowFocus(proxy: ReturnType<typeof createHostIpcProxy>) {
   type Event = Parameters<Listener>[0];
   const sender = new EventEmitter() as unknown as Event['sender'];
   let listener!: Listener;
-  let request!: { signal: AbortSignal; done: Promise<void> };
+  let request!: { documentId: string; signal: AbortSignal; done: Promise<void> };
   registerHostIpcProxies({
     entries: [findHostIpcEntry(focus)!],
     ipcMain: { handle() {}, removeHandler() {}, on(_channel, handler) { listener = handler; } },
@@ -278,7 +278,7 @@ function windowFocus(proxy: ReturnType<typeof createHostIpcProxy>) {
       captureEvent(entry, args, document) {
         const send = proxy.captureEvent(entry, args, document);
         const done = Promise.withResolvers<void>();
-        request = { signal: document!.signal, done: done.promise };
+        request = { documentId: document!.id, signal: document!.signal, done: done.promise };
         return async () => { try { await send(); } finally { done.resolve(); } };
       },
     },
@@ -342,6 +342,29 @@ test('a destroyed window cannot confirm a prepared focus', { timeout: 10_000 }, 
   assert.deepEqual(f.receivedFocus, ['task-a', null]);
 });
 
+test('a window can release focus during hold without changing another window', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const closing = windowFocus(f.proxy);
+  const live = windowFocus(f.proxy);
+  const closedFocus = closing.report('task-a');
+  await closedFocus.done;
+  const liveFocus = live.report('task-b');
+  await liveFocus.done;
+  f.hold(true);
+  const reset = closing.destroy();
+  assert.ok(reset);
+  await reset;
+  assert.deepEqual(f.statuses.at(-1), { status: 200, code: undefined });
+  await assert.rejects(f.invoke(focus, [null]), { code: 'PRECONDITION_FAILED' });
+  f.hold(false);
+  assert.equal(await f.focusRequest('task-a', '2', closedFocus.documentId), undefined);
+  assert.equal(await f.focusRequest('task-b', '1', liveFocus.documentId), undefined);
+  await live.report('task-b').done;
+  assert.deepEqual(f.published, ['task-a', 'task-b', 'task-b']);
+  await live.report('task-b').done;
+  assert.deepEqual(f.published, ['task-a', 'task-b', 'task-b']);
+});
+
 test('legacy desktop reports invalidate an older Host discovery before its HTTP reply', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const gate = f.pauseDiscovery('task-a');
@@ -394,15 +417,23 @@ test('closing other documents preserves a live document’s confirmation and ded
   assert.equal(await f.focusRequest('task-a', '2', 'live-document'), undefined);
 });
 
-test('a reset rejects late discovery and confirmation from the cleared generation', { timeout: 10_000 }, async t => {
+test('a reset rejects late focus despite churn and preserves another document', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const ticket = await f.focusRequest('task-a', '1');
   assert.equal(typeof ticket, 'string');
-  await f.focusRequest(null, '2');
-  assert.equal(await f.focusRequest('task-a', '1'), undefined);
+  const liveTicket = await f.focusRequest('task-b', '1', 'live-document');
+  assert.equal(typeof liveTicket, 'string');
+  await f.focusRequest(null, '3');
+  for (let index = 0; index < 128; index++) {
+    await f.focusRequest(null, '1', 'other-document-' + index);
+  }
+  assert.equal(await f.focusRequest('task-a', '2'), undefined);
   await f.focusRequest('task-a', '1:' + ticket);
   assert.deepEqual(f.published, []);
-  assert.equal(typeof await f.focusRequest('task-a', '3'), 'string');
+  await f.focusRequest('task-b', '1:' + liveTicket, 'live-document');
+  assert.equal(await f.focusRequest('task-b', '2', 'live-document'), undefined);
+  assert.deepEqual(f.published, ['task-b']);
+  assert.equal(typeof await f.focusRequest('task-a', '4'), 'string');
 });
 
 test('a fresh report of the same focus can confirm while the old discovery is pending', { timeout: 10_000 }, async t => {

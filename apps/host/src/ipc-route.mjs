@@ -115,6 +115,7 @@ export function createHostIpcRoute(deps) {
     if (channel === HOST_IPC_FOCUS_CHANNEL && focusHeader !== undefined && (!focus || !callerDocument || !trustedNativeClient)) {
       return reject(400, 'INVALID_PARAMS', 'Invalid focus confirmation');
     }
+    const clearsDocumentFocus = focus && !focus.ticket && body.args[0] === null;
     let checkReply;
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
@@ -130,7 +131,7 @@ export function createHostIpcRoute(deps) {
     let result;
     let isReplyCurrent;
     try {
-      if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
+      if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
