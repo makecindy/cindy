@@ -737,6 +737,49 @@ describe('provider group bindings', () => {
     });
   }
 
+  it('cleans a compact remote file whose pretty output would exceed the byte limit', async () => {
+    const { localFile, remoteFile, localBinding, remoteBinding } = bindingFiles('compact-remote-cleanup');
+    const maxBytes = 2 * 1024 * 1024;
+    const futureSamples = Array<number>(110).fill(0);
+    const sessions = Object.fromEntries(Array.from({ length: 1800 }, (_, index) => [
+      'other-' + index, { ...remoteBinding, futureSamples },
+    ]));
+    const remaining = { future: { revision: 3 }, sessions };
+    const original = JSON.stringify({ ...remaining, sessions: { moving: remoteBinding, ...sessions } });
+    expect(Buffer.byteLength(original)).toBeLessThan(maxBytes);
+    expect(Buffer.byteLength(JSON.stringify(remaining, null, 2))).toBeGreaterThan(maxBytes);
+    fs.writeFileSync(remoteFile, original);
+
+    await bindings.writeProviderGroupBinding('moving', localBinding, 2);
+
+    const written = fs.readFileSync(remoteFile, 'utf8');
+    expect(Buffer.byteLength(written)).toBeLessThanOrEqual(maxBytes);
+    expect(JSON.parse(written)).toEqual(remaining);
+    expect(JSON.parse(fs.readFileSync(localFile, 'utf8')).sessions.moving).toEqual({ ...localBinding, at: 2 });
+  });
+
+  it('keeps the remote bytes when even compact cleanup would exceed the byte limit', async () => {
+    const { localFile, remoteFile, localBinding, remoteBinding } = bindingFiles('oversized-remote-cleanup');
+    const maxBytes = 2 * 1024 * 1024;
+    const futureSamples = Array<number>(128).fill(1e20);
+    const remaining = {
+      future: 'x'.repeat(maxBytes - 2048),
+      sessions: { other: { ...remoteBinding, futureSamples } },
+    };
+    const original = JSON.stringify({ ...remaining, sessions: { moving: remoteBinding, ...remaining.sessions } })
+      .replaceAll(String(1e20), '1e20');
+    expect(Buffer.byteLength(original)).toBeLessThan(maxBytes);
+    expect(Buffer.byteLength(JSON.stringify(remaining))).toBeGreaterThan(maxBytes);
+    fs.writeFileSync(remoteFile, original);
+
+    await expect(bindings.writeProviderGroupBinding('moving', localBinding, 2)).rejects.toMatchObject({
+      message: 'The local binding update completed, but remote binding cleanup failed',
+      cause: { message: 'file exceeds 2097152 byte limit' },
+    });
+    expect(fs.readFileSync(remoteFile, 'utf8')).toBe(original);
+    expect(JSON.parse(fs.readFileSync(localFile, 'utf8')).sessions.moving).toEqual({ ...localBinding, at: 2 });
+  });
+
   it.each([
     { action: 'move', before: true, after: true },
     { action: 'move', before: false, after: true },

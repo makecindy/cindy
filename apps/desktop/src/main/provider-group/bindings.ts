@@ -277,7 +277,7 @@ async function writeIn(
           const remaining = { ...sessions };
           delete remaining[sessionId];
           return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
-        }, { assertCurrent });
+        }, { assertCurrent, compactIfOversized: true });
       } catch (error) {
         assertCurrent();
         throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
