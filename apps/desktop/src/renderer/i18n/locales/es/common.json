@@ -10906,27 +10906,7 @@
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
-        "author": {
-          "title": "Dispositivos activos",
-          "average": "Promedio diario de 7 días",
-          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
-          "kind": "Categoría",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sin datos",
-          "kinds": {
-            "total": "Total",
-            "tool": "Llamadas a herramientas",
-            "execution": "Ejecuciones",
-            "main-view": "Páginas del complemento",
-            "panel": "Paneles laterales",
-            "task-view": "Páginas de tareas",
-            "card-action": "Acciones de tarjetas",
-            "control-point": "Puntos de control",
-            "engine-turn": "Turnos del motor"
-          }
-        }
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -19054,13 +19034,6 @@
       "openInCurrentWindow": "Abrir en la ventana actual",
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
-    },
-    "pluginRecommendation": {
-      "title": "Complementos recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "No volver a recomendar",
-      "muteNamed": "No volver a recomendar {{name}}",
-      "installed": "Instalado"
     },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",

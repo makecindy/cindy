@@ -10741,27 +10741,7 @@
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
         "downloadsValue": "{{value}} 다운로드",
         "usesValue": "{{value}} 사용",
-        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다.",
-        "author": {
-          "title": "활성 기기",
-          "average": "최근 7일 일평균",
-          "caption": "날짜는 UTC 기준입니다. 한 기기가 여러 항목에 포함될 수 있습니다. 전체 수에는 기기당 하루에 한 번만 집계됩니다.",
-          "kind": "항목",
-          "below_minimum": "5 미만",
-          "suppressed": "숨김",
-          "unavailable": "데이터 없음",
-          "kinds": {
-            "total": "전체",
-            "tool": "도구 호출",
-            "execution": "실행",
-            "main-view": "플러그인 페이지",
-            "panel": "사이드 패널",
-            "task-view": "작업 페이지",
-            "card-action": "카드 동작",
-            "control-point": "제어 지점",
-            "engine-turn": "엔진 턴"
-          }
-        }
+        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다."
       },
       "contribution": {
         "unreadReview": "새 처리 결과가 있습니다",
@@ -18805,13 +18785,6 @@
       "openInCurrentWindow": "현재 창에서 열기",
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
-    },
-    "pluginRecommendation": {
-      "title": "추천 플러그인",
-      "install": "{{name}} 설치",
-      "mute": "다시 추천하지 않기",
-      "muteNamed": "{{name}} 다시 추천하지 않기",
-      "installed": "설치됨"
     },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
