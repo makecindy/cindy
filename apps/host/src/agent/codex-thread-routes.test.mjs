@@ -62,7 +62,7 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   // Never contacted: no request leaves this test.
   modelAccess = createHostModelAccess({ ownerId, region: 'global', readKey: () => config.builtinStore.get('xd'),
     writeKey: value => config.builtinStore.set('xd', value), request: async () => ({ endpoint: 'http://127.0.0.1:9', apiKey: 'synthetic-gateway-key' }),
-    onKeyChanged: () => {}, publish: () => {} });
+    onKeyChanged: () => {}, publish: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0 });
   await modelAccess.start();
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });

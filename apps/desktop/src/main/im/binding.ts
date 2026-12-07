@@ -39,14 +39,9 @@ import { invalidateSessionGetFlight } from '../localDb/ipc/sessionGetSingleFligh
 import { imBindings } from '../localDb/schema';
 import { createLogger } from '../logger';
 import type { ImBindingSnapshotRow } from '../../shared/imClientControl.js';
+import { bindingIdentityKey as keyOf, selectBindingWinners } from './bindingSnapshot.js';
 
 const log = createLogger('im:binding');
-
-function keyOf(id: IdentityKey): string {
-  // NUL 分隔(渠道 id 不可能含 \0, 无碰撞);scopeKey 是 thread 能力渠道的
-  // 会话维度(slack thread root ts), 无 thread 渠道(feishu)恒缺省 = ''。
-  return [id.channel, id.botContextId, id.userId, id.scopeKey ?? ''].join('\u0000');
-}
 
 export interface BindingAttachResult {
   displaced: {
@@ -80,41 +75,7 @@ export class SqliteBindingStore implements BindingStore<string> {
       // sync value 是 no-op, 现在变成真 async, 调用形态不变)。
       const dbClient = readSnapshot ? undefined : getDbClient();
       const rows = dbClient ? await dbClient.drizzle.select().from(imBindings) : await readSnapshot!();
-      const winnersByTarget = new Map<
-        string,
-        { identity: IdentityKey; attachedAt: number; cardMessageId: string | null }
-      >();
-      const staleIdentities: IdentityKey[] = [];
-
-      for (const row of rows) {
-        const id: IdentityKey = {
-          channel: row.channel,
-          botContextId: row.botContextId,
-          userId: row.userId,
-          // '' = 无 scope(feishu);非空 = slack thread root ts
-          ...(row.scopeKey ? { scopeKey: row.scopeKey } : {}),
-        };
-
-        // Older builds allowed multiple identities to point at one desktop
-        // session even though the session has only one interaction listener.
-        // Recover deterministically by keeping the most recent takeover and
-        // deleting stale rows before opening the ingress gate.
-        const existing = winnersByTarget.get(row.targetSessionId);
-        const candidateWins =
-          !existing ||
-          row.attachedAt > existing.attachedAt ||
-          (row.attachedAt === existing.attachedAt && keyOf(id) > keyOf(existing.identity));
-        if (candidateWins) {
-          if (existing) staleIdentities.push(existing.identity);
-          winnersByTarget.set(row.targetSessionId, {
-            identity: id,
-            attachedAt: row.attachedAt,
-            cardMessageId: row.attachedViaCardMessageId,
-          });
-        } else {
-          staleIdentities.push(id);
-        }
-      }
+      const { winnersByTarget, staleIdentities } = selectBindingWinners(rows);
 
       // Publish a complete winner snapshot before the best-effort persisted
       // repair. If cleanup fails, initialization may continue, but ingress

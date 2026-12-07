@@ -36,12 +36,12 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
     setHistoryRead: (read: MessageHistoryRead | null) => void;
     emptyState: ReturnType<typeof resolveSessionMessageEmptyState>;
   };
-  function presentation(historyRead: MessageHistoryRead | null, status: 'online' | 'stopped' = 'online') {
+  function presentation(historyRead: MessageHistoryRead | null, targetAvailable: boolean | null = true) {
     return resolveSessionMessageEmptyState({
       loading: false, showSyncingShell: false, messageCount: 0,
       subscriptionIdentity: props.sessionSubscriptionIdentity,
       historyRead, historySnapshot: { ready, items: [] },
-      status, targetAvailable: true, remoteUnavailableReason: null,
+      status: 'online', targetAvailable, remoteUnavailableReason: null,
       historyNotCachedMessage: zhMessages.renderer.historyNotCached,
     });
   }
@@ -66,7 +66,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   cleanups.push(() => act(() => root.unmount()));
   rerender();
   return { gate, load, loadGenerations, rerender, get state() { return state; },
-    offline: () => presentation(state.historyRead, 'stopped'),
+    offline: () => presentation(state.historyRead, false),
   };
 }
 

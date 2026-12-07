@@ -345,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "이 작업은 이제 {{name}}에서 계속됩니다. 여기는 읽기 전용입니다.",
+    "taskMoving": "{{name}}(으)로 옮기는 중… 옮기기가 끝날 때까지 새 메시지를 받지 않습니다.",
     "thinking": "생각 중…",
     "replyStreaming": "생성 중…",
     "tokenCount": "{{tokens}} tok",

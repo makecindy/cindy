@@ -128,6 +128,21 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
 }
 
 describe('OrcaLifecycleService', () => {
+  it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
+    const notifyBotJoinedCollab = vi.fn(async () => {});
+    const { service, deps } = createDeps({ notifyBotJoinedCollab });
+    if (failure) vi.mocked(deps.setLeadVendorOptions).mockRejectedValueOnce(new Error('lead setup failed'));
+    const result = await service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', botId: 'buddy',
+      role: 'reviewer', label: 'reviewer', delegateTask: 'Review',
+    });
+    expect(result.ok).toBe(!failure);
+    if (failure) expect(notifyBotJoinedCollab).not.toHaveBeenCalled();
+    else expect(notifyBotJoinedCollab).toHaveBeenCalledWith({
+      botId: 'buddy', leadSessionId: 'lead-1', workerSessionId: 'worker-session-1',
+    });
+  });
+
   // Unit: an admitted dormant built-in Lead has no live handle. A promotion
   // must commit without consulting ACP's briefing or runtime hydration state.
   it('starts a dormant built-in Lead without a second engine or role lookup', async () => {
@@ -457,6 +472,96 @@ describe('OrcaLifecycleService', () => {
     expect(deps.createWorkerInTeam).toHaveBeenCalledWith(
       expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
       undefined, expect.any(Function));
+  });
+
+  // #16178: run the public batch through the real lifecycle with isolated workers.
+  // A timed-out MCP client must be able to reconnect and find the original receipts.
+  it('finishes twelve slow creations after MCP timeout and retries only a confirmed first-task rejection', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { createOrcaMcpServer, createWorkerBatchStore } = await import('../../../../../../packages/lizi-mcps/src/orca/index.js');
+    const { deps, service } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
+    const labels = Array.from({ length: 12 }, (_, index) => `worker-${index}`);
+    vi.useFakeTimers();
+    const admission: string[] = [];
+    deps.createWorkerInTeam = async params => {
+      admission.push(params.label);
+      await new Promise(resolve => setTimeout(resolve, 20_000));
+      return createdWorker({ workerId: params.label, workerSessionId: params.label });
+    };
+    const deliver = deps.dispatchWorkerTask;
+    const attempts = new Map<string, number>();
+    deps.dispatchWorkerTask = async (params, guard) => {
+      const id = params.targetSessionId;
+      const count = (attempts.get(id) ?? 0) + 1;
+      attempts.set(id, count);
+      expect(params.message).toBe(`task for ${id}`);
+      if (id === labels[3]) throw new Error('response channel closed');
+      if ((id === labels[0] && count === 1) || id === labels[2]) {
+        return { dispatched: false, dispatchOutcome: { ...params.dispatchMeta,
+          kind: 'host-send', accepted: false, code: id === labels[2] ? 'DELIVERY_UNKNOWN' : 'HOST_NOT_READY', message: 'fixture' } };
+      }
+      if (id === labels[1]) {
+        return { dispatched: false, queued: true, queuedMessageId: 'queued-first', agentKind: 'codex',
+          wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
+          dispatchOutcome: { source: params.dispatchMeta.source, kind: 'session-dispatch', dispatched: true, wakeKind: 'queued' } };
+      }
+      return deliver(params, guard);
+    };
+    const owner = {};
+    let currentOwner = owner;
+    const getWorkerBatchStore = createWorkerBatchStore(() => currentOwner);
+    async function connect(lead: string, agentKind: 'codex' | 'claude-code' | 'pi', loseToolReply = false) {
+      // Each desktop engine wraps the same lifecycle in a different callback.
+      const host = { getWorkerBatchStore, createWorker: service.createWorker.bind(service), listWorkers: async () => ({ ok: true, workers: [] }) };
+      const server = createOrcaMcpServer(host as unknown as Parameters<typeof createOrcaMcpServer>[0],
+        { sessionId: lead, agentKind, workingDir: '/fixture' });
+      const client = new Client({ name: 'fixture', version: '1' });
+      const [left, right] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(left), client.connect(right)]);
+      if (loseToolReply) {
+        const send = left.send.bind(left);
+        left.send = async (...args) => {
+          const [message] = args;
+          if ('result' in message && 'content' in message.result) return;
+          await send(...args);
+        };
+      }
+      return client;
+    }
+    const client = await connect('lead-1', 'codex', true);
+    const inspector = await connect('lead-1', 'claude-code');
+    const finalReader = await connect('lead-1', 'pi');
+    const other = await connect('other-lead', 'claude-code');
+    const list = async (connection: typeof client) => {
+      const reply = await connection.callTool({ name: 'list_workers', arguments: {} });
+      return JSON.parse((reply.content as { text: string }[])[0]!.text).creation_batches;
+    };
+    try {
+      const call = client.callTool({ name: 'create_workers', arguments: {
+        workers: labels.map(label => ({ role: 'developer', agent: 'codex', label, initial_task: `task for ${label}` })),
+      } }, undefined, { timeout: 180_000 });
+      const lost = expect(call).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await lost;
+      await client.close();
+      expect(await list(other)).toBeUndefined();
+      currentOwner = {};
+      expect(await list(inspector)).toBeUndefined();
+      currentOwner = owner;
+      expect((await list(inspector))[0].results.slice(9)).toMatchObject([
+        { status: 'creating' }, { status: 'pending' }, { status: 'pending' },
+      ]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await list(finalReader))[0]).toMatchObject({ status: 'completed', success_count: 12,
+        results: labels.map((label, i) => ({ label, status: 'created', worker_id: label,
+          initial_task_state: i === 1 ? 'queued' : (i === 2 || i === 3) ? 'unknown' : 'delivered' })) });
+      expect(admission).toEqual(labels);
+      expect(labels.map(id => attempts.get(id))).toEqual([2, ...Array(11).fill(1)]);
+    } finally {
+      vi.useRealTimers();
+      await Promise.all([client.close(), inspector.close(), finalReader.close(), other.close()]);
+    }
   });
 
   it('keeps a created worker when initial task dispatch throws before vendor dispatch', async () => {

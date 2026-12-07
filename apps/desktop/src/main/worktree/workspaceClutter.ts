@@ -16,6 +16,7 @@ export interface WorkspaceClutterDeps {
   readActiveWorktreePaths?: () => Promise<string[]>;
   listFailedRecyclePaths?: () => Promise<string[]>;
   realpath?: (p: string) => Promise<string>;
+  resolveCheckout?: (p: string) => Promise<string | null>;
   estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
 }
 
@@ -59,9 +60,11 @@ function normalizePathKey(p: string): string {
 
 export function parseLinkedWorktreePaths(porcelain: string, repoRootKey: string): string[] {
   const paths: string[] = [];
-  for (const rawLine of porcelain.split(/\r?\n/)) {
+  const nul = porcelain.includes('\0');
+  for (const rawLine of nul ? porcelain.split('\0') : porcelain.split(/\r?\n/)) {
     if (!rawLine.startsWith('worktree ')) continue;
-    const wtPath = rawLine.slice('worktree '.length).trim();
+    const rawPath = rawLine.slice('worktree '.length);
+    const wtPath = nul ? rawPath : rawPath.trim();
     if (!wtPath) continue;
     if (normalizePathKey(wtPath) === repoRootKey) continue;
     paths.push(wtPath);
@@ -125,7 +128,7 @@ export async function readWorkspaceClutterSummary(
     exec(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], physicalRepo, {
       timeoutMs: 5_000,
     }),
-    exec(['worktree', 'list', '--porcelain'], physicalRepo, {
+    exec(['worktree', 'list', '--porcelain', ...(deps?.resolveCheckout ? ['-z'] : [])], physicalRepo, {
       timeoutMs: 5_000,
     }),
     readActive(),
@@ -144,15 +147,16 @@ export async function readWorkspaceClutterSummary(
     [...new Set(rawLinkedPaths)],
     REALPATH_CONCURRENCY,
     async (raw) => {
-      const physical = await safeRealpath(raw, realpathFn);
-      return { raw, physical, key: normalizePathKey(physical) };
+      const physical = deps?.resolveCheckout
+        ? await deps.resolveCheckout(raw) : await safeRealpath(raw, realpathFn);
+      return physical === null ? null : { raw, physical, key: normalizePathKey(physical) };
     },
   );
   // Deduplicate in case symlinked paths resolved identically, and exclude primary repo root.
   const seenKeys = new Set<string>([repoRootKey]);
   const linkedWorktrees: Array<{ raw: string; physical: string; key: string }> = [];
   for (const entry of linkedEntries) {
-    if (seenKeys.has(entry.key)) continue;
+    if (!entry || seenKeys.has(entry.key)) continue;
     seenKeys.add(entry.key);
     linkedWorktrees.push(entry);
   }

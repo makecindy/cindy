@@ -101,6 +101,21 @@ describe('Claude Code translator context-overflow terminal result', () => {
     expect(ctx.onUsageUpdate).toHaveBeenCalledWith(272_000, 272_000);
   });
 
+  it.each([41007, 47011])('routes llama.cpp rejecting %i tokens past stale usage to recovery', async requested => {
+    const tracker = new UsageTracker();
+    tracker.setContextWindow(40960);
+    tracker.ingestApiCallUsage({ inputTokens: 33375, outputTokens: 7 });
+    const ctx = { ...createCtx(tracker), getModelContextWindow: () => 40960 };
+    const queue = createAsyncQueue<AgentEvent>();
+    translateSdkMessage({
+      type: 'result', is_error: true,
+      result: `request (${requested} tokens) exceeds the available context size (40960 tokens)`,
+    }, queue, ctx);
+    const events = await drain(queue);
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({ reason: CONTEXT_OVERFLOW_REASON });
+    expect(ctx.onUsageUpdate).toHaveBeenCalledWith(requested, 40960);
+  });
+
   it('recognizes the short context_length code from the SDK error envelope when the result has no detail', async () => {
     const tracker = new UsageTracker();
     const queue = createAsyncQueue<AgentEvent>();

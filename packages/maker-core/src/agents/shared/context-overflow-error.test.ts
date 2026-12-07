@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isContextOverflowErrorMessage } from './context-overflow-error.js';
+import { isContextOverflowErrorMessage, llamaContextSizeRejection } from './context-overflow-error.js';
 
 /** Shared matcher through the Agent entry point: preserve recognized errors and false positives. */
 describe('isContextOverflowErrorMessage', () => {
@@ -34,6 +34,16 @@ describe('isContextOverflowErrorMessage', () => {
         'API Error: 400 litellm.BadRequestError: XaiException - {"code":"invalid-argument","error":"This model\'s maximum prompt length is 500000 but the request contains 637815 tokens."}',
       ),
     ).toBe(true);
+  });
+
+  it('requires a positive, safe, exceeded prompt limit in a llama.cpp error envelope', () => {
+    const rejection = { type: 'exceed_context_size_error', n_prompt_tokens: 41007, n_ctx: 40960 };
+    const body = (error: object) => JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error }) } });
+    expect(llamaContextSizeRejection(body(rejection))).toEqual({ promptTokens: 41007, contextWindow: 40960 });
+    for (const invalid of [{ type: 'rate_limit_error' }, { n_ctx: 0 }, { n_ctx: 47011 },
+      { n_prompt_tokens: '41007' }, { n_prompt_tokens: Number.MAX_SAFE_INTEGER + 1 }]) {
+      expect(isContextOverflowErrorMessage(body({ ...rejection, ...invalid }))).toBe(false);
+    }
   });
 
   it('does NOT confuse rate, output, or tool argument limits with context overflow', () => {

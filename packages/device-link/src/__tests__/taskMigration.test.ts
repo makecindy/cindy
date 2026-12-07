@@ -13,6 +13,12 @@ import {
 } from "../invokePolicy.js";
 
 describe("task copy protocol", () => {
+  it("accepts cancellation confirmation only for a bounded transfer and source identity", () => {
+    const request = { action: "cancel-receive", id: "1e73eb2a-6553-4c88-bcec-a428d4bac525", sourceSessionId: "source" };
+    expect(parseTaskMigrationRequest({ ...request, workingDir: "/private" })).toEqual(request);
+    expect(() => parseTaskMigrationRequest({ ...request, id: "../receipts" })).toThrow();
+    expect(() => parseTaskMigrationRequest({ ...request, sourceSessionId: "../tasks" })).toThrow();
+  });
   it("accepts a source session estimate without accepting arbitrary paths", () => {
     expect(
       parseTaskMigrationRequest({
@@ -27,6 +33,59 @@ describe("task copy protocol", () => {
         sessionId: "../private",
       }),
     ).toThrow();
+  });
+  it("asks for a changes-only estimate only with an exact true flag", () => {
+    expect(
+      parseTaskMigrationRequest({
+        action: "estimate",
+        sessionId: "source",
+        changesOnly: true,
+      }),
+    ).toEqual({ action: "estimate", sessionId: "source", changesOnly: true });
+    expect(
+      parseTaskMigrationRequest({
+        action: "estimate",
+        sessionId: "source",
+        changesOnly: "yes",
+      }),
+    ).toEqual({ action: "estimate", sessionId: "source" });
+    // Other session actions never carry it.
+    expect(
+      parseTaskMigrationRequest({
+        action: "status",
+        sessionId: "source",
+        changesOnly: true,
+      }),
+    ).toEqual({ action: "status", sessionId: "source" });
+  });
+  it("carries move options on start and drops nothing a move needs", () => {
+    const start = {
+      action: "start",
+      sessionId: "task",
+      targetDeviceId: "studio",
+      targetProject: null,
+    };
+    expect(parseTaskMigrationRequest(start)).toEqual(start);
+    expect(
+      parseTaskMigrationRequest({
+        ...start,
+        move: { autoContinue: true, whenRunning: "stop", extra: 1 },
+      }),
+    ).toEqual({ ...start, move: { autoContinue: true, whenRunning: "stop" } });
+    expect(
+      parseTaskMigrationRequest({ ...start, move: { autoContinue: false } }),
+    ).toEqual({ ...start, move: { autoContinue: false } });
+    for (const move of [
+      null,
+      [],
+      {},
+      { autoContinue: "yes" },
+      { autoContinue: true, whenRunning: "later" },
+    ])
+      expect(() => parseTaskMigrationRequest({ ...start, move })).toThrow();
+    expect(
+      parseTaskMigrationRequest({ action: "move-info", sessionId: "task" }),
+    ).toEqual({ action: "move-info", sessionId: "task" });
   });
   it("cannot dispatch the previous ownership-handoff protocol", () => {
     expect(TASK_MIGRATION_CHANNEL).toBe("maker:task-copy");

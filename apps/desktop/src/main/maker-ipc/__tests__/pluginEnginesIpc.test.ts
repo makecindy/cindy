@@ -294,11 +294,39 @@ describe('plugin engines with the settings from Settings → Model providers', (
     });
   });
 
+  // 纯宿主路由 Harness 不再进入「模型供应商」设置页：忽略旧版本遗留的 hidden/suspended 偏好（避免永久卡死），
+  // 且不出现在独立引擎目录 pluginEngineDescriptors 中。tier: unit。
+  it('ignores stale hidden/suspended prefs and omits pure host-routed harnesses from standalone descriptors', async () => {
+    const grok: PluginHarness = {
+      key: 'grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    };
+    const ipc = register([dsh(), grok]);
+    await ipc.set({ key: 'grok-acp:grok', hidden: true, suspended: true });
+    const grokView = ipc.list().find((item) => item.key === 'grok-acp:grok');
+    expect(grokView).toMatchObject({
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    });
+    expect(grokView).not.toHaveProperty('hidden');
+    expect(grokView).not.toHaveProperty('suspended');
+    expect(pluginEngineDescriptors().map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
+  });
+
   // The last model toggle must not reopen the engine-selected default in device catalogs (unit).
   it('keeps the default unavailable when all listed models are turned off', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });
     expect(ipc.list()[0]).toMatchObject({ models: [], defaultModelAllowed: false });
+    expect(ipc.listFromAnotherDevice()[0]).toMatchObject({ models: [], standaloneProvider: true });
+    expect(ipc.listFromAnotherDevice()[0]).not.toHaveProperty('disabledModels');
     expect(pluginEngineDescriptors()[0]).toMatchObject({ available: false, models: [] });
     expect(isPluginEngineModelTurnedOff(ipc.list()[0]!.providerId, 'default')).toBe(true);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: false } });
@@ -494,11 +522,16 @@ describe('plugin engines with accounts', () => {
     // Unit #13748: borrowing the engine uses the authenticated peer's hosted task, even
     // when a task with the same original id exists here or a caller supplies a different peer.
     await runDeviceLinkInvokeContext({ controllerDeviceId: 'desk', channel: PLUGIN_ENGINES_INVOKE.USAGE },
-      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other' }));
+      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other', hostedForDeviceId: 'other' }));
     expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true });
     deviceLink = false;
+    // Viewing the other computer's project on the very computer that provides its engine.
+    await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'desk' });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: false });
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true })).toBeNull();
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
-    expect(readTaskUsage).toHaveBeenCalledTimes(3);
+    expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {

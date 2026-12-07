@@ -1,5 +1,6 @@
 /** Which computer runs each companion (cloud-companions.md §3), fed by chatServer register(). */
 import {
+  companionCopyIsReadOnly,
   EMPTY_COMPANION_CLOUD_SNAPSHOT,
   type CompanionCloudActor,
   type CompanionCloudSnapshot,
@@ -64,7 +65,7 @@ export function createCompanionHomeRegistry() {
     },
     actorIdFor: (botId: string): string | null => actorOf(botId)?.id ?? null,
     /** The local copy of a companion that runs elsewhere (or in another install): hidden, never runs here. */
-    isShadowed: (botId: string): boolean => current().demotedBotIds.includes(botId),
+    isShadowed: (botId: string): boolean => companionCopyIsReadOnly(current(), botId),
     onChange(listener: CompanionHomeListener): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

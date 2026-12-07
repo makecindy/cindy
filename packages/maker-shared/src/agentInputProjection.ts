@@ -731,6 +731,30 @@ function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+const MESSAGE_REFERENCE_LABEL_MAX = 240;
+
+/** The compact label shared by the rich chip and collapsed-message projection. */
+export function visibleAgentReferenceLabel(reference: AgentInputReference, messageFallback: string, sessionFallback: string): string {
+  if (reference.kind === 'message') {
+    const text =
+      oneLine(reference.text ?? '') || messageFallback;
+    return text.length <= MESSAGE_REFERENCE_LABEL_MAX
+      ? text
+      : `${text.slice(0, MESSAGE_REFERENCE_LABEL_MAX - 1)}…`;
+  }
+  if (reference.kind === 'session') {
+    return oneLine(reference.title ?? '') || sessionFallback;
+  }
+  if (reference.kind === 'project') return oneLine(reference.name) || reference.workingDir;
+  if (reference.kind === 'browser-tab') return oneLine(reference.title ?? '') || reference.url;
+  if (reference.kind === 'desktop-window') {
+    return oneLine(reference.title ?? '') || oneLine(reference.appName);
+  }
+  if (reference.kind === 'bot') return oneLine(reference.name) || reference.botId;
+  if (reference.kind === 'todo') return oneLine(reference.title) || reference.todoId;
+  return oneLine(reference.label) || reference.resourceId;
+}
+
 function quotedMetadata(value: string): string {
   return JSON.stringify(value)
     .replace(/\[/g, '\\u005b')

@@ -80,6 +80,7 @@ vi.mock("@/plugins/usePluginManagement", async (importOriginal) => {
 });
 vi.mock("@/plugins/PluginPromptReadsContext", () => ({ usePluginPromptReads: () => fixture.promptReads }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "screen-operation" }));
+vi.mock("expo-image", () => ({ Image: () => null }));
 vi.mock("@/plugins/PluginOriginalSettings", () => ({
   PluginOriginalSettings: (p: any) => {
     fixture.props.set("originalSettings", p);

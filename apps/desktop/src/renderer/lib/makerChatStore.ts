@@ -748,6 +748,8 @@ export interface ChatMessage {
     | 'context-rebuild'
     /** 任务导入的时间线标记：开头的来源说明与结尾的分隔。 */
     | 'session-import'
+    /** 换电脑继续的分隔：「已从 A 移到 B」，两台电脑的对话里各一条。 */
+    | 'task-move'
     | 'mcp-app';
   mcpAppClientId?: string;
   systemCardData?: Record<string, unknown>;
@@ -21127,6 +21129,7 @@ export const makerChatStore = {
   subscribeToMessageRemovals,
   subscribeLight,
   getSnapshot,
+  hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },
@@ -22281,6 +22284,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
       };
     }
+    const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;
+    if (taskMove && typeof taskMove === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'task-move' as const,
+        systemCardData: { ...taskMove },
+      };
+    }
     const sessionImport =
       m.role === 'assistant' && m.agentMeta && typeof m.agentMeta === 'object'
         ? (m.agentMeta as { sessionImport?: unknown }).sessionImport
@@ -22333,12 +22347,24 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           toAgentKind: typeof c.toAgentKind === 'string' ? c.toAgentKind : '',
           fromModel: typeof c.fromModel === 'string' ? c.fromModel : null,
           toModel: typeof c.toModel === 'string' ? c.toModel : null,
+          ...(c.fromProviderId === null || typeof c.fromProviderId === 'string'
+            ? { fromProviderId: c.fromProviderId } : {}),
+          ...(c.toProviderId === null || typeof c.toProviderId === 'string'
+            ? { toProviderId: c.toProviderId } : {}),
+          ...(typeof c.fromEngineName === 'string' ? { fromEngineName: c.fromEngineName } : {}),
+          ...(typeof c.toEngineName === 'string' ? { toEngineName: c.toEngineName } : {}),
+          ...(c.attribution && typeof c.attribution === 'object' && !Array.isArray(c.attribution)
+            ? { attribution: c.attribution } : {}),
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
           resumed: c.resumed === true,
           ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
             ? { nativeHistory: c.nativeHistory } : {}),
+          ...(c.fromAgentDeviceId === null || typeof c.fromAgentDeviceId === 'string'
+            ? { fromAgentDeviceId: c.fromAgentDeviceId } : {}),
+          ...(typeof c.fromAgentDeviceName === 'string'
+            ? { fromAgentDeviceName: c.fromAgentDeviceName } : {}),
           ...(c.toAgentDeviceId === null || typeof c.toAgentDeviceId === 'string'
             ? { toAgentDeviceId: c.toAgentDeviceId } : {}),
           ...(typeof c.toAgentDeviceName === 'string'

@@ -516,7 +516,12 @@ function notifyFatalShutdown(reason: string): void {
 }
 
 const mainRenderers = new WeakSet<Electron.WebContents>();
+const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
+
+export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
+  isolatedRenderers.set(contents, description);
+}
 
 export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
   const contents = window.webContents;
@@ -531,6 +536,8 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
 
 function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
   if (currentMainRenderer?.deref() === contents) return;
+  const tracked = isolatedRenderers.get(contents);
+  if (tracked) return `${tracked} render-process-gone (isolated, no shutdown)`;
   if (mainRenderers.has(contents)) return 'retired main renderer render-process-gone (isolated, no shutdown)';
   if (isCaptureWindowWebContents(contents)) return 'capture transport render-process-gone (isolated, no shutdown)';
 

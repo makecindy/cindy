@@ -5,7 +5,7 @@
  * 而不是只对比 sha256。
  *
  * 设计:
- *   - publish 成功后,把当前 skill 目录原样复制到 userData/skillhub-snapshots/{name}/
+ *   - publish 成功后,把当前 skill 目录原样复制到该账号的 skillhub-snapshots/{name}/
  *     (使用 base64url(name) 做目录名,避免 ' / ' 这种少见但合法的 skill 名打穿)
  *   - 每个 skill 只保留最新一份(覆盖),不分版本
  *   - 排除规则 = folderHash 一致(明确高风险 / 平台噪声路径),保证 hash 对得上
@@ -18,9 +18,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getUserDataDir } from '../userDataPath';
+import { ownerScopedPath } from '../dataOwnerPath';
 
 import { createLogger, maskPath } from '../logger';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
+import { isPathWithin } from './skillPathPolicy';
 
 const log = createLogger('skillhub:snapshot');
 
@@ -34,20 +36,25 @@ function safeDirName(name: string): string {
   return Buffer.from(name, 'utf8').toString('base64url');
 }
 
-function snapshotsRoot(): string {
-  return path.join(getUserDataDir(), 'skillhub-snapshots');
+export function getSnapshotPath(name: string, ownerId?: string | null): string {
+  const profile = getUserDataDir();
+  const root = ownerId ? ownerScopedPath(profile, ownerId) : profile;
+  return path.join(root, 'skillhub-snapshots', safeDirName(name));
 }
 
-export function getSnapshotPath(name: string): string {
-  return path.join(snapshotsRoot(), safeDirName(name));
-}
-
-export function snapshotExists(name: string): boolean {
+function readableSnapshotPath(name: string, ownerId?: string | null): string | null {
   try {
-    return fs.statSync(getSnapshotPath(name)).isDirectory();
-  } catch {
-    return false;
-  }
+    if (ownerId !== undefined && !ownerId) return null;
+    const snapshot = getSnapshotPath(name, ownerId);
+    const profile = getUserDataDir();
+    const physical = path.join(fs.realpathSync.native(profile), path.relative(profile, snapshot));
+    return fs.realpathSync.native(snapshot) === physical && fs.lstatSync(snapshot, { bigint: true }).isDirectory()
+      ? physical : null;
+  } catch { return null; }
+}
+
+export function snapshotExists(name: string, ownerId?: string | null): boolean {
+  return readableSnapshotPath(name, ownerId) !== null;
 }
 
 // ── 排除规则(与 folderHash 一致) ────────────────────────────────────────────
@@ -76,6 +83,53 @@ async function copyDir(src: string, dst: string, rootDir = src): Promise<void> {
   }
 }
 
+/** Capture immutable package bytes for an attached Host without following mutable links. */
+export function readPublishFile(root: string, file: string, remaining = 50 * 1024 * 1024): Buffer {
+  const resolved = fs.realpathSync.native(file);
+  if (!isPathWithin(root, resolved)) throw new Error('Skill file moved outside its source');
+  const entry = fs.lstatSync(file, { bigint: true });
+  if (!entry.isFile() || entry.ino <= 0n || entry.size > BigInt(remaining)) throw new Error('Invalid Skill file');
+  const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (opened.ino !== entry.ino || opened.dev !== entry.dev || !opened.isFile()) throw new Error('Skill file changed');
+    const data = Buffer.alloc(Number(entry.size));
+    let offset = 0;
+    while (offset < data.length) {
+      const count = fs.readSync(fd, data, offset, data.length - offset, offset);
+      if (!count) throw new Error('Skill file changed');
+      offset += count;
+    }
+    const end = fs.fstatSync(fd, { bigint: true });
+    if (end.size !== entry.size || end.ctimeNs !== entry.ctimeNs || end.mtimeNs !== entry.mtimeNs
+      || fs.realpathSync.native(file) !== resolved) throw new Error('Skill file changed');
+    return data;
+  } finally { fs.closeSync(fd); }
+}
+
+export function stagePublishSnapshot(source: string, destination: string, check: () => void): void {
+  const canonical = fs.realpathSync.native(source);
+  let files = 0, bytes = 0;
+  const walk = (dir: string, target: string): void => {
+    if (!isPathWithin(canonical, fs.realpathSync.native(dir))) throw new Error('Skill directory changed');
+    check();
+    fs.mkdirSync(target, { mode: 0o700 });
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (isIgnoredSkillPackagePath(path.relative(canonical, file).split(path.sep).join('/'))) continue;
+      const out = path.join(target, entry.name);
+      if (entry.isDirectory()) walk(file, out);
+      if (!entry.isFile()) continue;
+      if (++files > 2_000) throw new Error('Skill has too many files');
+      const data = readPublishFile(canonical, file, 50 * 1024 * 1024 - bytes);
+      bytes += data.length;
+      check();
+      fs.writeFileSync(out, data, { mode: 0o600, flag: 'wx' });
+    }
+  };
+  walk(canonical, destination);
+}
+
 async function rmDir(dir: string): Promise<void> {
   try {
     await fs.promises.rm(dir, { recursive: true, force: true });
@@ -85,13 +139,13 @@ async function rmDir(dir: string): Promise<void> {
 }
 
 /**
- * 把 absolutePath 整个目录原样拷到 userData/skillhub-snapshots/{name}/。
+ * 把 absolutePath 拷到指定账号的快照目录，无账号的独立调用沿用旧路径。
  * 已存在则先整体删掉再写,保证不会留旧文件残骸。
  *
  * 失败抛错,调用方决定是否吞掉(publish 流程吞)。
  */
-export async function writeSnapshot(absolutePath: string, name: string): Promise<void> {
-  const dst = getSnapshotPath(name);
+export async function writeSnapshot(absolutePath: string, name: string, ownerId?: string | null): Promise<void> {
+  const dst = getSnapshotPath(name, ownerId);
   await rmDir(dst);
   await copyDir(absolutePath, dst);
   log.info(`wrote snapshot for ${name} → ${dst}`);
@@ -180,10 +234,11 @@ async function listFiles(
         continue;
       }
       if (!e.isFile()) continue;
-      const stat = await fs.promises.stat(full);
-      if (skip?.(rel, stat.size)) continue;
+      const { size: byteSize } = await fs.promises.stat(full, { bigint: true });
+      const size = Number(byteSize);
+      if (skip?.(rel, size)) continue;
       const sha256 = await streamSha256(full);
-      map.set(rel, { relPath: rel, size: stat.size, sha256 });
+      map.set(rel, { relPath: rel, size, sha256 });
     }
   }
 
@@ -280,12 +335,13 @@ export async function computeTwoDirDiff(
 export async function computeSnapshotDiff(
   absolutePath: string,
   name: string,
+  ownerId?: string | null,
 ): Promise<SnapshotDiffResult> {
-  if (!snapshotExists(name)) {
+  const snapshotDir = readableSnapshotPath(name, ownerId);
+  if (!snapshotDir) {
     log.info(`no snapshot for ${name}`);
     return { hasSnapshot: false, changes: [] };
   }
-  const snapshotDir = getSnapshotPath(name);
   const changes = await computeTwoDirDiff(snapshotDir, absolutePath);
 
   log.info(

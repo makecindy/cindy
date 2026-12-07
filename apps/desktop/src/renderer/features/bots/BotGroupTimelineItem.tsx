@@ -43,7 +43,8 @@ import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-re
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, botGroupThreadShareLabel } from './BotGroupThreadViews';
 import { toast } from '@/lib/toast';
-import { editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
+import { discardFailedBotGroupSend, editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -53,6 +54,7 @@ import { ShareMessageCheckbox } from '@/components/chat/ShareMessageCheckbox';
 import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SHARE_CONTINUED_ATTR,
   SHARE_EXCLUDE_ATTR,
@@ -985,6 +987,7 @@ export const BotGroupTimelineItem = memo(BotGroupTimelineItemImpl);
 /** Queue feedback shares the same message row, so receipts do not remount its content. */
 function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; readOnly?: boolean; align?: 'start' | 'end' }) {
   const { t } = useTranslation();
+  const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
   const [slow, setSlow] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -1009,7 +1012,8 @@ function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGr
         <div role="alert" className={cn('flex flex-wrap items-center gap-2', align === 'start' ? 'justify-start' : 'justify-end')}>
           <span className="flex select-none items-center gap-1 text-12 leading-[1.33] text-[var(--text-danger)]">
             <CircleAlert size={13} aria-hidden className="shrink-0" />
-            {t('bots.groupChat.outbox.failed')}
+            {entry.errorKey === 'newChat.remoteOutbox.deliveryUnconfirmed'
+              ? t('newChat.remoteOutbox.deliveryUnconfirmed') : t('bots.groupChat.outbox.failed')}
           </span>
           <Button
             variant="secondary"
@@ -1031,6 +1035,26 @@ function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGr
             <Button variant="secondary" size="sm" compact type="button" disabled={readOnly || editing} onClick={() => retryBotGroupSend(entry.input.groupId, entry.input.clientId)}>
               <RefreshCcw size={13} />
               {t('bots.retry')}
+            </Button>
+          ) : null}
+          {entry.entryRevision !== undefined && confirmation ? (
+            <Button
+              variant="secondary" size="sm" compact type="button" disabled={readOnly || editing}
+              onClick={async () => {
+                const owner = getDataOwnerGeneration();
+                setEditing(true);
+                try {
+                  if (await confirmation.confirm({
+                    title: t('newChat.remoteOutbox.deleteConfirmTitle'),
+                    confirmText: t('newChat.remoteOutbox.delete'),
+                    cancelText: t('newChat.remoteOutbox.cancel'),
+                    confirmVariant: 'destructive',
+                  })) await discardFailedBotGroupSend(entry, owner);
+                } catch { toast.error(t('newChat.remoteOutbox.other')); }
+                finally { setEditing(false); }
+              }}
+            >
+              {t('newChat.remoteOutbox.delete')}
             </Button>
           ) : null}
         </div>
