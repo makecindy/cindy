@@ -11157,7 +11157,7 @@ function reconcilePendingInteractions(
         && !authoritativePermissionIds.has(inFlightRequestId)) {
         if (authoritativePermissionIds.size > 0) {
           rearmPermissionResponseGuard(sessionId, inFlightRequestId);
-        }
+        } else {
           releaseOwnedPermissionResponseGuard(sessionId, inFlightRequestId);
         }
       }
