@@ -12,6 +12,7 @@ import {
   RemoteProvidersDataProvider,
   remoteProvidersPageReadable,
   useRemoteProvidersPageSource,
+  type RemotePageShown,
 } from './remoteProvidersPageSource';
 import type { CloudAuthorizationProps } from './useCloudAuthorization';
 
@@ -54,18 +55,26 @@ export function RemoteProvidersPage({ management = true, ...props }: Props) {
     );
   // While reading, the settings page's own notice says so.
   if (catalog.status !== 'ready') return null;
-  return <RemoteProvidersContent deviceId={props.deviceId} catalog={catalog} />;
+  return (
+    <RemoteProvidersContent
+      deviceId={props.deviceId}
+      catalog={catalog}
+      shown={{ online: props.online, active: props.active }}
+    />
+  );
 }
 
 function RemoteProvidersContent({
   deviceId,
   catalog,
+  shown,
 }: {
   deviceId: string;
   catalog: ReturnType<typeof useCloudProviderCatalog>;
+  shown: RemotePageShown;
 }) {
   const { t } = useTranslation();
-  const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource(deviceId, catalog);
+  const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource(deviceId, catalog, shown);
   return (
     <RemoteProvidersDataProvider data={data}>
       <ModelSettingsSourceContext.Provider value={modelSettings}>

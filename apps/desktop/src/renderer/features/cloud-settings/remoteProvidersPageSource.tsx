@@ -13,13 +13,14 @@ import type {
 import { useDeviceProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import type { ProviderShareSource } from '@/features/provider-share/providerShareSource';
 import type { ReceivedSnapshot } from '@/features/provider-share/providerShareStore';
-import type { ModelAccessStatus } from '../../../shared/modelAccess';
+import type { ByokStatus, ModelAccessStatus } from '../../../shared/modelAccess';
 import { MODEL_GROUPS_DEFAULTS } from '../../../shared/modelGroups';
 import type {
   CloudProviderSettingsOp,
   CloudProviderSettingsRequest,
 } from '../../../shared/cloudProviderSettings';
 import type { useCloudProviderCatalog } from './cloudProviderCatalog';
+import { isForeground } from './foreground';
 
 type Catalog = ReturnType<typeof useCloudProviderCatalog>;
 type ShareCommand = Extract<CloudProviderSettingsRequest, { op: 'share' }>['command'];
@@ -250,8 +251,48 @@ const remoteHooks = {
   useXdAssetPrimaryAction: () => null,
 } as unknown as ProvidersPageHooks;
 
+/** Whether the page is on screen: its instance online and its section the one shown. */
+export interface RemotePageShown {
+  online: boolean;
+  active: boolean;
+}
+
+/**
+ * The instance's BYOK status at the previous remote page's pace (engineering-conventions §8).
+ * The page asks every 5 s, the pace of this computer's own IPC. The instance is asked only while
+ * the page is online, its section is shown and its window is in front of the user, and then at
+ * most every 5 s while a connection is pending and every 15 s once none is; one read at a time.
+ * Any other call answers with the last status read (or fails before the first one), so a page
+ * coming back to the front reads again on its next ask once the interval has passed.
+ */
+function byokStatusReader(
+  send: () => Promise<unknown>,
+  shown: { current: RemotePageShown },
+): () => Promise<ByokStatus> {
+  let last: { at: number; status: ByokStatus } | null = null;
+  let reading: Promise<ByokStatus> | null = null;
+  return () => {
+    if (reading) return reading;
+    const { online, active } = shown.current;
+    const pending = !last || last.status.providers.some((item) => item.state === 'pending');
+    const due = !last || Date.now() - last.at >= (pending ? 5_000 : 15_000);
+    if (!online || !active || !isForeground() || !due)
+      return last ? Promise.resolve(last.status) : Promise.reject(new Error('[UNAVAILABLE] not read yet'));
+    reading = send()
+      .then((value) => {
+        const status = value as ByokStatus;
+        last = { at: Date.now(), status };
+        return status;
+      })
+      .finally(() => {
+        reading = null;
+      });
+    return reading;
+  };
+}
+
 /** The page's calls against the instance: its reads over the provider settings channel, no writes. */
-function remoteApi(catalog: { current: Catalog }): ProvidersPageSourceApi {
+function remoteApi(catalog: { current: Catalog }, shown: { current: RemotePageShown }): ProvidersPageSourceApi {
   const send = (request: Parameters<Catalog['send']>[0]) =>
     catalog.current.send(request).then((receipt) => receipt.value);
   const accountUsage: AccountUsageReader = async ({ providerId, forceRefresh }) =>
@@ -262,7 +303,7 @@ function remoteApi(catalog: { current: Catalog }): ProvidersPageSourceApi {
       listProviderPresets: () => send({ op: 'presets' }),
     }),
     modelAccess: refusing<ProvidersPageApi['modelAccess']>({
-      getByokStatus: () => send({ op: 'byok', action: 'status' }),
+      getByokStatus: byokStatusReader(() => send({ op: 'byok', action: 'status' }), shown),
     }),
     modelGroups: refusing(),
     subscriptionAccounts: refusing(),
@@ -350,15 +391,17 @@ function useRemoteShares(catalog: Catalog, deviceId: string): ReceivedSnapshot {
  * Another device's providers through this computer's page, read only. The page is keyed by its
  * device, so the source and its hooks stay the same for the page's lifetime.
  */
-export function useRemoteProvidersPageSource(deviceId: string, catalog: Catalog) {
+export function useRemoteProvidersPageSource(deviceId: string, catalog: Catalog, shown: RemotePageShown) {
   const latest = useRef(catalog);
   latest.current = catalog;
+  const shownNow = useRef(shown);
+  shownNow.current = shown;
   const shares = useRemoteShares(catalog, deviceId);
   const supportedKey = catalog.supportedOps.join(',');
   const source = useMemo<ProvidersPageSource>(
     () => ({
       target: { kind: 'remote', deviceId },
-      api: remoteApi(latest),
+      api: remoteApi(latest, shownNow),
       hooks: remoteHooks,
       can: remoteProvidersPageCan(supportedKey ? supportedKey.split(',') : []),
     }),

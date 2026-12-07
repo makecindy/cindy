@@ -273,6 +273,19 @@ function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
   };
 }
 
+const organization = {
+  id: 'org-1', name: 'Team gateway', source: 'organization', agents: ['pi'], auth: { method: 'apiKey' },
+  routing: {}, models: { pi: [{ id: 'o1', name: 'Org model' }] }, connected: true,
+} as unknown as ProviderView;
+
+function shownPage(selected: string, online: boolean, active: boolean) {
+  return (
+    <MemoryRouter initialEntries={[`/cloud-settings?connect=${selected}`]}>
+      <RemoteProvidersPage client={{} as CloudSettingsClient} name="Cloud" online={online} active={active} deviceId={DEVICE} />
+    </MemoryRouter>
+  );
+}
+
 function renderPage(providers: ProviderView[], selected: string, supportedOps?: string[]) {
   (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance(providers, supportedOps));
   return render(
@@ -368,6 +381,55 @@ describe('remote providers page', () => {
     expect(calledLocalReads()).toEqual([]);
     // Links open on this computer.
     expect(localCalls().filter((call) => call !== 'openExternal')).toEqual([]);
+  });
+
+  describe('BYOK status reads', () => {
+    const advance = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    const byokReads = () => requests.filter((request) => request === 'byok:status').length;
+    const open = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+      (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance([xd, organization]));
+      const view = render(shownPage(organization.id, true, true));
+      await advance(1_000);
+      return view;
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // The local page asks every 5 s; another device is asked as the previous page did (§8.7). Offline,
+    // the instance's channel already sends nothing; that case guards it.
+    it('reads a settled status at most every 15 s', async () => {
+      await open();
+      expect(byokReads()).toBe(1);
+      await advance(59_000);
+      expect(byokReads()).toBeGreaterThan(1);
+      expect(byokReads()).toBeLessThanOrEqual(5);
+    });
+
+    it.each([
+      ['offline', false, true],
+      ['in another section', true, false],
+    ] as const)('stops reading once the page is %s', async (_name, online, active) => {
+      const view = await open();
+      expect(byokReads()).toBe(1);
+      view.rerender(shownPage(organization.id, online, active));
+      await advance(60_000);
+      expect(byokReads()).toBe(1);
+    });
+
+    it('stops reading while its window is behind others', async () => {
+      await open();
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      try {
+        await advance(60_000);
+        expect(byokReads()).toBe(1);
+      } finally {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      }
+    });
   });
 
   it('shows the instance list and Cindy AI state', async () => {
