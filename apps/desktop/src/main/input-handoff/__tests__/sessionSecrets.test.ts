@@ -317,6 +317,30 @@ describe('代输入 secrets', () => {
     expect(isHumanDesktopInputActive()).toBe(false);
   });
 
+  // 2026-12-07 real run: a rejected password brought the same form back with "The password does not match…" in a
+  // plain box, not an alert; the owner on another computer saw an empty form again and no reason.
+  it('shows what the page says when the same form comes back after an answer', async () => {
+    const page = loginPage();
+    const snapshot = page.driver.snapshot;
+    let rejected = false;
+    page.driver.snapshot = async (...args) => {
+      const raw = await snapshot(...args);
+      if ('error' in raw || !rejected) return raw;
+      return { ...raw, nodes: [raw.nodes[0], node('0.9', 'AXStaticText', { value: 'The password does not match the account.' }), ...raw.nodes.slice(1)] };
+    };
+    page.driver.act = async (request) => {
+      if (request.kind === 'press') rejected = true;
+      return { ok: true };
+    };
+    const { session, latest } = start(page.driver);
+    await session.start();
+    await session.submit(answer(latest()));
+    expect(latest()).toMatchObject({ phase: 'ready' });
+    expect(latest().controls[0]).toEqual({ id: 'said0', kind: 'note', tone: 'error', text: 'The password does not match the account.' });
+    expect(latest().controls.filter((c) => c.kind === 'text')).toHaveLength(2);
+    session.cancel();
+  });
+
   it('fills nothing when the page changed after the owner saw it', async () => {
     const page = loginPage();
     const { session, latest } = start(page.driver);

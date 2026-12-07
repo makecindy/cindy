@@ -144,14 +144,12 @@ const HANDOFF_WINDOW_OPS = new Set([
 ]);
 
 /**
- * A window lease may paste what the viewer copied into the window (a password from the viewer's own
+ * A window lease may paste text the viewer copied into the window (a password from the viewer's own
  * password manager): written to this computer's clipboard and pasted with the shortcut, which input
  * keeps inside the window. Nothing of this computer's clipboard goes back, and nothing syncs.
  */
-function handoffPaste(request: { op: string; action?: unknown; sync?: unknown }): boolean {
-  if (request.op === 'clipboard') return request.action === 'paste';
-  return request.op === 'clipboardContent' && request.sync !== true
-    && ['begin', 'write', 'commit', 'cancel'].includes(request.action as string);
+function handoffPaste(request: { op: string; action?: unknown }): boolean {
+  return request.op === 'clipboard' && request.action === 'paste';
 }
 
 export interface DesktopOfferIceContext {

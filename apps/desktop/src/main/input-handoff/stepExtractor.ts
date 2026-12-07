@@ -342,7 +342,11 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       const frameOrigin = frameArea?.url ? classifyOrigin(frameArea.url, browser).origin : undefined;
       // Read back by position in `keptHidden` (session.ts), which leaves the name out.
       const identity = JSON.stringify([node.domId, node.fp, label, stable ? null : node.ref, frameOrigin]);
-      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, identity, secure: !!node.secure, ...(frameOrigin ? { frameOrigin } : {}) });
+      // The browser's own view of the page (what the agent reads) may name the field by its placeholder or its visible
+      // label, where accessibility here names it by its title ("Username" there, "Your username" here).
+      const names = [...new Set([node.titleElement, node.title, node.desc, node.placeholder, node.help, nearbyLabel(node, textNodes, index)]
+        .filter((name): name is string => !!name?.trim()).map(clip))];
+      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, identity, secure: !!node.secure, names, ...(frameOrigin ? { frameOrigin } : {}) });
       refs.set(controlId, node.ref);
       return;
     }
@@ -569,10 +573,19 @@ function warnForEmbeddedPasswords(source: InputHandoffSource, controls: ScreenCo
 
 const sameLabel = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
 
-/** The field the agent named: its exact label, else the one label that differs only in case or spacing. */
-function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, label: string) {
+/**
+ * The field the agent named: its exact label, else the one label that differs only in case or spacing, else the one
+ * field that goes by that name another way (placeholder, title, visible label). Two candidates are never a match.
+ */
+function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, label: string, bindings: Map<string, ControlBinding>) {
   const exact = fields.filter((c) => c.label === label);
-  return exact.length ? exact : fields.filter((c) => sameLabel(c.label, label));
+  if (exact.length) return exact;
+  const loose = fields.filter((c) => sameLabel(c.label, label));
+  if (loose.length) return loose;
+  return fields.filter((c) => {
+    const binding = bindings.get(c.id);
+    return binding?.kind === 'text' && !!binding.names?.some((name) => sameLabel(name, label));
+  });
 }
 
 /**
@@ -621,7 +634,7 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   const used = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
-    const matches = field.targets.map((target) => planTargets(fields, target.label));
+    const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
     if (!matches.length || matches.some((items) => items.length !== 1)) return false;
     const originals = matches.map((items) => items[0]);
     const bindings = originals.map((c) => step.bindings.get(c.id));

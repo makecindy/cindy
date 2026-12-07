@@ -268,6 +268,20 @@ const formFields = (step: ExtractedStep): string => JSON.stringify(step.shown
   .sort());
 const askingNothing = (step: ExtractedStep): ExtractedStep => ({ ...step, shown: [] });
 
+/**
+ * The same form came back after an answer: what the page says now that it did not say when the form was first
+ * asked ("The password does not match…") is why, though the page did not mark it as an alert. Shown to the owner
+ * only, never the agent; the page's own error lines are already there.
+ */
+function withNewMessages(step: ExtractedStep, before: ReadonlySet<string>): ExtractedStep {
+  const labels = new Set(step.controls.flatMap((control) => (control.kind === 'note' ? [] : [control.label])));
+  const shownErrors = new Set(step.shown.flatMap((control) => (control.kind === 'note' ? [control.text] : [])));
+  const fresh = [...new Set(step.texts)].filter((text) =>
+    !before.has(text) && !labels.has(text) && !shownErrors.has(text) && text.length >= 8).slice(0, 2);
+  if (!fresh.length) return step;
+  return { ...step, shown: [...fresh.map((text, i) => ({ id: `said${i}`, kind: 'note' as const, tone: 'error' as const, text })), ...step.shown] };
+}
+
 /** What the owner would be asked, ignoring what they typed; the ids bind an open form to its fields. */
 const fieldShape = (step: ExtractedStep): string =>
   JSON.stringify(step.shown.map((control) => (control.kind === 'text'
@@ -340,6 +354,8 @@ export class InputHandoffSession {
   private fieldPlanSurface: string | undefined;
   private fieldPlanRetired = false;
   private fieldPlanUnmatched = false;
+  /** What the page said when each form was first asked, so a message it shows after an answer can be told apart. */
+  private readonly formTexts = new Map<string, Set<string>>();
   private shownLast: HandoffResult['shown'];
   private liveViewOpened = false;
   /** The owner has been asked something, so a screen with nothing to ask means they finished it. */
@@ -625,7 +641,10 @@ export class InputHandoffSession {
         this.publish('ready');
         return true;
       }
-      const next = settledForm(settled, current) ? askingNothing(settled) : settled;
+      const next = settledForm(settled, current) ? askingNothing(settled)
+        : ok && actionable(settled) && formFields(settled) === formFields(current)
+          ? withNewMessages(settled, this.formTexts.get(formFields(current)) ?? new Set(current.texts))
+          : settled;
       if (outcome !== 'origin_changed') this.stepNumber++;
       if (!ok) this.failure = outcome === 'origin_changed' ? 'origin_changed' : 'action_failed';
       if (outcome === 'origin_changed' && !actionable(next)) {
@@ -798,7 +817,10 @@ export class InputHandoffSession {
       return;
     }
     this.asked = true;
-    if (actionable(step)) this.askedStep = step;
+    if (actionable(step)) {
+      this.askedStep = step;
+      if (!this.formTexts.has(formFields(step))) this.formTexts.set(formFields(step), new Set(step.texts));
+    }
     if (this.stepNumber === 0) this.stepNumber = 1;
     if ((!suppressAutoFinish || this.doneOutside) && this.shouldFinish(step)) {
       this.finishingUntil = this.now() + (this.options.finishingDelayMs ?? 3000);

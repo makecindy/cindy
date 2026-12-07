@@ -819,7 +819,8 @@ export function RemoteDesktopViewerWindow() {
             {!handoffView && preference('clipboardSync')}
             {state && (
               <>
-                {(state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                {/* A 代输入 window view pastes text only (the paste shortcut does the same). */}
+                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
                   <div className="flex gap-2">
                     {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
                       <Button
