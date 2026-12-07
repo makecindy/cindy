@@ -204,43 +204,44 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
   });
 
-  it('keeps a worker task with its own worker instead of doing the work in the lead session', () => {
+  it('leaves the work to a user-designated worker instead of taking it over', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
 
-    expect(prompt).toContain('2a. The worker that owns a task handles the follow-ups on it');
-    expect(prompt).toContain('send it to that same worker with send_to_worker');
-    // 2026-10-25 / 10-29 / 10-30 用户三次纠正：Lead 不得自己动手改代码或代做，
-    // 包括 worker 停机、忙、队列满时——只能排队并告知，或报告当前接不了。
-    expect(prompt).toContain('Never make that change yourself');
-    expect(prompt).toContain('not even while the worker is busy, stopped, or its queue is full');
-    expect(prompt).toContain('queue the request and tell the user it is queued');
-    expect(prompt).toContain('or report that it cannot be taken now');
-    // 归属边界：与任何 Worker 任务无关的问答仍由 Lead 直接回答，别把全部消息都转出去。
-    expect(prompt).toContain('Follow-ups unrelated to any worker task stay yours');
+    expect(prompt).toContain(
+      '2a. When the user named a Worker for this work, or told you not to do it yourself, do not take it over',
+    );
+    expect(prompt).toContain(
+      'if that Worker cannot take it, say so and let the user decide whether to reassign, wait, or have you do it',
+    );
+    // 2026-12-07 fmfsaisai：禁令只约束「用户已指定 Worker / 明确不要 Lead 接手」。
+    // 10-25 是用户先要求 Lead 直接改崩溃、事后才纠正「这条交给 art」，无条件
+    // 「一行也不行」会与用户自己的直接指示冲突。
+    expect(prompt).not.toContain('not even one line');
+    expect(prompt).not.toContain('even while the worker is busy, stopped');
+    // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，别再回来。
+    expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
+    expect(prompt).not.toContain('closed, and the report is its final word');
+    expect(prompt).not.toContain("do not forward on another order's report");
     // 投递细节由既有修正/中断/队列规则说明，2a 不重复列举（篇幅预算）。
     const rule = prompt.slice(
-      prompt.indexOf('2a. The worker that owns a task'),
+      prompt.indexOf('2a. When the user named a Worker'),
       prompt.indexOf('3. State the task and expected outcome'),
     );
     expect(rule).not.toContain('interrupt_worker');
-    // codex P2（2026-12-07）：2a 走「修正/排队」规则时，若 send_to_worker 回复列出
-    // other_queued_messages，收尾段的例外清单必须允许先对账再结束，否则过期排队单先跑。
+    // codex P2（2026-12-07）：send_to_worker 回复列出 other_queued_messages 时，
+    // 收尾段必须允许先对账排队单再结束，否则过期排队单会先跑。
     expect(prompt).toContain(
       'one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end',
     );
     expect(rule).not.toContain('other_queued_messages');
-    // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，退回所有权规则后再无状态分叉。
-    expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
-    expect(prompt).not.toContain('closed, and the report is its final word');
-    expect(prompt).not.toContain("do not forward on another order's report");
     // 布局：2a 落在 rule 2 与 rule 3 之间，rule 1-4 既有文本不动。
     expect(prompt).toContain('1. Ask about a missing decision only when it changes the assignment.');
     expect(prompt).toContain('3. State the task and expected outcome in one message.');
     expect(prompt).toContain('4. If a worker explicitly asks you to reply via send_to_worker, do so.');
     expect(prompt.indexOf('2. For a multi-role request')).toBeLessThan(
-      prompt.indexOf('2a. The worker that owns a task'),
+      prompt.indexOf('2a. When the user named a Worker'),
     );
-    expect(prompt.indexOf('2a. The worker that owns a task')).toBeLessThan(
+    expect(prompt.indexOf('2a. When the user named a Worker')).toBeLessThan(
       prompt.indexOf('3. State the task and expected outcome'),
     );
   });
@@ -321,18 +322,20 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(workerPrompt).not.toContain('/review');
   });
 
-  it('treats user wording forwarded by the lead as the user speaking', () => {
+  it('keeps forwarded wording inside the task authorization', () => {
     const prompt = renderOrcaWorkerSystemPrompt(workerMeta);
 
     expect(prompt).toContain(
       'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages.',
     );
+    // 2026-12-07 fmfsaisai：转发原文不等于用户本人授权，Worker 侧本轮不动。
     expect(prompt).toContain(
-      "When the lead forwards text the user wrote, read it as the user's own request",
+      'understand the request from the forwarded text as written and act within the task',
     );
     expect(prompt).toContain(
-      'call read_lead_history when it depends on recent Lead-side discussion.',
+      'read_lead_history first when it depends on recent Lead-side discussion.',
     );
+    expect(prompt).not.toContain('read it as the user');
   });
 
   it('keeps the Worker rule concise without the unreachable fallback', () => {
