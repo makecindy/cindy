@@ -159,6 +159,13 @@ import {
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior';
 import {
+  WEB_SEARCH_SETTINGS_GET_CHANNEL,
+  WEB_SEARCH_SETTINGS_RESET_CHANNEL,
+  WEB_SEARCH_SETTINGS_SET_CHANNEL,
+  type WebSearchSettings,
+  type WebSearchSettingsWire,
+} from '../shared/webSearchEngine';
+import {
   MENUBAR_GET_STATE_CHANNEL,
   MENUBAR_SET_ENABLED_CHANNEL,
   type MenubarState,
@@ -2560,6 +2567,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     notifyLinuxCloseBehaviorPromptShown: (): void =>
       ipcRenderer.send(WINDOW_BEHAVIOR_LINUX_CLOSE_BEHAVIOR_SHOWN_CHANNEL),
+  },
+
+  // 选中文字右键「在网页中搜索」的默认搜索引擎;main 校验并持久化,菜单每次点击现读。
+  webSearch: {
+    getSettings: (): Promise<WebSearchSettingsWire> => ipcRenderer.invoke(WEB_SEARCH_SETTINGS_GET_CHANNEL),
+    setSettings: (patch: Partial<WebSearchSettings>): Promise<WebSearchSettingsWire> =>
+      ipcRenderer.invoke(WEB_SEARCH_SETTINGS_SET_CHANNEL, patch),
+    resetSettings: (): Promise<WebSearchSettingsWire> => ipcRenderer.invoke(WEB_SEARCH_SETTINGS_RESET_CHANNEL),
   },
 
   codexMicroGuard: {

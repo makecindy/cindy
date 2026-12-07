@@ -7,6 +7,7 @@ import { useSettingDefinition } from './useSettingDefinition';
  *   - 外部网页:互联网链接。默认系统默认浏览器。
  *   - 内部网页:本地硬盘 HTML 与本机地址(localhost)。默认内置侧边栏浏览器。
  * 右键菜单里始终两种都可临时选,本设置只决定左键直开走哪个。
+ * 第三行「右键网页搜索」决定选中文字右键「在网页中搜索」用的搜索引擎(WebSearchEngineRow)。
  *
  * 存储走 useLinkOpenPreference(localStorage 只存 override,选回默认即清除,
  * 规则 20);每个开关各自「恢复默认」,复用 DefaultOverrideControls。
@@ -28,6 +29,7 @@ import {
 } from '@/hooks/useLinkOpenPreference';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import { WebSearchEngineRow } from './WebSearchEngineRow';
 
 function LinkOpenPreferenceRow({ kind }: { kind: LinkOpenKind }) {
   const { t } = useTranslation();
@@ -73,6 +75,7 @@ export function LinkOpenSection() {
       <SettingsCard>
         <LinkOpenPreferenceRow kind="web" />
         <LinkOpenPreferenceRow kind="local" />
+        <WebSearchEngineRow />
       </SettingsCard>
     </SettingsSection>
   );

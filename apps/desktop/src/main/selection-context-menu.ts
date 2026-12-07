@@ -21,6 +21,11 @@ import {
 
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu.js';
 import {
+  buildWebSearchUrl,
+  DEFAULT_WEB_SEARCH_ENGINE,
+  WEB_SEARCH_PRESET_TEMPLATES,
+} from '../shared/webSearchEngine.js';
+import {
   resolvePreferredSystemLocale,
   resolveSystemLocale,
   type SupportedLocale,
@@ -30,12 +35,13 @@ import {
   type EditableContextMenuLabels,
 } from './editableContextMenuLabels.js';
 
-const SEARCH_URL = 'https://www.bing.com/search?q=';
 const LABEL_PREVIEW_CHARS = 48;
 const SEARCH_QUERY_MAX_CHARS = 2000;
 
 type SupportedPlatform = 'darwin' | 'win32' | 'linux';
 let currentLocale: SupportedLocale | null = null;
+const defaultSearchUrlTemplate = (): string => WEB_SEARCH_PRESET_TEMPLATES[DEFAULT_WEB_SEARCH_ENGINE];
+let searchUrlTemplateProvider: () => string = defaultSearchUrlTemplate;
 
 interface SelectionMenuActions {
   addToChat: () => void;
@@ -117,10 +123,30 @@ function localizedActionLabel(
   return `Search the web for “${preview}”`;
 }
 
+/**
+ * Point web search at the user's chosen engine. The provider is read on every click, so a
+ * settings change applies to the next search without reinstalling window menus.
+ */
+export function setSelectionSearchUrlTemplateProvider(provider: (() => string) | null): void {
+  searchUrlTemplateProvider = provider ?? defaultSearchUrlTemplate;
+}
+
+function currentSearchUrlTemplate(): string {
+  try {
+    return searchUrlTemplateProvider();
+  } catch {
+    // An unreadable setting must not break the menu; search with the default engine instead.
+    return defaultSearchUrlTemplate();
+  }
+}
+
 /** Bound explicit web-search navigation so a whole-page selection cannot create an oversized URL. */
-export function buildSelectionSearchUrl(selectionText: string): string {
+export function buildSelectionSearchUrl(
+  selectionText: string,
+  template: string = currentSearchUrlTemplate(),
+): string {
   const query = selectionText.trim().slice(0, SEARCH_QUERY_MAX_CHARS);
-  return `${SEARCH_URL}${encodeURIComponent(query)}`;
+  return buildWebSearchUrl(template, query);
 }
 
 /** Build the deterministic menu shape; exported for platform regression tests. */

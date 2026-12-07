@@ -3,6 +3,8 @@ import { readAppearanceSettingsState } from '../appearance-settings-store.js';
 import { updateAppearanceFromSettings, resetAppearanceFromSettings } from '../appearance-settings-ipc.js';
 import { readGitSafetySettingsState, writeGitSafetyMode, resetGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { readGoalSettingsState, writeGoalSettings, resetGoalSettings } from '../maker-host/goal-settings-store.js';
+import { readWebSearchSettingsState, resetWebSearchSettings, WebSearchSettingsError, writeWebSearchSettings } from '../web-search-settings-store.js';
+import { WEB_SEARCH_CUSTOM_TEMPLATE_MAX_CHARS, WEB_SEARCH_ENGINE_IDS } from '../../shared/webSearchEngine.js';
 import { readAgentResourceSettingsState, writeAgentResourceSetting, resetAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
 import { notifyAppSettingsChanged } from './changes.js';
 import { runtimeSettingsSections } from './runtime.js';
@@ -85,6 +87,23 @@ export const appSettingsSections: AppSettingsSection[] = [{
   read: async () => readGitSafetySettingsState(),
   update: async (patch, guard) => { guard?.assertUnchanged(); return writeGitSafetyMode(patch.mode as 'off' | 'existing-git' | 'all-projects'); },
   reset: async guard => { guard?.assertUnchanged(); return resetGitSafetySettings(); },
+}, {
+  id: 'web-search', title: '右键网页搜索引擎',
+  description: '选中文字右键「在网页中搜索」使用的搜索引擎（Windows / Linux）：bing（默认）、google、duckduckgo、baidu，或 custom 配合 customUrlTemplate（用 %s 代表搜索词，仅 http/https）。',
+  effective: 'immediate',
+  schema: z.strictObject({ engine: z.enum(WEB_SEARCH_ENGINE_IDS).optional(),
+    customUrlTemplate: z.string().min(1).max(WEB_SEARCH_CUSTOM_TEMPLATE_MAX_CHARS).optional() }),
+  read: async () => readWebSearchSettingsState(),
+  update: async (patch, guard) => {
+    guard?.assertUnchanged();
+    try { writeWebSearchSettings(patch); }
+    catch (error) {
+      // A rejected template leaves the saved choice untouched; tell the caller which rule it broke.
+      if (error instanceof WebSearchSettingsError) return { ok: false, errorCode: 'INVALID_ARGS', message: error.code };
+      throw error;
+    }
+  },
+  reset: async guard => { guard?.assertUnchanged(); return resetWebSearchSettings(); },
 }, {
   id: 'goal-defaults', title: '目标模式默认限制', description: '以后启动目标模式的轮数、token 预算和无进展轮数；null 为不限。', effective: 'new-goals',
   schema: z.strictObject({ maxTurns: z.number().int().positive().nullable().optional(),
