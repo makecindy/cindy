@@ -1,12 +1,16 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
+import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import { findSystemSettingsWindowBounds } from './placement.js';
+import { redact } from '../log-upload/redact.js';
 import { adaptComputerDriverArgs, type ComputerDriverToolSchema } from '../mcp-integrations/computer-contract.js';
+import { callComputerToolWithOutputValidation } from '../mcp-integrations/computer-output.js';
 
 const SYSTEM_CUA_DRIVER_APP_EXECUTABLE = path.join(
   '/Applications',
@@ -58,6 +62,7 @@ interface SwitchLocatorConnection {
   transport: StdioClientTransport;
   session: string;
   toolSchemas: Map<string, ComputerDriverToolSchema>;
+  outputValidators: Map<string, JsonSchemaValidator<unknown>>;
 }
 
 let switchLocatorConnection: SwitchLocatorConnection | null = null;
@@ -117,10 +122,23 @@ function parseMcpResult(result: unknown): unknown {
 }
 
 function parseSuccessfulMcpResult(result: unknown, toolName: string): unknown {
+  const parsed = parseMcpResult(result);
   if (objectValue(result)?.isError === true) {
-    throw new Error(`CuaDriver MCP tool ${toolName} returned an error`);
+    const details = objectValue(parsed);
+    const rawCode = details?.code ?? details?.error;
+    const code = typeof rawCode === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(rawCode)
+      ? redact(rawCode, os.homedir()) : undefined;
+    const text = readArray(result, 'content')
+      .map(objectValue)
+      .find(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())?.text;
+    const rawMessage = typeof details?.message === 'string' && details.message.trim()
+      ? details.message : typeof text === 'string' ? text : undefined;
+    const message = rawMessage ? redact(rawMessage, os.homedir()).trim().slice(0, 512) : undefined;
+    throw Object.assign(new Error(
+      `CuaDriver MCP tool ${toolName} returned an error${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
+    ), code ? { code } : {});
   }
-  return parseMcpResult(result);
+  return parsed;
 }
 
 function isExactCuaDriverSwitch(element: Record<string, unknown>): boolean {
@@ -276,25 +294,31 @@ async function connectSwitchLocator(executable: string): Promise<SwitchLocatorCo
     args: ['mcp'],
     stderr: 'ignore',
   });
+  const jsonSchemaValidator = getSharedMcpJsonSchemaValidator();
   const client = new Client(
     {
       name: 'xdt-computer-permission-switch-locator',
       version: '0.1.0',
     },
-    {
-      jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
-    },
+    { jsonSchemaValidator },
   );
-  const connection = {
+  const connection: SwitchLocatorConnection = {
     client,
     transport,
     session: `xdt-permission-switch-${Date.now()}`,
-    toolSchemas: new Map<string, ComputerDriverToolSchema>(),
+    toolSchemas: new Map(),
+    outputValidators: new Map(),
   };
   try {
     await withTimeout(client.connect(transport), CONNECT_TIMEOUT_MS, 'switch locator startup');
     const { tools } = await withTimeout(client.listTools(), TOOL_TIMEOUT_MS, 'switch locator tools');
-    connection.toolSchemas = new Map(tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]));
+    for (const tool of tools) {
+      connection.toolSchemas.set(tool.name, tool.inputSchema);
+      // Keep the SDK guard for tools that require task-based execution.
+      if (tool.outputSchema && tool.execution?.taskSupport !== 'required') {
+        connection.outputValidators.set(tool.name, jsonSchemaValidator.getValidator(tool.outputSchema));
+      }
+    }
     switchLocatorConnection = connection;
     return connection;
   } catch (error) {
@@ -307,6 +331,21 @@ async function getSwitchLocatorConnection(executable: string): Promise<SwitchLoc
   return switchLocatorConnection ?? connectSwitchLocator(executable);
 }
 
+async function callSwitchLocatorTool(
+  connection: SwitchLocatorConnection,
+  params: CallToolRequest['params'],
+  timeoutLabel: string,
+): Promise<unknown> {
+  const result = await withTimeout(
+    callComputerToolWithOutputValidation(
+      connection.client, params, connection.outputValidators.get(params.name), true,
+    ),
+    TOOL_TIMEOUT_MS,
+    timeoutLabel,
+  );
+  return parseSuccessfulMcpResult(result, params.name);
+}
+
 async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwitchLocationResult> {
   if (process.platform !== 'darwin') return { status: 'unavailable' };
   const executable = resolveSystemCuaDriverExecutable();
@@ -314,14 +353,10 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
 
   const connection = await getSwitchLocatorConnection(executable);
   try {
-    const windowsResult = parseSuccessfulMcpResult(await withTimeout(
-      connection.client.callTool({
-        name: 'list_windows',
-        arguments: { on_screen_only: true, session: connection.session },
-      }),
-      TOOL_TIMEOUT_MS,
-      'System Settings window lookup',
-    ), 'list_windows');
+    const windowsResult = await callSwitchLocatorTool(connection, {
+      name: 'list_windows',
+      arguments: { on_screen_only: true, session: connection.session },
+    }, 'System Settings window lookup');
     const settingsWindow = findSystemSettingsWindow(windowsResult);
     const pid = finiteNumber(settingsWindow?.window.pid);
     const windowId = finiteNumber(settingsWindow?.window.window_id);
@@ -332,26 +367,22 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
       };
     }
 
-    const stateResult = parseSuccessfulMcpResult(await withTimeout(
-      connection.client.callTool({
-        name: 'get_window_state',
-        arguments: adaptComputerDriverArgs('get_window_state', {
-          pid,
-          window_id: windowId,
-          include_screenshot: false,
-          // The locator consumes frames; 0.35+ defaults to Markdown without them.
-          tree_format: 'elements',
-          // Match the stable app row instead of the localized permission-pane
-          // title, while avoiding a walk of the full 400-500 element tree.
-          max_elements: 180,
-          max_depth: 6,
-          query: 'CuaDriver',
-          session: connection.session,
-        }, connection.toolSchemas),
-      }),
-      TOOL_TIMEOUT_MS,
-      'Computer Use switch lookup',
-    ), 'get_window_state');
+    const stateResult = await callSwitchLocatorTool(connection, {
+      name: 'get_window_state',
+      arguments: adaptComputerDriverArgs('get_window_state', {
+        pid,
+        window_id: windowId,
+        include_screenshot: false,
+        // The locator consumes frames; 0.35+ defaults to Markdown without them.
+        tree_format: 'elements',
+        // Match the stable app row instead of the localized permission-pane
+        // title, while avoiding a walk of the full 400-500 element tree.
+        max_elements: 180,
+        max_depth: 6,
+        query: 'CuaDriver',
+        session: connection.session,
+      }, connection.toolSchemas),
+    }, 'Computer Use switch lookup');
     const target = findComputerUseSwitchTarget(windowsResult, stateResult);
     if (target) {
       return {

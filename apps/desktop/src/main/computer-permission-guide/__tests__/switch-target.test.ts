@@ -1,4 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const {
   callToolMock,
@@ -101,6 +106,7 @@ function mockSuccessfulLocate(): void {
 beforeEach(async () => {
   await closeComputerUseSwitchLocator();
   vi.clearAllMocks();
+  callToolMock.mockReset();
   setPlatform('darwin');
   existsSyncMock.mockReturnValue(true);
   clientConnectMock.mockResolvedValue(undefined);
@@ -249,7 +255,7 @@ describe('persistent switch locator connection', () => {
       .mockResolvedValueOnce(windowsResult)
       .mockResolvedValueOnce(stateResult);
 
-    await expect(locateComputerUseSwitchTarget()).rejects.toThrow('list_windows');
+    await expect(locateComputerUseSwitchTarget()).rejects.toThrow('list_windows returned an error: session failed');
     await expect(locateComputerUseSwitchTarget()).resolves.toMatchObject({ status: 'found' });
 
     expect(clientCtorMock).toHaveBeenCalledTimes(2);
@@ -272,6 +278,57 @@ describe('persistent switch locator connection', () => {
     expect(transportCtorMock).toHaveBeenCalledTimes(2);
     expect(clientConnectMock).toHaveBeenCalledTimes(2);
     expect(clientCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['list_windows', 'get_window_state'])('preserves the structured %s error and reconnects on the next locate', async (failedTool) => {
+    const { Client: RealClient } = await vi.importActual<typeof import('@modelcontextprotocol/sdk/client/index.js')>('@modelcontextprotocol/sdk/client/index.js');
+    const servers: Server[] = [];
+    const calls: string[] = [];
+    const windowsSchema = { type: 'object' as const, required: ['windows'], properties: { windows: { type: 'array' } } };
+    const stateSchema = { type: 'object' as const, required: ['elements', 'element_count'], properties: {
+      elements: { type: 'array' }, element_count: { type: 'integer', format: 'uint32' },
+    } };
+    const createTransport = () => {
+      const server = new Server({ name: 'locator-driver', version: '1' }, { capabilities: { tools: {} } });
+      const firstConnection = servers.length === 0;
+      servers.push(server);
+      server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [
+        { name: 'list_windows', inputSchema: { type: 'object' }, outputSchema: windowsSchema },
+        { name: 'get_window_state', inputSchema: { type: 'object' }, outputSchema: stateSchema },
+      ] }));
+      server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+        calls.push(params.name);
+        if (firstConnection && params.name === failedTool) {
+          return { isError: true, content: [], structuredContent: {
+            code: 'ax_window_unresolved',
+            message: 'Cannot read System Settings; token=' + ['example', 'fixture'].join('-'),
+          } };
+        }
+        return { content: [], ...(params.name === 'list_windows' ? windowsResult : stateResult) };
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      void server.connect(serverTransport);
+      return clientTransport as unknown as StdioClientTransport;
+    };
+
+    await vi.mocked(Client).withImplementation((...args) => new RealClient(...args), () =>
+      vi.mocked(StdioClientTransport).withImplementation(createTransport, async () => {
+        try {
+          await expect(locateComputerUseSwitchTarget()).rejects.toMatchObject({
+            code: 'ax_window_unresolved',
+            message: `CuaDriver MCP tool ${failedTool} returned an error (ax_window_unresolved): `
+              + 'Cannot read System Settings; token=<redacted:sensitive-field>',
+          });
+          expect(calls).toEqual(failedTool === 'list_windows' ? ['list_windows'] : ['list_windows', 'get_window_state']);
+          expect(servers).toHaveLength(1);
+          await expect(locateComputerUseSwitchTarget()).resolves.toMatchObject({ status: 'found' });
+          expect(servers).toHaveLength(2);
+          expect(calls.slice(-2)).toEqual(['list_windows', 'get_window_state']);
+        } finally {
+          await closeComputerUseSwitchLocator();
+          await Promise.all(servers.map(server => server.close()));
+        }
+      }));
   });
 
   it('serializes close with locate work and closes idempotently', async () => {
