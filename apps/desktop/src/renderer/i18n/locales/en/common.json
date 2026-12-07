@@ -10293,6 +10293,8 @@
         "mcpUi": "Display interactive pages in the conversation",
         "mcpUiDomains": "Page network domains: {{domains}}",
         "mcpAppOnly": "Page only",
+        "pageBrowserFeatureSummary": "Some pages use {{features}}.",
+        "pageBrowserFeatureDetail": "These features help pages run calculations faster. The same permissions still control which files the plugin can read and which sites it can reach.",
         "pageBrowserFeatures": "{{page}}: {{features}}",
         "pageWorker": "Background threads",
         "pageWasm": "WASM",

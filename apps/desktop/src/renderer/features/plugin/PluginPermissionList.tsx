@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { GhostManifest, GhostPermissionItem } from '../../../shared/ghost';
 import type { GhostInstallUiPresentation } from '../../../shared/ghostInstallConsent';
-import { pageBrowserFeatureLines, permissionItemDetail } from '../../../shared/ghostPermissionDetail';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail } from '../../../shared/ghostPermissionDetail';
 import { permissionItemIcon } from './lib/permissionItemIcon';
 import { usePluginDetailChoice } from './PluginDetailRecord';
 
@@ -66,10 +66,13 @@ export function usePluginDetailPermissionFacts(items: readonly GhostPermissionIt
   ).flatMap(item => item.descriptions);
   const declaredPage = items.find(item => item.key === 'ui:pages');
   const technicalDetail = declaredPage && permissionItemDetail(declaredPage, t);
+  const technicalDetails: string[] = [];
+  if (declaredPage?.pageBrowserFeatures?.length) technicalDetails.push(t('settings.ghosts.perm.pageBrowserFeatureDetail'));
+  if (technicalDetail && !page.descriptions.includes(technicalDetail)) technicalDetails.push(technicalDetail);
   return facts.filter(item => !item.key.startsWith('ui:host:')).map(item =>
     item === page ? {
       ...page, descriptions: [...inlinePositions, ...hostDescriptions, ...page.descriptions],
-      technicalDetails: technicalDetail && !page.descriptions.includes(technicalDetail) ? [technicalDetail] : undefined,
+      technicalDetails,
     } : item,
   );
 }
@@ -154,8 +157,13 @@ export function usePluginConsentPermissionFacts(
     }
   }
   const browserFeatures = pageBrowserFeatureLines(pages?.pageBrowserFeatures, t);
-  descriptions.push(...browserFeatures);
   const overview = [...new Set(descriptions)];
+  const featureSummary = pageBrowserFeatureSummary(pages?.pageBrowserFeatures, t);
+  if (featureSummary) {
+    overview.push(featureSummary);
+    technicalDetails.unshift(t('settings.ghosts.perm.pageBrowserFeatureDetail'));
+  }
+  descriptions.push(...browserFeatures);
   if (domains && domains !== '—') descriptions.push(t('settings.ghosts.perm.mcpUiDomains', { domains }));
   const group: PluginPermissionFact = {
     ...related[0]!,

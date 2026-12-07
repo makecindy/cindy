@@ -10232,6 +10232,8 @@
         "mcpUi": "会話にインタラクティブなページを表示",
         "mcpUiDomains": "ページが接続できるドメイン：{{domains}}",
         "mcpAppOnly": "ページ専用",
+        "pageBrowserFeatureSummary": "一部のページで使用：{{features}}",
+        "pageBrowserFeatureDetail": "ページ内の計算を速くする機能です。プラグインが読み取れるファイルや接続できるサイトは、これまでの権限で決まります。",
         "pageBrowserFeatures": "{{page}}：{{features}}",
         "pageWorker": "バックグラウンドスレッド",
         "pageWasm": "WASM",

@@ -10294,6 +10294,8 @@
         "mcpUi": "Interaktive Seiten in der Unterhaltung anzeigen",
         "mcpUiDomains": "Netzwerkdomains der Seiten: {{domains}}",
         "mcpAppOnly": "Nur Seite",
+        "pageBrowserFeatureSummary": "Einige Seiten verwenden folgende Funktionen: {{features}}.",
+        "pageBrowserFeatureDetail": "Diese Funktionen beschleunigen Berechnungen auf der Seite. Die bisherigen Berechtigungen bestimmen weiterhin, welche Dateien das Plugin lesen und welche Websites es erreichen kann.",
         "pageBrowserFeatures": "{{page}}: {{features}}",
         "pageWorker": "Hintergrundthreads",
         "pageWasm": "WASM",

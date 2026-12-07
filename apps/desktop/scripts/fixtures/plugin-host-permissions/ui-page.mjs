@@ -17,13 +17,20 @@ export default {
       const install = ui.case === 'compute-install';
       if (install) await ui.emit('hostConsent', { compute: true });
       const panel = install ? page.getByRole('alertdialog') : page.locator('main');
-      await panel.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') }).click();
       const worker = await ui.t('settings.ghosts.perm.pageWorker');
       const both = worker + await ui.t('settings.ghosts.installConsent.valueSeparator') + 'WASM';
+      if (install) {
+        const summary = await ui.t('settings.ghosts.perm.pageBrowserFeatureSummary', { features: both });
+        await panel.getByText(summary, { exact: true }).waitFor();
+        assert.doesNotMatch(await panel.innerText(), /ui:\/\//);
+      }
+      await panel.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') }).click();
       for (const [pageUri, features] of [['ui://board/filter', worker], ['ui://board/report', both]]) {
         const text = await ui.t('settings.ghosts.perm.pageBrowserFeatures', { page: pageUri, features });
         await panel.getByText(text, { exact: true }).last().waitFor();
       }
+      await panel.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.infoTitle') }).click();
+      await panel.getByText(await ui.t('settings.ghosts.perm.pageBrowserFeatureDetail'), { exact: true }).waitFor();
       await ui.capture('page-browser-features');
       return;
     }

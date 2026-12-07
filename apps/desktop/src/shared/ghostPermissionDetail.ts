@@ -1,13 +1,21 @@
 import type { GhostPermissionItem } from './ghost.js';
 
-export function pageBrowserFeatureLines(
-  pages: GhostPermissionItem['pageBrowserFeatures'],
-  t: (key: string, args?: Record<string, string>) => string,
-): string[] {
+type PageFeatures = NonNullable<GhostPermissionItem['pageBrowserFeatures']>;
+type Translate = (key: string, args?: Record<string, string>) => string;
+
+function pageFeatureNames(features: PageFeatures[number]['features'], t: Translate): string {
+  return features.map(feature => t('settings.ghosts.perm.' + (feature === 'worker' ? 'pageWorker' : 'pageWasm')))
+    .join(t('settings.ghosts.installConsent.valueSeparator'));
+}
+
+export function pageBrowserFeatureSummary(pages: PageFeatures | undefined, t: Translate): string | undefined {
+  const features = [...new Set(pages?.flatMap(page => page.features))];
+  if (features.length) return t('settings.ghosts.perm.pageBrowserFeatureSummary', { features: pageFeatureNames(features, t) });
+}
+
+export function pageBrowserFeatureLines(pages: PageFeatures | undefined, t: Translate): string[] {
   return (pages ?? []).map(({ uri, features }) => t('settings.ghosts.perm.pageBrowserFeatures', {
-    page: uri,
-    features: features.map(feature => t('settings.ghosts.perm.' + (feature === 'worker' ? 'pageWorker' : 'pageWasm')))
-      .join(t('settings.ghosts.installConsent.valueSeparator')),
+    page: uri, features: pageFeatureNames(features, t),
   }));
 }
 

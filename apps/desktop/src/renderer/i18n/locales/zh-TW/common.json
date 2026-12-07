@@ -10232,6 +10232,8 @@
         "mcpUi": "可在對話中顯示互動頁面",
         "mcpUiDomains": "頁面可連線網域：{{domains}}",
         "mcpAppOnly": "僅頁面可用",
+        "pageBrowserFeatureSummary": "部分頁面會使用：{{features}}",
+        "pageBrowserFeatureDetail": "這些功能能讓頁面算得更快。插件能讀取哪些檔案、能連到哪些網站，仍由原有權限決定。",
         "pageBrowserFeatures": "{{page}}：{{features}}",
         "pageWorker": "背景執行緒",
         "pageWasm": "WASM",

@@ -10394,6 +10394,8 @@
         "mcpUi": "Mostrar páginas interactivas en la conversación",
         "mcpUiDomains": "Dominios de red de las páginas: {{domains}}",
         "mcpAppOnly": "Solo página",
+        "pageBrowserFeatureSummary": "Algunas páginas usan estas funciones: {{features}}.",
+        "pageBrowserFeatureDetail": "Estas funciones agilizan los cálculos en la página. Los permisos existentes siguen determinando qué archivos puede leer el complemento y a qué sitios puede conectarse.",
         "pageBrowserFeatures": "{{page}}: {{features}}",
         "pageWorker": "Hilos en segundo plano",
         "pageWasm": "WASM",

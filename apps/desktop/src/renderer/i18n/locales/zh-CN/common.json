@@ -10232,6 +10232,8 @@
         "mcpUi": "可在对话中显示交互页面",
         "mcpUiDomains": "页面可连接域名：{{domains}}",
         "mcpAppOnly": "仅页面可用",
+        "pageBrowserFeatureSummary": "部分页面会使用：{{features}}",
+        "pageBrowserFeatureDetail": "这些功能能让页面算得更快。插件能读取哪些文件、能访问哪些网站，仍由原有权限决定。",
         "pageBrowserFeatures": "{{page}}：{{features}}",
         "pageWorker": "后台线程",
         "pageWasm": "WASM",

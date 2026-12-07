@@ -10198,6 +10198,8 @@
         "mcpUi": "可於言談中示互動頁面",
         "mcpUiDomains": "頁面可連之網域：{{domains}}",
         "mcpAppOnly": "唯頁面可用",
+        "pageBrowserFeatureSummary": "部分頁面所用：{{features}}",
+        "pageBrowserFeatureDetail": "此功能可使頁中運算更快。法器可讀何檔案、可訪何網站，仍依原有權限。",
         "pageBrowserFeatures": "{{page}}：{{features}}",
         "pageWorker": "背景執行緒",
         "pageWasm": "WASM",

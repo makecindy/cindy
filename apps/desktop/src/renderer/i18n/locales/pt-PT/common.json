@@ -10394,6 +10394,8 @@
         "mcpUi": "Apresentar páginas interativas na conversa",
         "mcpUiDomains": "Domínios de rede da página: {{domains}}",
         "mcpAppOnly": "Apenas a página",
+        "pageBrowserFeatureSummary": "Algumas páginas usam estas funcionalidades: {{features}}.",
+        "pageBrowserFeatureDetail": "Estas funcionalidades aceleram os cálculos na página. As permissões existentes continuam a determinar que ficheiros o plugin pode ler e a que sites pode aceder.",
         "pageBrowserFeatures": "{{page}}: {{features}}",
         "pageWorker": "Threads em segundo plano",
         "pageWasm": "WASM",
