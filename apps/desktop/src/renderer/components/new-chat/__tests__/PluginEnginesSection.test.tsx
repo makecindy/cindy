@@ -163,7 +163,7 @@ import {
   usePluginEngineIdentity,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { matchingHostRoutedPluginHarnesses, PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
@@ -1032,6 +1032,29 @@ describe('host-routed plugin engine trigger', () => {
     renderTrigger(grok, xai.id, grokId, [unrelated, xai]);
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' });
     expect(trigger.textContent).toBe('Grok 4.7');
+  });
+
+  // Unit: the picker and an existing draft must agree on catalog identity,
+  // even when the xAI account's ID has no xai prefix.
+  it('restores a selected non-prefixed xAI account from a BYOK and xAI allowlist', () => {
+    const provider: ProviderView = {
+      ...source('grok-account', row(grokId, 'Grok 4.7'), 'user'),
+      auth: { method: 'oauth', native: 'xai' },
+    };
+    const view = engine('grok-plugin:grok', 'Grok', {
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
+    });
+    const [picked] = matchingHostRoutedPluginHarnesses([view], {
+      providerId: provider.id,
+      capabilities: { codex: { outboundApi: 'openai-responses' } },
+    }, null, provider);
+    expect(picked).toBe(view);
+    const saved = { providerId: pluginEngineHostRoutedProviderId(picked!.key, provider.id), modelId: grokId };
+    const restored = resolveActivePluginEngine([view], saved, undefined, [provider]);
+    expect.soft(restored).toMatchObject({ engine: { providerId: saved.providerId }, modelId: grokId });
+
+    renderTrigger(view, provider.id, grokId, [provider]);
+    expect(screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' }).textContent).toBe('Grok 4.7');
   });
 
   const wireModelId = 'fixture-wire-id';

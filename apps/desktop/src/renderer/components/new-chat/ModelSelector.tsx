@@ -113,6 +113,7 @@ import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
   supportsPluginEngineHostProvider,
@@ -542,9 +543,10 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  if (!engine || !supportsPluginEngineHostProvider(engine, hostProviderId)) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
-  if (!provider) return undefined;
+  if (!provider || !engine || !supportsPluginEngineHostProvider(
+    engine, hostProviderId, id => isHostModelXaiSubscription(id, provider),
+  )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
     if (provider.source !== 'organization') return undefined;
     const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });

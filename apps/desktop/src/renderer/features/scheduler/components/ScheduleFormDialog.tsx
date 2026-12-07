@@ -434,7 +434,7 @@ export function ScheduleFormDialog({
     && (remotePluginCatalogues.get(activeRemotePluginDeviceId) ?? null) === null;
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginDeviceIds.length > 0 || !!pluginEngineChoice)
       ? {

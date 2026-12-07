@@ -360,6 +360,13 @@ function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>)
 
 const BYOK_HOST_PROVIDER_CATEGORY = 'byok';
 
+type HostModelProviderIdentity = { auth?: { native?: string | null } };
+
+/** Prefer the catalog's account identity over the legacy ID heuristic. */
+export function isHostModelXaiSubscription(providerId: string, provider?: HostModelProviderIdentity | null): boolean {
+  return provider ? provider.auth?.native === 'xai' : hasXaiHostProviderId(providerId);
+}
+
 function hasXaiHostProviderId(id: string): boolean {
   return id === 'xai' || id.startsWith('xai-') || id.startsWith('xai~');
 }
@@ -479,9 +486,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     }
   }
   if (entryProtocols.size === 0) return [];
-  const isXaiSubscription = () => provider
-    ? provider.auth?.native === 'xai'
-    : hasXaiHostProviderId(entry.providerId);
+  const isXaiSubscription = () => isHostModelXaiSubscription(entry.providerId, provider);
   return engines.filter((engine) => {
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;

@@ -11,6 +11,7 @@ import {
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isByokRelayOnlyPluginEngine,
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
   isPluginEngineSelectable,
@@ -30,6 +31,7 @@ import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import type { ProviderView } from '@cindy/model-providers';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
 export {
@@ -153,6 +155,7 @@ export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
+  providers?: readonly Pick<ProviderView, 'id' | 'auth'>[],
 ): ActivePluginEngine | null {
   const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
   if (!selection || !key) return null;
@@ -160,7 +163,9 @@ export function resolveActivePluginEngine(
   if (hostProviderId) {
     const engine = engines.find((item) =>
       item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
-    if (!engine || !isPluginEngineSelectable(engine) || !supportsPluginEngineHostProvider(engine, hostProviderId)) {
+    if (!engine || !isPluginEngineSelectable(engine) || !supportsPluginEngineHostProvider(
+      engine, hostProviderId, id => isHostModelXaiSubscription(id, providers?.find(provider => provider.id === id)),
+    )) {
       return null;
     }
     const modelId = selection.modelId?.trim();
