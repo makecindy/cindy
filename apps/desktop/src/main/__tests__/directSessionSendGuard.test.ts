@@ -152,7 +152,10 @@ describe('direct Session.send guard', () => {
     const violations = findDirectSendViolations(program);
 
     expect(violations).toEqual([]);
-  }, 15_000);
+    // 建 TypeScript Program 并跑类型检查是本仓最重的单测之一: 本机约 12.8s,
+    // CI 上与其它 guard 并行时实测 15.3s, 原 15s 预算只差几百毫秒就会红。
+    // 这里只给足预算, 断言与扫描范围不变。
+  }, 30_000);
 });
 
 function findDirectSendViolations(program: ts.Program): SendViolation[] {
