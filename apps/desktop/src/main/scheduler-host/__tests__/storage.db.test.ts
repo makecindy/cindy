@@ -3370,6 +3370,35 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
   }
 });
 
+it('rechecks compact legacy bindings after restore, archive and deletion without a schedule write', async () => {
+  const harness = createStorageHarness();
+  try {
+    const schedule = baseSchedule({ id: 'legacy-compact', name: 'Legacy', workingDir: '/repo' });
+    await harness.storage.insert(schedule);
+    enableLegacySessionFallback(harness, schedule.id);
+    harness.db.run(sql`
+      INSERT INTO sessions (id, title, source, status, workspace_kind, working_dir, created_at, updated_at)
+      VALUES ('legacy-task', '[Schedule] Legacy', 'scheduler', 'archived', 'project', '/repo', 1, 2)
+    `);
+    const load = () => harness.storage.listSidebarIndexRuns({ compact: true });
+    expect(await load()).toEqual([]);
+
+    harness.db.run(sql`UPDATE sessions SET status = 'active' WHERE id = 'legacy-task'`);
+    const restored = await load();
+    expect(restored).toEqual([expect.objectContaining({ sessionId: 'legacy-task', scheduleId: schedule.id })]);
+    expect(await load()).toBe(restored);
+
+    harness.db.run(sql`UPDATE sessions SET status = 'archived' WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual([]);
+    harness.db.run(sql`UPDATE sessions SET status = 'active' WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual(restored);
+    harness.db.run(sql`DELETE FROM sessions WHERE id = 'legacy-task'`);
+    expect(await load()).toEqual([]);
+  } finally {
+    harness.close();
+  }
+});
+
 // 测试价值
 // - 生产入口与可观察结果：DrizzleScheduleStorage.listSidebarIndexRuns({ compact: true }) 与无参全量读取。
 //   验证紧凑模式在保留全部活跃会话（含 running / 未读 / 未恢复失败 / 诊断信息）和有界近期已归档会话的同时，

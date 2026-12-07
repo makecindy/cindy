@@ -10,6 +10,7 @@ import { buildSessionScheduleIndex, type RemoteSessionScheduleInfo } from '@/ses
 const SCHEDULE_INDEX_RUN_LIMIT = 50;
 
 type LoadSessionScheduleIndexOptions = {
+  includeHistory?: boolean;
   throwOnTransientRunListError?: boolean;
   /**
    * 该目标设备当前是否熔断 open(实时查询)。最后一项 listRuns 的超时恰好把
@@ -31,7 +32,9 @@ export async function loadSessionScheduleIndex(
       // Request the opt-in compact projection (active sessions + bounded recent archived,
       // trimmed fields/errorMsg); older Desktop/Host ignores the extra arg and returns full rows.
       return buildLightweightSessionScheduleIndex(
-        await maker.schedule.listSidebarIndexRuns({ compact: true }),
+        await (options.includeHistory
+          ? maker.schedule.listSidebarIndexRuns()
+          : maker.schedule.listSidebarIndexRuns({ compact: true })),
         schedules,
       );
     } catch (error) {
@@ -100,6 +103,8 @@ interface ScheduleIndexThrottleEntry {
 }
 
 const scheduleIndexThrottleEntries = new Map<string, ScheduleIndexThrottleEntry>();
+const scheduleHistoryThrottleEntries = new Map<string, ScheduleIndexThrottleEntry>();
+const scheduleIndexThrottleCaches = [scheduleIndexThrottleEntries, scheduleHistoryThrottleEntries];
 const scheduleIndexInvalidationVersions = new Map<string, number>();
 /**
  * Sessions the last successful index of each device bound to an automation (target sessions and
@@ -157,12 +162,13 @@ function isDeviceOfflineError(error: unknown): boolean {
 export function loadSessionScheduleIndexThrottled(
   key: string,
   load: () => Promise<Map<string, RemoteSessionScheduleInfo>>,
-  options: { force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number } = {},
+  options: { force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number; includeHistory?: boolean } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? SCHEDULE_INDEX_THROTTLE_TTL_MS;
   const failureTtlMs = options.failureTtlMs ?? SCHEDULE_INDEX_FAILURE_TTL_MS;
-  const existing = scheduleIndexThrottleEntries.get(key);
+  const entries = options.includeHistory ? scheduleHistoryThrottleEntries : scheduleIndexThrottleEntries;
+  const existing = entries.get(key);
   if (existing?.pending) {
     if (options.force) existing.invalidated = true;
     // Invalidation can happen after this caller joined (including a blurred
@@ -200,26 +206,26 @@ export function loadSessionScheduleIndexThrottled(
     failedTransient: false,
     failedOffline: false,
   };
-  scheduleIndexThrottleEntries.set(key, entry);
+  entries.set(key, entry);
   promise.then(
     () => {
       entry.pending = false;
       if (entry.invalidated) {
-        if (scheduleIndexThrottleEntries.get(key) === entry) scheduleIndexThrottleEntries.delete(key);
+        if (entries.get(key) === entry) entries.delete(key);
         return;
       }
       // TTL 语义是「完成后 TTL 内复用」:一轮 load 本身耗时较长(1+N 串行)时,
       // 若从启动时刻起算,可复用窗口会被吃掉大半甚至直接过期(review 反馈)。
       // 成功落定时把基准挪到 resolve 时刻;在途期间的复用由单飞(同一 promise)保证。
-      if (scheduleIndexThrottleEntries.get(key) === entry) entry.at = now();
+      if (entries.get(key) === entry) entry.at = now();
     },
     (error) => {
       entry.pending = false;
       if (entry.invalidated) {
-        if (scheduleIndexThrottleEntries.get(key) === entry) scheduleIndexThrottleEntries.delete(key);
+        if (entries.get(key) === entry) entries.delete(key);
         return;
       }
-      if (scheduleIndexThrottleEntries.get(key) === entry) {
+      if (entries.get(key) === entry) {
         entry.failedAt = now();
         // 末项竞态下抛出的是原始 INVOKE_TIMEOUT(见 loadSessionScheduleIndex
         // 注释),此时熔断已 open——补查 store(key 即 deviceId),保证这类失败
@@ -254,17 +260,20 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
   deviceId?: string,
   now: () => number = Date.now,
 ): void {
-  const keys = deviceId === undefined ? [...scheduleIndexThrottleEntries.keys()] : [deviceId];
+  const keys = deviceId === undefined
+    ? new Set([...scheduleIndexThrottleEntries.keys(), ...scheduleHistoryThrottleEntries.keys()])
+    : [deviceId];
   const currentTime = now();
   for (const key of keys) {
-    const entry = scheduleIndexThrottleEntries.get(key);
-    if (!entry) continue;
-    if (entry.failedAt !== null) {
-      if (entry.failedTransient) {
-        invalidateScheduleIndexForDevice(key);
-      }
+    const entries = scheduleIndexThrottleCaches.flatMap(cache => {
+      const entry = cache.get(key);
+      return entry ? [entry] : [];
+    });
+    if (entries.some(entry => entry.failedTransient)) {
+      invalidateScheduleIndexForDevice(key);
       continue;
     }
+    if (!entries.some(entry => entry.failedAt === null)) continue;
     const lastRecoveryAt = lastRecoveryInvalidationAt.get(key);
     if (
       lastRecoveryAt !== undefined
@@ -285,9 +294,9 @@ export function invalidateScheduleIndexesAfterLinkRecovery(
  * 仍离线设备的 30s 负缓存,请求风暴止损失效。
  */
 export function invalidateOfflineScheduleIndexFailureFor(deviceId: string): void {
-  const entry = scheduleIndexThrottleEntries.get(deviceId);
-  if (entry && entry.failedAt !== null && entry.failedOffline) {
-    scheduleIndexThrottleEntries.delete(deviceId);
+  for (const cache of scheduleIndexThrottleCaches) {
+    const entry = cache.get(deviceId);
+    if (entry?.failedOffline) cache.delete(deviceId);
   }
 }
 
@@ -361,9 +370,11 @@ export function deviceHasFailedScheduleInIndexCache(deviceId: string, scheduleId
 export function invalidateScheduleIndexForDevice(deviceId: string): void {
   if (!deviceId) return;
   eventInvalidatedScheduleDevices.delete(deviceId);
-  const entry = scheduleIndexThrottleEntries.get(deviceId);
-  if (entry?.pending) entry.invalidated = true;
-  else scheduleIndexThrottleEntries.delete(deviceId);
+  for (const cache of scheduleIndexThrottleCaches) {
+    const entry = cache.get(deviceId);
+    if (entry?.pending) entry.invalidated = true;
+    else cache.delete(deviceId);
+  }
   scheduleIndexInvalidationVersions.set(
     deviceId,
     (scheduleIndexInvalidationVersions.get(deviceId) ?? 0) + 1,
@@ -383,7 +394,7 @@ export function getScheduleIndexInvalidationVersion(deviceId: string): number {
 /** Clear cache, invalidation generations and binding knowledge (account switch, tests). */
 export function clearSessionScheduleIndexCache(): void {
   scheduleIndexCacheGeneration += 1;
-  scheduleIndexThrottleEntries.clear();
+  for (const cache of scheduleIndexThrottleCaches) cache.clear();
   scheduleIndexInvalidationVersions.clear();
   scheduleBoundSessionsByDevice.clear();
   eventInvalidatedScheduleDevices.clear();
@@ -477,6 +488,7 @@ export async function loadSharedSessionScheduleIndex(
   deviceId: string,
   maker: Pick<MobileMakerTransport, 'schedule'>,
   canStart: () => boolean = () => true,
+  { includeHistory = false }: { includeHistory?: boolean } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   return loadSessionScheduleIndexThrottled(deviceId, () => {
     // Check again when an invalidated in-flight scan finishes. Throw before
@@ -488,15 +500,21 @@ export async function loadSharedSessionScheduleIndex(
       if (!canStart()) {
         // Cancellation is not a device failure: discard this pending entry on
         // settle so the next visible consumer can start immediately.
-        invalidateScheduleIndexForDevice(deviceId);
+        if (includeHistory) {
+          const entry = scheduleHistoryThrottleEntries.get(deviceId);
+          if (entry?.pending) entry.invalidated = true;
+        } else {
+          invalidateScheduleIndexForDevice(deviceId);
+        }
         throw new Error('Schedule index consumer inactive');
       }
       return loadSessionScheduleIndex(maker, {
+        includeHistory,
         throwOnTransientRunListError: true,
         isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
       });
     }).then((index) => {
-      if (cacheGeneration === scheduleIndexCacheGeneration
+      if (!includeHistory && cacheGeneration === scheduleIndexCacheGeneration
         && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
@@ -510,7 +528,7 @@ export async function loadSharedSessionScheduleIndex(
       }
       return index;
     });
-  });
+  }, { includeHistory });
 }
 
 export function invalidateRunningSessionScheduleEntries(

@@ -295,6 +295,20 @@ function legacyTitleWhere() {
   );
 }
 
+function selectLegacySidebarSessions(db: SchedulerDrizzleDb, compact: boolean) {
+  return db
+    .select({
+      id: sessions.id,
+      title: sessions.title,
+      workspaceKind: sessions.workspaceKind,
+      workingDir: sessions.workingDir,
+      updatedAt: sessions.updatedAt,
+    })
+    .from(sessions)
+    .where(compact ? and(legacyTitleWhere(), eq(sessions.status, 'active')) : legacyTitleWhere())
+    .orderBy(asc(sessions.id));
+}
+
 function legacyScheduleNameFromSessionTitle(title: string): string | null {
   if (!title.startsWith(LEGACY_SCHEDULE_TITLE_PREFIX)) return null;
   const name = title.slice(LEGACY_SCHEDULE_TITLE_PREFIX.length).trim();
@@ -1039,7 +1053,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     }
     const generation = this.sidebarIndexGeneration;
     const promise = runAsBackgroundDbRpc(async () => {
-    const revision = await this.readSidebarIndexRevision(compact);
+    const db = this.getDb();
+    const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
+    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact), compactLegacySessions]);
     const cached = this.sidebarIndexCaches[mode];
     if (
       generation === this.sidebarIndexGeneration &&
@@ -1048,7 +1064,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ) {
       return cached.runs;
     }
-    const db = this.getDb();
     let indexedRuns: ScheduleSidebarIndexRun[];
     if (compact) {
       const compactProjection = {
@@ -1338,16 +1353,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
-        : await db
-            .select({
-              id: sessions.id,
-              title: sessions.title,
-              workspaceKind: sessions.workspaceKind,
-              workingDir: sessions.workingDir,
-              updatedAt: sessions.updatedAt,
-            })
-            .from(sessions)
-            .where(compact ? and(legacyTitleWhere(), eq(sessions.status, 'active')) : legacyTitleWhere());
+        : compactLegacySessions ?? await selectLegacySidebarSessions(db, false);
     const legacyRuns: ScheduleSidebarIndexRun[] = [];
 
     for (const session of legacySessions) {

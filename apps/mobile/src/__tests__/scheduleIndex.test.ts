@@ -41,6 +41,32 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('keeps the all-runs history index separate from the compact sidebar index', async () => {
+    const schedule = { id: 'history-schedule', name: 'Review', status: 'active' };
+    const archivedRun = {
+      runId: 'old-run', scheduleId: schedule.id, scheduleName: schedule.name,
+      sessionId: 'old-archive', status: 'success', firedAt: 1, readAt: 2,
+    };
+    const listSidebarIndexRuns = vi.fn(async (options?: { compact?: boolean }) => ({
+      runs: options?.compact ? [] : [archivedRun],
+    }));
+    const maker = { schedule: { list: async () => [schedule], listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    const device = 'history-index-device';
+    const loadHistory = () => loadSharedSessionScheduleIndex(device, maker, undefined, { includeHistory: true });
+
+    expect((await loadSharedSessionScheduleIndex(device, maker)).has('old-archive')).toBe(false);
+    const [history, duplicate] = await Promise.all([loadHistory(), loadHistory()]);
+    expect(history.get('old-archive')?.scheduleId).toBe(schedule.id);
+    expect(duplicate).toBe(history);
+    expect(await loadHistory()).toBe(history);
+    expect((await loadSharedSessionScheduleIndex(device, maker)).has('old-archive')).toBe(false);
+    expect(listSidebarIndexRuns.mock.calls).toEqual([[{ compact: true }], []]);
+
+    invalidateScheduleIndexForDevice(device);
+    await loadHistory();
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps the failure dot only while an unconfirmed failed run remains unread', async () => {
     const index = await loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs: [
       { runId: 'success', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'success', firedAt: 1 },
