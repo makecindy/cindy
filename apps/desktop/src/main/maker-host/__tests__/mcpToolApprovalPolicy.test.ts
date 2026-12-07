@@ -173,6 +173,7 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopClaudeReadOnlyAllowedTools()).toEqual([
       'mcp__cindy__ghost_list',
       'mcp__cindy__ghost_info',
+      'mcp__cindy__ghost_read_result',
       'mcp__cindy__ghost_manual',
       'mcp__cindy__ghost_market_search',
       'mcp__cindy__ghost_forge_guide',
@@ -395,6 +396,8 @@ describe('desktop MCP approval policy', () => {
   });
 
   it('auto-approves read-only discovery entries even on untrusted servers', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy', toolName: 'ghost_read_result' })).toBe('auto-approve');
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'other', toolName: 'ghost_read_result' })).toBe('prompt');
     expect(
       getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_ssh', toolName: 'list_tools' }),
     ).toBe('auto-approve');

@@ -56,6 +56,12 @@ function createStore() {
 }
 
 let store = createStore();
+let epochSequence = 0;
+let resultEpoch = 0;
+const preferenceEpochs = new Map<string, number>();
+export function workdirPluginEpoch(workdir: string | null | undefined, ghostId: string) {
+  return preferenceEpochs.get(JSON.stringify([normalizeWorkdirKey(workdir ?? ''), ghostId])) ?? resultEpoch;
+}
 
 function readPrefs(): GhostWorkdirPrefs {
   store.invalidateIfChanged();
@@ -86,12 +92,14 @@ export function setGhostDisabledForWorkdir(workdir: string, ghostId: string, dis
   if (key.length === 0) throw new Error('workdir must be a non-empty path');
   const current = readPrefs().disabledByWorkdir;
   const ids = new Set(current[key] ?? []);
+  if (ids.has(ghostId) === disabled) return [...ids];
   if (disabled) ids.add(ghostId);
   else ids.delete(ghostId);
   const next = { ...current };
   if (ids.size === 0) delete next[key];
   else next[key] = [...ids].sort();
   store.writePatch({ disabledByWorkdir: next });
+  preferenceEpochs.set(JSON.stringify([key, ghostId]), ++epochSequence);
   log.info('ghost workdir pref updated', { workdirKey: key, ghostId, disabled });
   return next[key] ?? [];
 }
@@ -121,6 +129,8 @@ export async function relocateGhostWorkdirPrefs(fromPart: string, toPart: string
       ),
     };
   }, () => {
+    resultEpoch = ++epochSequence;
+    preferenceEpochs.clear();
     store = createStore();
   });
 }

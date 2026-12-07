@@ -662,6 +662,18 @@ export class GhostManager {
   private ownerContextKey: string;
   private mutationTail: Promise<void> = Promise.resolve();
   private completedMutations = 0;
+  private resultEpoch = 0;
+  private globalResultEpoch = 0;
+  private readonly resultEpochs = new Map<string, number>();
+  private readonly pendingResultScopes = new Map<string, number>();
+
+  resultAuthorizationEpoch(instanceKey: string, contentRelId: string): number | undefined {
+    if (this.pendingResultScopes.has('') || this.pendingResultScopes.has(instanceKey) ||
+        this.pendingResultScopes.has(contentRelId)) return undefined;
+    return Math.max(this.globalResultEpoch, this.resultEpochs.get(instanceKey) ?? 0,
+      this.resultEpochs.get(contentRelId) ?? 0);
+  }
+
   private parsedPackageCache: {
     manifestSource?: 'stored-release';
     packageSha256: string;
@@ -671,6 +683,7 @@ export class GhostManager {
     parsed: ParsedGhostPackage;
   } | null = null;
   private activeMutationContext: {
+    markResultScope: (scope: string) => void;
     ownerContextKey: string;
     contentRoot: string;
     stateRoot: string;
@@ -1183,13 +1196,16 @@ export class GhostManager {
         return { namespace: classification.namespace };
       },
       log: this.options.log,
-      runExclusive: (body) => this.runExclusiveMutation(body),
+      runExclusive: (body) => this.runExclusiveMutation(body, instanceKey ? [instanceKey] : []),
       contentPath: (relId) => this.contentPath(relId),
-      writeReceipt: (relId, receipt) => this.receiptStore.write(receipt, {
-        skillSourceDir: this.contentPath(relId),
-        requireSkillSnapshot: false,
-        relId,
-      }),
+      writeReceipt: (relId, receipt) => {
+        this.activeMutationContext?.markResultScope(relId);
+        return this.receiptStore.write(receipt, {
+          skillSourceDir: this.contentPath(relId),
+          requireSkillSnapshot: false,
+          relId,
+        });
+      },
       writeRegistry: (registry) => {
         this.instanceRegistryStore().write(registry);
         this.instanceRegistryService.replaceCache(registry);
@@ -1268,6 +1284,7 @@ export class GhostManager {
       hasPendingMutationJournal: (id) => this.hasPendingMutationJournal(id),
       isNamespaceMigrationBusy: (id) => this.options.isNamespaceMigrationBusy?.(id) === true,
       beforeNamespaceCommit: (id, committedNamespace) => {
+        this.activeMutationContext?.markResultScope(id);
         this.options.beforeNamespaceCommit?.(id, committedNamespace);
       },
       writeReceiptNamespace: async (id, receipt, committedNamespace) => {
@@ -1386,6 +1403,8 @@ export class GhostManager {
     const next = this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot);
     if (next === this.ownerContextKey) return roots;
     this.assertDisjointRoots(roots.contentRoot, roots.stateRoot);
+    this.globalResultEpoch = ++this.resultEpoch;
+    this.resultEpochs.clear();
     this.ownerContextKey = next;
     this.notificationIndex.dispose();
     this.instanceRegistryService.clear();
@@ -1414,7 +1433,7 @@ export class GhostManager {
       await this.runExclusiveMutation(async () => {
         if (this.currentOwnerContextKey() !== ownerContextKey) return;
         this.recoverInterruptedMutationsSync();
-      });
+      }, ['']);
       await Promise.allSettled([...this.pendingRecoverySideEffects]);
     })();
     this.recoveryRetry = retry;
@@ -1531,7 +1550,7 @@ export class GhostManager {
                   return;
                 }
                 this.completeInterruptedUninstall(id);
-              }).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
+              }, [id]).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
                 id, error: error instanceof Error ? error.message : String(error),
               }));
               this.pendingRecoverySideEffects.add(recovery);
@@ -1688,7 +1707,7 @@ export class GhostManager {
                   assertRecoveryCurrent();
                   this.receiptStore.clearPendingMutationSync(id);
                   this.untrustedApprovals.delete(recoveryKey);
-                }).catch((error) => {
+                }, [id]).catch((error) => {
                   this.options.log?.warn('ghost source archive recovery failed', {
                     id, error: error instanceof Error ? error.message : String(error),
                   });
@@ -2172,10 +2191,20 @@ export class GhostManager {
 
   async runExclusiveMutation<T>(
     operation: (mutation: GhostExclusiveMutation) => Promise<T>,
+    resultScopes: readonly string[] = [],
   ): Promise<T> {
     this.ensureCurrentOwnerContextSync();
     this.notificationIndex.invalidate();
     const queuedOwnerContextKey = this.ownerContextKey;
+    const affected = new Set<string>();
+    const markResultScope = (scope: string) => {
+      if (affected.has(scope)) return;
+      affected.add(scope);
+      this.pendingResultScopes.set(scope, (this.pendingResultScopes.get(scope) ?? 0) + 1);
+      if (scope) this.resultEpochs.set(scope, ++this.resultEpoch);
+      else this.globalResultEpoch = ++this.resultEpoch;
+    };
+    for (const scope of resultScopes) markResultScope(scope);
     const previous = this.mutationTail;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -2195,6 +2224,7 @@ export class GhostManager {
       const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
       this.assertDisjointRoots(contentRoot, stateRoot);
       this.activeMutationContext = {
+        markResultScope,
         ownerContextKey: currentOwnerContextKey,
         contentRoot,
         stateRoot,
@@ -2210,6 +2240,7 @@ export class GhostManager {
       const mutation: GhostExclusiveMutation = {
         writeDisabledMarker: (id) => {
           assertCapabilityActive();
+          markResultScope(id);
           if (!isValidPluginInstallRelId(id) || !this.isRealDirChildRel(id)) {
             throw new Error('ghost disabled marker target is not a managed plugin directory');
           }
@@ -2217,11 +2248,13 @@ export class GhostManager {
         },
         publishTrustedBundledSeed: async (id, sourceDir, options) => {
           assertCapabilityActive();
+          markResultScope(id);
           await this.publishTrustedBundledSeedUnlocked(id, sourceDir, options);
         },
         approveTrustedBundledInstall: async (manifest, markerEnabled, options) => {
           assertCapabilityActive();
           const relId = this.bundledInstallRelId(manifest.id, options?.installedRelId);
+          markResultScope(relId);
           const pendingNamespace = relId === manifest.id && this.isPendingLegacyNamespace(manifest.id);
           if (pendingNamespace) this.ensureNamespaceMigrationCensus();
           const changed = await this.approveTrustedBundledInstallUnlocked(manifest, markerEnabled, {
@@ -2235,10 +2268,12 @@ export class GhostManager {
         },
         removeInstallApproval: async (id) => {
           assertCapabilityActive();
+          markResultScope(id);
           return this.removeInstallApprovalUnlocked(this.resolvePhysicalRelId(id) ?? id);
         },
         uninstall: async (id, options = {}) => {
           assertCapabilityActive();
+          markResultScope(id);
           return this.uninstallUnlocked(id, options);
         },
       };
@@ -2248,6 +2283,11 @@ export class GhostManager {
       this.activeMutationContext = null;
       this.notificationIndex.invalidate();
       this.completedMutations++;
+      for (const scope of affected) {
+        const remaining = this.pendingResultScopes.get(scope)! - 1;
+        if (remaining) this.pendingResultScopes.set(scope, remaining);
+        else this.pendingResultScopes.delete(scope);
+      }
       release();
     }
   }
@@ -2262,7 +2302,7 @@ export class GhostManager {
     failed: string[];
     retryPending: string[];
   }> {
-    return this.runExclusiveMutation(() => this.migrateLegacyApprovalsUnlocked());
+    return this.runExclusiveMutation(() => this.migrateLegacyApprovalsUnlocked(), ['']);
   }
 
   hasPendingLegacyApprovalMigration(): boolean {
@@ -2607,7 +2647,7 @@ export class GhostManager {
       if (out.migrated.length > 0) this.options.onChanged?.(this.list());
       const pending = [...new Set(retryIds)].sort();
       return options.includePending && pending.length > 0 ? { ...out, pending } : out;
-    });
+    }, ids);
   }
 
   private async backfillLegacyApproval(
@@ -3326,7 +3366,7 @@ export class GhostManager {
         }
       }
       return isCurrent();
-    });
+    }, [id]);
   }
 
   async approveUiCapability(id: string, revision: string, isCurrent: () => boolean): Promise<boolean> {
@@ -3341,7 +3381,7 @@ export class GhostManager {
         relId, assertCurrent: () => { if (!isCurrent()) throw new Error('Page capability approval expired'); },
       });
       return isCurrent();
-    });
+    }, [id]);
   }
 
   async setEnabled(
@@ -3356,7 +3396,7 @@ export class GhostManager {
       const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
       if (!enabled && 'ok' in result) await afterDisabled?.();
       return result;
-    });
+    }, [id]);
   }
 
   private async setEnabledUnlocked(
@@ -4069,6 +4109,7 @@ export class GhostManager {
       return { rejection: pendingUninstall ?? { code: 'already-installed', reason: placement.reason } };
     }
     const instanceKey = placement.instanceKey;
+    this.activeMutationContext?.markResultScope(instanceKey);
     const relId = placement.relId;
     const pending = this.receiptStore.readPendingMutationSync(relId);
     if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
@@ -4314,7 +4355,7 @@ export class GhostManager {
   ) {
     return this.runExclusiveMutation(() => opts.withCredentialMutation
       ? opts.withCredentialMutation(() => this.updateUnlocked(lizFilePath, opts))
-      : this.updateUnlocked(lizFilePath, opts));
+      : this.updateUnlocked(lizFilePath, opts), opts.expectedInstalledInstanceId ? [opts.expectedInstalledInstanceId] : []);
   }
 
   private async updateUnlocked(
@@ -4394,6 +4435,8 @@ export class GhostManager {
       this.resolvePhysicalRelId(pluginNewInstallRelId(identity), true) ?? pluginNewInstallRelId(identity);
     const previousRelId = opts.simulatorPreviousRelId;
     const sourceRelId = previousRelId ?? relId;
+    this.activeMutationContext?.markResultScope(relId);
+    this.activeMutationContext?.markResultScope(sourceRelId);
     if (previousRelId !== undefined &&
         (!validSimulatorMigration(previousRelId, manifest.id, opts.namespace) ||
           opts.sourceStateArchiveId !== undefined || this.recoveryEntryKind(this.contentPath(relId)) !== 'missing' ||
@@ -5079,7 +5122,7 @@ export class GhostManager {
   }
 
   async removeInstallApproval(id: string): Promise<boolean> {
-    return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
+    return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id), [id]);
   }
 
   private async removeInstallApprovalUnlocked(id: string): Promise<boolean> {
@@ -5170,7 +5213,7 @@ export class GhostManager {
   }
 
   async uninstall(id: string, options: GhostUninstallOptions = {}) {
-    return this.runExclusiveMutation(() => this.uninstallUnlocked(id, options));
+    return this.runExclusiveMutation(() => this.uninstallUnlocked(id, options), [id]);
   }
 
 

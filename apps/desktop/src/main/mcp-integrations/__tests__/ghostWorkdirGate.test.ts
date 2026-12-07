@@ -20,7 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
@@ -72,6 +72,7 @@ const {
 const handoffHolder = vi.hoisted(() => ({ store: null as unknown }));
 const releaseMutationMock = vi.fn();
 const appSessionBoundaryPendingMock = vi.fn(() => false);
+const resultOwner = vi.fn(() => ({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 }));
 const appVersionMock = vi.fn(() => '2.3.4');
 const captureMutationOwnerMock = vi.fn(() => ({
   mode: 'local' as const,
@@ -142,8 +143,11 @@ vi.mock('../../git-context/githubSetupIpc.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmpUserData, ...parts),
-  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 }),
-  activeOwnerScopeKey: () => 'cloud:member-1:7',
+  getActiveAppSession: () => resultOwner(),
+  activeOwnerScopeKey: () => {
+    const { mode, dataOwnerId, generation } = resultOwner();
+    return [mode, dataOwnerId, generation].join(':');
+  },
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'member-1', ownerGeneration: 7 }),
   isAppSessionBoundaryPending: appSessionBoundaryPendingMock,
 }));
@@ -434,6 +438,7 @@ function clearAllPrefs(): void {
 }
 
 beforeEach(() => {
+  resultOwner.mockReturnValue({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 });
   authorizationRequestMock.mockClear();
   isAuthorizationSessionMock.mockResolvedValue(false);
   fs.mkdirSync(outsideDir, { recursive: true });
@@ -2337,6 +2342,92 @@ describe('Manual-only Ghost discovery and read gates', () => {
 });
 
 describe('ghost_call 兜底拒绝', () => {
+  it.each([
+    { source: 'market', buddy: false, disableInstance: true },
+    { source: 'market', buddy: false, disableInstance: false },
+    { source: 'organization', buddy: false },
+    { source: 'market', buddy: true },
+  ] as const)('scopes cloud $source previews to the live account and installation (separate buddy authorization: $buddy)', async (scenario) => {
+    const { source, buddy } = scenario;
+    const namespace = source === 'organization' ? 'acme' : null;
+    const instanceKey = namespace ? '_ns__acme__art' : '_root__art';
+    const ghost: InstalledGhost = {
+      ...chipGhost('art', ['tool'], { manual: manualOnlyGhost().manifest.manual }) as InstalledGhost,
+      instanceKey, namespace, namespaceState: 'confirmed', dir: path.join(tmpUserData, instanceKey),
+      approval: { state: 'approved', revision: 'rev' },
+      installationSource: namespace ? { kind: 'organization', namespace } : { kind: 'market' },
+      publishingSource: namespace ? { kind: 'unavailable' } : { kind: 'public-market', pluginId: 'art' },
+    };
+    listMock.mockReturnValue([ghost]);
+    const { GhostManager } = await import('../../cindy-brain/GhostManager.js');
+    const { writeTestCindyPackage } = await import('../../cindy-brain/__tests__/cindyPackageFixture.js');
+    const { runGhostSnapshotWorkerRequest } = await import('../../cindy-brain/ghostSnapshotWorkerProcess.js');
+    const root = fs.mkdtempSync(path.join(tmpUserData, 'result-epochs-'));
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'plugins'),
+      mutateSnapshot: async ({ parentDir, ...request }) => { await runGhostSnapshotWorkerRequest(request, parentDir); },
+    });
+    const install = async (id: string) => {
+      const file = await writeTestCindyPackage(path.join(root, id + '.cindy'), {
+        schemaVersion: 2, id, name: id, version: '1.0.0', kind: 'chip', entry: 'main.js',
+        slots: ['tool'], tools: [{ name: 'run', description: 'Run' }],
+      });
+      const installed = await manager.install(file, { namespace });
+      if (!('ghost' in installed)) throw new Error(installed.rejection.reason);
+      return installed.ghost;
+    };
+    ghost.dir = (await install('art')).dir;
+    const other = installedGhostPhysicalRelId(await install('unrelated'));
+    forgeSampleManagerMock.mockReturnValue({ list: listInstalledMock, findInstalledInstance: findInstalledInstanceMock,
+      readApprovedInstallReceipt: approvedReceiptMock, readInstalledInstanceTarget: () => ghost,
+      resultAuthorizationEpoch: manager.resultAuthorizationEpoch.bind(manager) } as unknown as GhostManager);
+    isAuthorizationSessionMock.mockResolvedValue(buddy);
+    const current = () => true;
+    const host = { isStartupToolSessionCurrent: current, getLiveSessionGrantState: () => ({ permissionMode: 'auto' as const, remoteHostId: null, isCurrent: current }) };
+    const ctx = { sessionId: 's1', sessionInstanceId: 's1-a', agentKind: 'pi', workingDir: WORKDIR };
+    const deps = getCindyGhostsMcpDeps(ctx, host);
+    const text = 'record '.repeat(3000) + 'last record';
+    dispatchMock.mockResolvedValueOnce({ ok: true, result: text });
+    const receipt = await deps.callGhostTool({ ghostId: 'art', namespace, tool: 'run', args: {} });
+    expect(receipt).toMatchObject({ ok: true, result: text });
+    const result = deps.previewResult!(receipt, text);
+    if (buddy) {
+      expect(authorizationRequestMock).toHaveBeenCalledTimes(1);
+      expect(result).toBe(text);
+    } else {
+      expect(result).toMatchObject({ mode: 'text', id: expect.any(String) });
+      const query = { id: (result as { id: string }).id, q: 'last record' };
+      expect(deps.readResult!(query)).toMatchObject({ text: 'last record', nextOffset: null });
+      const unavailable = { ok: false, errorCode: 'RESULT_UNAVAILABLE' };
+      expect(getCindyGhostsMcpDeps({ ...ctx, sessionInstanceId: 's1-b' }, host).readResult!(query)).toEqual(unavailable);
+      expect(getCindyGhostsMcpDeps({ ...ctx, remoteHostId: 'remote' }, host).readResult!(query)).toEqual(unavailable);
+      for (const disabled of [true, false]) {
+        setGhostDisabledForWorkdir(WORKDIR, 'unrelated', disabled);
+        setGhostDisabledForWorkdir(path.join(WORKDIR, 'other'), instanceKey, disabled);
+        await manager.runExclusiveMutation(async () => {
+          expect(deps.readResult!(query)).toMatchObject({ text: 'last record' });
+        }, [other]);
+        await expect(manager.setEnabled(other, !disabled)).resolves.toEqual({ ok: true });
+        expect(deps.readResult!(query)).toMatchObject({ text: 'last record' });
+      }
+      if ('disableInstance' in scenario && scenario.disableInstance) {
+        const disable = manager.setEnabled(installedGhostPhysicalRelId(ghost), false);
+        expect(deps.readResult!(query)).toEqual(unavailable);
+        await expect(disable).resolves.toEqual({ ok: true });
+        await expect(manager.setEnabled(installedGhostPhysicalRelId(ghost), true)).resolves.toEqual({ ok: true });
+      } else if (namespace) {
+        resultOwner.mockReturnValue({ mode: 'cloud', dataOwnerId: 'member-2', generation: 8 });
+        expect(deps.readResult!(query)).toEqual(unavailable);
+        resultOwner.mockReturnValue({ mode: 'cloud', dataOwnerId: 'member-1', generation: 9 });
+      } else {
+        setGhostDisabledForWorkdir(WORKDIR, instanceKey, true);
+        setGhostDisabledForWorkdir(WORKDIR, instanceKey, false);
+      }
+      expect(deps.readResult!(query)).toEqual(unavailable);
+      expect(authorizationRequestMock).not.toHaveBeenCalled();
+    }
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
   it('pins the startup tool to its enabled installation and revokes it before dispatch', async () => {
     const ghost: InstalledGhost = {
       ...chipGhost('library', ['tool'], { tools: [

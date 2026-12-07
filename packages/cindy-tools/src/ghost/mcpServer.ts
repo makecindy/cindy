@@ -1006,6 +1006,8 @@ export async function handleGhostCall(
       ...hoisted,
       ...producedFallback,
       ...restResultForModel,
+      ...(deps.previewResult && !images?.length && !imagesOmitted && !setup && !Object.keys(hoisted).length && !Object.keys(producedFallback).length
+        ? { result: deps.previewResult(result, result.result) } : {}),
       ...advisory,
       ...mediaHint,
       ...(imagesOmitted ? { images_omitted: imagesOmitted } : {}),
@@ -1276,6 +1278,7 @@ export function createCindyGhostsMcpServer(
       inputSchema,
     }, (input, extra) => handleGhostCall({
       ...deps,
+      previewResult: undefined,
       callGhostTool: (request) => deps.callGhostTool({ ...request, startupToolName: name }),
     }, { ghost_id: ghostId, namespace, tool, args: input.args }, extractAgentToolUseId(extra), extra.signal));
   }
@@ -1454,6 +1457,10 @@ export function createCindyGhostsMcpServer(
     async (input) => handleGhostManual(deps, input),
   );
 
+  server.registerTool("ghost_read_result", {
+    description: "Read only when a truncated ghost_call preview contains a retained id.",
+    inputSchema: { id: z.string(), offset: z.number().optional(), path: z.string().optional(), q: z.string().optional() },
+  }, query => textResult(deps.readResult?.(query) ?? { ok: false, errorCode: "RESULT_UNAVAILABLE" }));
   server.registerTool("ghost_call", {
     description: D_GHOST_CALL,
     inputSchema: z.strictObject({

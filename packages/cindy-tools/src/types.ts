@@ -320,6 +320,8 @@ export type PluginSettingsAction =
 export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'; revision: number };
 
 export interface CindyGhostsMcpDeps {
+  readResult?: (query: import('./ghost/result-preview.js').ResultQuery) => unknown;
+  previewResult?: (receipt: object, value: unknown) => unknown;
   searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   installMarket?(request: { pluginId: string; releaseId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   updateMarket?(request: {

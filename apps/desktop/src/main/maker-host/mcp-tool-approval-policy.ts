@@ -10,6 +10,7 @@ import {
 const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy::ghost_list',
   'cindy::ghost_info',
+  'cindy::ghost_read_result',
   'cindy::ghost_manual',
   'cindy::ghost_market_search',
   'cindy::ghost_forge_guide',

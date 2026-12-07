@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GhostResultCache } from '../ghost/result-cache.js';
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 
 import {
@@ -1179,16 +1180,44 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
 });
 
 describe("cindy_ghosts · ghost_call(args 兼容桥接层字符串化入参)", () => {
-  async function connectGhostCallClient(callGhostTool: ReturnType<typeof vi.fn>) {
+  async function connectGhostCallClient(callGhostTool: ReturnType<typeof vi.fn>, overrides: Partial<CindyGhostsMcpDeps> = {}) {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
-    const server = createCindyGhostsMcpServer(fakeDeps({ callGhostTool }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callGhostTool, ...overrides }));
     const client = new Client({ name: "test", version: "1" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     return client;
   }
+
+  it('reads a folded column without dispatching a second plugin call, within the wire budget', async () => {
+    const cache = new GhostResultCache();
+    let live = true;
+    const authority = { session: 'task', scope: 'runtime', plugin: 'instance', current: () => live };
+    const note = 'long paragraph '.repeat(1700);
+    const call = vi.fn(async () => ({ ok: true, result: { rows: [{ title: 'first', note }] } }));
+    const client = await connectGhostCallClient(call, {
+      previewResult: (_, value) => cache.retain(value, authority), readResult: query => cache.read(query, authority.scope),
+    });
+    try {
+      const list = await client.listTools();
+      const before = { ...list, tools: list.tools.filter(tool => tool.name !== 'ghost_read_result') };
+      const delta = Buffer.byteLength(JSON.stringify(list)) - Buffer.byteLength(JSON.stringify(before));
+      expect(delta).toBeGreaterThan(0);
+      expect(delta).toBeLessThanOrEqual(512);
+      const reply = await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'read' } });
+      const decode = (result: typeof reply) => JSON.parse((result.content as { text: string }[])[0].text);
+      const { result } = decode(reply);
+      expect(result).toMatchObject({ mode: 'folded', counts: { '/rows': 1 }, value: { rows: [{ title: 'first', note: { $ref: { path: '/rows/0/note' } } }] } });
+      const args = { id: result.id, path: '/rows/0/note', offset: 12000 };
+      const read = () => client.callTool({ name: 'ghost_read_result', arguments: args });
+      expect(decode(await read()).text).toBe(note.slice(12000, decode(await read()).nextOffset ?? undefined));
+      live = false;
+      expect(decode(await read())).toEqual({ ok: false, errorCode: 'RESULT_UNAVAILABLE' });
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); }
+  });
 
   it("对象与 JSON 文本两种入参到达插件时是同一份对象，省略仍补空对象", async () => {
     const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
@@ -1424,6 +1453,7 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_list",
       "ghost_manual",
       "ghost_my_plugins",
+      "ghost_read_result",
       "media",
       "model_decisions",
       "model_rerank",

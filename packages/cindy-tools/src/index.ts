@@ -1,3 +1,5 @@
+export { GhostResultCache, type ResultAuthority } from './ghost/result-cache.js';
+export type { ResultQuery } from './ghost/result-preview.js';
 export {
   MCP_NUMERIC_SCHEMA_FORMATS,
   createMcpAjvInstance,

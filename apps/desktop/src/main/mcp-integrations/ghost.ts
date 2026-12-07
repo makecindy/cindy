@@ -24,7 +24,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema } from 'cindy-tools';
+import { buildGhostRosterPrompt, GhostResultCache, prepareStartupGhostToolInputSchema, type ResultAuthority, type ResultQuery } from 'cindy-tools';
 
 import type {
   CindyForgeInstallResult,
@@ -106,6 +106,7 @@ import {
 import {
   findInstalledGhostByInstanceId,
   installedGhostLogicalIdentity,
+  installedGhostPhysicalRelId,
   deliveryNamespaceFields,
   installedGhostStoragePart,
   pluginStoragePart,
@@ -129,7 +130,7 @@ import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupG
 
 import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
 
-import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { isGhostDisabledForWorkdir, normalizeWorkdirKey, workdirPluginEpoch } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import { FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, scaffoldGhostDir } from '../cindy-brain/forge.js';
 import { readForgeSimulationInstall, simulateForgePlugin } from '../cindy-brain/forgeSimulation.js';
@@ -266,6 +267,8 @@ export function publishTargetsFromPort(
 ): Array<'organization' | 'public'> | null {
   return port?.() ?? null;
 }
+
+const retainedGhostResults = new GhostResultCache();
 
 export function createGhostGateway(ports: PluginGatewayPorts) {
 const { classifyGhostVisibility, classifyInstalledGhostVisibility, preferLatestLocalOrPublicGhosts } = createGhostVisibility(ports.t);
@@ -2028,7 +2031,26 @@ function getCindyGhostsMcpDeps(
     await assert();
     return { context: context!, assert: () => assert(), assertAccepted: () => assert(true) };
   };
+  const projectedResults = new WeakMap<object, ResultAuthority>();
+  const resultScope = () => {
+    try {
+      const ctx = resolveSessionContext();
+      if (pageCall || !ctx?.sessionId || !ctx.sessionInstanceId || ctx.hostCaller || ctx.remoteHostId ||
+        !ctx.workingDir || !path.isAbsolute(ctx.workingDir) || isAppSessionBoundaryPending() ||
+        ctx.mcpCallerKind === 'descendant' || ctx.mcpCallerKind === 'unknown' ||
+        !hostDeps.isStartupToolSessionCurrent?.(ctx.sessionId, ctx.sessionInstanceId, ctx.workingDir)) return undefined;
+      return JSON.stringify([ctx.sessionId, ctx.sessionInstanceId, normalizeWorkdirKey(ctx.workingDir), activeOwnerScopeKey()]);
+    } catch { return undefined; }
+  };
   const mcpDeps = {
+    readResult(query: ResultQuery) {
+      return retainedGhostResults.read(query, resultScope());
+    },
+    previewResult(receipt: object, value: unknown) {
+      const authority = projectedResults.get(receipt);
+      projectedResults.delete(receipt);
+      return authority ? retainedGhostResults.retain(value, authority) : value;
+    },
     ...(marketTools ? {
       searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
         !device || device === 'local' ? marketTools.search(query)
@@ -2457,6 +2479,16 @@ function getCindyGhostsMcpDeps(
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
+      const initialScope = !startupToolName && !settingsCall && !pageCall && !attachments?.length && !dir && !saveDir && !setupPlan && !grantOnly
+        ? resultScope() : undefined;
+      const sessionAuthority = (() => {
+        if (!initialScope || !sessionIdForConfirm || !sessionInstanceIdForGrant) return undefined;
+        try {
+          const grant = hostDeps.getLiveSessionGrantState?.(sessionIdForConfirm, sessionInstanceIdForGrant);
+          return grant && !grant.remoteHostId ? grant.isCurrent : undefined;
+        }
+        catch { return undefined; }
+      })();
       const startupTarget = startupToolName ? startupCatalog?.targets.get(startupToolName) : undefined;
       const startupDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: 'This startup plugin tool is no longer available. Use ghost_info to check the current plugin.' };
@@ -2486,6 +2518,11 @@ function getCindyGhostsMcpDeps(
         : undefined);
       const hasViewOnlyResult = Boolean(resultUi?.tools[tool]);
       const approvalToken = ghostInstallApprovalToken(target.approval);
+      const manager = initialScope && sessionAuthority &&
+        target.namespaceState === 'confirmed' && target.instanceKey && target.approval.state === 'approved' &&
+        !hasViewOnlyResult ? getGhostManager() : undefined;
+      const epoch = manager?.resultAuthorizationEpoch?.(instanceId, installedGhostPhysicalRelId(target));
+      const prefsEpoch = epoch !== undefined ? workdirPluginEpoch(sessionWorkdir, instanceId) : undefined;
       const grantTarget: GhostGrantTarget = {
         approvalToken,
         isCurrent: () => {
@@ -2532,7 +2569,8 @@ function getCindyGhostsMcpDeps(
       }
       const authorizationSessionId = ghostSetupInteractionSessionId(sessionContext);
       const authorizationService = getBotAuthorizationService();
-      if (authorizationService && authorizationSessionId && await isBotAuthorizationSession(authorizationSessionId)) {
+      const botAuthorization = authorizationService && authorizationSessionId && await isBotAuthorizationSession(authorizationSessionId);
+      if (authorizationService && authorizationSessionId && botAuthorization) {
         const service = authorizationService;
         const card = await service.request(authorizationSessionId, { kind: 'plugin', id: target.manifest.id, ...deliveryNamespaceFields(target), ...(setupPlan && getGhostSetupAssessment(instanceId).reauthSuggest ? { reauthorize: true } : {}) }, setupPlan);
         if (!card.ok) return card;
@@ -2932,7 +2970,8 @@ function getCindyGhostsMcpDeps(
       }
       const requestedImages = result.ok ? result.images : undefined;
       const plainResult: GhostToolCallResult = result.ok && result.images ? { ok: true, result: result.result } : result;
-      const finalized = withCardToken(plainResult, cardService.finalizeCall(callId), callId, cardService.isTurnEnd(callId));
+      const hasCard = cardService.finalizeCall(callId);
+      const finalized = withCardToken(plainResult, hasCard, callId, cardService.isTurnEnd(callId));
       if (!finalized.ok) return finalized;
       const fitted = requestedImages?.length ? await fitGhostModelImages(requestedImages, compressInlineImage) : null;
       const modelImages = {
@@ -2943,6 +2982,21 @@ function getCindyGhostsMcpDeps(
       const base = producedMedia.length > 0
         ? { ...finalized, ...advisory, producedMedia, ...modelImages }
         : { ...finalized, ...advisory, ...modelImages };
+      if (!hasCard && !botAuthorization && manager && epoch !== undefined && initialScope && sessionAuthority && sessionIdForConfirm &&
+        target.approval.state === 'approved' && !requestedImages?.length && !producedMedia.length && !postCtxAssessment.reauthSuggest) {
+        const revision = target.approval.revision;
+        projectedResults.set(base, { scope: initialScope, session: sessionIdForConfirm, plugin: instanceId,
+          current: () => {
+            if (resultScope() !== initialScope || !sessionAuthority() || manager !== getGhostManager() ||
+              manager.resultAuthorizationEpoch(instanceId, installedGhostPhysicalRelId(target)) !== epoch || workdirPluginEpoch(sessionWorkdir, instanceId) !== prefsEpoch ||
+              isGhostDisabledForWorkdir(instanceId, sessionWorkdir)) return false;
+            const facts = manager.readInstalledInstanceTarget(instanceId);
+            return facts?.enabled === true && facts.approval.state === 'approved' && facts.approval.revision === revision &&
+              facts.dir === target.dir && isGhostAvailableForActiveSession(instanceId) &&
+              facts.instanceKey === instanceId && facts.namespaceState === 'confirmed' && facts.namespace === target.namespace;
+          },
+        });
+      }
       return base;
     },
     async forgeGuide(): Promise<string> {

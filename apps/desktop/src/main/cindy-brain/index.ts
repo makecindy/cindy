@@ -7262,7 +7262,7 @@ async function withGhostLibraryMutation<T>(id: string, operation: () => Promise<
     } finally {
       releaseMutation();
     }
-  });
+  }, [id]);
 }
 
 async function relocateGhostLibraryToLocked(
@@ -7680,7 +7680,7 @@ function runPendingLegacyLibraryReattach(): Promise<void> | undefined {
       if (journal) {
         legacyLibraryReattachIds = { owner: ownerKey, ids: [journal.fromId, journal.toId] };
         await getGhostManager().runExclusiveMutation(() =>
-          withLibrariesHeld(journal.fromId, journal.toId, () => finishLegacyLibraryReattach(journal, deps)));
+          withLibrariesHeld(journal.fromId, journal.toId, () => finishLegacyLibraryReattach(journal, deps)), [journal.fromId, journal.toId]);
         await refreshMivoLibraryExtraDirGrant().catch(() => undefined);
       }
       legacyLibraryReattachClearOwner = ownerKey;
@@ -7723,7 +7723,7 @@ export async function reattachLegacyLibraryForActiveOwner(
       });
     });
     return { ok: true };
-  });
+  }, [ghostId]);
 }
 
 function ghostLibraryDeleteTargetFor(ghostId: string): string | null {
@@ -7745,7 +7745,7 @@ export async function deleteGhostLibraryForActiveOwner(
   expectedTarget = ghostLibraryDeleteTargetFor(ghostId),
 ): Promise<{ ok: boolean; message?: string }> {
   return getGhostManager().runExclusiveMutation(() =>
-    deleteGhostLibraryLocked(ghostId, expectedTarget),
+    deleteGhostLibraryLocked(ghostId, expectedTarget), [ghostId],
   );
 }
 
@@ -8826,7 +8826,7 @@ async function uninstallGhostAndCleanupLocked(
       const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
       if ('rejection' in result) throwUninstallError(result.rejection);
       reportRemoval?.({ kind: 'uninstall' });
-    }, pageSourceKey));
+    }, pageSourceKey), [storagePart, relId]);
     try { await currentPluginUsageService()?.detach(storagePart); }
     catch { log.warn('plugin usage uninstall binding unavailable'); }
     try {
