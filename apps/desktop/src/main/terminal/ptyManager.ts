@@ -638,8 +638,8 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
  * 因为非空 LC_CTYPE 会覆盖 LANG。非空 LC_ALL 通常表示用户主动指定，保留其
  * 语义；调用方通过 opts.env 传入的显式覆盖也在本函数之后生效。
  */
-function ensureMacTerminalUtf8Locale(
-  env: Record<string, string>,
+export function ensureMacTerminalUtf8Locale(
+  env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
 ): void {
   if (platform !== 'darwin' || env.LC_ALL?.trim()) return;

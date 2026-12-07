@@ -412,6 +412,39 @@ test('fresh window PTY merges only the Host-selected worktree environment', asyn
   assert.deepEqual(environments.map(env => [env.CINDY_TEST_BASE, env.UNITY_PROJECT_PATH]), [['host', 'worktree'], ['host', 'worktree']]);
 });
 
+test('window PTY normalizes the inherited locale before applying explicit worktree overrides', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-locale-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const normalize = process.platform === 'darwin';
+  const cases = [
+    { inherited: { LANG: 'zh_CN.UTF-8', LC_CTYPE: 'C' }, expected: normalize ? 'UTF-8' : 'C' },
+    { inherited: { LANG: 'POSIX' }, expected: normalize ? 'UTF-8' : undefined },
+    { inherited: { LANG: 'zh_CN.UTF-8' }, expected: undefined },
+    { inherited: { LANG: 'zh_CN.UTF-8', LC_CTYPE: 'C', LC_ALL: 'POSIX' }, expected: 'C' },
+    { inherited: { LANG: 'zh_CN.UTF-8', LC_CTYPE: 'C' }, override: { LC_CTYPE: 'POSIX' }, expected: 'POSIX' },
+  ];
+  for (const { inherited, override, expected } of cases) {
+    const fake = fakeSpawn();
+    const environment = Object.freeze({ ...inherited });
+    const environments: NodeJS.ProcessEnv[] = [];
+    const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+      defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, environment,
+      environmentForCwd: () => override,
+      spawn: (command, args, options) => { environments.push(options.env ?? {}); return fake.spawn(command, args, options); } });
+    try {
+      const request = { owner: stamp('owner'), id: 'tab', cwd: root };
+      await terminal.invoke('/api/terminal/create', request);
+      [...fake.sessions.values()][0].exit(0);
+      await terminal.invoke('/api/terminal/restart', request);
+      assert.deepEqual(environments.map(env => [env.LANG, env.LC_ALL, env.LC_CTYPE]), [
+        [inherited.LANG, inherited.LC_ALL, expected], [inherited.LANG, inherited.LC_ALL, expected],
+      ], JSON.stringify({ inherited, override }));
+    } finally {
+      terminal.service.disposeScoped();
+    }
+  }
+});
+
 test('Host snapshot restore returns the current PTY and shell metadata in the first replay page', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-snapshot-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

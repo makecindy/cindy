@@ -7,9 +7,10 @@ import {
   probeAvailableShells,
   type ShellId,
 } from "../../desktop/src/main/terminal/shellResolver.js";
-import type {
-  DataPayload,
-  ExitPayload,
+import {
+  ensureMacTerminalUtf8Locale,
+  type DataPayload,
+  type ExitPayload,
 } from "../../desktop/src/main/terminal/ptyManager.js";
 import type { PtySpawnFn } from "../../desktop/src/main/terminal/ptyFactory.js";
 import fs from "node:fs";
@@ -82,7 +83,11 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
       allowHeld,
       reattachExisting: true,
       defaultCwd: deps.defaultCwd(),
-      environment: deps.environment ?? process.env,
+      get environment() {
+        const inherited: NodeJS.ProcessEnv = { LC_CTYPE: undefined, ...(deps.environment ?? process.env) };
+        ensureMacTerminalUtf8Locale(inherited, process.platform);
+        return inherited;
+      },
       environmentForCwd: deps.environmentForCwd,
       assertCurrent() {
         if (
