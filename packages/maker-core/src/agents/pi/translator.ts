@@ -530,6 +530,12 @@ function settlePiRun(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
   clearDeferredPhaseStatus(ctx);
   ctx.activeToolStatusById.clear();
+  // 本轮锁存的文案不能带进下一轮: 自动、定时与派单入口不会经过 send() 推送昵称短语,
+  // 残留的 latch 会让下一轮首个阶段跳过驻留窗, message_start 还会把上一轮的短语
+  // 当成当前状态重新推出去。
+  ctx.turnStartPhraseActive = false;
+  ctx.streamPhase = null;
+  ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
 }
 
 /** Release translator-owned resources when a Pi session ends outside a normal turn boundary. */

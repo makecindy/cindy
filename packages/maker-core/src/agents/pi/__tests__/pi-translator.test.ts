@@ -2289,6 +2289,26 @@ describe('pi translator', () => {
     }
   });
 
+  it('drops the latched turn-start phrase once the run settles', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      pushPiTurnStartStatus(queue, ctx, '买股君, sit tight');
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(ctx.turnStartPhraseActive).toBe(false);
+      // 自动、定时与派单入口不经过 send(), 下一轮直接从 agent_start 开始。
+      events.length = 0;
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
+      const status = (events.filter((e) => e.type === 'status').at(-1)!.data as { status: string }).status;
+      expect(status).toBe(PI_DEFAULT_RUNNING_STATUS);
+      expect(status).not.toContain('买股君');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('reads Pi v0.83 generation duration from timestamp with a live heartbeat', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
