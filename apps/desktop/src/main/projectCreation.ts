@@ -130,8 +130,9 @@ export async function prepareNewProject(
   }
   const identity = owned ? await fs.lstat(directory, { bigint: true }) : null;
   let cloneStarted = false;
+  let cloneCleanupSafe = true;
   const cleanup = async () => {
-    if (!identity) return;
+    if (!identity || !cloneCleanupSafe) return;
     const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -193,6 +194,10 @@ export async function prepareNewProject(
           },
         });
       } catch (error) {
+        if (error instanceof GitRunError && error.cloneCleanupSafe === false) {
+          cloneCleanupSafe = false;
+          log.warn('Retaining allocated directory because clone process termination was not confirmed');
+        }
         if (error instanceof GitRunError && error.timeoutMs !== undefined) {
           throwIpcError(
             'PRECONDITION_FAILED',
