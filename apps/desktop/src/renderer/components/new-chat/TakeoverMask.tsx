@@ -23,6 +23,7 @@ function maskUserId(userId: string | null, fallback: string): string {
 export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable }: TakeoverMaskProps & { unavailable?: boolean }) {
   const { t } = useTranslation();
   const [revoking, setRevoking] = useState(false);
+  const [revokeUnavailable, setRevokeUnavailable] = useState(false);
   const channelLabels: Record<string, string> = {
     feishu: t('newChat.takeoverMask.channels.feishu'),
   };
@@ -32,11 +33,13 @@ export function TakeoverMask({ sessionId, channel, userId, displayName, unavaila
   const desktopOnly = clientMode && !isHostImProvider(channel);
 
   const handleRevoke = async () => {
-    if (revoking || unavailable || clientMode) return;
+    if (revoking || unavailable || desktopOnly) return;
+    setRevokeUnavailable(false);
     setRevoking(true);
     try {
       await window.electronAPI.binding.revoke(sessionId);
     } catch {
+      if (clientMode) setRevokeUnavailable(true);
     } finally {
       setRevoking(false);
     }
@@ -65,11 +68,11 @@ export function TakeoverMask({ sessionId, channel, userId, displayName, unavaila
             {unavailable ? t('newChat.takeoverMask.bindingUnavailable') : t('newChat.takeoverMask.heading', { user: userLabel, channel: channelLabel })}
           </div>
           {!unavailable && <div className="text-12 font-normal leading-tight text-[var(--workingdir-text)]">
-            {t(desktopOnly ? 'newChat.takeoverMask.desktopOnly' : clientMode ? 'newChat.takeoverMask.revokeUnavailable' : 'newChat.takeoverMask.subtitle')}
+            {t(desktopOnly ? 'newChat.takeoverMask.desktopOnly' : revokeUnavailable ? 'newChat.takeoverMask.revokeUnavailable' : 'newChat.takeoverMask.subtitle')}
           </div>}
         </div>
       </div>
-      {!unavailable && !clientMode && <Button
+      {!unavailable && !desktopOnly && <Button
         variant="secondary"
         size="md"
         compact

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
-import { HOST_IM_STATUS_INVALIDATED, isImBindingReadChannel } from '../../desktop/src/shared/imClientControl.ts';
+import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_REVOKE, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
@@ -340,9 +340,9 @@ export function createHostServer(input) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
-          const imBindingRead = isImBindingReadChannel(channel);
+          const imBindingCall = isNativeImBindingChannel(channel);
           const trustedNativeClient = isTrustedNativeClient();
-          const documentFromUntrusted = (imBindingRead || (expectedInstance !== undefined
+          const documentFromUntrusted = (imBindingCall || (expectedInstance !== undefined
             && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined)) && !trustedNativeClient;
           if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
             send(response, 409, { error: 'owner_runtime_unavailable' });
@@ -358,7 +358,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(imBindingRead && trustedNativeClient && {
+              ...(imBindingCall && channel !== IM_BINDING_REVOKE && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
             });

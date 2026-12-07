@@ -1,16 +1,26 @@
-import { eq } from 'drizzle-orm';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
+import { and, eq } from 'drizzle-orm';
 import type { IdentityKey } from '@cindy/im';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { selectBindingWinners } from '../../../desktop/src/main/im/bindingSnapshot.js';
 import type { SqliteBindingStore } from '../../../desktop/src/main/im/binding.js';
+import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../../../desktop/src/main/im/accountBoundary.js';
+import { getImOrchestrator, type ImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { imBindings } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE } from '../../../desktop/src/shared/imClientControl.js';
+import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE, IM_BINDING_REVOKE, isHostImProvider } from '../../../desktop/src/shared/imClientControl.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
 type Resolved = { attached: boolean; identity: IdentityKey | null; displayName: string | null };
 type Listed = { sessionIds: string[] };
+type Revoked = { ok: true; alreadyDetached: boolean };
+type Adapter = ImOrchestrator['adapter'];
+type NoticeAdapter = Pick<Adapter, 'getBotContextId'> & {
+  im: Pick<Adapter['im'], 'getStatus' | 'sendText'>;
+  ui: { slash: Pick<Adapter['ui']['slash'], 'detachedByRevoke'> };
+};
 
 export function createHostImBindingReads(ports: {
   readOwner(): HostIpcOwnerStamp | null;
@@ -40,7 +50,8 @@ export function createHostImBindingReads(ports: {
     }
   }
   return {
-    captureReplyScope: () => captureScope().isCurrent,
+    captureReplyScope: () => captureReplyIdentity(readDb, () => ports.readOwner()?.dataOwnerId,
+      () => ports.readOwner()?.ownerGeneration),
     resolve(sessionId: string, ctx: HostIpcHandlerContext): Resolved {
       return read(ctx, db => {
         const rows = db.select().from(imBindings).where(eq(imBindings.targetSessionId, sessionId)).all();
@@ -57,11 +68,124 @@ export function createHostImBindingReads(ports: {
   };
 }
 
+export function createHostImBindingWrites(ports: {
+  store: SqliteBindingStore;
+  owner: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
+  isCurrent(): boolean;
+  canWrite(): boolean;
+  assertWritable(): void;
+  holdGeneration(): number;
+  warn(message: string): void;
+  getOrchestrator?(channel: string): { adapter: NoticeAdapter } | undefined;
+}) {
+  const { store } = ports;
+  const db = ports.owner.client.drizzle;
+  const getOrchestrator = ports.getOrchestrator ?? getImOrchestrator;
+  let accepting = false;
+  let ingressGeneration = 0;
+
+  function assertScope(hold: number, ingress: number) {
+    if (!ports.isCurrent()) throw new HostIpcOwnerScopeChangedError();
+    ports.assertWritable();
+    if (!ports.canWrite() || hold !== ports.holdGeneration() || ingress !== ingressGeneration) {
+      throwIpcError('PRECONDITION_FAILED', 'IM is not ready for binding changes');
+    }
+  }
+
+  return {
+    async start(openIngress: () => void): Promise<void> {
+      if (accepting || !ports.isCurrent() || !ports.canWrite()) return;
+      const hold = ports.holdGeneration();
+      const ingress = ingressGeneration;
+      const check = () => assertScope(hold, ingress);
+      try {
+        await store.reloadFromSnapshot(() => {
+          check();
+          const projection = selectBindingWinners(db.select().from(imBindings).all());
+          if (projection.staleIdentities.length > 0) db.transaction(tx => {
+            for (const id of projection.staleIdentities) {
+              const remove = tx.delete(imBindings).where(and(
+                eq(imBindings.channel, id.channel), eq(imBindings.botContextId, id.botContextId),
+                eq(imBindings.userId, id.userId), eq(imBindings.scopeKey, id.scopeKey ?? ''),
+              ));
+              check();
+              remove.run();
+            }
+            check();
+          });
+          check();
+          return projection;
+        });
+        check();
+      } catch {
+        if (ports.isCurrent() && ingress === ingressGeneration) ports.warn('IM binding reload did not complete');
+        return;
+      }
+      if (accepting) return;
+      accepting = true;
+      openIngress();
+    },
+
+    stop(): void {
+      accepting = false;
+      ingressGeneration += 1;
+    },
+
+    async revoke(sessionId: string, { signal, owner }: HostIpcHandlerContext): Promise<Revoked> {
+      const account = captureImAccountGeneration();
+      const hold = ports.holdGeneration();
+      const ingress = ingressGeneration;
+      const check = () => {
+        signal.throwIfAborted();
+        if (owner.dataOwnerId !== ports.owner.userId) throw new HostIpcOwnerScopeChangedError();
+        assertScope(hold, ingress);
+        if (!accepting || account === null || !isImAccountGenerationCurrent(account)) {
+          throwIpcError('PRECONDITION_FAILED', 'IM is not ready for binding changes');
+        }
+      };
+      check();
+      const identity = await store.revokeTarget(sessionId, () => {
+        check();
+        const rows = db.select().from(imBindings).where(eq(imBindings.targetSessionId, sessionId)).all();
+        const target = selectBindingWinners(rows).winnersByTarget.get(sessionId)?.identity;
+        check();
+        if (!target) return null;
+        if (!isHostImProvider(target.channel)) {
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Revoke this binding in desktop mode');
+        }
+        const remove = db.delete(imBindings).where(eq(imBindings.targetSessionId, sessionId));
+        check();
+        if (!remove.run().changes) throwIpcError('PRECONDITION_FAILED', 'IM binding changed');
+        return target;
+      });
+      check();
+      if (!identity) return { ok: true, alreadyDetached: true };
+      try {
+        const adapter = getOrchestrator(identity.channel)?.adapter;
+        const status = adapter?.im.getStatus();
+        if (adapter && status?.kind === 'connected' &&
+            (adapter.getBotContextId?.() ?? status.appId) === identity.botContextId) {
+          const text = adapter.ui.slash.detachedByRevoke;
+          check();
+          await adapter.im.sendText(identity.userId, text, { threadTs: identity.scopeKey });
+        } else {
+          ports.warn('IM revoke notification channel unavailable');
+        }
+      } catch {
+        ports.warn('IM revoke notification did not complete');
+      }
+      check();
+      return { ok: true, alreadyDetached: false };
+    },
+  };
+}
+
 export function subscribeHostImBindingChanges(ports: {
   store: Pick<SqliteBindingStore, 'onChange'>;
   owner: HostIpcOwnerStamp;
   isCurrent(): boolean;
   publish(event: Record<string, unknown>): void;
+  cleanup?(identity: IdentityKey, previous: string): void;
 }) {
   let pending = false;
   let closed = false;
@@ -75,12 +199,20 @@ export function subscribeHostImBindingChanges(ports: {
       }
     });
   };
-  const unsubscribe = ports.store.onChange(refresh);
+  const unsubscribe = ports.store.onChange(({ identity, prevValue, value }) => {
+    if (closed || !ports.isCurrent()) return;
+    try {
+      if (prevValue && prevValue !== value) ports.cleanup?.(identity, prevValue);
+    } finally {
+      refresh();
+    }
+  });
   return { refresh, close() { closed = true; unsubscribe(); } };
 }
 
 export interface ImBindingsDeps {
   getImBindingReads?(): ReturnType<typeof createHostImBindingReads> | undefined;
+  getImBindingWrites?(): Pick<ReturnType<typeof createHostImBindingWrites>, 'revoke'> | undefined;
 }
 
 export const IM_BINDINGS_RESULT_FIELDS = {
@@ -89,15 +221,21 @@ export const IM_BINDINGS_RESULT_FIELDS = {
     result: { attached: 'required', identity: 'required', displayName: 'required' } satisfies ResultFields<Resolved>,
     'result.identity': { channel: 'required', botContextId: 'required', userId: 'required', scopeKey: 'optional' } satisfies ResultFields<IdentityKey>,
   },
+  [IM_BINDING_REVOKE]: { result: { ok: 'required', alreadyDetached: 'required' } satisfies ResultFields<Revoked> },
 } satisfies HostIpcResultFields;
 
-export function imBindingsIpcBindings({ getImBindingReads }: ImBindingsDeps): Record<string, HostIpcBinding> {
+export function imBindingsIpcBindings({ getImBindingReads, getImBindingWrites }: ImBindingsDeps): Record<string, HostIpcBinding> {
   const reads = () => getImBindingReads?.() ?? throwIpcError('PRECONDITION_FAILED', 'IM bindings are not ready');
   return {
     [IM_BINDING_LIST]: (_args, ctx) => reads().list(ctx),
     [IM_BINDING_RESOLVE]: ([sessionId], ctx) => {
       if (typeof sessionId !== 'string' || !sessionId.trim()) throwIpcError('INVALID_PARAMS', 'A session is required');
       return reads().resolve(sessionId, ctx);
+    },
+    [IM_BINDING_REVOKE]: ([sessionId], ctx) => {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) throwIpcError('INVALID_PARAMS', 'A session is required');
+      const writes = getImBindingWrites?.() ?? throwIpcError('PRECONDITION_FAILED', 'IM bindings are not ready');
+      return writes.revoke(sessionId, ctx);
     },
   };
 }

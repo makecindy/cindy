@@ -730,7 +730,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
-      telegram?.start();
+      void telegram?.start();
       void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
@@ -1979,7 +1979,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
-  telegram?.start();
+  await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
@@ -2865,7 +2865,11 @@ const canPublishSkillhub = () => account.authenticated && !!accountUser && !!cur
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
-  imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
+  imBindings: {
+    readOwner: readSessionOwnerStamp,
+    readDisplayName: () => projectAuthState().user?.name ?? null,
+    getImBindingWrites: () => telegram?.bindingWrites,
+  },
   remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,

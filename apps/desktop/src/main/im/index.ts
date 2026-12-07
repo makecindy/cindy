@@ -519,11 +519,7 @@ export function startImOrchestrators(): void {
     return reconnectFeishu(undefined);
   });
 
-  ipcMain.handle('binding:revoke', async (event, sessionId: unknown) => {
-    if (isHostClientMode()) {
-      assertTrustedAppRendererEvent(event);
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Take-back is unavailable in this window');
-    }
+  if (!isHostClientMode()) ipcMain.handle('binding:revoke', async (_event, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) {
       throw new Error('sessionId required');
     }
