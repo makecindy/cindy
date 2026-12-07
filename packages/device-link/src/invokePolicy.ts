@@ -34,6 +34,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:get-capabilities',
   // 同一批模型选择器预读：插件引擎列表与刷新请求。
   'maker:list-plugin-engines',
+  // 同一批模型选择器预读：经被控电脑代读的远程/分享模型目录与插件引擎清单。
+  'maker:model-catalog:read',
   // 同一批预读：被控电脑的模型组列表与任务托管状态/换源提议(只读)。
   'model-groups:get',
   'model-groups:get-session-binding',
@@ -72,6 +74,12 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'screens';
+  }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;

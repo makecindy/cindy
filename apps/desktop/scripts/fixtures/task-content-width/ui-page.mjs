@@ -86,7 +86,7 @@ export default {
       return { pane: pane.width, column: column.width, composer: composer.width, prose: prose.width,
         proseLines: Math.round(prose.height / lineHeight),
         table: table?.getBoundingClientRect().width, tableViewport: tableViewport?.clientWidth, headerLines,
-        bubble: bubble?.getBoundingClientRect().width,
+        bubble: bubble?.getBoundingClientRect().width, bubbleRow: bubble?.parentElement.clientWidth,
         shortTable: shortTable?.getBoundingClientRect().width,
         code: markdown.querySelector('pre')?.getBoundingClientRect().width,
         cssViewport: innerWidth, pageScale: visualViewport?.scale, dpr: devicePixelRatio,
@@ -110,7 +110,8 @@ export default {
       assert.ok(m.withinPane && m.overflow <= 1 && Math.abs(m.centerDelta) <= 1, JSON.stringify(m));
       assert.ok(Math.abs(m.composer - m.column - 20) <= 1, JSON.stringify(m));
       if (ui.data.companion) {
-        assert.ok(m.bubble > 0 && m.bubble <= 721 && m.prose < m.bubble, JSON.stringify(m));
+        const expectedBubble = Math.min(m.bubbleRow * 0.86, m.bubbleRow - 120);
+        assert.ok(Math.abs(m.bubble - expectedBubble) <= 1 && m.prose < m.bubble, JSON.stringify(m));
       } else {
         assert.ok(Math.abs(m.prose - m.column) <= 1, `Prose stays in the content column: ${JSON.stringify(m)}`);
       }

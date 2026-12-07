@@ -22,7 +22,7 @@ import { ipcMain } from 'electron';
 
 import { createLogger } from '../logger.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
-import { isRemoteWorkingDirAllowed } from '../device-link/remote-workdir-guard.js';
+import { checkRemoteWorkingDir } from '../device-link/remote-workdir-guard.js';
 import { runShellCommand, type CmdExecutionResult } from './builtins.js';
 
 const log = createLogger('desktop-commands:remote-cmd');
@@ -43,14 +43,16 @@ export function registerRemoteCmdIpc(): void {
       const cmdLine = requireString(obj.cmdLine, 'cmdLine').trim();
       const cwd = requireString(obj.cwd, 'cwd');
       if (!cmdLine) throwIpcError('INVALID_PARAMS', 'cmdLine must not be empty');
-      if (!(await isRemoteWorkingDirAllowed(cwd))) {
+      const guardResult = await checkRemoteWorkingDir(cwd);
+      if (!guardResult.allowed) {
         throwIpcError('INVALID_PARAMS', `working directory not allowed: ${cwd}`);
       }
-      log.info('remote /cmd exec ▶', { cmdLine, cwd });
-      const result = await runShellCommand({ cmdLine, cwd });
+      const resolvedCwd = guardResult.workingDir ?? cwd;
+      log.info('remote /cmd exec ▶', { cmdLine, cwd: resolvedCwd });
+      const result = await runShellCommand({ cmdLine, cwd: resolvedCwd });
       log.info('remote /cmd exec ◀', {
         cmdLine,
-        cwd,
+        cwd: resolvedCwd,
         exitCode: result.exitCode,
         elapsedMs: result.elapsedMs,
         timedOut: result.timedOut,

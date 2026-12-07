@@ -1,5 +1,6 @@
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
+import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,8 @@ import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallCons
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
+import { installRemoteTaskPluginRecommendation } from '../../../renderer/components/chat/remoteTaskPluginRecommendation.js';
+import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -296,6 +299,7 @@ import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 
 import { createPluginMarketAgentTools } from '../agentTools';
+import sceneFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/scene-wire.v3.json';
 import { extractIpcError } from '../../../shared/ipcError';
 import { pluginMarketErrorKey } from '../../../renderer/features/plugin/lib/pluginMarketErrorKey';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
@@ -309,6 +313,46 @@ beforeEach(() => {
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
+
+// Unit, D6–D7: a file-only installed root copy has no market ledger ID. The
+// same root listing is excluded, while an independently installable org copy remains.
+it.each(sceneFixture.ranking.installedIdentityCases)('scene index: $case', async entry => {
+  const { candidate, installed } = entry;
+  runtime.ghosts = [{ ...ghostEntry(installed.ghostId), namespace: installed.namespace, enabled: installed.enabled }];
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({
+    schemaVersion: 1, nextCursor: null, plugins: [{
+      ...candidate, releaseId: 'release', name: 'Plugin', official: false, heatRank: null, linkHosts: ['docs.example.com'],
+    }],
+  }));
+  const service = new PluginMarketService(api);
+  const batch = await service.recommendPluginsForTask('task', 'message', { fileNames: [], hostnames: ['docs.example.com'] }, () => {});
+  if (entry.alreadyInstalled) expect(batch).toBeNull();
+  else expect(batch?.items).toEqual([{ pluginId: candidate.pluginId, releaseId: 'release', name: 'Plugin' }]);
+  expect(runtime.install).not.toHaveBeenCalled();
+});
+
+it('returns the task IDs whose recommendations were removed by a local mute', async () => {
+  const otherPluginId = `c${'c'.repeat(24)}`;
+  const plugins = [
+    { pluginId: PLUGIN_ID, ghostId: 'shared', name: 'Shared', linkHosts: ['docs.example.com'] },
+    { pluginId: otherPluginId, ghostId: 'other', name: 'Other', linkHosts: ['other.example.com'] },
+  ].map(plugin => ({
+    ...plugin, namespace: null, scope: 'public', releaseId: 'release', official: false, heatRank: null,
+  }));
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({ schemaVersion: 1, nextCursor: null, plugins }));
+  const service = new PluginMarketService(api);
+  const recommend = (taskId: string, hostnames: string[]) => service.recommendPluginsForTask(
+    taskId, 'message', { fileNames: [], hostnames }, () => {},
+  );
+  await recommend('task-a', ['docs.example.com']);
+  await recommend('task-b', ['docs.example.com', 'other.example.com']);
+  await recommend('task-c', ['other.example.com']);
+
+  await expect(service.muteTaskPluginRecommendation('task-a', PLUGIN_ID)).resolves.toEqual(['task-a', 'task-b']);
+  expect(service.taskPluginRecommendations('task-a')?.items).toEqual([]);
+  expect(service.taskPluginRecommendations('task-b')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+  expect(service.taskPluginRecommendations('task-c')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+});
 
 /** 手动可控 deferred,用于精确编排"安装在飞行中"的交错。 */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -8273,6 +8317,7 @@ describe('server default UI approval receipts', () => {
   it('installs a public community recommendation through the existing Host approval and package receipt', async () => {
     const h = await setup({ defaultInstall: false });
     h.item.publisherKind = 'personal';
+    h.item.marketCategory = 'knowledge';
     const { id, ghostId, currentRelease } = h.item;
     const legacyId = `c${'z'.repeat(24)}`;
     const fetcher = vi.fn().mockImplementation(async (url, options) => {
@@ -8291,7 +8336,7 @@ describe('server default UI approval receipts', () => {
     });
     const service = new PluginMarketService(new PluginMarketApi(fetcher), h.ledger);
     const local = await service.recommendations(undefined, 'public');
-    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', sourceType: 'server', installState: 'not-installed' }]);
+    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', marketCategory: 'knowledge', sourceType: 'server', installState: 'not-installed' }]);
     const current = () => () => true;
     const host = new RemotePluginManagement({
       list: () => h.manager.list(), capture: current, captureReceipt: current,
@@ -8381,6 +8426,62 @@ describe('server default UI approval receipts', () => {
       expect(h.read()!.uiCapabilityApproved).toBe(answer === 'confirmed' ? true : undefined);
     }
     expect(prompt).toHaveBeenCalledOnce();
+  });
+
+  // #15138 / 4793776383, unit: task-card installs must carry the device's page
+  // consent capability through the real Host transaction to the package receipt.
+  // Manual market tests do not cover this recommendation entry or old targets.
+  it.each(['confirmed', 'declined', 'legacy', 'no-pages'] as const)('records task recommendation page approval: %s', async outcome => {
+    const h = await setup({ defaultInstall: false, ...(outcome === 'no-pages' ? { historicalMcpApps: null } : {}) });
+    const current = () => () => true;
+    const host = new RemotePluginManagement({
+      list: () => h.manager.list(), capture: current, captureReceipt: current,
+      setEnabled: async () => {}, uninstall: async () => {},
+      market: {
+        snapshot: () => h.service.snapshot({ discoveryOnly: true }),
+        detail: id => h.service.detail(id),
+        install: (id, options, prompt, assertCurrent, assertScope) =>
+          h.service.install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
+      },
+      ...(outcome === 'legacy' ? {} : { ui: { approve: async () => false, defer: () => {}, suppressed: () => false } }),
+    });
+    const invoke = vi.fn(async (_device: string, _channel: string, [request]: [RemoteActionInvokeRequest]) => {
+      const response = await host.invoke('fixture-controller', request);
+      const receipt = response.result as PluginManagementReceipt;
+      const ready = receipt.phase === 'running' ? await vi.waitFor(async () => {
+        const next = await host.invoke('fixture-controller', { ...request,
+          actionId: 'management:operation', input: { operationId: receipt.operationId } });
+        expect((next.result as PluginManagementReceipt).phase).not.toBe('running');
+        return next;
+      }) : response;
+      // Device Link serializes the payload before the renderer receives it.
+      return JSON.parse(JSON.stringify(ready));
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    try {
+      const confirm = vi.fn(async ({ facts }: GhostInstallConsentRequest) => {
+        if (facts.kind !== 'install') throw new Error('Expected first install');
+        expect(facts.permissions.some(item => item.key === 'ui:pages')).toBe(outcome !== 'no-pages');
+        return outcome !== 'declined';
+      });
+      const { id, name, currentRelease } = h.item;
+      const install = installRemoteTaskPluginRecommendation('task-host', { pluginId: id, name, releaseId: currentRelease.id },
+        confirm, new AbortController().signal);
+      if (outcome === 'declined') {
+        await expect(install).rejects.toThrow('[MUTATION_CANCELLED]');
+        expect(h.manager.list()).toEqual([]);
+      } else {
+        await install;
+        expect(h.read()!.uiCapabilityApproved).toBe(outcome === 'confirmed' ? true : undefined);
+      }
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual([
+        'management:ui-consent', 'management:begin', 'management:answer',
+      ]);
+      expect(invoke.mock.calls[1][2][0].input?.uiConsentVersion).toBe(outcome === 'legacy' ? undefined : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reconsiders a held permission update when the server starts default delivery', async () => {

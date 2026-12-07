@@ -737,10 +737,11 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     if (hasGroupRef.current) { leaveAfterSettings.current = true; setSettings(false); } else leave();
   }, [leave]);
 
+  const confirmedHostOffline = !chat.server && chat.hostOffline === true;
   const offlineKey = chat.server ? 'groupChat.server.offline' : 'devices.resources.hostOffline';
   const report = useCallback((error: unknown, fallbackKey: string) => {
-    Alert.alert(chat.online ? botGroupActionErrorText(t, error, fallbackKey) : t(offlineKey));
-  }, [chat.online, offlineKey, t]);
+    Alert.alert(confirmedHostOffline ? t(offlineKey) : botGroupActionErrorText(t, error, fallbackKey));
+  }, [confirmedHostOffline, offlineKey, t]);
   const locateMessage = useCallback((id: string) => {
     mainUnread.current.entrySettled = true;
     mainUnread.current.awaitingEntryLayout = false;
@@ -1080,7 +1081,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     Keyboard.dismiss();
     if (filter) setThreadListFilter(filter);
     setThreadsOpen(true);
-    chat.backfillThreads?.(mask.threadMessages);
+    if (!group?.supportsGroupThreadIndex) chat.backfillThreads?.(mask.threadMessages);
   };
   const threadsButton = canBrowseThreads ? (
     <HomeHeaderGlassButton
@@ -1125,7 +1126,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     onOpenSettings={direct || threadRootId ? undefined : () => setSettings(true)}
     settingsLabel={t('groupChat.settings.open')} />{nativeHeader ? threadFollow : null}</>;
 
-  const showOffline = useDelayedConnectionNotice(!!group && !chat.online);
+  const showOffline = useDelayedConnectionNotice(!!group && confirmedHostOffline);
   const offlineNote = showOffline
     ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(offlineKey)}</Text> : null;
   const waitingForEntryPosition = mainGroupTimeline && !messageId && !visit.entrySettled && (restoringLocalRead
@@ -1282,8 +1283,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     },
   }), [latestEntryMessageId, latestOpenAtEnd, floatingHeader, headerHeight, renderGroupScroll, latestMessageUnmount, threadRootId, processLeadingSpace, processViewport.footerHeight, styles.flex, styles.timeline, styles.threadTimeline, chat.server]);
   let body;
-  if (chat.state.kind === 'loading' && !chat.online) {
-    // Nothing to show until the computer is reachable again; the screen re-reads on reconnect.
+  if (chat.state.kind === 'loading' && (confirmedHostOffline || (chat.server && !chat.online))) {
     body = <View style={styles.center}>
       <MainWindowEmptyState centered testID="botGroup.offline" title={t('groupChat.loadFailedTitle')} copy={t(offlineKey)}>
         <View style={styles.emptyActions}>
@@ -1546,7 +1546,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         {shareDeliveries.filter(row => row.chat?.shareToMain?.state === 'failed').length > 1 ? <Text style={styles.threadEmpty}>{t('groupChat.thread.shareFailed_many', { count: shareDeliveries.filter(row => row.chat?.shareToMain?.state === 'failed').length })}</Text> : null}
         {shareDeliveries.map(row => <View key={row.item.clientId} style={styles.sharePending} testID={`botGroup.thread.delivery.${row.item.clientId}`}>
         <Text numberOfLines={2} style={styles.threadEmpty}>{row.item.text}</Text>
-        <Text style={styles.threadEmpty}>{t(row.suspended ? 'groupChat.thread.shareStopped' : row.chat!.shareToMain!.state === 'pending' ? chat.online ? 'groupChat.thread.posting' : 'message.queue.waitingForNetwork' : row.chat!.shareToMain!.state === 'unavailable' ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.shareFailed')}</Text>
+        <Text style={styles.threadEmpty}>{t(row.suspended ? 'groupChat.thread.shareStopped' : row.chat!.shareToMain!.state === 'pending' ? 'groupChat.thread.posting' : row.chat!.shareToMain!.state === 'unavailable' ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.shareFailed')}</Text>
         {row.chat!.shareToMain!.state === 'failed' && !row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.retryShare'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'retry').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
         {row.chat!.shareToMain!.state === 'unavailable' || row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.dismiss'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'dismiss-share').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
       </View>)}
@@ -1627,10 +1627,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     {canBrowseThreads ? (
       <BotGroupThreadListSheet
         visible={threadsOpen}
+        groupId={group?.id}
+        historyRevision={group?.historyRevision}
+        threadReadSignature={group?.threadReadSignature}
+        threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}
         syncing={chat.threadsSyncing}
+        listThreads={group?.supportsGroupThreadIndex ? chat.listThreads : undefined}
         identityFor={identityFor}
         onSelect={(rootId, focusMessageId) => {
           openThreadAfterIndex.current = { rootId, messageId: focusMessageId };
@@ -2126,7 +2131,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </ShareMessageCheckbox> : selectableContent}
         {isRoot ? threadBoundary : null}
         {queued ? <View style={styles.pendingRow} testID={`botGroup.pending.${queued.item.clientId}`}>
-          <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : !online ? 'message.queue.waitingForNetwork' : 'message.queue.queued')}</Text>
+          <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>
           {queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
           {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
         </View> : null}

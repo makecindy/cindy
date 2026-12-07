@@ -4066,6 +4066,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "僅生圖",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 個執行中",
@@ -4957,6 +4958,13 @@
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
         "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號類型",
+          "enterpriseDomain": "公司 GitHub Enterprise 網域",
+          "enterpriseDomainHint": "公司 GitHub 的位址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請輸入 GitHub Enterprise 網域，例如 company.ghe.com。",
+          "notEntitled": "這個 GitHub 帳號沒有 Copilot。請先訂閱 Copilot，或請組織為你指派席位。"
+        },
         "preparingDeviceCode": "正在生成裝置碼…",
         "deviceCodePrompt": "請在驗證頁面輸入以下一次性裝置碼：",
         "deviceCodeWaiting": "完成授權前請保持此視窗開啟。",
@@ -6025,6 +6033,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
       "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
@@ -9511,6 +9520,18 @@
         "recommendedSection": "推薦",
         "allPlugins": "全部插件",
         "searchResults": "搜尋結果",
+        "categories": {
+          "label": "依用途篩選插件",
+          "all": "所有分類",
+          "productivity": "辦公效率",
+          "communication": "溝通交流",
+          "creative": "創作設計",
+          "knowledge": "搜尋與知識",
+          "development": "開發工具",
+          "assistant": "AI 助理",
+          "lifestyle": "生活娛樂",
+          "other": "其他"
+        },
         "marketSort": {
           "label": "排序"
         },
@@ -14107,6 +14128,9 @@
           "indexEmptySearch": "沒有符合的話題",
           "viewAllThreads": "查看全部話題",
           "syncingHistory": "正在追溯更早話題…",
+          "loadMore": "載入更多話題",
+          "loadingMore": "正在載入更多話題…",
+          "loadFailed": "載入失敗，重試",
           "rootKind": {
             "task": "任務",
             "image": "圖片",
@@ -18716,6 +18740,13 @@
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
     },
+    "pluginRecommendation": {
+      "title": "推薦插件",
+      "install": "安裝 {{name}}",
+      "mute": "不再推薦",
+      "muteNamed": "不再推薦 {{name}}",
+      "installed": "已安裝"
+    },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
       "legend": "高亮 = 插件注入(來自身份卡)· 其餘為系統固定模板",
@@ -23173,6 +23204,7 @@
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
+      "leadComputer": "Lead 所在電腦",
       "deviceOnline": "線上",
       "deviceNeedsUpdate": "版本過舊，需更新",
       "executionDeviceHint": "只列出同帳號、線上並開啟遠端控制的電腦。",

@@ -4115,6 +4115,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images only",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} running",
@@ -5019,6 +5020,13 @@
         "deviceOAuthDesc": "Authorize on the provider's verification page with a one-time device code",
         "authorizeInBrowser": "Authorize in browser",
         "authorizeWithDeviceCode": "Use device code",
+        "copilot": {
+          "hostLabel": "GitHub account type",
+          "enterpriseDomain": "Company GitHub Enterprise domain",
+          "enterpriseDomainHint": "Your company's GitHub address, such as company.ghe.com.",
+          "enterpriseDomainInvalid": "Enter a GitHub Enterprise domain such as company.ghe.com.",
+          "notEntitled": "This GitHub account doesn't have Copilot. Subscribe to Copilot, or ask your organization to assign you a seat."
+        },
         "preparingDeviceCode": "Preparing a device code…",
         "deviceCodePrompt": "Enter this one-time device code on the verification page:",
         "deviceCodeWaiting": "Keep this window open while you complete authorization.",
@@ -6086,6 +6094,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
@@ -9572,6 +9581,18 @@
         "recommendedSection": "Recommended",
         "allPlugins": "All plugins",
         "searchResults": "Search results",
+        "categories": {
+          "label": "Filter plugins by category",
+          "all": "All categories",
+          "productivity": "Productivity",
+          "communication": "Communication",
+          "creative": "Creative",
+          "knowledge": "Search & knowledge",
+          "development": "Developer tools",
+          "assistant": "AI assistants",
+          "lifestyle": "Lifestyle",
+          "other": "Other"
+        },
         "marketSort": {
           "label": "Sort"
         },
@@ -14175,6 +14196,9 @@
           "indexEmptySearch": "No matching threads",
           "viewAllThreads": "View all threads",
           "syncingHistory": "Loading earlier threads…",
+          "loadMore": "Load more threads",
+          "loadingMore": "Loading more threads…",
+          "loadFailed": "Failed to load, retry",
           "rootKind": {
             "task": "Task",
             "image": "Image",
@@ -18809,6 +18833,13 @@
       "locateProject": "Locate project",
       "shiftClick": "Shift+click"
     },
+    "pluginRecommendation": {
+      "title": "Suggested plugins",
+      "install": "Install {{name}}",
+      "mute": "Don't recommend again",
+      "muteNamed": "Don't recommend {{name}} again",
+      "installed": "Installed"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive appended for the model",
       "legend": "Highlighted = injected from the plugin's manifest · the rest is the fixed system template",
@@ -23301,6 +23332,7 @@
       "moreSettings": "More Settings",
       "executionDeviceLabel": "Run on",
       "thisComputer": "Local",
+      "leadComputer": "Lead's computer",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Needs update",
       "executionDeviceHint": "Only computers on this account that are online and have remote control enabled are listed.",

@@ -12,6 +12,7 @@ import { SheetSurface } from "@/session/SheetSurface";
 import { NewTaskSelectionRow } from "@/session/NewTaskSelectionRow";
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from "@/session/contextSheetModel";
 import { PluginNotice } from "./PluginNotice";
+import { PluginMarketCategoryTags } from "./PluginMarketCategoryTags";
 import { PluginMarketIcon } from "./PluginMarketIcon";
 import { pluginMarketOrigin } from "./pluginMarketCatalog";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
@@ -166,6 +167,7 @@ export function PluginMarketSection({ market, onConnectComputer }: {
           </>
         ) : null}
       </View>
+      {market.status === "ready" && market.showCategories ? <PluginMarketCategoryTags value={market.category} onChange={market.setCategory} /> : null}
       {status}
       {market.status === "ready" && market.notices.stale ? <Text style={styles.note}>{t("plugins.market.readFailed")}</Text> : null}
       {market.status === "ready" && market.notices.unavailable ? <Text style={styles.note}>{t("plugins.market.unavailable")}</Text> : null}

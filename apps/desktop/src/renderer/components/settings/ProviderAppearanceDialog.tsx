@@ -38,9 +38,11 @@ async function thumbnail(file: File) {
   }
 }
 
-export function ProviderAppearanceDialog({ provider, scope, onClose }: {
+export function ProviderAppearanceDialog({ provider, scope, iconEditable = true, onClose }: {
   provider: ProviderView;
   scope: { dataOwnerId: string | null; ownerGeneration: number };
+  /** Off where the icon is kept only on the computer showing the page: the dialog edits the name alone. */
+  iconEditable?: boolean;
   onClose: () => void;
 }) {
   const pageApi = useProvidersPageApi();
@@ -124,7 +126,7 @@ export function ProviderAppearanceDialog({ provider, scope, onClose }: {
                 <Input data-setting-id={providersSettings.providers.id} id={nameId} value={name} onChange={setName} maxLength={128} />
               </div>
             </div>
-            <fieldset>
+            {iconEditable && <><fieldset>
               <legend className="mb-2 text-13 font-medium">{t('settings.providers.menu.icon')}</legend>
               <div className="grid max-h-[clamp(7rem,calc(85vh_-_20rem),24rem)] grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-1 overflow-y-auto rounded-xl border border-[var(--border-default)] p-2">
                 {choices.map(({ value, label }) => (
@@ -153,7 +155,7 @@ export function ProviderAppearanceDialog({ provider, scope, onClose }: {
                 event.target.value = '';
                 void chooseFile(file);
               }} />
-            </div>
+            </div></>}
           </fieldset>
           {error && <p role="alert" className="mt-3 text-13 text-[var(--error-text)]">{error}</p>}
           <div className="mt-6 flex justify-end gap-2">

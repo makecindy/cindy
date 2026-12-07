@@ -10,6 +10,9 @@ import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsent
 
 import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
+import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
+import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
+import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
@@ -261,6 +264,7 @@ export interface GhostGatewayPorts {
   getGhostManager: typeof import('../cindy-brain/index.js').getGhostManager;
   observeLoadedPluginVersion?: typeof import('../cindy-brain/index.js').observeLoadedPluginVersion;
   executeAgentPluginOperation?: typeof import('../cindy-brain/index.js').executeAgentPluginOperation;
+  prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
@@ -2186,6 +2190,34 @@ function getCindyGhostsMcpDeps(
         : undefined);
     });
   };
+  const uninstallPlugin: NonNullable<CindyGhostsMcpDeps['uninstallPlugin']> = ({ device, ...target }, signal) =>
+    runDeviceOperation(device, true, signal, async (remote, assertCurrent, label, targetId, context) => {
+      const requestPermission = hostDeps.requestHostPermission;
+      if (!requestPermission) return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+      const confirm = async (installation: PluginUninstallConfirmation, confirmationSignal?: AbortSignal) => {
+        assertCurrent();
+        const deviceLabel = label === targetId ? targetId : `${label.replace(/[\r\n]+/g, ' ')} (${targetId})`;
+        const timeout = AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS);
+        const decision = await requestPermission(context.sessionId!, context.sessionInstanceId!, {
+          kind: 'permission', requestId: randomUUID(), toolName: 'ghost_plugin_uninstall',
+          input: { ...installation, device: targetId },
+          title: t('settings.ghosts.remote.uninstallOn')
+            .replace('{{device}}', () => deviceLabel)
+            .replace('{{name}}', () => `${installation.instance_id} (${installation.installed_version})`),
+          description: t('settings.ghosts.uninstallConfirm.description'),
+          metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+        }, confirmationSignal ? AbortSignal.any([confirmationSignal, timeout]) : timeout);
+        assertCurrent();
+        return !timeout.aborted && decision?.kind === 'permission' && decision.behavior === 'allow';
+      };
+      if (remote) return remote.uninstall(target, (remoteSignal, installation) =>
+        installation ? confirm(installation, remoteSignal) : Promise.resolve(false));
+      const prepared = ports.prepareAgentPluginUninstall!(target, assertCurrent);
+      if (!prepared.ok) return prepared;
+      if (!await confirm(prepared.target, signal)) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+      await prepared.commit(assertCurrent);
+      return { ok: true, status: 'uninstalled', ...prepared.target };
+    });
   const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
     ['cindy', 'Built-in MCP server `cindy` is the plugin gateway itself (ghost_list / ghost_info / ghost_call), not an installed plugin. For Cindy host controls (worktree, session title, send_to_session), call built-in MCP server `cindy_helper` directly instead of ghost_info / ghost_market_search.'],
     ['cindy-helper', 'Built-in MCP server `cindy_helper` is a Cindy host toolset, not an installed plugin. Call `cindy_helper` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2251,14 +2283,17 @@ function getCindyGhostsMcpDeps(
           return remote.update(request, installConsentPrompt(undefined, resolveSessionContext(), target, signal));
         }),
     } : {}),
-    ...(pluginDevices && ports.executeAgentPluginOperation ? {
+    ...(pluginDevices && ports.prepareAgentPluginUninstall && !pageCall ? { uninstallPlugin } : {}),
+    ...(pluginDevices && (ports.executeAgentPluginOperation || ports.prepareAgentPluginUninstall) ? {
       pluginOperationReceipt: (device: string, operationId: string, signal?: AbortSignal) =>
         runDeviceOperation(device, false, signal, async remote => remote
           ? remote.inspectOperation(operationId)
           : { ok: false, errorCode: 'REMOTE_DEVICE_REQUIRED' }),
+    } : {}),
+    ...(pluginDevices && ports.executeAgentPluginOperation ? {
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
-    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost'> : {}),
     onGhostToolResult(receipt) {
       if (sessionCtx?.agentKind !== 'claude-code') return;
       const ctx = resolveSessionContext();

@@ -4,6 +4,7 @@ import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { LiziMcpProvider } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
 import { createGhostGateway, type CindyGhostsHostDeps } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import { createRemotePluginAgent } from '../../../desktop/src/main/mcp-integrations/remotePluginAgent.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { createMcpAppsRuntime } from '../../../desktop/src/main/mcp-apps/runtimeCore.js';
@@ -41,6 +42,7 @@ interface GatewayOptions {
   restoreSession(id: string, assertCurrent: () => Promise<void>): Promise<Session>;
   fileConfirmation: GhostGrantConfirmBridge;
   requestHostPermission: CindyGhostsHostDeps['requestHostPermission'];
+  pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'allowPendingPage'>;
   /** Coexistence plan A: true while Desktop owns this profile (prevents legacy header write-back during reads). */
   isProfileHeld?(): boolean;
@@ -98,6 +100,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot,
     getGhostCardService: () => runtime.cards,
     getGhostManager: () => runtime.manager,
+    prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
+    createRemotePluginAgent,
     listInstalledGhostsAsync: runtime.list,
     getGhostPipeDispatcher: () => runtime.dispatcher,
     getGhostSetupAssessment: runtime.authorization.assess,
@@ -118,6 +122,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
   const hostDeps: CindyGhostsHostDeps = {
     getAppVersion: () => options.version,
     requestHostPermission: options.requestHostPermission,
+    pluginDevices: options.pluginDevices,
     getLiveSessionGrantState(id, instanceId) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;

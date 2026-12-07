@@ -273,6 +273,47 @@ describe('device-link host dispatch (runInvoke) — real gate + async fs guard +
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  // 回归测试：远控传入 ~/ 路径在被控端展开并改写给下游 handler；显式 SSH 任务不按本机 home 展开。
+  it('create-session 与 worktree:create 的本机 ~/ 路径在被控端展开并传绝对路径给 handler，显式 SSH 保持原样', async () => {
+    setRemoteWorkingDirGuard(createRemoteWorkingDirGuard({
+      findSshHosts,
+      probeSshWorkingDirectory,
+    }, { stat: localStat, homeDir: managedWorktreeTestRoot }));
+
+    const createHandler = registerHandler('maker:create-session', (opts: unknown) => opts);
+    const createRes = (await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '~/.cindy-worktrees/auto-test', workspaceKind: 'project' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(createRes.ok).toBe(true);
+    expect(createRes.result).toEqual({
+      workingDir: managedWorktreeDir,
+      workspaceKind: 'project',
+    });
+    expect(createHandler).toHaveBeenCalledTimes(1);
+
+    const worktreeHandler = registerHandler('worktree:create', (opts: unknown) => opts);
+    const worktreeRes = (await runInvoke(SRC, {
+      channel: 'worktree:create',
+      args: [{ baseRepo: '~/.cindy-worktrees/auto-test' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(worktreeRes.ok).toBe(true);
+    expect(worktreeRes.result).toEqual({ baseRepo: managedWorktreeDir });
+    expect(worktreeHandler).toHaveBeenCalledTimes(1);
+
+    probeSshWorkingDirectory.mockResolvedValue('/remote/home/.dotfiles');
+    const sshRes = (await runInvoke(SRC, {
+      channel: 'maker:create-session',
+      args: [{ workingDir: '~/.dotfiles', remoteHostId: 'wsl-host' }],
+    })) as Extract<InvokeResultPayload, { ok: true }>;
+    expect(sshRes.ok).toBe(true);
+    expect(probeSshWorkingDirectory).toHaveBeenCalledWith('wsl-host', '~/.dotfiles');
+    expect(sshRes.result).toEqual({
+      workingDir: '/remote/home/.dotfiles',
+      remoteHostId: 'wsl-host',
+    });
+  });
+
   it('Bug1:create-session 的 workingDir 不存在 → 结构化拒绝,不落到 handler', async () => {
     const handler = registerHandler('maker:create-session', () => ({ sessionId: 'should-not-happen' }));
     const res = (await runInvoke(SRC, {

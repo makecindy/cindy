@@ -20,6 +20,8 @@ type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, ov
 
 export interface OverrideSettingsCommitOptions {
   expectedRevision?: string;
+  /** Bound growth from the current file size, including legacy files above the inspection default. */
+  maxGrowthBytes?: number;
   /** Recheck authorization/owner after acquiring the actual file lock. */
   assertCurrent?: () => void;
   /** Profile-writability guard checked before mkdir, every lock/recovery attempt, and commit. */
@@ -250,7 +252,7 @@ export function createOverrideSettingsFile<T>(options: {
     return toPublicState(cached);
   }
 
-  function inspect(): OverrideSettingsSnapshot<T> {
+  function inspect(maxBytes = options.maxBytes ?? 64 * 1024): OverrideSettingsSnapshot<T> {
     const file = options.filePath();
     const currentDefaults = defaults();
     let overrides: Record<string, unknown> = {};
@@ -258,7 +260,7 @@ export function createOverrideSettingsFile<T>(options: {
     try {
       let text: string | undefined;
       try {
-        const bytes = readBoundedFileNoFollowSync(file, options.maxBytes ?? 64 * 1024);
+        const bytes = readBoundedFileNoFollowSync(file, maxBytes);
         if (bytes === null) return { status: 'unreadable', revision: null };
         text = bytes.toString('utf8');
       } catch (error) {
@@ -316,7 +318,16 @@ export function createOverrideSettingsFile<T>(options: {
         }
         checkWritable();
         commitOptions.assertCurrent?.();
-        const before = inspect();
+        let maxBytes = options.maxBytes;
+        if (commitOptions.maxGrowthBytes !== undefined) {
+          try {
+            const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+            maxBytes = Math.min(maxBytes ?? Infinity, Number(stat?.size ?? 0n) + commitOptions.maxGrowthBytes);
+          } catch {
+            throw new OverrideSettingsError('UNREADABLE');
+          }
+        }
+        const before = inspect(maxBytes);
         if (before.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
         if (commitOptions.expectedRevision !== undefined && before.revision !== commitOptions.expectedRevision) {
           throw new OverrideSettingsError('CONFLICT');
@@ -337,7 +348,7 @@ export function createOverrideSettingsFile<T>(options: {
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
         checkWritable();
         commitOptions.assertCurrent?.();
-        writeOverrides(overrides, prepared);
+        writeOverrides(overrides, prepared, maxBytes);
         return receipt;
       },
     );
@@ -483,7 +494,7 @@ export function createOverrideSettingsFile<T>(options: {
     };
   }
 
-  function writeOverrides(overrides: Record<string, unknown>, prepared = prepareState(overrides)): void {
+  function writeOverrides(overrides: Record<string, unknown>, prepared = prepareState(overrides), maxBytes = options.maxBytes): void {
     if (Object.keys(overrides).length === 0) {
       reset();
       return;
@@ -492,10 +503,10 @@ export function createOverrideSettingsFile<T>(options: {
     const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
     const serialized = JSON.stringify(overrides, null, 2);
     if (
-      options.maxBytes !== undefined &&
-      Buffer.byteLength(serialized, 'utf-8') > options.maxBytes
+      maxBytes !== undefined &&
+      Buffer.byteLength(serialized, 'utf-8') > maxBytes
     ) {
-      throw new Error(`file exceeds ${options.maxBytes} byte limit`);
+      throw new Error(`file exceeds ${maxBytes} byte limit`);
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
     const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL

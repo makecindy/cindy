@@ -5,9 +5,10 @@
  */
 
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [gitGithubFamily];
 
 /** Adds each manifest family's bindings to `into`; a family already there is a startup error. */
 export function assembleHostFamilies(

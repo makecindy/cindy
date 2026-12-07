@@ -536,6 +536,85 @@ describe('durable chat history', () => {
     expect(f.disk.has('room')).toBe(false);
   });
 
+  // Unit, PR #15099 Codex P2 (track historical edits and deleted roots without firing on in-window top-level edits):
+  // Existing ChatHistory tests did not verify historicalMutationCursor / deletedRootIds after save() drops out-of-window bodies.
+  // Minimal input: in-window edit (no cursor bump) -> out-of-window edit (cursor advances) -> out-of-window root delete (deletedRootIds + cursor).
+  it('tracks out-of-window edits and deleted roots while ignoring in-window streaming edits', async () => {
+    const f = fixture(); const cache = f.open();
+    const initial = await cache.snapshot('room');
+    expect(initial.historicalMutationCursor).toBeUndefined();
+    expect(initial.deletedRootIds).toBeUndefined();
+
+    // In-window message.updated (e.g. bot streaming process card in snapshot) must NOT bump historicalMutationCursor.
+    const inWindowId = initial.messages[0]!.id;
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(inWindowId, 2) } }] }, '10');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBeUndefined();
+
+    // Out-of-window message.updated advances historicalMutationCursor even though save() drops its body.
+    await cache.receive('room', { cursor: '12', changes: [{ type: 'message.updated', data: { message: { id: 'hist-root', seq: '1', revision: 2, threadRootId: null } } }] }, '11');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBe('12');
+
+    // Out-of-window root deletion records deletedRootIds and advances historicalMutationCursor.
+    await cache.receive('room', { cursor: '13', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-root', seq: '1', revision: 3, deleted: true, threadRootId: null } } }] }, '12');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '13',
+      deletedRootIds: ['hist-root'],
+    });
+
+    // Reply deletion advances historicalTailCursor (revalidating retained older pages) without adding to deletedRootIds.
+    await cache.receive('room', { cursor: '14', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-reply', seq: '2', revision: 2, deleted: true, threadRootId: 'root-older' } } }] }, '13');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '14',
+      historicalTailCursor: '14',
+      deletedRootIds: ['hist-root'],
+    });
+
+    // A thread reply creation followed by 100 main-chat messages evicts the reply from snapshot, yet historicalMutationCursor survives.
+    const burst = [
+      { type: 'message.created', data: { message: { id: 'evicted-reply', seq: '15', threadRootId: 'root-older' } } },
+      ...Array.from({ length: 100 }, (_, i) => ({
+        type: 'message.created',
+        data: { message: { id: `main-${i}`, seq: String(16 + i), threadRootId: null } },
+      })),
+    ];
+    await cache.receive('room', { cursor: '115', changes: burst }, '14');
+    const afterBurst = cache.committedSnapshot('room');
+    expect(afterBurst?.messages.some(m => m.id === 'evicted-reply')).toBe(false);
+    expect(afterBurst?.historicalMutationCursor).toBe('115');
+    expect(afterBurst?.historicalTailCursor).toBe('14');
+
+    // A reply may still be in the live window even when its topic is on a retained server page.
+    const reply = { id: 'recent-reply', seq: '116', threadRootId: 'root-older', revision: 1 };
+    await cache.receive('room', { cursor: '116', changes: [{ type: 'message.created', data: { message: reply } }] }, '115');
+    expect(cache.committedSnapshot('room')?.messages).toContainEqual(reply);
+    await cache.receive('room', {
+      cursor: '117', changes: [{ type: 'message.updated', data: { message: { ...reply, revision: 2 } } }],
+    }, '116');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '117',
+      historicalTailCursor: '117',
+    });
+  });
+
+  // Unit, PR #15099 Codex P2: a root and its reply are in the snapshot without reply-count aggregates.
+  // Editing the root must invalidate retained thread pages even if its latest reply is unchanged.
+  it('invalidates retained thread pages after editing a root with a live reply in the snapshot', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const root = f.message('8');
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    f.api.mockResolvedValueOnce({ room: { id: 'room', kind: 'group' }, messages: [reply, root], cursor: '10' });
+    await cache.snapshot('room');
+
+    await cache.receive('room', {
+      cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(root.id, 2) } }],
+    }, '10');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '11',
+      historicalTailCursor: '11',
+    });
+  });
+
   it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
     const f = fixture();
     let gen = 0;

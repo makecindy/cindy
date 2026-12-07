@@ -52,7 +52,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).not.toContain("if (queueCount > 0) return `队列 ${queueCount}`;");
     expect(source).toContain('if (!session) return null;');
     // Routine work uses the trailing title indicator, without an extra subtitle.
-    expect(source).toContain('const showSyncingIndicator = !showConnectionBanner && !showCachedHistoryNotice');
+    expect(source).toContain('const showSyncingIndicator = localNetworkStatus !== \'unavailable\' && !showConnectionBanner && !showCachedHistoryNotice');
     expect(source).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
     expect(source).not.toContain("if (syncing) return i18n.t('session.screen.syncing');");
     expect(source).toContain("if (queuePaused) return i18n.t('session.screen.queuePausedNotice');\n  return null;");
