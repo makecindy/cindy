@@ -15091,6 +15091,30 @@
         "backupFailed": "Não foi possível guardar uma cópia do perfil original. A correção não foi aplicada. Verifique o espaço livre e tente novamente.",
         "saveFailed": "O companheiro ainda não foi restaurado. As suas alterações continuam aqui; tente novamente.",
         "reload": "Recarregar"
+      },
+      "sync": {
+        "label": "Sincronização na nuvem",
+        "onHint": "Guarda uma cópia das conversas, do perfil e das memórias na nuvem para continuar noutro computador ou quando este estiver offline",
+        "offHint": "Funciona só neste computador. As conversas e o perfil nunca passam pela nuvem",
+        "clearing": "Só neste computador · A apagar o que ficou na nuvem…",
+        "cleared": "Só neste computador · O que ficou na nuvem foi apagado",
+        "clearAction": "Apagar o que ficou na nuvem",
+        "offTitle": "Desativar a sincronização na nuvem de «{{name}}»?",
+        "offDescription": "{{name}} vai funcionar só neste computador. As conversas, o perfil, as memórias e as competências deixam de ser enviados; os seus outros dispositivos acedem-lhe pela ligação entre dispositivos.",
+        "offDescriptionClear": "{{name}} vai funcionar só neste computador. As conversas, o perfil, as memórias e as competências deixam de ser enviados; os seus outros dispositivos acedem-lhe pela ligação entre dispositivos. Os ficheiros anexados às mensagens só serão removidos por completo quando o servidor o permitir.",
+        "offLimits": "Enquanto estiver desativada, {{name}} não pode entrar em conversas de grupo nem mudar de computador, e os seus outros dispositivos não o veem quando este computador estiver offline.",
+        "offClear": "Apagar também as conversas e o perfil que já estão na nuvem",
+        "offConfirm": "Desativar",
+        "onTitle": "Ativar a sincronização na nuvem de «{{name}}»?",
+        "onDescription": "O perfil, as memórias e as competências são enviados de novo. Só as conversas a partir de agora são sincronizadas.",
+        "onConfirm": "Ativar",
+        "clearTitle": "Apagar o que a nuvem guardou de «{{name}}»?",
+        "clearDescription": "Apaga as conversas, o perfil, as memórias e as competências guardados na nuvem. Os registos deste computador mantêm-se. Os ficheiros anexados às mensagens só serão removidos por completo quando o servidor o permitir.",
+        "clearConfirm": "Apagar",
+        "notHere": "A sincronização na nuvem só pode ser alterada no computador onde {{name}} funciona",
+        "offline": "Não foi possível ligar à nuvem. Tente novamente mais tarde",
+        "stillClearing": "Ainda a apagar o que ficou na nuvem. Volte a ativar a sincronização quando terminar",
+        "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
       }
     },
     "market": {

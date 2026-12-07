@@ -1,6 +1,6 @@
 import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy,
   CompanionCloudActionResult, CompanionProfileRepairRequest, CompanionProfileRepairResult,
-  CompanionSwitchOptions, CompanionTakeOverOptions, CompanionHomeChoices, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
+  CompanionSwitchOptions, CompanionTakeOverOptions, CompanionHomeChoices, CompanionLocalOnly, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -145,7 +145,8 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:take-over': ACTION_OBJECTS,
   'maker:companion-cloud:state': {
     result: { enabled: 'required', selfDeviceId: 'required', humanActorId: 'required', actors: 'required',
-      demotedBotIds: 'required' } satisfies ResultFields<CompanionCloudSnapshot>,
+      demotedBotIds: 'required', localOnly: 'optional' } satisfies ResultFields<CompanionCloudSnapshot>,
+    'result.localOnly[]': { botId: 'required', clearing: 'optional', cleared: 'optional' } satisfies ResultFields<CompanionLocalOnly>,
     'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
       homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
       profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<CompanionCloudActor>,

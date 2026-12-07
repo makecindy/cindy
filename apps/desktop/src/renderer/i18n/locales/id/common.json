@@ -14941,6 +14941,30 @@
         "backupFailed": "Pencadangan profil asli gagal, jadi koreksimu belum diterapkan. Periksa ruang disk yang tersedia lalu coba lagi.",
         "saveFailed": "Rekan belum dipulihkan. Isianmu tetap tersimpan di sini. Coba lagi nanti.",
         "reload": "Muat Ulang Profil"
+      },
+      "sync": {
+        "label": "Sinkronisasi cloud",
+        "onHint": "Menyimpan salinan percakapan, profil, dan memori di cloud agar bisa dilanjutkan dari komputer lain atau saat komputer ini offline",
+        "offHint": "Hanya berjalan di komputer ini. Percakapan dan profil tidak pernah lewat cloud",
+        "clearing": "Hanya di komputer ini · Menghapus isi yang tersimpan di cloud…",
+        "cleared": "Hanya di komputer ini · Isi yang tersimpan di cloud sudah dihapus",
+        "clearAction": "Hapus isi yang tersimpan di cloud",
+        "offTitle": "Matikan sinkronisasi cloud untuk “{{name}}”?",
+        "offDescription": "{{name}} hanya akan berjalan di komputer ini. Percakapan, profil, memori, dan Skill tidak lagi diunggah; perangkat lain menjangkaunya lewat tautan perangkat.",
+        "offDescriptionClear": "{{name}} hanya akan berjalan di komputer ini. Percakapan, profil, memori, dan Skill tidak lagi diunggah; perangkat lain menjangkaunya lewat tautan perangkat. Lampiran pesan baru terhapus sepenuhnya setelah server mendukungnya.",
+        "offLimits": "Selama sinkronisasi mati, {{name}} tidak bisa bergabung ke obrolan grup atau pindah komputer, dan perangkat lain tidak bisa melihatnya saat komputer ini offline.",
+        "offClear": "Hapus juga percakapan dan profil yang sudah ada di cloud",
+        "offConfirm": "Matikan",
+        "onTitle": "Nyalakan sinkronisasi cloud untuk “{{name}}”?",
+        "onDescription": "Profil, memori, dan Skill diunggah lagi. Hanya percakapan mulai sekarang yang disinkronkan ke cloud.",
+        "onConfirm": "Nyalakan",
+        "clearTitle": "Hapus isi “{{name}}” yang tersimpan di cloud?",
+        "clearDescription": "Menghapus percakapan, profil, memori, dan Skill yang tersimpan di cloud. Catatan di komputer ini tetap ada. Lampiran pesan baru terhapus sepenuhnya setelah server mendukungnya.",
+        "clearConfirm": "Hapus",
+        "notHere": "Sinkronisasi cloud hanya bisa diubah di komputer tempat {{name}} berjalan",
+        "offline": "Tidak bisa terhubung ke cloud. Coba lagi nanti",
+        "stillClearing": "Isi di cloud masih dihapus. Nyalakan lagi sinkronisasi setelah selesai",
+        "failed": "Tidak bisa mengubah sinkronisasi cloud untuk {{name}}. Coba lagi nanti"
       }
     },
     "market": {

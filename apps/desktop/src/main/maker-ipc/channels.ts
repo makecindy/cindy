@@ -412,6 +412,7 @@ export const MAKER_INVOKE = {
   COMPANION_CLOUD_MERGE_CINDY: 'maker:companion-cloud:merge-cindy',
   COMPANION_CLOUD_ATTACHMENT: 'maker:companion-cloud:attachment',
   COMPANION_CLOUD_DISMISS_NOTICES: 'maker:companion-cloud:dismiss-notices',
+  COMPANION_CLOUD_SET_SYNC: 'maker:companion-cloud:set-sync',
   COMPANION_AVATAR_RESOLVE: 'maker:companion-avatar:resolve',
 } as const;
 

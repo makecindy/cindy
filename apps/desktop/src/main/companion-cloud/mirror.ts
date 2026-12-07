@@ -152,6 +152,7 @@ export function createCompanionMirror(deps: {
   latestRows: (sessionId: string, limit: number) => Promise<CompanionMirrorRow[]>;
   uploadMedia?: CompanionMediaUpload;
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  syncSince?: (botId: string) => number | undefined;
   log?: CompanionLog;
 }) {
   async function ensureRoom(botId: string, actorId: string, name: string, assertWritable?: () => void): Promise<string> {
@@ -189,8 +190,9 @@ export function createCompanionMirror(deps: {
     const pendingAt = rows.findIndex(blocksCursor);
     const safeCount = pendingAt < 0 ? rows.length : pendingAt;
     const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
+    const since = deps.syncSince?.(botId);
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row)) continue;
+      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];

@@ -75,6 +75,7 @@ import { createThreadProjection, isShareableThreadReply, threadPreviewAttachment
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
+import type { CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
@@ -383,6 +384,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let actorCursor = '0';
   let companion: CompanionCloudRuntime | undefined;
   let companionSelf: string | null = null;
+  let cloudSync = new Map<string, CompanionCloudSyncSetting>();
+  const keptLocal = (botId: string) => cloudSync.get(botId)?.off === true;
   let actorsStale = false;
   const disabledUntilRead = new Set<string>();
   let localProfilesRevision = 0, localProfilesRead = 0;
@@ -985,6 +988,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       actorsStale = false;
       const profileRevision = localProfilesRevision;
       profiles = await getDbClient().drizzle.select().from(botProfiles).where(undefined);
+      cloudSync = await deps.companionCloud?.readCloudSync?.() ?? new Map();
       localProfilesRead = profileRevision;
       const me = await readChatMe(request);
       selfId = me.actor.id;
@@ -1027,13 +1031,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const reread = [...disabledUntilRead];
       actors = await readChatActors(request);
       for (const actorId of reread) disabledUntilRead.delete(actorId);
-      for (const profile of profiles.filter(p => p.status === 'active')) {
+      for (const profile of profiles.filter(p => p.status === 'active' && !keptLocal(p.id))) {
         if (actors.some(a => a.kind === 'bot' && a.externalId === profile.id)) continue;
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
       }
       await syncCompanionHomes(request);
       const failures = new Map<string, unknown>();
-      for (const profile of profiles.filter(p => p.status === 'active')) {
+      for (const profile of profiles.filter(p => p.status === 'active' && !keptLocal(p.id))) {
         const found = actors.find(a => a.kind === 'bot' && a.externalId === profile.id);
         if (!found) continue;
         try { await publishActorProfile(profile, found, request); } catch (error) {
@@ -1093,7 +1097,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         throw new Error('CHAT_HISTORY_CHANGED');
       } : undefined,
       bots: () => actors.filter(a => a.kind === 'bot' && !a.disabled && a.homeDeviceId === self && localBot(a.id)?.status === 'active'
-        && !companion?.isShadowed(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
+        && !companion?.isShadowed(a.externalId) && !keptLocal(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
+      cloudSync: { read: botId => cloudSync.get(botId) ?? { off: false },
+        set: (botId, setting) => { cloudSync = new Map(cloudSync).set(botId, setting); },
+        offIds: () => [...cloudSync].flatMap(([botId, setting]) => setting.off ? [botId] : []) },
       paused: botId => profiles.find(p => p.id === botId)?.status === 'paused',
       actors: () => actors, refresh: () => refreshHomes('background'), refreshForeground: () => refreshHomes('foreground'),
       publish: publishHomes, syncProfile: syncActorProfiles,
@@ -1105,7 +1112,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
-      botIds: profiles.filter(p => p.status === 'active').map(p => p.id), isDemoted: botId => runtime.state.isDemoted(botId) });
+      botIds: profiles.filter(p => p.status === 'active' && !keptLocal(p.id)).map(p => p.id), isDemoted: botId => runtime.state.isDemoted(botId) });
     if (!current()) return;
     await runtime.reconcile(profiles.map(p => ({ id: p.id, status: p.status })));
     publishHomes();
@@ -1120,7 +1127,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     if (key !== JSON.stringify(host.homes.persistedShadows())) host.homes.setPersistedShadows(shadows);
     host.homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
-      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }));
+      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup, localOnly: companion.localOnly() }));
   }
   async function syncActorProfiles(botId: string) {
     actorsStale = true;
@@ -3214,6 +3221,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     createGroup: input => safe(async () => {
       const i = groupCreateInput.parse(input); await register('foreground'); beginUpgrade();
+      if (i.botIds.some(keptLocal)) throw new Error('TEAMMATE_KEPT_LOCAL');
       const create = groupManagement.prepareCreate(i);
       const room = await create().catch(async error => {
         const deadline = rateLimitDeadline(error, CHAT_SEND_RATE_LIMIT_FALLBACK_MS);
@@ -3296,7 +3304,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     stopRound: (roomId, scopeInput) => safe(() => executionCore.stopRound(roomId, scopeInput)),
     settleLaneTurn: terminal => executionCore.settleLaneTurn(terminal, input => local.settleLaneTurn(input)),
     setMembers: input => safe(async () => {
-      const i = groupMembersInput.parse(input);
+      const parsed = groupMembersInput.parse(input);
+      const i = { ...parsed, botIds: parsed.botIds.filter(botId => !keptLocal(botId)) };
       const room = await resolveGroup(i.groupId); await register('foreground'); const s = await groupSnapshot(room);
       await groupManagement.setMembers(room, s, i);
       changed(room); return { ok: true as const };

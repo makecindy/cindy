@@ -1,0 +1,88 @@
+import { createHash } from 'node:crypto';
+import type { CompanionCloudState } from './state.js';
+import { readPreferences, type CompanionStore } from './store.js';
+import { chatRejection, type CompanionApi } from './types.js';
+import { readRoomPage } from './room.js';
+import { TOMBSTONE_HASH } from './uploader.js';
+
+export const COMPANION_ROOM_CLEAR_BUDGET = 100;
+
+const operation = (prefix: string, ...parts: Array<string | number>) =>
+  `${prefix}:${createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 48)}`;
+
+export async function clearCompanionValues(input: {
+  api: CompanionApi;
+  state: CompanionCloudState;
+  store?: CompanionStore;
+  botId: string;
+  actorId: string;
+  keep: ReadonlySet<string>;
+}): Promise<void> {
+  const { api, state, botId, actorId } = input;
+  for (const row of await readPreferences(api, actorId)) {
+    if (input.keep.has(row.key) || row.value === null || row.value === undefined) continue;
+    let revision = row.revision;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const result = await api<{ revision?: number }>('/preferences', 'POST',
+          { operationId: operation('cclear', actorId, row.key, revision), key: row.key, expectedRevision: revision, value: null }, actorId);
+        revision = typeof result?.revision === 'number' ? result.revision : revision + 1;
+        break;
+      } catch (error) {
+        const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
+        if (!conflict || typeof conflict.revision !== 'number' || attempt > 0) throw error;
+        revision = conflict.revision;
+      }
+    }
+    state.update(botId, actorId, entry => { entry.prefs[row.key] = { hash: TOMBSTONE_HASH, revision }; });
+  }
+  const store = input.store;
+  if (!store) return;
+  store.retryNow();
+  if (!store.active()) return;
+  let revisions: Map<string, { revision: number; hash: string }>;
+  try { revisions = await store.revisions(actorId); } catch (error) {
+    if (!store.active()) return;
+    throw error;
+  }
+  for (const [key, entry] of revisions) {
+    if (input.keep.has(key) || entry.hash === TOMBSTONE_HASH) continue;
+    const revision = await store.write(actorId, key, null, entry.revision);
+    state.update(botId, actorId, next => { next.stored = { ...next.stored, [key]: { hash: TOMBSTONE_HASH, revision } }; });
+  }
+}
+
+export async function clearCompanionRoom(input: {
+  api: CompanionApi;
+  state: CompanionCloudState;
+  botId: string;
+  actorId: string;
+  roomId: string;
+  budget?: number;
+}): Promise<boolean> {
+  const { api, state, botId, actorId, roomId } = input;
+  let budget = input.budget ?? COMPANION_ROOM_CLEAR_BUDGET;
+  let before = state.bot(botId)?.cloudClear?.before;
+  for (;;) {
+    let page;
+    try { page = await readRoomPage(api, roomId, before); } catch (error) {
+      if ((error as { status?: unknown })?.status === 404) return true;
+      throw error;
+    }
+    const ordered = [...page].sort((left, right) => (BigInt(right.seq) > BigInt(left.seq) ? 1 : BigInt(right.seq) < BigInt(left.seq) ? -1 : 0));
+    for (const message of ordered) {
+      if (!message.deleted) {
+        if (budget <= 0) return false;
+        try {
+          await api(`/conversations/${roomId}/messages/${message.id}`, 'DELETE', { operationId: operation('cclear-message', roomId, message.id) });
+        } catch (error) {
+          if ((error as { status?: unknown })?.status !== 404) throw error;
+        }
+        budget -= 1;
+      }
+      before = message.seq;
+      state.update(botId, actorId, entry => { if (entry.cloudClear) entry.cloudClear = { ...entry.cloudClear, before: message.seq }; });
+    }
+    if (page.length < 100) return true;
+  }
+}
