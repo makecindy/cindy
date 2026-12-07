@@ -1201,7 +1201,9 @@ function translatePiEventInternal(
         const cancelledDeferred = ctx.deferredStatusText === finishedToolStatus;
         if (cancelledDeferred) clearDeferredPhaseStatus(ctx);
         if (cancelledDeferred || ctx.lastRunningStatus === finishedToolStatus) {
-          ctx.lastRunningStatus = PI_STATUS_THINKING;
+          const nextToolStatus = [...ctx.activeToolStatusById.values()].at(-1);
+          if (nextToolStatus) pushPiPhaseStatus(queue, ctx, nextToolStatus);
+          else ctx.lastRunningStatus = PI_STATUS_THINKING;
         }
       }
       const isError = event.isError === true;

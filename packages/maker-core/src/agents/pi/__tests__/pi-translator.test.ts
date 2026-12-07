@@ -2238,6 +2238,32 @@ describe('pi translator', () => {
     }
   });
 
+  it('restores a still-running parallel tool label when the latest one finishes first', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-edit', toolName: 'edit', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Editing files...');
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-bash', toolName: 'bash', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toContain('bash');
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-bash', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Editing files...');
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-edit', toolName: 'edit', result: 'done', isError: false }), queue, ctx);
+      expect(ctx.lastRunningStatus).toBe('Thinking...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('drops the latched turn-start phrase once the run settles', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
