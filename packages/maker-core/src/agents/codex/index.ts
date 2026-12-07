@@ -6643,7 +6643,10 @@ assertRouteCurrent();
       this.deps.registerCodexReviewerRouteContext?.({
         sessionId: sid,
         threadId: targetThreadId,
-        model: mutableModel,
+        // Keep the exact catalog identity for Guardian authorization. The
+        // app-server may normalize mutableModel to a wire-only alias such as
+        // gpt-5.4-codex, which is not an offered catalog model.
+        model: mutableCatalogModel ?? mutableModel,
       });
     };
 
