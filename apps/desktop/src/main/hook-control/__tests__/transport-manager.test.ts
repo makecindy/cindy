@@ -1,10 +1,3 @@
-/**
- * transport + manager 集成测试(provider 独立连接 + JWT 形态): 对真实 ws server
- * (WebSocketServer, 端口 0)跑完整行为 —— 登录 token 鉴权头、hello 自报
- * 别名、welcome 后状态 connected、ping 自动回 pong、dispatch 的 stub ack、
- * 未登录不发起连接、setEnabled(false) 停线。依赖全部注入, 不需要 Electron。
- */
-
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
@@ -83,7 +76,6 @@ function createHookTransport(
   return createTransport(options, ports);
 }
 
-/** 内存版单配置 store。 */
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
   let state: SlackHookConfigState = {
     enabled: initial.enabled ?? true,
@@ -204,7 +196,6 @@ function makeManager(
     store,
     createTransport: createHookTransport,
     getTelegramUrl: () => store.effectiveUrl(),
-    // X / 飞书 / Discord lane 默认不配端点(未部署形态), 相关用例用 overrides 显式注入。
     getXUrl: () => '',
     getFeishuUrl: () => '',
     getDiscordUrl: () => '',
@@ -219,7 +210,6 @@ function makeManager(
   });
 }
 
-/** server 侧帧收集器: 逐帧 parse, 按需等待某类型消息。 */
 function collectFrames(sock: ServerSocket) {
   const frames: HookMessage[] = [];
   const waiters: Array<{ type: string; resolve: (m: HookMessage) => void }> = [];
@@ -311,7 +301,6 @@ describe('hook-control runtime capability gate', () => {
     opts.onStatus('connected', null);
     opts.onMessage(delivery, () => true);
     expect(handleTurnDelivery).toHaveBeenCalledWith(expect.stringMatching(/:x$/), delivery.payload);
-    // 分块转传的回执只认声明过能力的连接; 这里 welcome 未声明, 仍不进 dispatcher。
     opts.onMessage(mediaResult, () => true);
     expect(handleXMediaResult).not.toHaveBeenCalled();
     opts.onWelcome?.({ serverName: 'x-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
@@ -491,8 +480,6 @@ function transportOpts(url: string, overrides: Partial<HookTransportOpts> = {}):
 }
 
 describe('hook-control transport handshake recovery', () => {
-  // Real socket and parser, integration tier. An invalid envelope must not
-  // copy server-controlled fields into logs while dropping the frame.
   it('drops invalid frames without logging a binding link', async () => {
     const { wss, url } = await startServer();
     const warnings: string[] = [];
@@ -552,7 +539,6 @@ describe('hook-control transport handshake recovery', () => {
     await expect.poll(() => statuses.at(-1), { timeout: 3000 }).toBe('connected');
     expect(refreshes).toBe(1);
     expect(authHeaders).toEqual(['Bearer stale-token', 'Bearer fresh-token']);
-    // The Host needs its own proxy policy on both upgrades through the real transport.
     expect(resolveOutboundAgent.mock.calls).toEqual([[url], [url]]);
     expect(createConnection).toHaveBeenCalledTimes(2);
   });
@@ -625,16 +611,12 @@ describe('hook-control transport backoff jitter', () => {
   const MAX = 30_000;
 
   it('抖动落在退避值的 [0.7, 1.0] 区间内', () => {
-    // random 的两个极端决定区间端点；中点用于确认是线性插值而非跳变。
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0)).toBe(700);
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0.5)).toBe(850);
-    // random() 取不到 1，但末尾 Math.round 会把逼近满值的比例舍入上去，
-    // 所以上端是闭的：延迟可以恰好等于退避值（这也是 maxMs 仍不被越过的边界）。
     expect(computeBackoffDelayMs(0, BASE, MAX, () => 0.999999)).toBe(BASE);
   });
 
   it('指数增长仍然成立，且 maxMs 是真实上限（抖动只向下）', () => {
-    // 高位 attempt 会让指数项远超 MAX，封顶后再抖动，绝不越过 MAX。
     for (const attempt of [0, 1, 2, 3, 4, 5, 10, 30]) {
       for (const r of [0, 0.25, 0.5, 0.75, 0.999999]) {
         const delay = computeBackoffDelayMs(attempt, BASE, MAX, () => r);
@@ -642,11 +624,9 @@ describe('hook-control transport backoff jitter', () => {
         expect(delay).toBeGreaterThan(0);
       }
     }
-    // 同一 random 下，未封顶区间应严格递增（抖动不掩盖退避本身）。
     const at = (n: number) => computeBackoffDelayMs(n, BASE, MAX, () => 0.5);
     expect(at(1)).toBeGreaterThan(at(0));
     expect(at(2)).toBeGreaterThan(at(1));
-    // 封顶后不再增长。
     expect(computeBackoffDelayMs(30, BASE, MAX, () => 0.5)).toBe(
       computeBackoffDelayMs(10, BASE, MAX, () => 0.5),
     );
@@ -659,9 +639,6 @@ describe('hook-control transport backoff jitter', () => {
     expect(spread.size).toBeGreaterThan(1);
   });
 
-  // Integration through the real transport. A welcome and its initial state
-  // can arrive together on a socket that immediately dies. Only a stable
-  // socket or a business frame should erase the previous retry delay.
   it.each(['business frame', '30 seconds'] as const)(
     'keeps increasing retry after brief welcomes until %s proves recovery',
     async recovery => {
@@ -687,7 +664,6 @@ describe('hook-control transport backoff jitter', () => {
                 requestId: 'recovered', externalKey: 'T1:C1:1.1', workspace: 'chat', prompt: 'fixture',
               })));
             } else {
-              // Capability refresh can deliver another welcome on this socket.
               socket.send(welcome);
             }
           }
@@ -784,7 +760,6 @@ describe('provider dispatch boundary', () => {
         source: { im: 'x' },
       }),
     ).toBe('x');
-    // source/key 任一缺失或错配一律 fail closed —— X 不得继承 Slack 语义。
     expect(providerForTaskDispatch({ externalKey: 'x:conv:999:conv-1:111:g1' })).toBeNull();
     expect(
       providerForTaskDispatch({
@@ -808,7 +783,6 @@ describe('provider dispatch boundary', () => {
   });
 
   it('routes official Feishu dispatches only when source and lane key agree', () => {
-    // Lark 共用 'feishu' provider 与 lane 前缀; 个人飞书 bot 不经 hook, 不受影响。
     for (const externalKey of [
       'feishu:dm:cli_a000000000000001:ou_user:g0',
       'feishu:topic:cli_a000000000000001:oc_chat:om_root:ou_user:g0',
@@ -824,7 +798,6 @@ describe('provider dispatch boundary', () => {
   });
 
   it('routes official Discord dispatches only when source and lane key agree', () => {
-    // 个人 Discord bot 不经 hook、不产出 discord: 前缀的 lane key; 官方 lane 与之互不相干。
     for (const externalKey of [
       'discord:dm:100000000000000001:200000000000000002:g0',
       'discord:ch:100000000000000001:300000000000000003:200000000000000002:g1',
@@ -868,10 +841,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     const [sock, req] = await connPromise;
     const server = collectFrames(sock);
 
-    // 鉴权头 = 登录 accessToken(不是共享密钥)
     expect(req.headers.authorization).toBe('Bearer jwt-token-1');
 
-    // hello: 只报别名, 绝不带本地路径
     const hello = await server.waitFor('hello');
     if (hello.type !== 'hello') throw new Error('unreachable');
     expect(hello.payload.deviceId).toBe('dev-1');
@@ -881,7 +852,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       processing: expect.arrayContaining(['female-technologist::skin-tone-2']),
       error: 'flash03',
     });
-    // 内置「对话」伪目录 chat 恒在清单第一位, 真实别名跟在后面
     expect(hello.payload.workspaces[0]).toBe('chat');
     expect([...hello.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
     expect(hello.payload.features).toEqual(
@@ -892,16 +862,13 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     expect(hello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_TELEGRAM);
     expect(JSON.stringify(hello)).not.toContain('AIWork');
 
-    // welcome -> connected
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // ping -> pong(transport 层自动)
     sock.send(serializeHookMessage(makePing()));
     const pong = await server.waitFor('pong');
     expect(pong.type).toBe('pong');
 
-    // dispatch -> 无 dispatcher 的 stub: rejected(disabled)
     sock.send(
       serializeHookMessage(
         makeTaskDispatch({
@@ -936,8 +903,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     if (hello.type !== 'hello') throw new Error('unreachable');
     expect(hello.payload.lifecycleAnnouncement).toBe(false);
 
-    // 模拟 hello 已发送、welcome 尚未返回时切换。welcome 能力协商完成后
-    // 必须补发最新值，不能让 server 永久停留在 hello 的旧快照。
     manager.setLifecycleAnnouncement(true);
     sock.send(
       serializeHookMessage(
@@ -1063,7 +1028,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
 
     store.setEnabled(false);
     manager.sync();
-    await closed; // desktop 侧主动断开
+    await closed;
     expect(manager.snapshot().status).toBe('disabled');
   });
 
@@ -1082,14 +1047,12 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 用户点「连接 Slack」: 发空 bind.start, 乐观置 pending
     expect(manager.bindStart()).toBe(true);
     const bind = await server.waitFor('bind.start');
     if (bind.type !== 'bind.start') throw new Error('unreachable');
-    expect(bind.payload.email).toBeUndefined(); // OIDC: 不带邮箱
+    expect(bind.payload.email).toBeUndefined();
     expect(manager.snapshot().binding?.state).toBe('pending');
 
-    // server 回 pending + 授权链接 → manager 打开系统浏览器一次, authorizeUrl 入快照
     const authorizeUrl = 'https://slack.example.com/openid/connect/authorize?state=abc';
     sock.send(
       serializeHookMessage(
@@ -1107,7 +1070,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       .toBe(authorizeUrl);
     expect(opened).toEqual([authorizeUrl]);
 
-    // 重连时的 pending 回放不重复弹浏览器(一次性置位)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1120,7 +1082,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       ),
     );
     await new Promise((r) => setTimeout(r, 30));
-    expect(opened).toEqual([authorizeUrl]); // 仍只开过一次
+    expect(opened).toEqual([authorizeUrl]);
   });
 
   it('bind.update(revoked): 自动关开关 + 断开连接, 保留 revoked 绑定态供 UI 展示', async () => {
@@ -1137,7 +1099,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // server 推被顶掉(另一设备绑定成功): 本机应自动下线
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
@@ -1149,10 +1110,9 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    await closed; // desktop 侧主动断开
+    await closed;
     expect(store.get().enabled).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 绑定态保留 revoked(含 server 给的原因), 设置页据此显示被踢提示
     expect(manager.snapshot().binding).toMatchObject({
       state: 'revoked',
       message: '你的 Slack 账号已绑定到新设备',
@@ -1173,7 +1133,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 用户在浏览器取消授权 → server 推 denied → 本机自动下线, toggle 弹回
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
@@ -1185,37 +1144,33 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
     expect(manager.snapshot().binding?.state).toBe('denied');
 
-    // 重开开关(armAutoBind)= 新一轮流程: 清掉残留终止态快照 —— renderer 不会
-    // 拿陈旧的失败态误弹提示/确认框, server 连上后推回真实现状
     manager.armAutoBind();
     expect(manager.snapshot().binding).toBeNull();
   });
 
   it('bind.update(none) 且无授权意图(启动回放/离线期间被解绑): 自动关开关, 不留「已连接·未绑定」僵尸态', async () => {
     const { wss, url } = await startServer();
-    const store = memoryStore({ url }); // enabled=true 持久化, 模拟 App 启动拉起
+    const store = memoryStore({ url });
     const manager = makeManager(store);
     cleanups.push(() => manager.dispose());
 
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
-    manager.sync(); // 启动路径: 不 armAutoBind(意图只在用户手动开 toggle 时置位)
+    manager.sync();
     const [sock] = await connPromise;
     const server = collectFrames(sock);
     await server.waitFor('hello');
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // hello 回放: server 已无此设备绑定(离线期间被顶掉/解绑/服务端数据迁移)→ 推 none
     const closed = once(sock, 'close');
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'none', slackUserId: null, slackUserName: null, message: null }),
       ),
     );
-    await closed; // 开关语义 = 连接 + 绑定齐备才允许保持打开: 无绑定即弹回并断开
+    await closed;
     expect(store.get().enabled).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 启动时没有授权意图, 不该自动发起绑定(不能在用户无操作时突然弹浏览器)
     expect(server.frames.some((f) => f.type === 'bind.start')).toBe(false);
   });
 
@@ -1239,8 +1194,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 授权的 workspace 未安装 App → server 推 failed + 结构化 reason:
-    // 保持在线等用户安装(server 装完自动补完绑定), 不弹回 toggle
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1258,12 +1211,10 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       .toBe('not-installed');
     expect(store.get().enabled).toBe(true);
     expect(manager.snapshot().status).toBe('connected');
-    // 定制安装链接透传(renderer 优先用它, 安装页预选 workspace)
     expect(manager.snapshot().binding?.installUrl).toBe(
       'https://hook.example/slack/install-to?team=T_NOAPP',
     );
 
-    // 用户装完 App → server 自动补完绑定推 confirmed → 正常已绑定
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1303,10 +1254,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 用户一直没装(或装到了别的 workspace)→ 看门狗到点弹回
     await expect.poll(() => store.get().enabled, { timeout: 3000 }).toBe(false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
-    // 原因保留供 UI 显示引导行
     expect(manager.snapshot().binding).toMatchObject({ state: 'failed', reason: 'not-installed' });
   });
 
@@ -1317,7 +1266,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     const manager = makeManager(store, { openExternalUrl: (u) => opened.push(u) });
     cleanups.push(() => manager.dispose());
 
-    manager.armAutoBind(); // 相当于打开 toggle
+    manager.armAutoBind();
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
     manager.sync();
     const [sock] = await connPromise;
@@ -1326,7 +1275,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // hello 后 server 推回绑定现状 = none(未绑定) → manager 自动发起绑定
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'none', slackUserId: null, slackUserName: null, message: null }),
@@ -1334,7 +1282,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     const bind = await server.waitFor('bind.start');
     expect(bind.type).toBe('bind.start');
-    // server 回授权链接 → 自动弹浏览器一次
     const authorizeUrl = 'https://slack.example.com/openid/connect/authorize?state=z';
     sock.send(
       serializeHookMessage(
@@ -1381,7 +1328,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(server.frames.some((f) => f.type === 'bind.start')).toBe(false);
     expect(opened).toEqual([]);
-    // workspace 名透传进绑定快照(状态行「已绑定 <team> @<name>」数据源)
     expect(manager.snapshot().binding?.teamName).toBe('acme');
   });
 
@@ -1417,7 +1363,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     expect(changes).toEqual([]);
 
-    // 同一绑定下，server 能力升级会打开 provider；重复 welcome 不重复刷新。
     sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'mock-new', features: [HOOK_FEATURE_SLACK_TOOLS] }),
@@ -1432,7 +1377,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(changes).toEqual([true]);
 
-    // 重连到旧 server 时按新 welcome 关闭；再次升级可重新打开。
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock-old', features: [] })));
     await expect.poll(() => changes, { timeout: 3000 }).toEqual([true, false]);
     sock.send(
@@ -1442,7 +1386,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     await expect.poll(() => changes, { timeout: 3000 }).toEqual([true, false, true]);
 
-    // confirmed 回放与短暂连接抖动都不改变最近一次成功能力快照。
     sock.send(serializeHookMessage(confirmed));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(changes).toEqual([true, false, true]);
@@ -1491,9 +1434,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
   });
 
   it('armAutoBind: 重开 toggle 撞上 server 回放的旧 pending → 重新发起并弹新链接', async () => {
-    // 场景: 本地看门狗超时(3 分钟)早于 server 侧 pending TTL(10 分钟), toggle
-    // 弹回后重开, server 按 hello 回放旧 pending —— 必须重发 bind.start 换新链接
-    // 并弹浏览器, 否则用户卡在「授权中」等一个永远不会弹出的授权页
     const { wss, url } = await startServer();
     const store = memoryStore({ url });
     const opened: string[] = [];
@@ -1509,7 +1449,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // server 回放旧的进行中授权(旧链接)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -1521,9 +1460,8 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 自动重新发起(server 那头会作废旧尝试签新 state)
     await server.waitFor('bind.start');
-    expect(opened).toEqual([]); // 旧链接不弹
+    expect(opened).toEqual([]);
     const freshUrl = 'https://slack.example.com/authorize?state=fresh';
     sock.send(
       serializeHookMessage(
@@ -1540,11 +1478,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
   });
 
   it('armAutoBind: bind.update 处理中连接恰好掉线(send 失败)→ 意图保留待重连重试, 不弹回开关', async () => {
-    // 场景: 用户刚开 toggle, server 回放 bind.update(none) 的同一时刻连接掉了,
-    // bind.start 发不出去。旧行为会消费掉 autoBindIntent, 重连回放 none 时走
-    // autoDisable 把开关静默弹回(用户视角: 点了开关没弹浏览器又自己关了);
-    // 现在意图保留, 重连回放后自动重试发起授权。用 fake transport 精确控制
-    // send 失败时机(真 ws 无法确定性模拟"处理帧时掉线")。
     const store = memoryStore({ url: 'wss://fake.example' });
     const sent: HookMessage[] = [];
     let sendOk = false;
@@ -1565,7 +1498,7 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     cleanups.push(() => manager.dispose());
 
-    manager.armAutoBind(); // 打开 toggle
+    manager.armAutoBind();
     manager.sync();
     const opts = transportOpts[0];
     opts.onStatus('connected', null);
@@ -1577,12 +1510,10 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     });
     if (none.type !== 'bind.update') throw new Error('unreachable');
 
-    // 第一帧 none: send 失败(掉线瞬间)→ 不 auto-disable, 意图保留
     opts.onMessage(none, (m) => (sendOk ? (sent.push(m), true) : false));
     expect(store.get().enabled).toBe(true);
     expect(sent.some((f) => f.type === 'bind.start')).toBe(false);
 
-    // 重连回放 none: send 恢复 → 自动重试发起绑定, 开关仍开
     sendOk = true;
     opts.onMessage(none, (m) => (sent.push(m), true));
     expect(sent.some((f) => f.type === 'bind.start')).toBe(true);
@@ -1625,7 +1556,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         }),
       ),
     );
-    // 浏览器被用户直接关掉 = 永远等不到回调 → 看门狗到点本地判 expired 并弹回 toggle
     await expect.poll(() => store.get().enabled, { timeout: 3000 }).toBe(false);
     expect(manager.snapshot().binding?.state).toBe('expired');
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
@@ -1666,7 +1596,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
       ),
     );
     await expect.poll(() => manager.snapshot().binding?.state, { timeout: 3000 }).toBe('confirmed');
-    // 熬过看门狗时限: 已 confirmed 不该被误判超时
     // real-wait: this regression must cross the real watchdog deadline.
     await new Promise((r) => setTimeout(r, 200));
     expect(store.get().enabled).toBe(true);
@@ -1699,7 +1628,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     );
     await expect.poll(() => manager.snapshot().binding?.state, { timeout: 3000 }).toBe('confirmed');
 
-    // 关 toggle: 解除绑定并断开(再开需重新授权)
     manager.revokeAndDisconnect();
     store.setEnabled(false);
     manager.sync();
@@ -1707,7 +1635,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
     await expect
       .poll(() => server.frames.some((f) => f.type === 'bind.revoke'), { timeout: 3000 })
       .toBe(true);
-    // 本地绑定态归零(stop 后收不到 server 回的 none 帧, 主动置)
     expect(manager.snapshot().binding?.state).toBe('none');
   });
 
@@ -1724,7 +1651,6 @@ describe('hook-control transport + manager(真实 ws server)', () => {
         { timeout: 5000 },
       )
       .toBe(true);
-    // dispose 后所有 timer/socket 释放 —— 测试进程能自然退出即证明无泄漏
     manager.dispose();
   });
 });
@@ -2049,8 +1975,6 @@ describe('Telegram provider capability, binding and prefs', () => {
   });
 
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
-    // 目录清单是设备级共享的同一份, 但默认值按 provider 各存一份 —— 泛化前只有
-    // 一个 xDefaultWorkspace 字段, 很容易写成两条 lane 共用同一个值。
     const { wss, url } = await startServer();
     const store = memoryStore({
       url,
@@ -2073,7 +1997,6 @@ describe('Telegram provider capability, binding and prefs', () => {
   });
 
   it('未设默认工作目录时 hello 不带该字段(而不是带 null)', async () => {
-    // 协议上"没有默认值"就是字段缺省; 显式送 null 会让老 server 的校验分叉。
     const { wss, url } = await startServer();
     const store = memoryStore({
       url,
@@ -2238,8 +2161,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(manager.snapshot().telegram.status).toBe('connected');
   });
 
-  // The local Host binding command must wait for the authority on the live
-  // socket. A welcome alone does not retire a previous binding cache.
   it('only reports current Telegram binding authority after its live snapshot', async () => {
     const { wss, url } = await startServer();
     const store = memoryStore({ url, enabled: false, telegramEnabled: true });
@@ -2313,9 +2234,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(slack.sock.readyState).toBe(slack.sock.OPEN);
     expect(telegram.sock.readyState).toBe(telegram.sock.OPEN);
 
-    // An old node has not established a Telegram business capability boundary:
-    // even request/response frames must not expose local project/model/session
-    // metadata before the negotiated feature set says this is Telegram.
     for (const kind of ['workspaces', 'models', 'sessions'] as const) {
       telegram.sock.send(
         serializeHookMessage(makeQueryRequest({ queryId: `old-node-${kind}`, kind })),
@@ -2340,8 +2258,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(listAgentModels).not.toHaveBeenCalled();
     expect(listRecentSessions).not.toHaveBeenCalled();
 
-    // Provider-neutral bind frames arriving on Slack are rejected at the
-    // physical transport boundary, even if their payload says Telegram.
     slack.sock.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(manager.snapshot().telegram.binding).toBeNull();
@@ -2559,7 +2475,6 @@ describe('Telegram provider capability, binding and prefs', () => {
       scopeName: 'cindy_example_bot',
     });
 
-    // Reconnect/state replay has no replyTo and must never reopen a one-time link.
     sock.send(serializeHookMessage(makeProviderBindState(TELEGRAM_PENDING)));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(opened).toEqual([pending.connectUrl]);
@@ -3035,7 +2950,7 @@ describe('Telegram provider capability, binding and prefs', () => {
       serializeHookMessage(makeProviderPrefsState({ ...prefs, replyTo: set.payload.requestId })),
     );
     await expect(writePromise).resolves.toEqual(prefs);
-    expect(notified).toEqual([]); // 回执不再广播, /model 卡主动推送才通知
+    expect(notified).toEqual([]);
 
     const behavior = {
       provider: 'telegram' as const,
@@ -3049,17 +2964,12 @@ describe('Telegram provider capability, binding and prefs', () => {
     await expect(manager.getTelegramBehavior('stale-binding')).rejects.toBeInstanceOf(
       HookNotConnectedError,
     );
-    // 绑定确认后客户端会主动拉一次表情档位(ack 表情要在首次派发前就按用户的
-    // 选择发), 所以这里不能断言「一帧 behavior.get 都没有」—— 要断言的是
-    // **stale binding 那次请求没有出帧**。
     expect(
       server.frames
         .filter((frame) => frame.type === 'provider.behavior.get')
         .every((frame) => frame.payload.bindingId !== 'stale-binding'),
     ).toBe(true);
 
-    // 绑定确认时客户端已经主动拉过一次, waitFor 会命中那一帧 —— 这里要等的是
-    // **本次显式读取**新发出的那一帧, 所以按帧数增长取最后一个。
     const behaviorGetsBefore = server.frames.filter(
       (frame) => frame.type === 'provider.behavior.get',
     ).length;
@@ -3188,7 +3098,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     await expect(promise).rejects.toBeInstanceOf(HookNotConnectedError);
     expect(notified).toEqual([]);
 
-    // 同一 binding 的回执若已超时，也属于未知旧请求，不能重新广播进设置页。
     sock.send(
       serializeHookMessage(
         makeProviderPrefsState({
@@ -3238,8 +3147,6 @@ describe('Telegram provider capability, binding and prefs', () => {
     const get = await server.waitFor('provider.prefs.get');
     if (get.type !== 'provider.prefs.get') throw new Error('unreachable');
 
-    // A fresh welcome makes its first state snapshot authoritative. This
-    // models a reconnect discovering that the principal now belongs to B.
     sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'telegram-server-2', features: TELEGRAM_FEATURES }),
@@ -3395,7 +3302,6 @@ function stubDispatcher(): NonNullable<HookControlManagerDeps['dispatcher']> {
   } as NonNullable<HookControlManagerDeps['dispatcher']>;
 }
 
-/** 官方飞书 lane 的进程内 harness: 记下 transport 参数与发出的帧, 不起真实 socket。 */
 function feishuLaneHarness(
   overrides: Partial<HookControlManagerDeps> = {},
   storeInit: Partial<SlackHookConfigState> = {},
@@ -3434,7 +3340,6 @@ describe('官方 IM 解绑与连接释放', () => {
     opts.onStatus('connected', null);
     if (state !== 'none-at-startup') opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
     if (state !== 'superseded') {
-      // An authoritative reconnect snapshot can clear a formerly linked device.
       opts.onWelcome?.({ serverName: 'feishu', features: FEISHU_FEATURES });
       opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, state: 'none', bindingId: null, principalId: null, principalName: null, actions: [] }), () => true);
     } else {
@@ -3488,7 +3393,6 @@ describe('官方 IM 解绑与连接释放', () => {
     const start = next.frames.find((frame) => frame.type === 'provider.bind.start');
     if (start?.type !== 'provider.bind.start') throw new Error('new bind missing');
     next.opts.onMessage(makeProviderBindUpdate({ ...confirmed, replyTo: start.payload.requestId }), () => true);
-    // A queued callback from the disposed connection must not revoke the newly linked device.
     current.opts.onMessage(makeProviderBindUpdate({ ...confirmed, state: 'revoked', reason: 'user-revoked', actions: ['retry'] }), () => true);
     current.opts.onStatus('connecting', null);
     expect(manager.snapshot()[provider]).toMatchObject({ enabled: true, status: 'connected', binding: { state: 'confirmed' } });
@@ -3505,7 +3409,6 @@ describe('官方飞书 / Lark provider lane', () => {
     opts.onWelcome?.({ serverName: 'feishu-hook', features: FEISHU_FEATURES });
     opts.onStatus('connected', null);
     opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
-    // Old servers do not advertise this operation; a cached binding also cannot grant it.
     await expect(manager.providerBindSelect('feishu')).rejects.toThrow();
     opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, actions: ['revoke', 'select_device'] }), () => true);
     const selecting = manager.providerBindSelect('feishu');
@@ -3558,7 +3461,6 @@ describe('官方飞书 / Lark provider lane', () => {
     const opts = transports[0];
     if (opts === undefined) throw new Error('Feishu transport was not created');
     expect(opts.url).toBe('ws://127.0.0.1:8794');
-    // 多账号和电脑排版是独立可选能力，不得声明 Telegram 专属能力。
     expect(opts.buildHello().features).toEqual([
       ...FEISHU_FEATURES,
       HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
@@ -3582,7 +3484,6 @@ describe('官方飞书 / Lark provider lane', () => {
       prompt: 'hello',
       source: { im: 'feishu' },
     });
-    // 组织还没配置飞书机器人: welcome 不带 provider:feishu。
     opts.onWelcome?.({
       serverName: 'feishu-hook',
       features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS],
@@ -3620,7 +3521,6 @@ describe('官方飞书 / Lark provider lane', () => {
   });
 
   it('冷启动沿用缓存的绑定时, 等这条连接上服务端的绑定快照到了才接派发', () => {
-    // 离线期间可能已解绑或换了应用: 缓存里的 confirmed 不能放行重连后先到的旧任务(PR #8947 review)。
     const dispatcher = stubDispatcher();
     const { manager, transports } = feishuLaneHarness(
       { dispatcher },
@@ -3665,8 +3565,6 @@ describe('官方飞书 / Lark provider lane', () => {
   });
 
   it('任何绑定状态下「打开飞书机器人」都只认飞书 / Lark AppLink, 不合规时连按钮一起去掉', () => {
-    // confirmed 帧通常带 remediationUrl; 只在 pending 时校验会让任意 HTTPS 链接进快照,
-    // 设置页显示一个点了打不开的按钮(PR #8947 review)。
     const { manager, transports } = feishuLaneHarness({}, { feishuEnabled: true });
     manager.sync();
     const opts = transports[0];
@@ -3677,7 +3575,6 @@ describe('官方飞书 / Lark provider lane', () => {
     opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, remediationUrl: 'https://bot.example.com/cindy' }), () => true);
     expect(manager.snapshot().feishu.binding).toMatchObject({ remediationUrl: null, actions: ['revoke'] });
 
-    // 指向别家组织应用的机器人: 主机合规也不给(多个组织共用服务)。
     const otherApp = 'https://applink.feishu.cn/client/bot/open?appId=cli_a000000000000003';
     opts.onMessage(makeProviderBindUpdate({ ...FEISHU_CONFIRMED, remediationUrl: otherApp }), () => true);
     expect(manager.snapshot().feishu.binding).toMatchObject({ remediationUrl: null, actions: ['revoke'] });
@@ -3698,7 +3595,6 @@ describe('官方飞书 / Lark provider lane', () => {
     manager.sync();
     const opts = transports[0];
     if (opts === undefined) throw new Error('Feishu transport was not created');
-    // 服务端即使宣告了 session-picker-v1, 本机没声明就不算协商成功。
     opts.onWelcome?.({ serverName: 'feishu-hook', features: [...FEISHU_FEATURES, HOOK_FEATURE_SESSION_PICKER] });
     opts.onStatus('connected', null);
     opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
@@ -3730,8 +3626,6 @@ describe('官方飞书 / Lark provider lane', () => {
   });
 
   it('只接本机已确认绑定的飞书应用与账号的派发; 解绑后忽略旧连接的重投', () => {
-    // 多个组织的应用共用同一个飞书服务: 别的应用、别的飞书账号、认不出的 lane,
-    // 以及解绑之后重连时重投的旧任务, 都不得在这台电脑上执行。
     const dispatcher = stubDispatcher();
     const { manager, transports } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
     manager.sync();
@@ -3794,10 +3688,6 @@ describe('官方飞书 / Lark provider lane', () => {
     expect(dispatcher.handleDispatch).toHaveBeenCalledTimes(2);
   });
 
-  // 测试价值：公用飞书的 task.dispatch 入口必须按各自已确认的账号绑定派发。
-  // #9898 的自建 bot 私聊收紧不能变成公用应用的单一 owner；原测试只有一个 manager。
-  // 最小输入为同 app 的 A/B 两份绑定与两条私聊，交叉投递必须拒绝；unit，纯内存帧。
-  // 这里不模拟 OAuth 成功，也不代替真实飞书双账号互发验收。
   it('同一公用飞书应用中已绑定的 A/B 私聊分别派发，解绑 B 不影响 A', () => {
     const actors = ['a', 'b'].map((id) => {
       const dispatcher = stubDispatcher();
@@ -3874,7 +3764,6 @@ describe('官方飞书 / Lark provider lane', () => {
       { state: 'pending', bindCode: '7KQ4-M2XD', connectUrl: FEISHU_CONNECT_URL, reason: null },
       [FEISHU_CONNECT_URL],
     ],
-    // PR #8947: host allowlisting alone did not prevent another organization's client_id entering the snapshot.
     [
       'another app on the allowed host',
       FEISHU_CONNECT_URL.replace('client_id=cli_a000000000000001', 'client_id=cli_a000000000000003'),
@@ -4003,12 +3892,6 @@ const DISCORD_CONFIRMED: ProviderBindStatusPayload = {
   actions: ['revoke', 'open_provider', 'add_to_group'],
 };
 
-/**
- * 官方 Discord lane(寄宿在 telegram-hook-server 的 /discord 路径)。
- * 测试价值: 经 createHookControlManager 的真实状态机验证 hello / welcome 协商、关联码快照、
- * 链接闸门与派发绑定核对 —— 这些是服务端契约(docs/telegram-hook-server.md 官方 Discord 一节)
- * 在本端的唯一落点; 进程内 transport 替身, unit tier。
- */
 function discordLaneHarness(
   overrides: Partial<HookControlManagerDeps> = {},
   storeInit: Partial<SlackHookConfigState> = {},
@@ -4046,7 +3929,6 @@ describe('官方 Discord provider lane', () => {
     const opts = transports[0];
     if (opts === undefined) throw new Error('Discord transport was not created');
     expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
-    // 服务端在 /discord 只宣告这三项; 多声明会让本端以为协商到了服务端没有的能力。
     expect(opts.buildHello().features).toEqual(DISCORD_FEATURES);
     expect(opts.buildHello().statusReactions).toBeUndefined();
 
@@ -4104,7 +3986,6 @@ describe('官方 Discord provider lane', () => {
 
     opts.onMessage(makeProviderBindUpdate({ ...DISCORD_PENDING, replyTo: start.payload.requestId, connectUrl }), () => true);
     expect(manager.snapshot().discord.binding).toMatchObject({ provider: 'discord', ...expectedBinding });
-    // 「添加应用」不能完成关联: 不自动弹浏览器, 用户先看到关联码; 只有显式点击才打开。
     await Promise.resolve();
     expect(opened).toEqual([]);
     const openedByClick = await manager.openProviderAction('discord', 'connect');
@@ -4119,7 +4000,6 @@ describe('官方 Discord provider lane', () => {
     const opts = transports[0]!;
     opts.onWelcome?.({ serverName: 'telegram-hook', features: DISCORD_FEATURES });
     opts.onStatus('connected', null);
-    // 服务端恒发 remediationUrl=null; 即使带了别的链接也不进快照。
     opts.onMessage(makeProviderBindState({ ...DISCORD_CONFIRMED, remediationUrl: 'https://evil.example/' }), () => true);
     expect(manager.snapshot().discord.binding).toMatchObject({
       state: 'confirmed',
@@ -4127,7 +4007,6 @@ describe('官方 Discord provider lane', () => {
       remediationUrl: null,
       actions: ['revoke', 'open_provider', 'add_to_group'],
     });
-    // 服务端不发机器人名(scopeName=null), 缓存照样落盘, 重启后离线也能显示已关联。
     expect(store.get().discordBindingCache).toEqual({
       bindingId: 'binding-discord-1',
       principalId: DISCORD_USER_ID,
@@ -4210,7 +4089,6 @@ describe('官方 Discord provider lane', () => {
 });
 
 describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)', () => {
-  /** 建连到 connected 的快捷流程, 返回 server socket + 帧收集器。 */
   async function connect(
     manager: ReturnType<typeof createHookControlManager>,
     wss: WebSocketServer,
@@ -4253,7 +4131,7 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
       serializeHookMessage(makePrefsState({ replyTo: get.payload.requestId, ...PREFS_VIEW })),
     );
     await expect(promise).resolves.toEqual(PREFS_VIEW);
-    expect(notified).toEqual([]); // 回执不再广播, 避免 server 快照盖掉本机正本
+    expect(notified).toEqual([]);
   });
 
   it('setWorkspacePrefs: 帧只含已定义 patch 字段(undefined 不进帧, null 保留)', async () => {
@@ -4293,7 +4171,6 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
     cleanups.push(() => manager.dispose());
     const rejection = await manager.getWorkspacePrefs().catch((err: unknown) => err);
     expect(rejection).toBeInstanceOf(HookNotConnectedError);
-    // Slack prefs 失败必须携带 slack provider —— IPC 层据此映射 Slack 文案。
     expect((rejection as HookNotConnectedError).provider).toBe('slack');
   });
 
@@ -4310,10 +4187,9 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
 
     const promise = manager.getWorkspacePrefs();
     await server.waitFor('prefs.get');
-    // /model 卡改动触发的主动推送先到 —— 广播但不 resolve 在途请求
     sock.send(serializeHookMessage(makePrefsState({ replyTo: null, ...PREFS_VIEW })));
     await expect.poll(() => notified.length, { timeout: 2000 }).toBe(1);
-    await expect(promise).rejects.toBeInstanceOf(HookPrefsTimeoutError); // 无回执, 到点超时
+    await expect(promise).rejects.toBeInstanceOf(HookPrefsTimeoutError);
   });
 
   it('断线在途请求快速失败(不挂满超时)', async () => {
@@ -4325,7 +4201,7 @@ describe('目录偏好远程读写(prefs.get / prefs.set / prefs.state 往返)',
 
     const promise = manager.getWorkspacePrefs();
     await server.waitFor('prefs.get');
-    sock.close(); // server 掉线
+    sock.close();
     await expect(promise).rejects.toBeInstanceOf(HookNotConnectedError);
   });
 
@@ -4407,8 +4283,6 @@ describe('provider-specific not-connected 映射(issue #279)', () => {
   it('IPC 文案随 provider 区分: Telegram 不再复用 Slack 文案', () => {
     expect(hookNotConnectedIpcMessage('telegram')).toBe('Telegram provider is not connected');
     expect(hookNotConnectedIpcMessage('slack')).toBe('slack hook is not connected');
-    // 未指定 provider(null = 通用 Hook 失败)返回中性文案, 不把非 Slack 失败
-    // 误报成 Slack —— 与 HookNotConnectedError 的 null 语义一致(issue #279 review)。
     expect(hookNotConnectedIpcMessage(null)).toBe('hook is not connected');
   });
 
@@ -4424,7 +4298,6 @@ describe('provider-specific not-connected 映射(issue #279)', () => {
       .getProviderWorkspacePrefs('telegram')
       .catch((err: unknown) => err);
     expect(rejection).toBeInstanceOf(HookNotConnectedError);
-    // Telegram 偏好失败必须指向 Telegram provider —— 否则 Slack 在线时会被误诊断线。
     expect((rejection as HookNotConnectedError).provider).toBe('telegram');
     expect(hookNotConnectedIpcMessage((rejection as HookNotConnectedError).provider)).toBe(
       'Telegram provider is not connected',
@@ -4457,7 +4330,7 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
     const second = server.frames.filter((f) => f.type === 'hello').at(-1);
     if (second?.type !== 'hello') throw new Error('unreachable');
     expect([...second.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
-    expect(closed).toBe(false); // 连接原地不动 —— 这是与 sync() 重建的本质区别
+    expect(closed).toBe(false);
     expect(manager.snapshot().status).toBe('connected');
   });
 
@@ -4488,7 +4361,6 @@ describe('内置 chat 伪目录的清单注入', () => {
     if (resp.type !== 'query.response') throw new Error('unreachable');
     expect(resp.payload.workspaces?.[0]).toBe('chat');
     expect([...(resp.payload.workspaces ?? [])].sort()).toEqual(['blog', 'chat', 'xdmaker']);
-    // 去重: 即便(历史遗留)存量配置里有 chat 键, 也只出现一次
     expect(resp.payload.workspaces?.filter((w) => w === 'chat')).toHaveLength(1);
   });
 });
@@ -4522,7 +4394,6 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     const communications = retained.startsWith('communications') ? [{ ...other, enabled: retained === 'communications-on' }] : [];
     receive(makeBindState({ bindings: [row, ...bindings], communications }));
     expect(manager.revokeTeam('T1')).toBe(true);
-    // Optimistic removal must not dispose the socket before the server processes revoke.
     expect(dispose).not.toHaveBeenCalled();
     receive(makeBindState({ bindings, communications }));
     expect(store.get().enabled).toBe(retained !== 'none');
@@ -4602,7 +4473,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));
     expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ displaced: true, communicationsEnabled: true })]);
     expect(manager.getSlackToolAvailability().bound).toBe(true);
-    manager.setProviderEnabled('slack', true); // 重复开启总连接也不能发起 Bot 授权。
+    manager.setProviderEnabled('slack', true);
     const off = manager.setSlackCommunications('T1', false);
     const request = frames.at(-1)!;
     expect(request).toMatchObject({ type: 'tool.request', payload: { tool: 'communications.set', teamId: 'T1', args: { enabled: false } } });
@@ -4675,7 +4546,6 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
 });
 
 describe('Slack 网关工具代理(tool.request/tool.response)', () => {
-  /** 建连 -> welcome(带/不带 slack-tools)-> 绑定 confirmed 的通用起手。 */
   async function connectWithTools(opts: {
     features?: string[];
     confirmed?: boolean;
@@ -4729,7 +4599,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
       ),
     );
     expect(await pending).toEqual({ ok: true, result: { hit: 1 } });
-    // 可用性快照三真
     expect(manager.getSlackToolAvailability()).toMatchObject({
       connected: true,
       bound: true,
@@ -4789,7 +4658,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
     const r = await pending;
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe('TIMEOUT');
-    // 迟到帧: 不抛不炸(replyTo 已无配对)
     sock.send(
       serializeHookMessage(
         makeToolResponse({ replyTo: req.payload.requestId, ok: true, result: 1 }),
@@ -4806,8 +4674,6 @@ describe('Slack 网关工具代理(tool.request/tool.response)', () => {
     const r = await pending;
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe('HOOK_NOT_CONNECTED');
-    // 瞬时断线只让调用期 fail-closed，不触发 Codex 工具清单抖动；下一次 welcome
-    // 会整组覆盖能力快照。
     expect(manager.getSlackToolAvailability()).toMatchObject({
       connected: false,
       serverSupportsTools: true,
@@ -4819,7 +4685,6 @@ describe('多 workspace 绑定(multi-team)', () => {
   const T1 = { teamId: 'T1', teamName: 'acme', slackUserId: 'U1', slackUserName: 'devuser' };
   const T2 = { teamId: 'T2', teamName: 'sideproj', slackUserId: 'U2', slackUserName: 'lizi2' };
 
-  /** 建连到 connected 的 multi-team 起手(welcome 宣告 multi-team [+ 可选 slack-tools])。 */
   async function connectMulti(opts?: {
     managerOverrides?: Partial<HookControlManagerDeps>;
     features?: string[];
@@ -4859,13 +4724,11 @@ describe('多 workspace 绑定(multi-team)', () => {
       { ...T1, displaced: false },
       { ...T2, displaced: false },
     ]);
-    // legacy binding 字段映射为首个可用绑定(老消费点兼容)
     expect(snap.binding).toMatchObject({
       state: 'confirmed',
       slackUserId: 'U1',
       teamName: 'acme',
     });
-    // 本地缓存随快照落盘
     expect(store.get().bindingsCache).toEqual([T1, T2]);
   });
 
@@ -4893,7 +4756,7 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(manager.addBinding()).toBe(true);
     const bind = await server.waitFor('bind.start');
     if (bind.type !== 'bind.start') throw new Error('unreachable');
-    expect(bind.payload.teamId).toBeUndefined(); // 添加新 workspace: 授权页自选
+    expect(bind.payload.teamId).toBeUndefined();
     expect(manager.snapshot().pendingBind?.state).toBe('pending');
 
     const authorizeUrl = 'https://slack.example.com/authorize?state=add';
@@ -4912,7 +4775,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       .poll(() => manager.snapshot().pendingBind?.authorizeUrl, { timeout: 3000 })
       .toBe(authorizeUrl);
     expect(opened).toEqual([authorizeUrl]);
-    // 已有真在途授权时重复 addBinding 幂等忽略(不重发帧)
     expect(manager.addBinding()).toBe(true);
     expect(server.frames.filter((f) => f.type === 'bind.start')).toHaveLength(1);
 
@@ -4945,14 +4807,10 @@ describe('多 workspace 绑定(multi-team)', () => {
   });
 
   it('重连/重启后回放带 teamId 的终止态: intent 回退为 add, 不被误判为定向重绑', async () => {
-    // 场景: 进程重启或重连使内存 pendingBind 丢失, server 回放一个 add 流
-    // 的 denied 终止态(带用户所选 team 的 teamId)。此时无法知道原发起意图,
-    // fallback 必须保守取 add —— 否则重试会 rebindTeam(teamId) 把授权页固定
-    // 到旧 workspace, 用户无法切换完成新增。
     const { manager, sock } = await connectMulti();
     sock.send(serializeHookMessage(makeBindState({ bindings: [T1] })));
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(1);
-    expect(manager.snapshot().pendingBind).toBeNull(); // 本地无在途授权(重启后)
+    expect(manager.snapshot().pendingBind).toBeNull();
 
     sock.send(
       serializeHookMessage(
@@ -4968,7 +4826,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect
       .poll(() => manager.snapshot().pendingBind?.state, { timeout: 3000 })
       .toBe('denied');
-    // 关键断言: teamId 只描述冲突/所选 team, 不携带重绑意图
     expect(manager.snapshot().pendingBind?.intent).toBe('add');
     expect(manager.snapshot().pendingBind?.teamId).toBe('T1');
   });
@@ -4995,7 +4852,6 @@ describe('多 workspace 绑定(multi-team)', () => {
         timeout: 3000,
       })
       .toBe(true);
-    // 另一行不受影响; 总开关不弹回, 连接保持
     expect(manager.snapshot().bindings.find((b) => b.teamId === 'T2')?.displaced).toBe(false);
     expect(store.get().enabled).toBe(true);
     expect(manager.snapshot().status).toBe('connected');
@@ -5032,7 +4888,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(manager.snapshot().bindings.map((b) => b.teamId)).toEqual(['T2']);
     expect(store.get().bindingsCache.map((b) => b.teamId)).toEqual(['T2']);
 
-    // displaced 行删除: 不发帧, 只清本地缓存
     sock.send(
       serializeHookMessage(
         makeBindUpdate({
@@ -5088,15 +4943,11 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(2);
     expect(gateChanges).toEqual([true]);
 
-    // ipc SET_ENABLED(false) 的真实编排: revokeAndDisconnect -> setProviderEnabled.
-    // revoke 时 store 仍是 enabled，必须在 enabled 位翻转后再关闭工具 gate。
     manager.revokeAndDisconnect();
     manager.setProviderEnabled('slack', false);
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('disabled');
     expect(gateChanges).toEqual([true, false]);
-    // 没有任何 bind.revoke 帧(无在途授权时连 pendingOnly 也不发)
     expect(server.frames.some((f) => f.type === 'bind.revoke')).toBe(false);
-    // 绑定与缓存保留 —— 「已关闭 · N 个绑定已保留」的数据源
     expect(manager.snapshot().bindings).toHaveLength(2);
     expect(store.get().bindingsCache).toHaveLength(2);
   });
@@ -5106,7 +4957,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     const store = memoryStore({ url, bindingsCache: [T1, T2] });
     const manager = makeManager(store);
     cleanups.push(() => manager.dispose());
-    // 冷启动(未连接)即可从缓存显示绑定行
     expect(manager.snapshot().bindings).toHaveLength(2);
 
     const connPromise = once(wss, 'connection') as Promise<[ServerSocket]>;
@@ -5121,7 +4971,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     );
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 服务端只剩 T2(T1 在离线期间被另一台设备顶掉)
     sock.send(serializeHookMessage(makeBindState({ bindings: [T2] })));
     await expect
       .poll(() => manager.snapshot().bindings.find((b) => b.teamId === 'T1')?.displaced, {
@@ -5129,7 +4978,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       })
       .toBe(true);
     expect(manager.snapshot().bindings.find((b) => b.teamId === 'T2')?.displaced).toBe(false);
-    // displaced 行的 team 信息留在缓存(重启后仍能显示与重绑)
     expect(
       store
         .get()
@@ -5151,11 +4999,9 @@ describe('多 workspace 绑定(multi-team)', () => {
     sock.send(serializeHookMessage(makeWelcome({ serverName: 'mock-old', features: [] })));
     await expect.poll(() => manager.snapshot().status, { timeout: 3000 }).toBe('connected');
 
-    // 老 server 是单绑定权威: 缓存行清空, UI 回落单绑定样式
     expect(manager.snapshot().serverMultiTeam).toBe(false);
     expect(manager.snapshot().bindings).toEqual([]);
     expect(store.get().bindingsCache).toEqual([]);
-    // 多绑定动作 no-op(不发帧)
     expect(manager.addBinding()).toBe(false);
     expect(manager.rebindTeam('T1')).toBe(false);
     await new Promise((r) => setTimeout(r, 30));
@@ -5169,7 +5015,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     });
     manager.armAutoBind();
     sock.send(serializeHookMessage(makeBindState({ bindings: [] })));
-    // 测试注入 5ms 延迟窗后发起；生产默认仍为 300ms。
     const bind = await server.waitFor('bind.start');
     expect(bind.type).toBe('bind.start');
     const authorizeUrl = 'https://slack.example.com/authorize?state=first';
@@ -5205,7 +5050,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     try {
       manager.armAutoBind();
       sock.send(serializeHookMessage(makeBindState({ bindings: [] })));
-      // server 回放旧的进行中授权(旧链接) —— 在延迟窗内先到
       sock.send(
         serializeHookMessage(
           makeBindUpdate({
@@ -5218,7 +5062,7 @@ describe('多 workspace 绑定(multi-team)', () => {
         ),
       );
       await server.waitFor('bind.start');
-      expect(opened).toEqual([]); // 旧链接不弹
+      expect(opened).toEqual([]);
       const freshUrl = 'https://slack.example.com/authorize?state=fresh';
       sock.send(
         serializeHookMessage(
@@ -5233,8 +5077,6 @@ describe('多 workspace 绑定(multi-team)', () => {
       );
       await openedPromise;
       expect(opened).toEqual([freshUrl]);
-      // 精确推进测试注入的延迟窗；旧 timer 已在 pending 回放路径清除,
-      // 因此不会再发第二个 bind.start。
       await vi.advanceTimersByTimeAsync(5);
       expect(server.frames.filter((f) => f.type === 'bind.start')).toHaveLength(1);
     } finally {
@@ -5261,9 +5103,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     await expect
       .poll(() => manager.snapshot().pendingBind?.state, { timeout: 3000 })
       .toBe('pending');
-    // 用户在授权页点取消 → server 推 denied → 首绑(0 绑定)自动关开关,
-    // 但终止态必须留在快照里 —— 渲染层靠它显示失败原因与重试提示,
-    // 否则用户只看到开关静默弹回(review P1)
     sock.send(
       serializeHookMessage(
         makeBindUpdate({ state: 'denied', slackUserId: null, slackUserName: null, message: null }),
@@ -5280,7 +5119,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     sock.send(serializeHookMessage(makeBindState({ bindings: [T1] })));
     await expect.poll(() => manager.snapshot().bindings.length, { timeout: 3000 }).toBe(1);
 
-    // 「添加 workspace」流: 用户在授权页没切 workspace, confirmed 回的还是 T1
     expect(manager.addBinding()).toBe(true);
     await server.waitFor('bind.start');
     sock.send(
@@ -5303,7 +5141,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     expect(snap.pendingBind?.teamId).toBe('T1');
     expect(snap.bindings).toHaveLength(1);
 
-    // 指定 team 的重绑(刷新授权)回到同 team 是预期动作, 不合成提示
     expect(manager.cancelPendingBind()).toBe(true);
     expect(manager.rebindTeam('T1')).toBe(true);
     await expect
@@ -5351,7 +5188,6 @@ describe('多 workspace 绑定(multi-team)', () => {
     );
     expect(await pending).toEqual({ ok: true, result: 1 });
 
-    // 不带 teamId 的调用(如 status 总览)不注入字段
     const pending2 = manager.callSlackTool('status');
     const req2 = await new Promise<HookMessage>((resolve) => {
       const check = (): void => {
@@ -5391,14 +5227,10 @@ describe('多 workspace 绑定(multi-team)', () => {
 });
 
 
-// Production manager entry points: a second store identity must work while the first
-// stays bound; old single-identity tests could not catch authority loss or snapshot races.
 describe('store Feishu multi-account manager', () => {
   const second: ProviderBindStatusPayload = { ...FEISHU_CONFIRMED, bindingId: 'binding-feishu-2', principalId: 'ou_second',
     principalName: 'Second User', tenantKey: 'tenant-b', actions: ['revoke', 'select_device'] };
   const features = [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND];
-  // Unit: display-only selection pushes must not finish a concurrent authorization,
-  // restore a foreign binding, reload preferences or send a server request.
   it('updates only known working computer display while an additional account authorizes', () => {
     const mirror = vi.fn();
     const { manager, transports, sent } = feishuLaneHarness({ onHookReadyForPrefsMirror: mirror }, { feishuEnabled: true });
@@ -5426,8 +5258,6 @@ describe('store Feishu multi-account manager', () => {
     expect(sent).toHaveLength(count); expect(mirror).not.toHaveBeenCalled();
   });
 
-  // Review regression / unit: scopeName is optional display data, not binding
-  // authority. Existing cache tests only used named scopes and missed this drop.
   it('keeps nameless confirmed bindings in the cache and preserves their first-account position', () => {
     const { manager, transports, store } = feishuLaneHarness({}, { feishuEnabled: true });
     manager.sync(); const opts = transports[0]!;
@@ -5438,8 +5268,6 @@ describe('store Feishu multi-account manager', () => {
     expect(store.get().feishuBindingCache).toMatchObject({ bindingId: nameless.bindingId, scopeName: null });
   });
 
-  // Review regressions / unit: real manager receives protocol frames; prior tests
-  // did not reuse a revoked ID or complete a cancelled attempt. No recovery I/O.
   it('accepts a re-linked identity only with the exact current attempt and clears its tombstone', () => {
     const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
     manager.sync(); const opts = transports[0]!;
@@ -5573,7 +5401,6 @@ describe('store Feishu multi-account manager', () => {
     const start = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
     if (start.type !== 'provider.bind.start') throw new Error('link missing');
     original.onMessage(makeProviderBindUpdate({ ...FEISHU_PENDING, replyTo: start.payload.requestId, attemptId: 'rebuild-attempt' }), () => true);
-    // sync() actively replaces the transport; its old stopped callback is ignored.
     manager.sync(); original.onStatus('stopped', null);
     const reconnected = transports[1]!;
     reconnected.onWelcome?.({ serverName: 'store', features }); reconnected.onStatus('connected', null);
@@ -5737,16 +5564,12 @@ describe('store Feishu multi-account manager', () => {
 });
 
 
-// Authority for both apps comes from the negotiated snapshot, while authorization
-// attempts and user actions must continue to target the intended bot.
 describe('coexisting Feishu bot manager', () => {
   const features = [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_MULTI_APP];
   const org = { ...FEISHU_CONFIRMED, scopeId: 'cli_a000000000000002', bindingId: 'org-binding', principalId: 'org-user' };
   const app = { appId: 'cli_a000000000000001', brand: 'feishu' as const, appType: 'store' as const, botName: 'Cindy', organization: 'example' };
   const other = { ...app, appId: 'cli_a000000000000002', appType: 'self_built' as const, botName: 'Org Cindy' };
   const applications = [{ app, bindings: [FEISHU_CONFIRMED] }, { app: other, bindings: [org] }];
-  // Review / unit: the final app can be withdrawn without a reconnect. Empty
-  // authority clears all execution identities and never starts a replacement bind.
   it('withdraws every identity on an empty authoritative application snapshot', async () => {
     const dispatcher = stubDispatcher();
     const { manager, transports, sent } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
@@ -5768,7 +5591,6 @@ describe('coexisting Feishu bot manager', () => {
     expect(manager.snapshot().feishu).toMatchObject({ available: true, bindings: [{ bindingId: FEISHU_CONFIRMED.bindingId }, { bindingId: org.bindingId }] });
   });
 
-  // Review / unit: account unlink must not disable other permitted bot entry points.
   it('keeps permitted bots connected after the final identity is unlinked', () => {
     const { manager, transports, store } = feishuLaneHarness({}, { feishuEnabled: true });
     manager.sync(); const opts = transports[0]!;
@@ -5781,8 +5603,6 @@ describe('coexisting Feishu bot manager', () => {
     expect(manager.providerBindStart('feishu', 'cli_a000000000000002')).toBe(true);
   });
 
-  // Review regression / unit: app display ordering is not the legacy account
-  // projection. Prior tests used the projected app first and hid this distinction.
   it('keeps the projected app canonical when application ordering differs', async () => {
     const notifyProviderPrefs = vi.fn();
     const { manager, transports, sent, store } = feishuLaneHarness({ notifyProviderPrefs }, { feishuEnabled: true });
@@ -5810,8 +5630,6 @@ describe('coexisting Feishu bot manager', () => {
     expect(notifyProviderPrefs).toHaveBeenCalledOnce();
   });
 
-  // Review regression / unit: later snapshots must revoke removed authorities
-  // without reconnect, while retaining an authorization for an app still allowed.
   it('applies later app snapshots, preserves a live attempt and rejects removed app traffic', async () => {
     const dispatcher = stubDispatcher();
     const { manager, transports, sent } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
@@ -5839,7 +5657,6 @@ describe('coexisting Feishu bot manager', () => {
     expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
     expect(replies).toContainEqual(expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected' }) }));
     expect(manager.providerBindStart('feishu', 'cli_a000000000000001')).toBe(false);
-    // An app hidden by policy can later return with the same durable binding.
     opts.onMessage(makeProviderBindState({ ...FEISHU_CONFIRMED, applications }), () => true);
     expect(manager.snapshot().feishu.bindings?.map((row) => row.bindingId)).toEqual([FEISHU_CONFIRMED.bindingId, org.bindingId]);
     opts.onMessage(makeTaskDispatch({ requestId: 'restored-app', externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g1', prompt: 'allow',
@@ -5869,7 +5686,6 @@ describe('coexisting Feishu bot manager', () => {
     const request = sent.findLast((frame) => frame.type === 'provider.bind.start')!;
     if (request.type !== 'provider.bind.start') throw new Error('start missing');
     expect(request.payload.scopeId).toBe('cli_a000000000000002');
-    // An already-linked reply racing the new start must complete optimistic UI.
     opts.onMessage(makeProviderBindUpdate({ ...org, bindingId: 'org-relinked', replyTo: request.payload.requestId }), () => true);
     expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
   });

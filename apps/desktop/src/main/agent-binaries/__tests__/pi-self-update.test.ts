@@ -142,7 +142,6 @@ describe('Pi standalone core update', () => {
     vi.stubGlobal('fetch', nodeFetch);
     const json = vi.fn(async () => ({ tag_name: 'v0.85.1', assets: [] }));
     electronFetch.mockResolvedValue({ ok: status === 200, status, json });
-    // Exercise the production defaults, stopping before download/version probes.
     const error = await installPiBinaryUpdate(root, current, false, undefined, 'darwin', 'arm64').catch(error => error);
     expect(electronFetch).toHaveBeenCalledWith('https://api.github.com/repos/earendil-works/pi/releases/latest', {
       signal: expect.any(AbortSignal), redirect: 'error', headers: { Accept: 'application/vnd.github+json' },
@@ -179,7 +178,6 @@ describe('Pi standalone core update', () => {
     const extractionRoot = vi.mocked(deps.extract).mock.calls[0][1];
     if (platform !== 'win32') {
       expect(chmod).toHaveBeenCalledWith(path.join(extractionRoot, 'pi', 'pi'), 0o755);
-      // The target asset is Unix, but only a Unix host can expose its executable mode bits.
       if (process.platform !== 'win32') expect((await fs.stat(result.binaryPath)).mode & 0o777).toBe(0o755);
     } else {
       expect(chmod).not.toHaveBeenCalled();
@@ -255,13 +253,10 @@ describe('Pi standalone core update', () => {
   });
 });
 
-// Explicit public-network smoke; never runs in the default unit gate.
 it.skipIf(process.env.CINDY_PI_BINARY_UPDATE_SMOKE !== '1')('verifies an official Pi distribution in an isolated temporary root', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-binary-public-smoke-')); roots.push(root);
   const result = await installPiBinaryUpdate(root, path.join(root, 'no-existing-install'), false, {
     fetchRelease: async signal => (await fetch('https://api.github.com/repos/earendil-works/pi/releases/latest', { signal })).json(),
-    // Unit runners have no Electron net.request. Use real Node fetch + SHA-256
-    // here; production continues to use the existing Electron downloader.
     download: async options => {
       const response = await fetch(options.url, { signal: options.signal });
       if (!response.ok) throw new Error('Public artifact download failed');

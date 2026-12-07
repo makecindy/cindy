@@ -1,16 +1,3 @@
-/**
- * pendingHandoffRecovery —— device-link 开协同交接的「可恢复副本」。
- *
- * 背景(issue #1170,greptile P1):remoteCollab 这条路径 consumePending 之后还要
- * await 被控端起 Worker(慢设备可到 30s 隧道超时 + 6×3s 回查)。内存 Map 已经删了,
- * 这段时间 app 被关掉正文就没有第二份。所以进等待前另存一份到 localStorage。
- *
- * 本文件锁住这份副本的语义:正文与可选内置 Skill 意图、按 kind 各取各的、按归属人分命名空间、
- * 天级 TTL 兜底、localStorage 不可用时静默降级(绝不能把首轮发送本身弄失败)。
- *
- * 项目 vitest env=node,无 window。沿用 newMakerDraft.test.ts 的做法,
- * 用 vi.stubGlobal 注入最小 localStorage,而不是为这一个文件切 jsdom。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as pendingHandoff from '@/state/pendingFirstMessage';
 
@@ -59,8 +46,6 @@ describe('可恢复副本的基本语义', () => {
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
   });
 
-  // PR #6433 / unit: creator identity must survive both the route handoff and
-  // its persistent recovery copy. Plain-text recovery coverage missed this.
   it('keeps the built-in identity in pending and recovery payloads', async () => {
     vi.useFakeTimers();
     const m = await loadModule();
@@ -78,7 +63,6 @@ describe('可恢复副本的基本语义', () => {
     m.rememberRecoverableHandoff('s1', 'goal', '把测试补全');
 
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
-    // 没被上一步顺手清掉。
     expect(m.takeRecoverableHandoff('s1', 'goal')).toBe('把测试补全');
   });
 
@@ -88,7 +72,6 @@ describe('可恢复副本的基本语义', () => {
     m.rememberRecoverableHandoff('s2', 'message', 'b');
 
     await expect(m.deliverRecoverableHandoff('s1', () => true)).resolves.toBe(true);
-    // 幂等:再交付一次不会误伤别的会话。
     await expect(m.deliverRecoverableHandoff('s1', () => true)).resolves.toBe(true);
 
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
@@ -114,9 +97,6 @@ describe('可恢复副本的基本语义', () => {
 
 describe('交付语义:只有确认交付成功才丢副本', () => {
   it('deliver resolve false(设备离线 / 访问被撤销 / 远端 enqueue 拒绝)→ 保留副本', async () => {
-    // 这是 codex P1 的要害:sendMessage 这类失败**不抛错**,而是 resolve false,
-    // 并且对远程会话还会把乐观气泡从 transcript 里撤掉。不看返回值就丢副本,
-    // 等于正文从界面和磁盘上同时消失。
     const m = await loadModule();
     m.rememberRecoverableHandoff('s1', 'message', '没发出去的话');
 
@@ -135,7 +115,6 @@ describe('交付语义:只有确认交付成功才丢副本', () => {
       }),
     ).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
 
-    // 调用方的 catch 负责提示;副本留着,下次进这个会话回填。
     expect(m.takeRecoverableHandoff('s1', 'goal')).toBe('没起成的目标');
   });
 
@@ -179,13 +158,11 @@ describe('跨重启与命名空间', () => {
     const m = await loadModule();
     m.rememberRecoverableHandoff('s1', 'message', '很久以前');
 
-    vi.setSystemTime(new Date('2026-01-09T00:00:00Z')); // +8 天 > 7 天 TTL
+    vi.setSystemTime(new Date('2026-01-09T00:00:00Z'));
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
   });
 
   it('过期项必须真的从磁盘上消失,而不只是读的时候过滤掉', async () => {
-    // 只过滤不写回的话,这个账号只要不再写新交接项,正文就永远赖在 localStorage 里,
-    // 与声明的 TTL 和「持久数据要有明确生命周期」不符。
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const m = await loadModule();
@@ -193,7 +170,6 @@ describe('跨重启与命名空间', () => {
     expect(memStorage.getItem(STORAGE_KEY)).toContain('敏感的半句话');
 
     vi.setSystemTime(new Date('2026-01-09T00:00:00Z'));
-    // 只是读一次(哪怕读的是别的会话),过期正文就该被清出磁盘。
     m.takeRecoverableHandoff('other-session', 'message');
 
     expect(memStorage.getItem(STORAGE_KEY)).toBeNull();
@@ -265,7 +241,6 @@ describe('降级:副本是尽力而为,不能反过来弄坏发送', () => {
     memStorage.setItem(STORAGE_KEY, JSON.stringify(['not', 'an', 'object']));
     expect(m.takeRecoverableHandoff('s1', 'message')).toBeNull();
 
-    // 字段类型不对的条目被逐条剔除,不影响同表里的合法条目。
     memStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({

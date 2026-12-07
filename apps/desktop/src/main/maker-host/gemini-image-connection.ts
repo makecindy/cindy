@@ -4,7 +4,6 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 
-// Only a connection reference is stored here. Old profiles have no override.
 const binding = createOverrideSettingsFile<{ providerId: string | null }>({
   filePath: () => ownerScopedUserDataPath('gemini-image-connection.json'),
   scopeKey: activeOwnerScopeKey,
@@ -19,14 +18,14 @@ const binding = createOverrideSettingsFile<{ providerId: string | null }>({
   label: 'Gemini image connection',
 });
 
-export function bindGeminiImageConnection(providerId: string): Promise<void> {
-  return binding.writePatchAtomic({ providerId });
+export function bindGeminiImageConnection(providerId: string, options?: { assertWritable?: () => void }): Promise<void> {
+  return binding.writePatchAtomic({ providerId }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 
 export function geminiImageConnectionId(): string | null {
   binding.invalidateIfChanged();
   const { providerId } = binding.read();
-  if (binding.isUnreadable()) return ''; // Fail closed without affecting other media channels.
+  if (binding.isUnreadable()) return '';
   return providerId;
 }
 
@@ -37,7 +36,6 @@ export function geminiImageAgent(provider: Provider | undefined): AgentKind | un
   return googleAgents.find(agent => isGeminiChatEndpoint(provider.routing[agent]?.upstream));
 }
 
-/** A catalog refresh may lag a committed edit. Verify the selected route against its saved endpoint. */
 export function savedGeminiRouteMatches(config: CustomProviderConfig | null, agent: AgentKind | undefined): boolean {
   return !!config && !!agent && (!config.auth || config.auth.method === 'apiKey') &&
     isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl);

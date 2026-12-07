@@ -21,7 +21,6 @@ import { PreviewGlassGroup, PreviewIconButton, PreviewToolLabel } from "./Previe
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
 
-/** PDF.js on both native WebViews: real selectable pages, bounded raster memory, offline fonts. */
 export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -100,7 +99,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       else if (data.type === "search" && Number.isFinite(data.matches))
         setMatches(data.matches);
     } catch {
-      /* Unrecognized renderer messages cannot invoke host actions. */
     }
   };
   return (
@@ -219,7 +217,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             />
           </PreviewGlassGroup>
           ) : null}
-          {/* 缩放靠捏合与双击(阅读器按新倍率重新绘制,不发糊),手机不放缩放按钮。 */}
           <PreviewGlassGroup>
             <PreviewIconButton
               icon={Search}
@@ -254,7 +251,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
-    // 页码与缩放 / 查找两枚胶囊并排,窄屏自动换行。
     toolRow: {
       flexDirection: "row",
       flexWrap: "wrap",

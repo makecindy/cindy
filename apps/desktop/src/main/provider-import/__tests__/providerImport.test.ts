@@ -81,13 +81,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// #7760: unit coverage of the real file parser -> preview -> confirm lifecycle.
-// Existing URL cases cannot carry >24 KiB or >256 models. A 257-model file with
-// metadata is the smallest case crossing both limits; no real credentials or network.
-// Measured standalone on Windows: 1.80s (85 tests, 2026-10-29).
 describe('provider configuration files', () => {
-  // Batch import contract: one file creates independently owned drafts, with no
-  // surviving partial batch after a validation error. Existing cases only cover one draft.
   it('accepts the shipped batch example and independently previews, confirms or cancels its entries', () => {
     const ids = createProviderImportDraftsFromFile(Buffer.from(PROVIDER_IMPORT_BATCH_EXAMPLE_JSON), SCOPE);
     expect(ids).toHaveLength(2);
@@ -113,15 +107,12 @@ describe('provider configuration files', () => {
 
   it('does not exhaust the draft budget when a later batch entry is invalid', () => {
     const bytes = Buffer.from(JSON.stringify({ providers: [customPayload(), { kind: 'unsupported' }] }));
-    // More failures than the global 128-draft budget must still leave room for a valid file.
     for (let i = 0; i < 129; i++) expect(() => createProviderImportDraftsFromFile(bytes, SCOPE)).toThrow();
     const ids = createProviderImportDraftsFromFile(Buffer.from(PROVIDER_IMPORT_EXAMPLE_JSON), SCOPE);
     expect(ids).toHaveLength(1);
     expect(previewProviderImport(ids[0], SCOPE, []).name).toBe('Example AI');
   });
 
-  // The downloadable example is a public input contract, not a second schema.
-  // Existing hand-built payloads cannot catch a shipped template that stops importing.
   it('accepts the shipped JSON example through preview and confirmation without losing model metadata', () => {
     const id = createProviderImportDraftFromFile(Buffer.from(PROVIDER_IMPORT_EXAMPLE_JSON), SCOPE);
     expect(previewProviderImport(id, SCOPE, []).runtimes).toMatchObject([
@@ -415,7 +406,6 @@ describe('provider import URL parsing', () => {
       },
     ]);
 
-    // Renderer-facing preview exposes presence/names only, never credential values.
     const serialized = JSON.stringify(preview);
     expect(serialized).not.toContain('sk-import-secret');
     expect(serialized).not.toContain('tenant-secret');

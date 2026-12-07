@@ -1,8 +1,3 @@
-/**
- * Pi owns automatic threshold and overflow compaction. Cindy observes the native
- * events and only latches deterministic failures for the next-send rollover.
- */
-
 import fsSync, { promises as fs, existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -141,7 +136,6 @@ vi.mock("../rpc-client.js", () => ({
         if (!knobs.switchSessionSuccess) {
           return { success: false, error: "reload denied" };
         }
-        // Real Pi reconstructs from the process' original CLI route.
         knobs.runtimeProvider = "cindy";
         knobs.runtimeModel = "m";
         knobs.runtimeContextWindow = 200_000;
@@ -329,7 +323,6 @@ describe("PiAgent native auto-compaction ownership", () => {
         logout: async () => {},
         getAuthEnv: async () => ({}),
       },
-      // Keep a host threshold here to prove PiAgent no longer consumes it.
       runtimeConfig: {
         endpoint: "http://127.0.0.1:9",
         autoCompactThresholdPct: 75,
@@ -417,9 +410,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally {await handle.close();}
   });
 
-  // 350 real skill files + 350 session junctions make this case load-sensitive on the
-  // shared Windows PR runners (repeated "Test timed out in 5000ms", #5350). Only the
-  // Windows budget is widened; the fixture size and every assertion stay as in #5318.
   it('keeps hundreds of long managed skill paths out of Windows argv and cleans only session links', {
     timeout: process.platform === 'win32' ? 30_000 : 5_000,
   }, async () => {
@@ -714,8 +704,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
-  // 任务级预算的按模型保留量（buildPiSettingsJsonContent 的 pct=75）：
-  //   reserve = ceil(window - budget * 0.75)
   const budgetReserve = (window: number, budget: number): number =>
     Math.ceil(window - budget * 0.75);
 
@@ -731,8 +719,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("writes the task budget into every selectable model's reserve at startup", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 官方 Pi 1.0 切模时按 modelOverrides 选保留量：预算必须落在**每个**可选模型上，
-      // 只写顶层 reserveTokens 会被同模型的 model-level override 盖掉。
       expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
@@ -746,13 +732,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps the task budget hot-switching across models instead of demanding a rebuild", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 启动快照已按预算写好每个模型的保留量 ⇒ 切到另一个模型命中同保留量，保持热切。
       const preview = await handle.previewModelSwitch?.("n");
       expect(["hot", "refresh"]).toContain(preview?.action);
       await handle.setModel!("n");
-      // 切换后生效窗口仍然是本任务的预算（而不是 n 自己的模型级上限 100_000）。
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
-      // 切后写盘与 ctx.workingContextWindow 仍按任务预算，不能被模型级上限顶掉。
       expect(await handle.getContextUsage!()).toMatchObject({ maxTokens: 50_000 });
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 50_000));
       expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
@@ -765,14 +748,11 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps a second same-budget switch hot after the post-switch settings write", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 第一次热切（m → n）：Pi 切模成功后的 settings 写盘不带预算的话，会把
-      // 其它模型的按预算保留量冲回各自上限；下一次同预算再切就预演成重建。
       await handle.setModel!("n");
       expect(readLatestPiSettings().compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
       });
-      // 同预算连切第二次（n → m）：必须仍是热切，不得走重建。
       const second = await handle.previewModelSwitch?.("m");
       expect(["hot", "refresh"]).toContain(second?.action);
       await handle.setModel!("m");
@@ -785,8 +765,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("previews a rebuild when the live reserve does not match the required one", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      // 运行中 Pi 实际配置与要求不一致（例如被控端版本旧 / 快照被别的路径改过）：
-      // 预演必须返回 rebuild，而不是谎称文件改写已生效。
       knobs.nativeSettings = {
         ...(knobs.nativeSettings as { compaction?: Record<string, unknown> }),
         compaction: {
@@ -808,7 +786,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     try {
       expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: expect.any(String) });
       expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("n"))?.action);
-      // 预算改成另一个值 ⇒ 要求的保留量与运行中配置不再相同，走既有重建分支。
       await expect(
         handle.setModel!("n", { contextWindowBudget: 10_000 }),
       ).rejects.toThrow(/native compaction settings/);
@@ -894,8 +871,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   });
 
   it("applies stable-root user shellPath to a brand-new session (#3643 cross-start)", async () => {
-    // 用户在稳定根(pi-agent-home/settings.json)配置逃生门;本地 configHome 是
-    // 每会话随机目录,新会话必须能从稳定根拿到配置。
     writeFileSync(
       path.join(agentHome, "settings.json"),
       JSON.stringify({ shellPath: "C:/cygwin64/bin/bash.exe" }, null, 2),
@@ -933,7 +908,6 @@ describe("PiAgent native auto-compaction ownership", () => {
     walk(agentHome);
     expect(files.length).toBeGreaterThan(0);
     const settingsPath = files[files.length - 1]!;
-    // 用户在会话间隙按 pi docs/windows.md 配置 shell 逃生门。
     const current = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
     writeFileSync(
       settingsPath,
@@ -1047,9 +1021,6 @@ describe("PiAgent native auto-compaction ownership", () => {
   });
 });
 
-// Context diagnostics must follow Pi's active projection (including removals),
-// while native totals remain authoritative. Unit coverage was previously only
-// the native total/window; these inputs distinguish replacement and missing data.
 describe('Pi context text diagnostics', () => {
   it('counts effective sections and tools once after updates and removals', () => {
     const tool = { name: 'read', description: 'read', parameters: {} };

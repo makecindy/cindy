@@ -11,6 +11,7 @@ import { toast } from '@/lib/toast';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
+import { readBindingActionState } from './sessionBindingAction';
 
 const log = createLogger('sessionHardwareTaskActions');
 
@@ -71,19 +72,17 @@ export function useSessionHardwareTaskActions({
     await runSessionAction(sessionId, 'archive', {
       activeSessionId: sessionId,
       prepareArchive: async (isCurrent) => {
-        const attached = await window.electronAPI.binding
-          .resolveSession(sessionId)
-          .then((binding) => binding.attached)
-          .catch(() => false);
-        if (attached) {
-          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        const binding = await readBindingActionState(sessionId, session ?? undefined);
+        if (binding !== 'unbound') {
+          toast.warning(t(binding === 'attached'
+            ? 'ccAgent.sidebar.archiveBlocked.attached'
+            : 'newChat.takeoverMask.bindingUnavailable'));
           return false;
         }
         const boundSchedules =
           (await loadActiveBoundSchedules([
             { id: sessionId, deviceLinkDeviceId, orcaRole },
           ])).get(sessionId) ?? [];
-        // 远程列表先乐观换桶；确认前保留详情，取消后恢复行。
         const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
         if (!isCurrent()) return false;
         return preflight === 'clean' && boundSchedules.length === 0
@@ -99,6 +98,7 @@ export function useSessionHardwareTaskActions({
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
+    session,
     sessionId,
     t,
   ]);

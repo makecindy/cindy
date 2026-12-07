@@ -1,22 +1,6 @@
-/**
- * New-computer setup (docs/product-rules/new-device-setup-migration.md): a computer that the
- * user is setting up reads a **non-secret** configuration snapshot from another computer on
- * the same account, then rebuilds that configuration through its own installers and stores.
- *
- * The channel is read-only (`caps` / `snapshot`). It never carries API keys, OAuth tokens,
- * IM bot credentials, plugin vault entries, Claude/Codex logins or OS permission grants;
- * those stay on their computer and become a one-time checklist on the new computer.
- * Absolute paths, hardware-derived values and machine-generated keys are not exported either.
- *
- * Older Desktops do not list the channel → CHANNEL_NOT_ALLOWED, and the new computer asks
- * the user to update that computer. The target re-validates everything it applies; this
- * parser only bounds shape and size so a malformed or oversized reply cannot be applied.
- */
 export const SETUP_SNAPSHOT_CHANNEL = 'maker:setup-snapshot';
 export const SETUP_SNAPSHOT_VERSION = 1;
-/** Reading plugins, skills and a renderer reply on the source can take several seconds. */
 export const SETUP_SNAPSHOT_TIMEOUT_MS = 60_000;
-/** Serialized snapshot budget, kept well below the 2 MiB relay frame. */
 export const SETUP_SNAPSHOT_MAX_BYTES = 1_500_000;
 
 export const SETUP_SNAPSHOT_LIMITS = {
@@ -41,7 +25,6 @@ export interface SetupSnapshotCaps {
   setupSnapshot: number;
 }
 
-/** One settings store: only the values the user changed on the source computer. */
 export interface SetupSnapshotSettingsGroup {
   id: string;
   values: Record<string, unknown>;
@@ -58,23 +41,15 @@ export interface SetupSnapshotPlugin {
   ghostId: string;
   name: string;
   version: string;
-  /** null = root namespace; a string is the organization slug. */
   namespace: string | null;
-  /**
-   * Marketplace id (`custom:<market>/<ghostId>` for custom markets). Required for market and
-   * custom-market installs, optional for server default installs, null for manual/built-in.
-   */
   pluginId: string | null;
   source: SetupSnapshotPluginSource;
   marketName: string | null;
   enabled: boolean;
-  /** Whether its accounts/keys were set up on the source; null when unknown. */
   setupReady: boolean | null;
-  /** Saved user-provided keys only; OAuth/setup readiness is not a key. Absent on older peers. */
   hasUserSecrets?: boolean;
 }
 
-/** Custom Git marketplaces. Local-folder markets are machine paths and are not exported. */
 export interface SetupSnapshotMarketSource {
   name: string;
   url: string;
@@ -97,14 +72,8 @@ export interface SetupSnapshotMcpServer {
   name: string;
   transport: 'http' | 'sse';
   url: string;
-  /**
-   * Request headers can carry credentials, so sources leave this empty; kept for the shape the
-   * target applies.
-   */
   headers: Record<string, string>;
-  /** Credentials (token, request headers, URL user or query) must be entered again on the target. */
   hasToken: boolean;
-  /** Optional v1 facts; absent on older sources means unknown, not bearer-only. */
   credentialKinds?: { bearer: boolean; headers: boolean; url: boolean };
 }
 
@@ -113,10 +82,8 @@ export type SetupSnapshotProviderAuth = 'apiKey' | 'oauth' | 'native' | 'none';
 export interface SetupSnapshotProvider {
   id: string;
   name: string;
-  /** Non-secret custom provider configuration; the target validates it with its own rules. */
   config: Record<string, unknown>;
   auth: SetupSnapshotProviderAuth;
-  /** The source removed credential-bearing URL parts (user, query, fragment); re-enter them. */
   urlSecretsRemoved?: true;
 }
 
@@ -131,11 +98,6 @@ export interface SetupSnapshotAccess {
   keepAwake: boolean;
 }
 
-/**
- * One SSH server the source computer shows in Cindy. Only how to reach it: no key paths, no
- * proxy commands. `hostKey` is the fingerprint that computer already trusts, so the new one can
- * check the server on its first connection instead of trusting whatever answers.
- */
 export interface SetupSnapshotSshHost {
   id: string;
   displayName: string;
@@ -145,21 +107,15 @@ export interface SetupSnapshotSshHost {
   hostKey: string | null;
 }
 
-/** Connected built-in OAuth/subscription provider on the source computer (id and name only). */
 export interface SetupSnapshotBuiltinOAuthProvider {
   id: string;
   name: string;
 }
 
-/** Presence-only facts used to build the one-time checklist. Never key material. */
 export interface SetupSnapshotHints {
-  /** Built-in provider secret ids configured on the source (e.g. `brave`, `tavily`). */
   builtinKeys: string[];
-  /** Personal IM channels connected on the source (e.g. `telegram`, `feishu`). */
   imChannels: string[];
-  /** Hosts in the source's SSH configuration that Cindy shows. */
   sshHostCount: number;
-  /** Built-in OAuth/subscription providers connected on the source (e.g. `anthropic`, `openai`, `xai`). */
   builtinOAuthProviders?: SetupSnapshotBuiltinOAuthProvider[];
 }
 
@@ -178,10 +134,8 @@ export type SetupSnapshotSection =
 export interface SetupSnapshot {
   version: typeof SETUP_SNAPSHOT_VERSION;
   createdAt: number;
-  /** `process.platform` of the source computer. */
   platform: string;
   settings: SetupSnapshotSettingsGroup[];
-  /** Whitelisted interface preferences; null when the source window could not answer. */
   rendererPrefs: Record<string, string> | null;
   plugins: SetupSnapshotPlugin[];
   marketSources: SetupSnapshotMarketSource[];
@@ -191,15 +145,11 @@ export interface SetupSnapshot {
   builtinTools: SetupSnapshotBuiltinTool[];
   access: SetupSnapshotAccess;
   hints: SetupSnapshotHints;
-  /** Servers for the SSH step; empty from sources that predate it. */
   sshHosts: SetupSnapshotSshHost[];
-  /** `setupTransfer` version the source answers (keys and SSH, see setupTransfer.ts); 0 = none. */
   transfer: number;
-  /** Sections the source could not read this time. */
   unavailable: SetupSnapshotSection[];
 }
 
-// Custom market plugin ids are URI-encoded (`custom:<market>/<ghostId>`).
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@%+~-]{0,255}$/;
 const SECTIONS: readonly SetupSnapshotSection[] = [
   'settings',
@@ -220,7 +170,6 @@ export function parseSetupSnapshotRequest(value: unknown): SetupSnapshotRequest 
   throw new Error('SETUP_SNAPSHOT_INVALID');
 }
 
-/** Declared protocol version, or 0 when the reply is not a caps record. */
 export function setupSnapshotCapsVersion(value: unknown): number {
   if (!isRecord(value)) return 0;
   const version = value.setupSnapshot;
@@ -231,10 +180,6 @@ export function serializedSetupSnapshotBytes(snapshot: SetupSnapshot): number {
   return new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
 }
 
-/**
- * Bounds a snapshot reply. Malformed entries are dropped rather than failing the whole
- * snapshot, so a newer source with extra fields still yields everything this version knows.
- */
 export function parseSetupSnapshot(value: unknown): SetupSnapshot {
   if (!isRecord(value) || value.version !== SETUP_SNAPSHOT_VERSION) {
     throw new Error('SETUP_SNAPSHOT_INVALID');
@@ -313,7 +258,6 @@ function parsePlugin(value: unknown): SetupSnapshotPlugin | null {
   }
   const pluginId = value.pluginId === null ? null : isId(value.pluginId) ? value.pluginId : undefined;
   if (pluginId === undefined) return null;
-  // Market installs must carry their market id; manual and built-in installs never claim one.
   if ((source === 'market' || source === 'custom-market') && pluginId === null) return null;
   if ((source === 'manual' || source === 'builtin') && pluginId !== null) return null;
   const namespace = value.namespace === null ? null : isId(value.namespace) ? value.namespace : undefined;
@@ -441,13 +385,11 @@ function parseBuiltinOAuthProviders(value: unknown): SetupSnapshotBuiltinOAuthPr
   return out;
 }
 
-/** Git sources only: plain https / ssh remotes without embedded credentials. */
 export function isPortableGitUrl(url: string): boolean {
   if (/^git@[A-Za-z0-9.-]+:[^\s]+$/.test(url)) return true;
   try {
     const parsed = new URL(url);
     if (parsed.password !== '') return false;
-    // An https user part is usually a token (`https://<token>@host/...`); ssh users are account names.
     if (parsed.protocol === 'https:') return parsed.username === '';
     return parsed.protocol === 'ssh:';
   } catch {
@@ -495,7 +437,6 @@ function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 
-/** Plain JSON data only (no prototypes, functions, NaN) and bounded nesting. */
 function isJsonValue(value: unknown, depth: number): boolean {
   if (depth > 16) return false;
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;

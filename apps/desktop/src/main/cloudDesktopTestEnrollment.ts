@@ -1,6 +1,3 @@
-// Private Linux development build. A provisioner on this guest owns a Unix
-// socket in the login user's runtime directory. Only the public PKCE challenge
-// leaves this process before the buyer authorizes the allocated machine.
 import { createHash, randomBytes } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';

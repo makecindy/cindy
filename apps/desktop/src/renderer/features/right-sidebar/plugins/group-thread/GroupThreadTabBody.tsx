@@ -312,8 +312,6 @@ export function GroupThreadTabBody({
     </GroupMaskProvider>
   );
 
-  // Pop-out sidebar windows do not mount a React Router; ChatThreadPanel's
-  // progress strip calls useNavigate(), so supply an isolated MemoryRouter.
   if (isSidebarWindow()) {
     return (
       <MemoryRouter initialEntries={[`/bots/groups/${encodeURIComponent(group.id)}`]}>
@@ -397,6 +395,10 @@ export function GroupThreadListTabBody({
       filter={filter}
       onFilterChange={handleFilterChange}
       syncing={group.threadsSyncing === true}
+      serverIndexed={group.supportsGroupThreadIndex === true}
+      historyRevision={group.historyRevision}
+      threadReadSignature={group.threadReadSignature}
+      threadMutationSignature={group.threadMutationSignature}
       onOpenThread={handleOpenThread}
       onLocateRoot={handleLocateRoot}
       onRefresh={() => void reload()}

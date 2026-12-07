@@ -38,7 +38,6 @@ const sidebarSettingsSnapshot = {
 const hierarchyCase = ctx.case === 'hierarchy-text' || ctx.case === 'hierarchy-list';
 const isList = ctx.case === 'list' || ctx.case === 'devices-list' || ctx.case === 'hierarchy-list';
 const isDevices = ctx.case === 'devices' || ctx.case === 'devices-list' || hierarchyCase;
-// 不按设备分组、开启「远程图标」：远端任务行尾画所在电脑自己的设备图标。
 const isRemoteRows = ctx.case === 'remote-rows';
 const avatarData = typeof ctx.data?.avatarData === 'string' ? ctx.data.avatarData : null;
 
@@ -48,7 +47,6 @@ function seedSidebarStorage() {
   localStorage.setItem(GROUP_AUTOMATION_KEY, String(!isDevices));
   localStorage.setItem(GROUP_DEVICE_KEY, String(isDevices));
 
-  // Seed collapsed state for automations, dialogue, and Cindy Make groups before render.
   const scopeKey = isDevices ? 'local' : DIALOGUE_GROUP_ALL_KEY;
   persistDialogueGroupCollapsedKeys(
     new Set([

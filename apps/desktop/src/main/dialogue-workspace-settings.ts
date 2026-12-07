@@ -6,7 +6,6 @@ import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspace
 
 interface Settings {
   directory: string | null;
-  /** Retained on reset: existing tasks still live in previously selected locations. */
   previousDirectories: string[];
 }
 
@@ -46,7 +45,6 @@ export function dialogueWorkspaceRoots(): string[] {
   return [...new Set([ownerScopedUserDataPath('dialogues'), ...previousDirectories, ...(directory ? [directory] : [])])];
 }
 
-/** Only Main's native folder picker calls this; no arbitrary Renderer path input. */
 export async function writeDialogueWorkspaceDirectory(directory: string | null): Promise<void> {
   if (directory !== null && !validDirectory(directory)) throw new Error('Invalid dialogue directory');
   await store.updateAtomic(({ value }) => ({

@@ -1,6 +1,3 @@
-// Integration: real migrations, SQLite, shared header migration and credential
-// files in a newly created profile. The injected key is synthetic; this does
-// not exercise a user's keyring, OAuth provider or a real model.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -39,8 +36,6 @@ try {
   await createCustomProvider({ id: 'key-fixture', name: 'Key fixture', auth: { method: 'apiKey' }, runtimes: { pi: runtime } });
   await createCustomProvider({ id: 'header-fixture', name: 'Header fixture', auth: { method: 'apiKey' },
     runtimes: { pi: { ...runtime, headers: { Authorization: 'Bearer synthetic-header-value' } } } });
-  // Current CRUD correctly strips header secrets. Seed an old-format row to
-  // exercise migration of installations created before encrypted headers.
   opened.db.prepare('UPDATE custom_providers SET runtimes = ? WHERE id = ?').run(
     JSON.stringify({ pi: { ...runtime, headers: { Authorization: 'Bearer synthetic-header-value' } } }),
     'header-fixture',
@@ -56,7 +51,6 @@ try {
   views = await config.publicViews();
   assert.equal(views.find(p => p.id === 'key-fixture').connected, true);
   assert.equal(JSON.stringify(views).includes('synthetic-api-key'), false);
-  // Pi's native providers through the Host's resolver (no Pi binary, no loopback proxy: custom providers only).
   const native = await createHostPiNativeProviders({ userDataDir: profile, piBinaryPath: null, endpoint: () => '',
     getCatalog: () => getActiveCatalog(), claudeProxy: null, providerConfig: config }).resolvePiNativeProviders({ workingDir: profile, model: 'fixture-model', purpose: 'preview' });
   const provider = native.providers.find(p => p.id === 'key-fixture');

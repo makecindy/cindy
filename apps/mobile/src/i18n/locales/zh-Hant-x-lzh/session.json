@@ -345,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此差事已移至 {{name}} 續行，此處唯可閱之。",
+    "taskMoving": "方移至 {{name}}…移畢之前，不受新訊。",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
@@ -373,6 +375,8 @@
     "createFailedNotice": "差事未能立：{{message}}",
     "backToEdit": "歸而修之",
     "retry": "再試",
+    "changeModel": "改用他模型",
+    "useProjectFolder": "改用專案之目錄",
     "firstMessageNotSent": "首訊未遣出，其文已復歸輸入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 件附件未能一併帶回，須重增之。",
     "pendingAttachmentsNotCarriedBack": "尚未選畢或上呈畢之附件未能帶回，請重增之。",
@@ -1064,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
+    "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
     "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",
     "restoreAction": "復 worktree",
     "applySnapshotAction": "復更改",

@@ -23,7 +23,6 @@ const useHierarchyPreference = createSidebarModePreference<boolean>(
     try {
       localStorage.setItem(sidebarModeKey(KEY, mode), String(enabled));
     } catch {
-      // The in-memory preference still applies in this window.
     }
   },
 );
@@ -42,7 +41,6 @@ const useGuideLinePreference = createSidebarModePreference<SidebarHierarchyGuide
     try {
       localStorage.setItem(sidebarModeKey(GUIDE_LINE_KEY, mode), guideLine);
     } catch {
-      // The in-memory preference still applies in this window.
     }
   },
 );

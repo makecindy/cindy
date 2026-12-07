@@ -74,7 +74,6 @@ export function registerMcpAppsIpc(
     toolDefinition?: Pick<Tool, 'name' | 'description' | 'inputSchema'>,
   ) => Promise<AutoReviewDecision>,
   allowPendingPage?: (sessionId: string, requestId: string) => void,
-  /** Windows that render a task composer. A detached sidebar has none of its own. */
   isComposerWindow?: (window: BrowserWindow) => boolean,
 ): void {
   let saving = false;
@@ -134,8 +133,6 @@ export function registerMcpAppsIpc(
       if (size !== bytes.byteLength || size < 1 || size > 64 * 1024 * 1024) throw new Error('MCP_APP_COMPOSER_ATTACHMENT_TOO_LARGE');
       const validated = validateComposerAttachment(bytes, mimeType);
       const { category, mimeType: normalizedMimeType } = validated;
-      // Images and PDFs take their extension from the validated bytes: sending
-      // treats `.gif` specially, so a display name must not decide the block type.
       const ext = category === 'image' ? `.${normalizedMimeType === 'image/jpeg' ? 'jpg' : normalizedMimeType.slice('image/'.length)}`
         : category === 'pdf' ? '.pdf' : (() => {
           const base = name.split(/[\\/]/).pop() ?? name;
@@ -151,12 +148,11 @@ export function registerMcpAppsIpc(
       });
       try {
         await assertCurrent();
-        // Prepare the preview before delivery so the tray can append synchronously.
         let imageUrl: string | undefined;
         if (category === 'image') {
           try {
             imageUrl = (await ingestChatImageBuffer({ buffer: bytes, mimeType: normalizedMimeType }, scope.owner.client.drizzle)).url;
-          } catch { /* The staged file can still be attached if preview preparation fails. */ }
+          } catch { }
           await assertCurrent();
         }
         const senderId = Number(caller.slice('renderer:'.length));
@@ -220,7 +216,6 @@ export function registerMcpAppsIpc(
   const answerLog = createLogger('answer-plugin-call');
   const answerCalls = createAnswerPluginCall({
     assertSession,
-    // Loaded lazily: the plugin gateway pulls in the whole plugin runtime.
     resolveTool: (input) => {
       if (!resolveAgentPluginTool) throw new Error('ANSWER_CALL_NOT_READY');
       return resolveAgentPluginTool(input);
@@ -230,8 +225,6 @@ export function registerMcpAppsIpc(
     log: (message, fields) => answerLog.debug(message, fields),
   });
   let resolveAgentPluginTool: typeof import('../mcp-integrations/ghost.desktop.js').resolveAgentPluginTool | undefined;
-  // Answer-component plugin calls. Phones and other computers reach the task's computer
-  // through device-link with the same checks; shared-task viewers cannot call.
   ipcMain.removeHandler(answerCalls.channel);
   ipcMain.handle(answerCalls.channel, async (event, sessionId: unknown, raw: unknown) => {
     const remote = getDeviceLinkInvokeContext();
@@ -357,7 +350,6 @@ export function registerMcpAppsIpc(
                 file.bytes.byteLength !== file.size || !matchesGhostHostUiAttachment((declaration as GhostHostUiContribution).accept,
                   file as { name: string; mimeType: string })) throw new Error('MCP_APP_INVALID_REQUEST');
             args.attachment = { name: file.name, size: file.size, mimeType: file.mimeType };
-            // Copy only supplied bytes; a renderer path/URL never authorizes a Main read.
             attachmentBytes = Uint8Array.from(file.bytes);
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
@@ -381,7 +373,6 @@ export function registerMcpAppsIpc(
       const owner = currentOwner();
       const dispatch = async (allocated?: (limit?: 'pending' | 'document') => void) => {
         if (raw && typeof raw === 'object' && 'deviceId' in raw) {
-          // Incoming device-link calls cannot use this local-only route to pivot to another computer.
           if (remote) throw new Error('MCP_APP_INVALID_REQUEST');
           if (sessionId === null) throw new Error('MCP_APP_INVALID_SCOPE');
           return await remoteViews.control(caller, raw.deviceId, sessionId, raw, allocated);
@@ -426,7 +417,6 @@ export function registerMcpAppsIpc(
                     ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
               },
           async id => {
-            // Only a page open needs the plugin runtime and its config.
             const { bindPluginSessionPage } = await import('./pluginSession.js');
             return bindPluginSessionPage(id, { currentOwner, revision: config => host.serverRevision(config),
               ...(shared ? { assertViewer: () => {
@@ -437,8 +427,6 @@ export function registerMcpAppsIpc(
           shared ? undefined : parseMcpAppCindyLink,
         );
       };
-      // Slot waits belong to the viewer's process, including detached windows.
-      // Remote callers only have access to the existing MCP Apps wire operations.
       if (remote || !raw || typeof raw !== 'object') return await dispatch();
       const input = raw as Record<string, unknown>;
       const peer = typeof input.deviceId === 'string' ? input.deviceId : caller;
@@ -451,8 +439,6 @@ export function registerMcpAppsIpc(
           return unwatch;
         } : undefined);
     } catch (error) {
-      // device-link serializes the execution Host's IPC prefix. Unwrap that
-      // envelope before applying the same public-code boundary on the viewer.
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
       const code = /^(?:MCP_APP_[A-Z_]+|MCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED))$/.test(message)

@@ -345,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任務已移到 {{name}} 繼續，這裡唯讀。",
+    "taskMoving": "正在移到 {{name}}…移動結束前不接收新訊息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
@@ -373,6 +375,8 @@
     "createFailedNotice": "任務建立失敗：{{message}}",
     "backToEdit": "返回編輯",
     "retry": "重試",
+    "changeModel": "切換模型",
+    "useProjectFolder": "改用專案目錄",
     "firstMessageNotSent": "首條訊息沒有發出，內容已還原到輸入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 個附件沒能一起帶回，需要重新新增。",
     "pendingAttachmentsNotCarriedBack": "尚未完成選取或上傳的附件沒能一起帶回，請重新新增。",
@@ -1064,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+    "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
     "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
     "restoreAction": "恢復 worktree",
     "applySnapshotAction": "恢復更改",

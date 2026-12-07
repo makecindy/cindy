@@ -51,7 +51,6 @@ from ctypes import (
 )
 from typing import Any
 
-# X11 / XInput2 protocol constants
 MAP_NOTIFY = 19
 CONFIGURE_NOTIFY = 22
 GENERIC_EVENT = 35
@@ -289,7 +288,7 @@ class XInput2PrivacyGuard:
         self.mask_windows: list[int] = list(mask_windows or [])
         self.mask_toplevels: set[int] = set(self.mask_windows)
         self.substructure_selected = False
-        self.mode = "idle"  # "watch" | "confirm" | "idle"
+        self.mode = "idle"
 
     def _configure_ctypes(self) -> None:
         x11 = self._x11
@@ -438,9 +437,6 @@ class XInput2PrivacyGuard:
                 if not info.enabled:
                     continue
                 dev_id = int(info.deviceid)
-                # XIGrabDevice temporarily detaches a grabbed slave device into
-                # XIFloatingSlave; keep our own grabbed slaves in the enumeration
-                # so hierarchy events and confirm<->resume swaps never lose them.
                 if info.use not in (XI_SLAVE_POINTER, XI_SLAVE_KEYBOARD) and not (
                     info.use == XI_FLOATING_SLAVE and dev_id in self.grabbed_ids
                 ):
@@ -461,7 +457,7 @@ class XInput2PrivacyGuard:
             self._x11.XSelectInput(self.display, c_ulong(self.root), SUBSTRUCTURE_NOTIFY_MASK)
             self.substructure_selected = True
         self._x11.XSync(self.display, 0)
-        _ = buf  # keep alive until XISelectEvents completes
+        _ = buf
 
     def _toplevel_of(self, win: int) -> int:
         cur = win
@@ -587,7 +583,7 @@ class XInput2PrivacyGuard:
                 NONE,
                 XI_GRAB_MODE_ASYNC,
                 XI_GRAB_MODE_ASYNC,
-                0,  # owner_events = False -> consume events so apps behind masks never see them
+                0,
                 byref(mask),
             )
             self._x11.XSync(self.display, 0)
@@ -600,12 +596,9 @@ class XInput2PrivacyGuard:
     def sync_grabs_for_mode(self, mode: str) -> bool:
         physical, xtest = self.enumerate_slaves()
         if not xtest:
-            # Without identifiable XTEST slave devices we cannot safely separate
-            # remote injection from local physical input; fail closed.
             return False
 
         target_ids = set(physical if mode == "watch" else xtest)
-        # Release devices that should no longer be grabbed first.
         for dev_id in list(self.grabbed_ids):
             if dev_id not in target_ids:
                 self._xi.XIUngrabDevice(self.display, dev_id, CURRENT_TIME)
@@ -727,7 +720,7 @@ def run_privacy_input(mask_windows: list[int]) -> int:
             if stdin_fd in ready_fds:
                 chunk = os.read(stdin_fd, 4096)
                 if not chunk:
-                    break  # EOF -> Main closed pipe or crashed
+                    break
                 stdin_buf += chunk
                 if len(stdin_buf) > 4096:
                     break
@@ -786,7 +779,6 @@ def run_privacy_input(mask_windows: list[int]) -> int:
                         continue
 
                     if guard.mode != "watch":
-                        # In confirm mode we only grab XTEST slaves to fence remote input.
                         continue
 
                     dev_ev = cast(cookie.data, POINTER(XIDeviceEventHeader)).contents
@@ -799,7 +791,6 @@ def run_privacy_input(mask_windows: list[int]) -> int:
                         _emit("local-input")
                     elif evtype == XI_BUTTON_PRESS:
                         if detail in (4, 5, 6, 7):
-                            # X11 scroll wheel: trigger only on >= 30 points within 1 second.
                             scroll_events.append((now, SCROLL_POINTS_PER_TICK))
                             cutoff = now - SCROLL_WINDOW_SECONDS
                             while scroll_events and scroll_events[0][0] < cutoff:

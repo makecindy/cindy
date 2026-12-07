@@ -63,7 +63,9 @@ export function createHostCompanionAssembly(ports: {
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
   supportsProjectAutomation(): boolean;
+  onProfileChanged?(botId: string): void;
   changed(): void;
+  accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
@@ -142,7 +144,11 @@ export function createHostCompanionAssembly(ports: {
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
-        onChanged(botId) { for (const notify of listeners) notify(botId); },
+        onChanged(botId) {
+          if (!current()) return;
+          ports.onProfileChanged?.(botId);
+          for (const notify of listeners) notify(botId);
+        },
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
@@ -169,6 +175,7 @@ export function createHostCompanionAssembly(ports: {
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
+        accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
         async removeRetired(botId, assertRetired) {
           await local.removeRetired(botId, assertRetired);
           if (!current()) return;
@@ -188,7 +195,6 @@ export function createHostCompanionAssembly(ports: {
   };
 }
 
-/** The same authoritative task projection feeds turn preparation, the handoff and the mobile input route. */
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
   return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
@@ -242,8 +248,6 @@ export function createHostCompanionUserInput(ports: {
     if (caller && (caller.sharedTask || isScopedPeer(caller.controllerDeviceId)))
       throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
     caller?.assertInputDeliveryAccess?.();
-    // Eligibility comes from the local task. Refresh an expired home before
-    // entering the queue; its locked validation can then remain synchronous.
     const authority = row.companionEligible && row.botId ? await ports.runtime()?.captureHome(row.botId) : null;
     if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
     return ports.enqueue(sessionId, input, undefined, options, undefined, (stored: typeof row) => {

@@ -70,7 +70,6 @@ export default {
     await page.locator('[data-sidebar-right-status="done"]').first().waitFor();
   },
   async check(page, ui) {
-    // Move pointer to neutral area so no row starts hovered.
     await page.mouse.move(4, 4);
 
     if (ui.case === 'hierarchy-text' || ui.case === 'hierarchy-list') {
@@ -153,7 +152,6 @@ export default {
       assert.equal(await sidebar.getAttribute('data-sidebar-hierarchy-guides'), 'strong');
       await ui.capture('stronger-hierarchy');
 
-      // Switch tree guide lines from strong -> subtle -> none via the settings submenu.
       const deviceChildren = sidebar.locator('[data-sidebar-device-children]').first();
       const readGuideLine = () =>
         deviceChildren.evaluate((el) => {
@@ -207,8 +205,6 @@ export default {
       page.evaluate(() => {
         const results = [];
         const seen = new Set();
-        // Measure every green dot rendered in the sidebar (SidebarRightStatusIndicator,
-        // AutomationSessionGroupItem inline dot, and SidebarTopNav AttentionDot).
         for (const el of document.querySelectorAll('span.rounded-full')) {
           const style = window.getComputedStyle(el);
           const isGreenDot =
@@ -238,8 +234,6 @@ export default {
       throw new Error(`Expected at least ${minCount} visible done dots, got ${dots.length}: ${JSON.stringify(dots)}`);
     }
 
-    // In list mode, SidebarTopNav stays on pill-row geometry (2px right of list cards),
-    // while all task-list rows/folders/device headers share one exact vertical column.
     const checked = (ui.case === 'list' || ui.case === 'devices-list')
       ? dots.filter((d) => d.kind === 'right-status')
       : dots;
@@ -251,7 +245,6 @@ export default {
 
     await ui.capture('rest');
 
-    // Verify hover-replacement on collapsed dialogue folder (when present).
     const dialogueLabel = await ui.t('ccAgent.sidebar.dialogues');
     const dialogueRow = page
       .locator('[role="button"][aria-expanded="false"]')
@@ -282,7 +275,6 @@ export default {
       await page.waitForTimeout(180);
     }
 
-    // Hovering a remote device icon opens the same device card as the session title bar.
     if (ui.case === 'remote-rows') {
       const trigger = page.locator('[data-device-info-trigger]').first();
       await trigger.hover();
@@ -293,7 +285,6 @@ export default {
       await page.waitForTimeout(180);
     }
 
-    // Verify hover-replacement on collapsed remote device header in device cases.
     if (ui.case === 'devices' || ui.case === 'devices-list') {
       const studioBtn = page.locator('button[aria-expanded="false"]').filter({ hasText: 'Studio' }).first();
       await studioBtn.hover();

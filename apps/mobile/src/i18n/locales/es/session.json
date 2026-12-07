@@ -375,6 +375,8 @@
     "createFailedNotice": "Error al crear la sesión: {{message}}",
     "backToEdit": "Volver a editar",
     "retry": "Reintentar",
+    "changeModel": "Cambiar modelo",
+    "useProjectFolder": "Usar carpeta del proyecto",
     "firstMessageNotSent": "El primer mensaje no fue enviado; su contenido ha sido restaurado en el cuadro de entrada.",
     "attachmentsNotCarriedBack": "No se pudieron recuperar {{count}} archivos adjuntos; vuelve a agregarlos.",
     "pendingAttachmentsNotCarriedBack": "No se pudieron recuperar los archivos adjuntos que aún se estaban seleccionando o cargando. Vuelve a agregarlos.",
@@ -453,7 +455,9 @@
       "preparing": "Preparando…",
       "failed": "Error al cambiar",
       "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
-    }
+    },
+    "taskMoved": "Esta tarea ahora continúa en {{name}}. Esta copia es de solo lectura.",
+    "taskMoving": "Moviendo a {{name}}… No acepta mensajes nuevos hasta que termine el traslado."
   },
   "shareImage": {
     "title": "Compartir conversación",
@@ -1073,6 +1077,7 @@
   },
   "worktreeRestore": {
     "text": "Se eliminó el worktree «{{name}}» de esta sesión (falta el directorio).",
+    "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
     "textPendingSnapshot": "El worktree «{{name}}» de esta sesión tiene una instantánea de cambios sin aplicar.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar cambios",

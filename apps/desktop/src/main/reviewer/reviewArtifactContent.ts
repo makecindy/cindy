@@ -143,9 +143,6 @@ async function readPathBounded(
 ): Promise<{ data: Uint8Array; truncated: boolean }> {
   const handle = await fs.open(filePath, 'r');
   try {
-    // Open first, then inspect and read the same file descriptor. A separate
-    // stat(path) + readFile(path) pair lets another process replace or grow the
-    // path between the size check and the unbounded read.
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('not a regular file');
     if (stat.nlink > 1) throw new Error('multiply linked artifact file');

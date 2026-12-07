@@ -47,7 +47,6 @@ async function listWorktreeRecycleStatusInner(): Promise<WorktreeRecycleStatus[]
   return statuses;
 }
 
-/** Changes scheduling only. Actual recycling still revalidates live references and recovery evidence. */
 async function controlWorktreeRecycleInner(value: unknown): Promise<void> {
   const input = value as Partial<WorktreeRecycleAction> | null;
   if (!input || typeof input.id !== 'string' || !/^[a-f0-9]{64}$/.test(input.id)

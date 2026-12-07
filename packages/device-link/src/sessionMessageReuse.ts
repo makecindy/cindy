@@ -1,6 +1,5 @@
 import type { InvokePayload } from "./protocol.js";
 
-/** List subscribers opt into ordinary chat text, without active-control intent. */
 export const CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1 =
   "session-list-messages-v1";
 export const MESSAGE_BODY_FORMAT = "message-bodies-v1";
@@ -12,7 +11,6 @@ export const messageRecord = (
 ): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Attachments and structured cards keep their existing on-demand path. */
 export function isReusableMessage(
   row: unknown,
 ): row is Record<string, unknown> & { id: string } {
@@ -39,12 +37,9 @@ export function isListMessagePush(channel: string, value: unknown): boolean {
     channel === "maker:status-changed"
   )
     return true;
-  // Only complete persisted bodies enter prefetch. Streaming text and SDK done
-  // stay on the detail topic: prefixes cannot establish a whole-message bound.
   return false;
 }
 
-/** Only traverse protocol message containers, never user content. */
 export function mapMessageBodies(
   value: unknown,
   map: (row: Record<string, unknown>) => unknown,
@@ -75,7 +70,6 @@ const readChannels = new Set([
   "local-db:messages:view",
 ]);
 
-/** Bounded transport deduplication; app stores remain responsible for display and disk. */
 export class SessionMessageReuse {
   private bodies = new Map<
     string,
@@ -90,7 +84,6 @@ export class SessionMessageReuse {
     this.generation++;
   }
 
-  /** Fence in-flight decodes while retaining content-addressed bodies across a temporary background stop. */
   fence(): void {
     this.generation++;
   }
@@ -133,7 +126,6 @@ export class SessionMessageReuse {
     ) {
       this.remember(peer, payload.sessionId, payload.message);
     }
-    // A clear/delete may reuse the same identity later; never advertise old bodies.
     if (
       channel === "local-db:messages:deleted" ||
       channel === "local-db:session:error-persisted" ||
@@ -163,7 +155,6 @@ export class SessionMessageReuse {
       (payload.args[1] != null && !messageRecord(payload.args[1]))
     )
       return { payload, decode: (value) => value };
-    // This immutable request snapshot survives eviction, later pushes and concurrent reads.
     const snapshot = new Map<string, Body>();
     for (const entry of this.bodies.values()) {
       if (entry.peer === peer && entry.session === session)

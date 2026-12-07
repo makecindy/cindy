@@ -46,7 +46,6 @@ export function inspectModelSettings(domain: ModelSettingsDomain): State {
   try {
     if (isModelPreferenceDomain(domain)) return inspectModelPreferences(domain);
     if (isImSettingsDomain(domain)) return inspectImSettings(domain);
-    // The app has no vision bridge; the editable catalog keeps the domain for older clients.
     if (domain === 'visionBridge') return { status: 'unavailable', revision: null };
     if (domain === 'auxiliaryModel') {
       const ownerId = currentSettingsOwner()?.dataOwnerId;
@@ -57,7 +56,6 @@ export function inspectModelSettings(domain: ModelSettingsDomain): State {
     return project(domain, storeFor(domain).inspect());
   } catch { return { status: 'unreadable', revision: null }; }
 }
-/** Visibility, engines and favorites live in the app window and are read asynchronously. */
 async function currentModelSettings(domain: ModelSettingsDomain): Promise<State> {
   return isModelPresentationDomain(domain) ? readModelPresentationDomain(domain) : inspectModelSettings(domain);
 }
@@ -131,7 +129,6 @@ export function captureSettingsModelGuard() {
   return assertCurrent;
 }
 export async function validateModelSettingsChange(domain: ModelSettingsDomain, change: { set: Values; clear: string[] }) {
-  // There is no teammate model chain editor and no vision bridge; neither can be written here.
   if (domain === 'botModelChain' || domain === 'visionBridge') throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   const assertCurrent = captureSettingsModelGuard();
   const choices = await modelSettingsChoices(domain);
@@ -160,19 +157,14 @@ export async function validateModelSettingsChange(domain: ModelSettingsDomain, c
 }
 export async function commitModelSettings(domain: ModelSettingsDomain, change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions,
   assertOwner?: () => void): Promise<State & { status: 'ready' }> {
-  // Saving these changes what the model guard in `options.assertCurrent` watches: it is checked
-  // before the first change, then only the owner.
   if (isModelPresentationDomain(domain)) return commitModelPresentationDomain(domain, change, () => options.assertCurrent?.(), assertOwner);
   if (isModelPreferenceDomain(domain)) return commitModelPreferences(domain, change, options);
   if (isImSettingsDomain(domain)) return commitImSettings(domain, change, options);
-  // subagentModel and auxiliaryModel are saved through their settings sections.
   const result = await storeFor(domain).commitAtomic(change, options);
   return project(domain, result as State) as State & { status: 'ready' };
 }
 
-/** Interpret dynamic defaults without writing them as overrides. */
 export async function readModelSettings(domain: ModelSettingsDomain) {
-  // There is no global teammate model chain editor; it stays read-only.
   if (domain === 'botModelChain' || domain === 'visionBridge') return { status: 'unavailable' as const, revision: null };
   const before = await currentModelSettings(domain);
   if (before.status !== 'ready') return before;

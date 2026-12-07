@@ -1,21 +1,3 @@
-/**
- * buildRenderItemsKeyStability.test.ts
- * ---------------------------------------------------------------------------
- * 锁住 buildRenderItems 在以下场景下的 stable key 行为 —— render-window 把锚点从
- * `firstVisibleClientId` 下移到 `firstVisibleItemKey` 后,key 的稳定性直接决定
- * 滚动锚点是否会漂走 / 卡片是否会 unmount 丢折叠态。任何派生 key 的规则变更
- * 都必须先 break 这些用例。
- *
- * 同时锁住"渲染窗口下移到 render-item 轴"的关键不变量:`allRenderItems` 末尾
- * 永远是有效 item(不会是被丢弃的 ask_user / AskUserQuestion / ExitPlanMode /
- * orphan tool_result),所以默认窗口 `slice(-INITIAL_ITEMS)` 必然产出非空
- * `visibleRenderItems`,U2 同源死锁 bug 在 item 轴下不可能复现。
- *
- * 测试环境用默认 'node' —— buildRenderItems 是纯函数,MessageStream.tsx 模块
- * 加载即便有 React/component 依赖也不应触发 DOM 调用(同款 pattern 见
- * prevMessageJumpChip.test.ts —— 直接 import 组件里的 pure helper)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { join } from 'node:path';
 import { attachBotStartedTasks } from '../components/chat/BotStartedTasks';
@@ -47,8 +29,6 @@ import { shouldHandleNavigationKey } from '../components/chat/useNavigationKeyLi
 import { handleStreamEvent, EMPTY_SESSION_STATE, type ChatMessage } from '@/lib/makerChatStore';
 import type { TurnChangeSetSummary } from '../../shared/turnChangeSet';
 
-// ── 工厂 / 用例构造工具 ────────────────────────────────────────────────────
-
 const mkUser = (id: string, content = '...', files?: ChatMessage['files']): ChatMessage => ({
   clientId: id,
   role: 'user',
@@ -62,8 +42,6 @@ const mkAssistant = (id: string, content = 'ok'): ChatMessage => ({
   content,
 });
 
-// Unit regression for #7594: the production companion projection used to show
-// one separator per legacy row. Existing anchor tests never folded this card type.
 describe('legacy companion context rebuild cards', () => {
   const card = (
     id: string,
@@ -187,7 +165,6 @@ it.each(['running', 'failed', 'cancelled', 'completed'])(
     expect(built.some((item) => renderItemContainsClientId(item, 'u1'))).toBe(true);
     expect(messages).toHaveLength(3);
     expect(messages[0]).toBe(preparation);
-    // A source task or standalone history view still offers its existing card.
     const original = buildRenderItems(messages).items;
     expect(original.some((item) => renderItemContainsClientId(item, 'make-card'))).toBe(true);
   },
@@ -242,15 +219,11 @@ describe('Bot 流式正文呈现', () => {
     expect(
       visible.flatMap((item) => (item.type === 'message' ? [item.message.clientId] : [])),
     ).toEqual(['u1', 'a1']);
-    // 与普通任务同一个工作组：正文开始后，前面的动作段不再是运行中尾段。
     const groups = visible.filter((item) => item.type === 'work_group');
     expect(groups).toHaveLength(1);
     expect(groups[0].type === 'work_group' && groups[0].children.map((child) => child.type)).toEqual(['tool_segment']);
   });
 
-  // Contracts: claude-code/translator assistant text blocks; pi/translator
-  // message_end authoritative full text; codex/translator phase-marked deltas.
-  // A closed block is not a turn seal: progress stays visible until the final seal.
   it.each(['claude-code', 'pi', 'codex'] as const)(
     '%s: preserves progress and provider final through the turn seal', (source) => {
       let state = { ...EMPTY_SESSION_STATE, isStreaming: true, messages: [mkUser('u1')] };
@@ -299,7 +272,6 @@ describe('Bot 流式正文呈现', () => {
       }
       const streamingFinalKey = project().find(item => item.type === 'message'
         && item.message.clientId === 'answer-2')?.key;
-      // Main stamps the last assistant at done; the renderer projects that meta.
       state = handleStreamEvent(state, {
         sessionId: 'bot-event-fixture', type: 'text', persistId: 'answer-2',
         data: { text: '这是最终答复', isFinal: true, isFullText: true },
@@ -311,7 +283,6 @@ describe('Bot 流式正文呈现', () => {
         expect(project().find(item => item.type === 'message'
           && item.message.clientId === 'answer-2')?.key).toBe(streamingFinalKey);
       }
-      // Intermediate prose and both tool runs fold into one normal summary group.
       const groups = project().filter((item) => item.type === 'work_group');
       expect(groups).toHaveLength(1);
       expect(groups[0].key.startsWith('work-summary-')).toBe(true);
@@ -531,8 +502,6 @@ describe('assistant fork boundary detection', () => {
   });
 });
 
-// ── turn 收尾正文检测(action bar 只挂每个 turn 的最后一条 assistant 正文)──
-
 describe('collectTurnFinalAssistantClientIds', () => {
   it('marks only the last assistant text of each user turn', () => {
     const messages = [
@@ -588,7 +557,6 @@ describe('collectTurnFinalAssistantClientIds', () => {
     ];
 
     const finals = collectTurnFinalAssistantClientIds(messages);
-    // steer 不切 turn:a1/a2 同属一个 turn,只有 a2 是收尾正文。
     expect(finals.has('a2')).toBe(true);
     expect(finals.has('a1')).toBe(false);
   });
@@ -624,16 +592,13 @@ describe('collectTurnFinalAssistantClientIds', () => {
       mkAssistant('a-final'),
     ];
     const finals = collectTurnFinalAssistantClientIds(messages);
-    const boundarySet = new Set<string>(); // 尾部 turn,无后续 user 边界
+    const boundarySet = new Set<string>();
 
-    // MessageItem 的挂载条件:isTurnFinal && !shouldBlockAssistantFork(...)。
     const showBar = (m: ChatMessage, streaming: boolean) =>
       finals.has(m.clientId) && !shouldBlockAssistantFork(streaming, m, boundarySet);
 
-    // 任务执行中(流式):所有句子都不出现操作行。
     expect(showBar(messages[1], true)).toBe(false);
     expect(showBar(messages[3], true)).toBe(false);
-    // 任务结束:只有收尾正文出现。
     expect(showBar(messages[1], false)).toBe(false);
     expect(showBar(messages[3], false)).toBe(true);
   });
@@ -690,8 +655,6 @@ describe('isGeneratedFilesTurnSealed', () => {
     expect(isGeneratedFilesTurnSealed(historical, true)).toBe(true);
   });
 });
-
-// ── case 1: 流式追加 token 不改变 message item key ────────────────────────
 
 describe('buildRenderItems — key stability', () => {
   it('anchors exact change sets to the owning visible user turn', () => {
@@ -891,11 +854,6 @@ describe('buildRenderItems — key stability', () => {
     expect(deduped).toHaveLength(0);
   });
 
-  // 真机验收:伙伴对话里只看到工程 diff 卡「已更改 1 个文件 +137 −0 撤销/审查」,
-  // 交付物卡一次都没出现。根因就在这里 —— changeSet 把本轮文件从产出候选里排它
-  // 剔除,再自己渲染成 turn_changes。伙伴会话的方向是反的。
-  // Tier: behavior. Tasks started or handed work to via send_to_session are surfaced from tool
-  // receipts in both teammate chats and ordinary tasks (suppressed only for shared-task guests).
   it('lists the tasks a turn started or handed work to in both teammate and ordinary tasks, and suppresses them for shared guests', () => {
     const receipt = (id: string, wake: string, title: string) => JSON.stringify({ ok: true, target_session_id: id, wake_kind: wake, target_title: title });
     const messages = [
@@ -921,8 +879,6 @@ describe('buildRenderItems — key stability', () => {
     expect(started(undefined)).toEqual(expected);
     expect(started({ suppressStartedTasks: true })).toEqual([]);
 
-    // The owner reads them at the foot of the reply that announced them (in both teammate and
-    // ordinary tasks); a turn with no reply yet keeps them as a row of their own.
     const withReply = [...messages.slice(0, -1), mkAssistant('reply', '完成，结果已发送至原任务，目前已入队。'), mkUser('u2')];
     for (const botSessionId of ['bot-chat', undefined]) {
       const attached = attachBotStartedTasks(buildRenderItems(withReply, undefined, undefined, { botSessionId }).items);
@@ -992,7 +948,6 @@ describe('buildRenderItems — key stability', () => {
       );
       expect(generated).toHaveLength(1);
       expect(generated[0]?.files.map((file) => file.name)).toEqual(['report.pdf']);
-      // checkpoint 的新建是结构化实锤,与文件工具新建同级(不降级成 command 候选)。
       expect(generated[0]?.files[0]?.source).toBe('tool');
     });
 
@@ -1040,8 +995,6 @@ describe('buildRenderItems — key stability', () => {
     expect(secondCard).toBe(firstCard);
   });
 
-  // 性能回归：历史产物的时间戳可能乱序；按轮次切分时仍需保留输入顺序，
-  // 且不能逐轮对整份产物数组做 Date.parse（2026-11-27 主线程长任务）。
   it('keeps history artifacts in input order when their timestamps are not sorted', () => {
     const messages = [
       { clientId: 'u1', role: 'user', content: '...', createdAt: '2026-01-01T10:00:00Z' },
@@ -1121,8 +1074,6 @@ describe('buildRenderItems — key stability', () => {
     expect(before.items.at(-1)?.key).toBe('msg-a1');
     expect(after.items.at(-1)?.key).toBe('msg-a1');
   });
-
-  // ── case 2: 同 segment 内新 tool_use 加入不改变 segment key ─────────────
 
   it('new tool_use appended to existing segment keeps segment key stable (toolCalls[0] unchanged)', () => {
     const before = buildRenderItems([mkUser('u1'), mkTool('t1', 'Bash')]);
@@ -1207,10 +1158,6 @@ describe('buildRenderItems — key stability', () => {
     expect(taskItem.toolCall).toBeUndefined();
     expect(taskItem.update?.summary).toBe('Found the relevant renderer path');
   });
-
-  // ── case 3:plan session 在流内只产一张 stable-key 卡 ─────────────────────
-  // session 分组 / 输入解析语义的覆盖在 @cindy/maker-shared 的 messageRender.test.ts;
-  // 这里只锁桌面时间线行为:多步骤计划插卡,单步骤计划继续保持紧凑。
 
   it('inserts a multi-step plan card between surrounding tool segments', () => {
     const seq: ChatMessage[] = [
@@ -1566,30 +1513,24 @@ describe('buildRenderItems — key stability', () => {
     expect(findRestorableViewportItemIdx(prepended, 'todo-plan2')).toBe(0);
   });
 
-  // ── case 4: orphan tool_result 补到末尾不产生新 item / 不重 key ─────────
-
   it('orphan tool_result appended to tail does not introduce a new item or duplicate key', () => {
     const tu = mkTool('t1', 'Bash');
     const before = buildRenderItems([mkUser('u1'), tu]);
     const orphan = mkResult('r-late', 'tu-t1', 'late result');
     const after = buildRenderItems([mkUser('u1'), tu, orphan]);
 
-    // item count 不变 —— orphan tool_result 在 Pass 2 被 skip,只是把 result 灌入
-    // 已有 segment 的 resultMap (主路径走 resultByToolUseId)。
     expect(after.items.length).toBe(before.items.length);
     const afterSeg = after.items.find((it): it is Extract<RenderItem, { type: 'tool_segment' }> => it.type === 'tool_segment');
     expect(afterSeg?.key).toBe('seg-t1');
     expect(afterSeg?.resultMap.get('t1')).toBe('late result');
   });
 
-  // ── case 5: tool_segment 关闭后再开新 segment,两个 key 不同 ────────────
-
   it('two tool_segments separated by text get two distinct keys', () => {
     const seq: ChatMessage[] = [
       mkUser('u1'),
       mkTool('t1', 'Bash'),
-      mkAssistant('a1'), // 关闭 segment 1
-      mkTool('t2', 'Read'), // 开 segment 2
+      mkAssistant('a1'),
+      mkTool('t2', 'Read'),
     ];
     const { items } = buildRenderItems(seq);
     const segs = items.filter((it): it is Extract<RenderItem, { type: 'tool_segment' }> => it.type === 'tool_segment');
@@ -1599,18 +1540,7 @@ describe('buildRenderItems — key stability', () => {
     expect(segs[0].key).not.toBe(segs[1].key);
   });
 
-  // ── case 6: tool_media key 显式锁规则 (`media-${segment 首 toolCall id}`) ────
-  // 防御:tool_media 跟其派生来源 segment 共享首 toolCall id,只是 prefix 不同 —
-  // 任何 key 派生规则的退化(例如改成 `media-${url}`)都会让 result 流式后到时
-  // 强制 unmount 卡片。
-
-  // ── case 5c: DB prepend 让 tool_segment 向前合并,老 key 失效但 toolCall 仍在新段内 ──
-  // 模拟用户卡死场景的核心数据形态(完整恢复逻辑在 MessageStream 的 visibleRenderItems
-  // useMemo / expandWindow 里通过 recoverLostAnchorIdx 走;这里锁住 buildRenderItems
-  // 产出的真实数据满足 recover 前提:老 toolCall 仍在新段的 toolCalls 数组里)。
-
   it('after DB prepend ends with tool_use, old segment toolCalls[0] changes BUT the old toolCall still exists in new segment', () => {
-    // 现有数据:已加载的最早消息恰好是 tool_use 开头(没有前置 assistant/user)
     const beforePrepend: ChatMessage[] = [mkTool('t1', 'Bash'), mkTool('t2', 'Read')];
     const beforeItems = buildRenderItems(beforePrepend).items;
     const oldSegment = beforeItems.find(
@@ -1618,27 +1548,21 @@ describe('buildRenderItems — key stability', () => {
     );
     expect(oldSegment?.key).toBe('seg-t1');
 
-    // DB prepend:返回的更老消息末尾又是 tool_use(无 boundary message 分隔)
     const prepended: ChatMessage[] = [mkAssistant('a-pre', 'pre'), mkTool('t0-older', 'Edit')];
     const afterPrepend = [...prepended, ...beforePrepend];
     const afterItems = buildRenderItems(afterPrepend).items;
 
-    // 新段把 t0-older 一起吸进来,key 变成 seg-t0-older
     const newSegment = afterItems.find(
       (it): it is Extract<RenderItem, { type: 'tool_segment' }> => it.type === 'tool_segment',
     );
     expect(newSegment?.key).toBe('seg-t0-older');
-    expect(newSegment?.key).not.toBe(oldSegment?.key); // 老 key 失效 — 这是 bug 触发条件
+    expect(newSegment?.key).not.toBe(oldSegment?.key);
 
-    // 关键不变量:老 toolCall t1 仍在新段的 toolCalls 数组里 — recover 函数靠这点
-    // 反解 lost key 后能找回 anchor。
     expect(newSegment?.toolCalls.some((tc) => tc.clientId === 't1')).toBe(true);
     expect(newSegment?.toolCalls.some((tc) => tc.clientId === 't2')).toBe(true);
   });
 
   it('tool_media key derives from segment first toolCall id (stable, separate prefix from segment)', () => {
-    // image_generate 工具产出带 xdt_image_url 的 tool_result — extractToolResultMedia
-    // 期待合法 JSON + `xdt-image://` 协议前缀。
     const tu = mkTool('img1', 'image_generate');
     const tr = mkResult(
       'imgr1',
@@ -1650,7 +1574,6 @@ describe('buildRenderItems — key stability', () => {
     const media = items.find((it): it is Extract<RenderItem, { type: 'tool_media' }> => it.type === 'tool_media');
     expect(seg?.key).toBe('seg-img1');
     expect(media?.key).toBe('media-img1');
-    // 同源不同 prefix —— 不会撞 key
     expect(seg?.key).not.toBe(media?.key);
   });
 
@@ -1676,7 +1599,6 @@ describe('buildRenderItems — key stability', () => {
       mkUser('u2'),
       secondTool,
       secondResult,
-      // 纯文本 URI 不是图片展示，不能压掉可靠兜底；上一轮的 Markdown 也不能跨轮去重。
       mkAssistant('a2', `文件地址：${url}`),
     ]);
 
@@ -1686,10 +1608,6 @@ describe('buildRenderItems — key stability', () => {
     expect(mediaKeys).toEqual(['media-img2']);
   });
 
-  // ── case 7: 末尾混合丢弃类型 + 有效 message,末尾仍是有效 item ──────────
-  // 锁住"删自愈 effect 安全"的论证:渲染窗口下移到 item 轴后,allRenderItems
-  // 末尾永远是有效 item,U2 "末尾窗口全 orphan / 全被丢弃" 死锁不可能复现。
-
   it('tail of allRenderItems is never a dropped type (ask_user / AskUserQuestion / orphan tool_result)', () => {
     const askUserTool = mkTool('aq1', 'AskUserQuestion');
     const askUserResult = mkResult('aqr1', 'tu-aq1');
@@ -1698,16 +1616,15 @@ describe('buildRenderItems — key stability', () => {
     const seq: ChatMessage[] = [
       mkUser('u1'),
       mkAssistant('a1'),
-      askUserTool, // 丢弃
-      askUserResult, // 跟着被吃
-      mkAskUser('ask-msg-1'), // 丢弃
+      askUserTool,
+      askUserResult,
+      mkAskUser('ask-msg-1'),
       mkAssistant('a2', 'final valid message'),
-      mkAskUser('ask-msg-2'), // 丢弃
-      orphanResult, // 丢弃(orphan)
+      mkAskUser('ask-msg-2'),
+      orphanResult,
     ];
 
     const { items } = buildRenderItems(seq);
-    // 末尾必须是有效 message item — 不是 ask_user / orphan
     const tail = items.at(-1);
     if (tail?.type !== 'message') {
       throw new Error('tail render item must be a message');
@@ -1716,16 +1633,11 @@ describe('buildRenderItems — key stability', () => {
     expect(tail.message.clientId).toBe('a2');
   });
 
-  // ── case 8: answered ask_user 进消息流(用户选择回显),pending/未答仍被丢弃 ──
-  // 锁住"只过滤未回答的 ask_user"这条规则:回答完的 ask_user 必须以 message item
-  // 进流(由 AskUserQuestionBubble 渲染成用户回复气泡),而 undefined/pending 态
-  // 仍然被丢弃(留在底部 overlay)。
-
   it('answered ask_user becomes a message item; undefined-status ask_user stays dropped', () => {
     const seq: ChatMessage[] = [
       mkUser('u1'),
-      mkAskUser('pending-1'), // 未答 → 丢弃
-      mkAnsweredAskUser('answered-1'), // 已答 → 进流
+      mkAskUser('pending-1'),
+      mkAnsweredAskUser('answered-1'),
       mkAssistant('a1', 'next step'),
     ];
     const { items } = buildRenderItems(seq);
@@ -1740,14 +1652,11 @@ describe('buildRenderItems — key stability', () => {
     expect(answered.message.role).toBe('ask_user');
     expect(answered.key).toBe('msg-answered-1');
 
-    // 未答的那条不产生任何 item
     expect(
       items.some((it) => it.type === 'message' && it.message.clientId === 'pending-1'),
     ).toBe(false);
   });
 });
-
-// ── groupWorkRuns — 工作过程折叠组 ─────────────────────────────────────────
 
 describe('groupWorkRuns — work-group collapsing', () => {
   const mkThinking = (id: string, createdAt?: string): ChatMessage => ({
@@ -1772,10 +1681,9 @@ describe('groupWorkRuns — work-group collapsing', () => {
       [mkUser('u1'), mkThinking('th1'), mkTool('t1', 'Bash'), mkAssistant('a1', 'done')],
       true,
     );
-    // u1 message, work_group, a1 message
     expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message']);
     const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.key).toBe('work-th1'); // 首子项(thinking)的 clientId
+    expect(group.key).toBe('work-th1');
     expect(group.children.map((c) => c.type)).toEqual(['message', 'tool_segment']);
     expect(group.isStreaming).toBe(false);
   });
@@ -1830,7 +1738,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
       [mkUser('u1'), mkAssistant('a1', 'working on it'), mkTool('t1', 'Bash'), mkThinking('th1')],
       false,
     );
-    // 最后一段 thinking 之后没有正文 → thinking 仍折进 work_group(只折,不外显)
     expect(items.map((it) => it.type)).toEqual(['message', 'message', 'work_group']);
     const group = items[2] as Extract<RenderItem, { type: 'work_group' }>;
     expect(group.key).toBe('work-t1');
@@ -1892,7 +1799,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
     const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect(fold.isStreaming).toBe(true);
     expect(fold.children.map((c) => c.key)).toEqual(['msg-a-draft', 'work-t1']);
-    // The text that closed the live group still closes it inside the fold.
     const group = fold.children[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect(group.children.map((c) => c.type)).toEqual(['tool_segment']);
     expect(group.isStreaming).toBe(false);
@@ -1908,7 +1814,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
       mkTool('t2', 'Read'),
     ];
     const active = build(activeMessages, true);
-    // Running: finished phases fold at once; the current text and live group stay open below.
     expect(active.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
     const activeFold = active[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect([activeFold.isStreaming, activeFold.openTail]).toEqual([true, 2]);
@@ -2056,8 +1961,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
       expect(findRestorableViewportItemIdx(items, 'work-rs_old-anchor')).toBe(0);
       expect(findRestorableViewportItemIdx(items, 'work-summary-anchor')).toBe(-1);
       expect(findRestorableViewportItemIdx(items, 'work-summary-missing')).toBe(-1);
-      // The same identity must survive the deletion guard, even while its
-      // exact child is unloaded. Near-suffix matches are not identities.
       expect(renderItemContainsClientId(items[0], 'rs_old-anchor')).toBe(true);
       expect(renderItemContainsClientId(items[0], 'anchor')).toBe(false);
       expect(renderItemContainsClientId(items[0], 'missing')).toBe(false);
@@ -2065,7 +1968,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
         ...items[0],
         children: [{ ...child, key: 'work-rs_old-anchor', deferred: undefined }],
       };
-      // A stale group key alone must not keep a genuinely deleted child alive.
       expect(renderItemContainsClientId(deleted, 'rs_old-anchor')).toBe(false);
     },
   );
@@ -2124,19 +2026,16 @@ describe('groupWorkRuns — work-group collapsing', () => {
     expect(items.map((it) => it.key)).toEqual(['msg-u1', 'work-summary-t1']);
     const fold = items[1] as Extract<RenderItem, { type: 'work_group' }>;
     expect(fold.children.map((child) => child.key)).toEqual(['work-t1', 'msg-a-progress', 'work-t2']);
-    // Stopped, not running: the last text and group stay visible below the closed summary.
     expect([fold.isStreaming, fold.openTail]).toEqual([false, 2]);
   });
 
   it('tool_media stays outside the group and does not trigger collapse by itself while streaming', () => {
     const tu = mkTool('img1', 'image_generate');
     const tr = mkResult('imgr1', 'tu-img1', JSON.stringify({ xdt_image_url: 'xdt-image://art/a.png' }));
-    // 还没有正文 → live run 已进入 work_group;media 卡仍保持组外可见
     const streaming = build([mkUser('u1'), tu, tr, mkTool('t2', 'Read')], true);
     expect(streaming.map((it) => it.type)).toEqual(['message', 'work_group', 'tool_media']);
     expect((streaming[1] as Extract<RenderItem, { type: 'work_group' }>).isStreaming).toBe(true);
 
-    // turn 结束 → segment 折叠进 work_group,media 卡留在组外可见
     const ended = build([mkUser('u1'), tu, tr, mkTool('t2', 'Read')], false);
     expect(ended.map((it) => it.type)).toEqual(['message', 'work_group', 'tool_media']);
   });
@@ -2222,7 +2121,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
         { content: 'Patch', status: 'in_progress' },
       ]),
     );
-    // 正文前后各放一次:两个位置都保留流内计划卡,且不折进 work_group。
     const before = build([mkUser('u1'), todo, mkAssistant('a-final', 'Done.')], false);
     const after = build([mkUser('u1'), mkAssistant('a-final', 'Done.'), todo], false);
     expect(before.map((it) => it.type)).toEqual(['message', 'agent_plan', 'message']);
@@ -2238,8 +2136,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
     ];
     const items = build(seq, false);
     const group = items.find((it): it is Extract<RenderItem, { type: 'work_group' }> => it.type === 'work_group');
-    // 10:00:00 → 10:02:25 = 2m25s:段起点锚上一边界(用户消息),把首个动作到达前
-    // 的模型思考/延迟计入,与「正在工作…」活表口径一致(见 workGroupDurationAnchor.test)。
     expect(group?.durationMs).toBe(145_000);
   });
 
@@ -2259,8 +2155,6 @@ describe('groupWorkRuns — work-group collapsing', () => {
     const nested = outer.children.filter(
       (child): child is Extract<RenderItem, { type: 'work_group' }> => child.type === 'work_group',
     );
-    // 外层从上一边界(用户消息 10:00:00)到最终正文 10:00:20 = 20s;
-    // 内层各段从上一句正文起表:t1 = 10:00:01→10:00:10 = 9s,t2 = 10:00:10→10:00:20 = 10s。
     expect(outer.durationMs).toBe(20_000);
     expect(nested.map((group) => [group.key, group.durationMs])).toEqual([
       ['work-t1', 9_000],
@@ -2281,14 +2175,11 @@ describe('groupWorkRuns — work-group collapsing', () => {
     const beforeGroup = before.find((it) => it.type === 'work_group');
     const afterGroup = after.find((it) => it.type === 'work_group');
     expect(beforeGroup?.key).toBe('work-t1');
-    // 尾部新 run 把前一阶段折进摘要;内层组 key 不变,摘要 key 与完成态同源
     expect(afterGroup?.key).toBe('work-summary-t1');
     expect(afterGroup?.type === 'work_group' && afterGroup.children[0]?.key).toBe('work-t1');
   });
 
-  // ── 关键结论保护:最后一段 thinking 之后的 assistant 正文留可见,thinking 仍折 ──
   it('keeps assistant prose written after the last thinking visible (thinking stays folded)', () => {
-    // 复刻「等你确认第 1 点」场景:列点的正文 + 结尾句都在最后一段 thinking 之后
     const items = build(
       [
         mkUser('u1'),
@@ -2298,10 +2189,9 @@ describe('groupWorkRuns — work-group collapsing', () => {
       ],
       false,
     );
-    // thinking 折进「已工作」;两段 assistant 正文都留可见
     expect(items.map((it) => it.type)).toEqual(['message', 'work_group', 'message', 'message']);
     const group = items[1] as Extract<RenderItem, { type: 'work_group' }>;
-    expect(group.children.map((c) => c.type)).toEqual(['message']); // 仅 th-last
+    expect(group.children.map((c) => c.type)).toEqual(['message']);
     expect((group.children[0] as Extract<RenderItem, { type: 'message' }>).message.role).toBe('thinking');
     expect((items[2] as Extract<RenderItem, { type: 'message' }>).message.clientId).toBe('a-plan');
     expect((items[3] as Extract<RenderItem, { type: 'message' }>).message.clientId).toBe('a-final');
@@ -2433,11 +2323,8 @@ describe('collectStableLocalFileRefs — reference stability', () => {
   });
 });
 
-// ── pickDeleteCompensationAnchorKey ──────────────────────────────────────────
-
 describe('pickDeleteCompensationAnchorKey', () => {
   it('picks the first surviving neighbor after the deleted range', () => {
-    // 旧全量: 窗口 [w1,w2,v,w3] 被整段清掉, 邻居 after 是 next, 会话尾是 tail
     const prevAll = ['head', 'w1', 'w2', 'v', 'w3', 'next', 'mid', 'tail'];
     const curAll = ['head', 'next', 'mid', 'tail'];
     expect(pickDeleteCompensationAnchorKey(prevAll, curAll, 'v')).toBe('next');
@@ -2450,9 +2337,7 @@ describe('pickDeleteCompensationAnchorKey', () => {
   });
 
   it('does not rebuild at conversation tail when prev is the full old sequence', () => {
-    // 回归: 窗口整段被清时旧可见窗与 cur 全量无交集, helper 会落到 cur 末项(会话尾);
-    // 调用方必须传旧全量序列才能保住删除区间后的邻居。
-    const prevVisibleOnly = ['w1', 'w2', 'v', 'w3']; // 整窗被清, 无存活邻接
+    const prevVisibleOnly = ['w1', 'w2', 'v', 'w3'];
     const prevAll = ['head', 'w1', 'w2', 'v', 'w3', 'next', 'mid', 'tail'];
     const curAll = ['head', 'next', 'mid', 'tail'];
     expect(pickDeleteCompensationAnchorKey(prevVisibleOnly, curAll, 'v')).toBe('tail');

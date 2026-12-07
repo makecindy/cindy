@@ -115,8 +115,6 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     const update = db.update(sessionTable).set({ title: cleanTitle })
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
     if (!stillCurrent()) return false;
-    // The Host's native connection executes this in the same synchronous
-    // segment as the admission check. Drizzle's thenable defers the UPDATE.
     if (update.run().changes !== 1) return false;
     deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
     return true;

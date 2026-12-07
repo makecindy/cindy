@@ -1,14 +1,5 @@
 const { withPodfile } = require("@expo/config-plugins");
 
-// XdtWechatLogin(package.json 依赖,expo autolinking 无条件装 pod)靠手写 modulemap 让 Swift
-// `import WechatOpenSDK`(腾讯 SDK 是纯 ObjC 静态库,自身不带 modulemap)。clang 解析 modulemap
-// 里 `header "WXApi.h"` 这类相对路径时只认 modulemap 自身所在目录,-I / -Xcc -I 一概不参与
-// (2026-07 archive 实测:编译命令带着 -Xcc -I$(PODS_ROOT)/WechatOpenSDK/OpenSDK2.0.5 仍报
-// header not found)。所以 modulemap 必须物理落在 SDK 头文件旁边;Podfile 由 expo prebuild
-// 重新生成,这份拷贝逻辑只能注入 post_install 才能在每次 prebuild / pod install 后存活。
-// podspec 侧配套:XdtWechatLogin.podspec 的 SWIFT_INCLUDE_PATHS 指向同一目录。
-// 注意:必须无条件注册(区别于按 env 门控的 xdt-wechat-login/plugin)——只要 pod 装了
-// WechatOpenSDK,XdtWechatLogin 的 Swift 编译就依赖这份 modulemap,与微信登录是否启用无关。
 const HOOK_MARKER = "xdt-wechat-login: WechatOpenSDK modulemap";
 const SIMULATOR_HOOK_MARKER =
   "xdt-wechat-login: arm64 simulator stub linkage v3";
@@ -60,7 +51,6 @@ const SIMULATOR_HOOK = `
 
 const POST_INSTALL_PATTERN = /post_install do \|installer\|/;
 
-/** 把缺失的 WeChat post_install hook 独立补入，兼容已生成过旧 modulemap hook 的 Podfile。 */
 function injectPostInstallHooks(contents) {
   const missingHooks = [];
   if (!contents.includes(HOOK_MARKER)) missingHooks.push(MODULEMAP_HOOK);
