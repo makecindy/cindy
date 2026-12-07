@@ -28,6 +28,7 @@ import {
   setDiscoveredProviderModels,
   clearDiscoveredProviderModels,
   setCustomProviderConfigs,
+  setLocalCatalogOverrides,
 } from '../active-catalog.js';
 
 function openaiIds(agent: 'claude-code' | 'codex' | 'pi'): string[] {
@@ -257,6 +258,7 @@ describe('active-catalog discovered augment', () => {
     // 复位全局状态,避免测试间串扰
     setActiveCatalog(BUNDLED_CATALOG);
     setCustomProviderConfigs([]);
+    setLocalCatalogOverrides({ version: 1, additions: {}, patches: {} });
     clearDiscoveredProviderModels();
     setDiscoveredCodexModels([]);
     setAnthropicDiscoveredModels([]);
@@ -294,6 +296,49 @@ describe('active-catalog discovered augment', () => {
     setCustomProviderConfigs([config(undefined, ['text', 'image'])]);
     // Undeclared reveals the exact authored media input modalities.
     expect(mediaModel()?.modalities?.input).toEqual(['text', 'image']);
+  });
+
+  it('preserves public media modalities when projecting a custom image-input declaration', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setLocalCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {},
+      baseModels: {
+        'openai/gpt-image-2': {
+          modalities: { input: ['text', 'image', 'video'], output: ['image', 'text'] },
+        },
+      },
+    });
+    const config = (supportsImageInput?: boolean) => ({
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: 'https://image.example.invalid/v1',
+        imageApi: 'openai-images',
+        models: [{ id: 'openai/gpt-image-2', name: 'GPT Image 2', mode: 'image_generation',
+          ...(supportsImageInput !== undefined ? { supportsImageInput } : {}) }],
+      } },
+    });
+
+    const mediaModel = () => getActiveCatalog().providers.find(provider => provider.id === 'custom-image')
+      ?.imageModels?.find(model => model.id === 'openai/gpt-image-2');
+    setCustomProviderConfigs([config(true)]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'image', 'video'],
+      output: ['image', 'text'],
+    });
+    setCustomProviderConfigs([config(false)]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'video'],
+      output: ['image', 'text'],
+    });
+    setCustomProviderConfigs([config()]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'image', 'video'],
+      output: ['image', 'text'],
+    });
   });
 
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {

@@ -1816,8 +1816,10 @@ function computeMerged(): Catalog {
         : undefined;
     const userMetadata = userModel ? runtimeUserModelMetadata(userModel) : undefined;
     const localPatch = pickModelMetadata(localOverrides.patches[key]?.base);
+    const publicPatch = identity ? pickModelMetadata(localOverrides.baseModels?.[identity]) : undefined;
     const supportsImageInput = localPatch?.supportsImageInput
       ?? userMetadata?.supportsImageInput
+      ?? publicPatch?.supportsImageInput
       ?? userModel?.supportsImageInput;
     // Image capability declarations must reach media consumers too. The regular
     // model projection carries this boolean, while image/video runtime checks use
@@ -1827,7 +1829,11 @@ function computeMerged(): Catalog {
     const declaredImageModalities = supportsImageInput === undefined
       ? undefined
       : (() => {
-          const modalities = localPatch?.modalities ?? userMetadata?.modalities ?? mediaModel.modalities;
+          // Preserve the normal metadata precedence before applying the boolean
+          // declaration. Public model patches can contribute unrelated inputs
+          // (for example video) and outputs that must not be discarded here.
+          const modalities = localPatch?.modalities ?? userMetadata?.modalities
+            ?? publicPatch?.modalities ?? mediaModel.modalities;
           const input = modalities?.input ?? ['text'];
           const nextInput = supportsImageInput
             ? [...new Set([...input, 'image'])]

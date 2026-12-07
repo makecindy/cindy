@@ -267,7 +267,25 @@ export function ModelAdvancedDrawer({
       if (!result.ok) { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
       // Main invalidates route-bound metadata before persisting. Use that committed
       // snapshot as the next baseline so a quick second edit cannot resurrect stale quotes.
-      const snapshot = await window.electronAPI.maker.listProviders();
+      let snapshot: Awaited<ReturnType<typeof window.electronAPI.maker.listProviders>>;
+      try {
+        snapshot = await window.electronAPI.maker.listProviders();
+      } catch {
+        // The config write already committed, but the canonical reread is part
+        // of the two-step image declaration save. If it fails, restore the
+        // pre-save config before releasing the shared drawer lock so a later
+        // control cannot be overwritten by a delayed compensation.
+        if (afterPersisted && isDataOwnerGenerationCurrent(ownerAtStart)) {
+          const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
+          if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
+            pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
+          } else {
+            pendingConfigRef.current = null;
+          }
+        }
+        toast.error(t('settings.providers.custom.toast.saveFailed'));
+        return false;
+      }
       if (!isDataOwnerGenerationCurrent(ownerAtStart)) return false;
       const persisted = snapshot.providers.find((item) => item.id === runtimeCustomProviderId(config.id));
       if (persisted) {
@@ -362,6 +380,8 @@ export function ModelAdvancedDrawer({
   } : null);
   const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
+  const hasPersistedImageInputModel = Object.values(providerViewToCustomProviderConfig(provider).runtimes)
+    .some((runtime) => runtime?.models.some((candidate) => candidate.id === primaryModel.id));
   const imageAgents = canEditProtocol
     ? provider.agents.filter(agent => provider.routing?.[agent]?.imageApi === 'openai-images')
     : [];
@@ -1099,7 +1119,7 @@ export function ModelAdvancedDrawer({
                         </p>
                       </>
                     )}
-                    {canEditProtocol ? (
+                    {canEditProtocol && hasPersistedImageInputModel ? (
                       <>
                         {/* 用户自定义供应商：三态声明入口。拦截提示与这行的文案互相引用
                             （PI_IMAGE_INPUT_UNSUPPORTED 指向的就是「支持图片输入」），
