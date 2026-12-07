@@ -7599,6 +7599,86 @@ describe('DeviceLinkClient', () => {
     }
   });
 
+  it.each([true, false])('keeps the granted pong deadline after relay reassembly completes (pong arrives: %s)', async (answers) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 13_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      const linked = establishInboundReliableLink(h, 'pong-stream');
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+      await vi.advanceTimersByTimeAsync(13_749);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(750);
+      const fragments = encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', dst: 'dev-self',
+        payload: { channel: 'maker:event', payload: 'x'.repeat(200 * 1024) },
+      }, 'pong-stream', 1);
+      expect(fragments.length).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(47_250);
+      ws.push(fragments[0]!);
+      await vi.advanceTimersByTimeAsync(15_000);
+      for (const fragment of fragments.slice(1)) ws.push(fragment);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.terminated).toBe(false);
+      if (answers) ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.terminated).toBe(!answers);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('scopes weak-net timing to the measured relay and the destination with recent fragment progress', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: {
+      pingIntervalMs: 10_000, pongMissLimit: 1, weakNetPongMissLimit: 4,
+      requestTimeoutMs: 15_000, weakNetRequestTimeoutMs: 30_000,
+    } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      const linked = Promise.all([
+        establishInboundReliableLink(h, 'slow-peer', 1, 'dev-slow'),
+        establishInboundReliableLink(h, 'stalled-stream'),
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+      h.client['peerTransport'].get('dev-slow')!.rtt.srttMs = 1_100;
+      expect(h.client['effectivePongMissLimit']()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10_029);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(30);
+
+      const fragments = encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', dst: 'dev-self',
+        payload: { channel: 'maker:event', payload: 'x'.repeat(200 * 1024) },
+      }, 'stalled-stream', 1);
+      expect(fragments.length).toBeGreaterThan(1);
+      ws.push(fragments[0]!);
+      expect(h.client['effectivePongMissLimit']()).toBe(2);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-b')).toBe(30_000);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-slow')).toBe(30_000);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-other')).toBe(15_000);
+      await vi.advanceTimersByTimeAsync(19_000);
+      ws.push(fragments[0]!);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.client['effectivePongMissLimit']()).toBe(1);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-b')).toBe(15_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ws.terminated).toBe(true);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([1, 9, 11, 19])('last valid frame at %sms receives the full heartbeat idle budget', async (offset) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 10, pongMissLimit: 1 } });
@@ -12309,27 +12389,30 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       h.client.sendInvokeResult('dev-b', 'relay-head', { ok: true, result: 'x'.repeat(200 * 1024) });
       const headSeq = parseTransportPayload(ws.sent.find((env) => env.id === 'relay-head')!.payload)!.meta.seq;
 
-      // Attach a direct channel whose frames silently blackhole (no ACK); leave relay-head on relay
-      // by ensuring a direct write occurs for a newly sent small tail frame.
+      const peer = h.client['peerTransport'].get('dev-b')!;
       const directSent: string[] = [];
       const directClosed = vi.fn();
+      const clientWithMigration = h.client as unknown as { moveRelayPendingToDirect(dst: string): number };
+      const migration = vi.spyOn(clientWithMigration, 'moveRelayPendingToDirect').mockReturnValueOnce(0);
       h.client.attachDirectPath('dev-b', {
         send: (data: string) => { directSent.push(data); },
         close: directClosed,
       });
-      // Advance 1ms so direct attach settles; relay-head was migrated to direct on attach,
-      // so restore a mixed state where head is sent on relay and tail is sent on direct:
-      // detach and test a clean direct-tail case when direct is opened after relay head is cooling.
+      migration.mockRestore();
       h.client.sendInvokeResult('dev-b', 'direct-tail', { ok: true, result: 'small' });
       expect(h.client.getPeerPath('dev-b')).toBe('direct');
-      expect(directSent.length).toBeGreaterThan(0);
+      expect(directSent.map((text) => JSON.parse(text).id)).toEqual(['direct-tail']);
+      expect([...peer.pending.values()].map(({ envelope, sent, path }) => [envelope.id, sent, path])).toEqual([
+        ['relay-head', true, 'relay'],
+        ['direct-tail', true, 'direct'],
+      ]);
 
       // Direct path must still detach promptly at transportRetryIntervalMs (2s) without
       // waiting for the 26s relay byte-paced cooldown.
       await advance(2_000);
       expect(h.client.getPeerPath('dev-b')).toBe('relay');
       expect(directClosed).toHaveBeenCalled();
-      expect(sendsBySeq(ws).get(headSeq)).toBeGreaterThanOrEqual(1);
+      expect(sendsBySeq(ws).get(headSeq)).toBe(1);
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 

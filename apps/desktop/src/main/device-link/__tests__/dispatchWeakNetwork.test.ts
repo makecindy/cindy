@@ -2691,14 +2691,24 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       relay.route = origRoute;
       sendSpy.mockRestore();
       expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
-      let failSocketOnce = true;
       const wsBackpressureSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation((...args) => {
-        if (failSocketOnce) {
-          failSocketOnce = false;
+        if (args[1] === 'fallback-isolated') {
+          throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
+        }
+        if (args[1] === 'ws-backpressure-1'
+          && wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'ws-backpressure-1').length <= 6) {
           throw new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
         }
         return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
       });
+      expect(target.getReliableSendQueueDepth('phone-ctrl')).toBeGreaterThan(0);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'phone-ctrl',
+        'fallback-isolated',
+        { ok: true, result: 'slow' },
+        'local-db:sessions:list',
+      )).toBe(true);
       expect(__testing.sendInvokeResultSafe(
         target,
         'mac-healthy',
@@ -2706,10 +2716,18 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
         { ok: true, result: 'fast' },
         'local-db:sessions:list',
       )).toBe(true);
-      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
       await vi.advanceTimersByTimeAsync(500);
-      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
+      expect(wsBackpressureSpy.mock.calls.map(([, id]) => id)).toEqual([
+        'fallback-isolated', 'ws-backpressure-1', 'ws-backpressure-1',
+      ]);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'fallback-isolated')).toHaveLength(2);
+      expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'ws-backpressure-1')).toHaveLength(7);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
       wsBackpressureSpy.mockRestore();
+      __testing.flushRemoteInvokeResultOutbox('phone-ctrl');
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
 
       // After unbind(), progress notifications on the old client must not flush outbox.
       unbind();

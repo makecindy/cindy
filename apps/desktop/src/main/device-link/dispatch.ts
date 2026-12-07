@@ -1740,6 +1740,7 @@ let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
 let remoteInvokeResultOutboxTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteInvokeResultOutboxTimerDelayMs = 0;
+let remoteInvokeResultOutboxFastTimer: ReturnType<typeof setTimeout> | null = null;
 /** 当前已通过 wireInboundDispatch 挂载 onPeerSendProgress 事件驱动的 client。 */
 let outboxProgressClient: PeerLinks | null = null;
 const pendingOutboxProgressPeers = new Set<string>();
@@ -5407,8 +5408,9 @@ function removeRemoteInvokeResultOutboxEntry(key: string, sent = false): void {
 }
 
 function clearRemoteInvokeResultOutboxTimer(): void {
-  if (!remoteInvokeResultOutboxTimer) return;
-  clearTimeout(remoteInvokeResultOutboxTimer);
+  if (remoteInvokeResultOutboxFastTimer) clearTimeout(remoteInvokeResultOutboxFastTimer);
+  remoteInvokeResultOutboxFastTimer = null;
+  if (remoteInvokeResultOutboxTimer) clearTimeout(remoteInvokeResultOutboxTimer);
   remoteInvokeResultOutboxTimer = null;
   remoteInvokeResultOutboxTimerDelayMs = 0;
 }
@@ -5420,18 +5422,10 @@ function hasOutboxEntriesForPeer(src: string): boolean {
   return false;
 }
 
-function hasEventDrivenOutboxProgress(client: PeerLinks | null): boolean {
-  if (!client || outboxProgressClient !== client) return false;
-  if (remoteInvokeResultOutbox.size === 0) return true;
-  for (const entry of remoteInvokeResultOutbox.values()) {
-    if (!canUsePeerDataPath(client, entry.src) || isKnownUnroutable(entry.src)) continue;
-    if (client.hasReliableSendProgress?.(entry.src) === false) return false;
-    // 只有对端可靠发送窗口确实存在在途待确认帧（depth > 0）时，后续 ACK 推进才会触发
-    // onPeerSendProgress 唤醒；若可靠队列深度为 0（旧版无可靠层对端或纯底层 WS 写缓冲
-    // 短暂满），不会有 ACK 事件到达，保留 500ms 快速重试避免平白多等 3s 兜底。
-    if ((client.getReliableSendQueueDepth?.(entry.src) ?? 0) === 0) return false;
-  }
-  return true;
+function needsFastOutboxRetry(client: PeerLinks, src: string): boolean {
+  return canUsePeerDataPath(client, src) && !isKnownUnroutable(src)
+    && (outboxProgressClient !== client || client.hasReliableSendProgress?.(src) === false
+      || (client.getReliableSendQueueDepth?.(src) ?? 0) === 0);
 }
 
 /**
@@ -5467,17 +5461,34 @@ function scheduleOutboxFlushOnPeerProgress(client: PeerLinks, peer: string): voi
 
 function scheduleRemoteInvokeResultOutboxFlush(): void {
   if (remoteInvokeResultOutbox.size === 0) return;
-  const online = activeClient?.getStatus() === 'online'
-    || activeClient?.crossAccountConnection?.().getStatus() === 'online';
-  // 已接入 onPeerSendProgress 且待刷对端确有可靠在途帧等待 ACK 时，窗口释放会立即触发
-  // 微任务 flush，定时器拉长到 3s 保守兜底扫表，消除弱网下 500ms 盲目自旋；无可靠在途帧
-  // （旧版非可靠对端、纯底层 socket 写缓冲满或未挂载事件源的桥接/替身）沿用 500ms 兼容重试，
-  // 离线保持 5s TTL 慢扫。
-  const delayMs = !online
-    ? REMOTE_INVOKE_RESULT_OUTBOX_OFFLINE_SWEEP_MS
-    : hasEventDrivenOutboxProgress(activeClient)
-      ? REMOTE_INVOKE_RESULT_OUTBOX_FALLBACK_SWEEP_MS
-      : REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS;
+  const client = activeClient;
+  const online = client?.getStatus() === 'online' || client?.crossAccountConnection?.().getStatus() === 'online';
+  let needsFast = false;
+  let needsSweep = !online;
+  if (online && client) {
+    for (const { src } of remoteInvokeResultOutbox.values()) {
+      if (needsFastOutboxRetry(client, src)) needsFast = true;
+      else needsSweep = true;
+      if (needsFast && needsSweep) break;
+    }
+  }
+  if (needsFast && !remoteInvokeResultOutboxFastTimer) {
+    remoteInvokeResultOutboxFastTimer = setTimeout(() => {
+      remoteInvokeResultOutboxFastTimer = null;
+      flushRemoteInvokeResultOutbox(undefined, { fastRetry: true });
+    }, REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS);
+    remoteInvokeResultOutboxFastTimer.unref?.();
+  } else if (!needsFast && remoteInvokeResultOutboxFastTimer) {
+    clearTimeout(remoteInvokeResultOutboxFastTimer);
+    remoteInvokeResultOutboxFastTimer = null;
+  }
+  if (!needsSweep) {
+    if (remoteInvokeResultOutboxTimer) clearTimeout(remoteInvokeResultOutboxTimer);
+    remoteInvokeResultOutboxTimer = null;
+    remoteInvokeResultOutboxTimerDelayMs = 0;
+    return;
+  }
+  const delayMs = online ? REMOTE_INVOKE_RESULT_OUTBOX_FALLBACK_SWEEP_MS : REMOTE_INVOKE_RESULT_OUTBOX_OFFLINE_SWEEP_MS;
   if (remoteInvokeResultOutboxTimer) {
     if (delayMs >= remoteInvokeResultOutboxTimerDelayMs) return;
     clearTimeout(remoteInvokeResultOutboxTimer);
@@ -5488,7 +5499,7 @@ function scheduleRemoteInvokeResultOutboxFlush(): void {
   remoteInvokeResultOutboxTimer = setTimeout(() => {
     remoteInvokeResultOutboxTimer = null;
     remoteInvokeResultOutboxTimerDelayMs = 0;
-    flushRemoteInvokeResultOutbox();
+    flushRemoteInvokeResultOutbox(undefined, online ? { fastRetry: false } : undefined);
   }, delayMs);
   (remoteInvokeResultOutboxTimer as unknown as { unref?: () => void }).unref?.();
 }
@@ -5541,7 +5552,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
 
 function flushRemoteInvokeResultOutbox(
   onlySrc?: string,
-  options?: { respectOfflineGate?: boolean },
+  options?: { respectOfflineGate?: boolean; fastRetry?: boolean },
 ): void {
   const client = activeClient;
   if (!client) {
@@ -5552,6 +5563,7 @@ function flushRemoteInvokeResultOutbox(
   const blockedPeers = new Set<string>();
   for (const [key, queued] of remoteInvokeResultOutbox) {
     if (onlySrc && queued.src !== onlySrc) continue;
+    if (options?.fastRetry !== undefined && options.fastRetry !== needsFastOutboxRetry(client, queued.src)) continue;
     if (now - queued.queuedAt >= outboxEntryMaxAgeMs(queued.channel, queued.args)) {
       log.warn(
         `dropping expired invoke-result outbox entry for ${queued.channel ?? '?'} ` +

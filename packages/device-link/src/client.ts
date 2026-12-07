@@ -1082,6 +1082,7 @@ interface PendingInboundLinkOffer {
 interface ReceiveAssembly {
   /** Local monotonic time of the first fragment; diagnostics only. */
   receivedAt: number;
+  lastRelayProgressAt?: number;
   kind: Envelope['kind'];
   id?: string;
   src?: string;
@@ -1188,6 +1189,7 @@ export class DeviceLinkClient {
   private pongMisses = 0;
   private slowPongTimer: ReturnType<typeof setTimeout> | null = null;
   private slowPongDeadline: number | undefined;
+  private slowPongBudget: { pingAt: number; timeoutMs: number } | undefined;
   private slowPongReconnectStreak = 0;
   private relayOnlineAt = 0;
   private lastSlowPongAt = 0;
@@ -3905,29 +3907,15 @@ export class DeviceLinkClient {
     this.updateSlowPongWatchdog();
   }
 
-  private maxNonDirectPeerSrttMs(): number | null {
-    let maxSrtt: number | null = null;
-    for (const [dst, peer] of this.peerTransport) {
-      if (peer.rtt.srttMs === null) continue;
-      if (peer.lastInboundPath === 'direct' && this.usableDirectPath(dst)) continue;
-      maxSrtt = maxSrtt === null ? peer.rtt.srttMs : Math.max(maxSrtt, peer.rtt.srttMs);
-    }
-    return maxSrtt;
-  }
-
-  private observedRelayRttMs(): number | null {
-    const relayRtt = this.relayHeartbeat?.lastRelayRttMs ?? null;
-    const peerSrtt = this.maxNonDirectPeerSrttMs();
-    if (relayRtt === null) return peerSrtt;
-    if (peerSrtt === null) return relayRtt;
-    return Math.max(relayRtt, peerSrtt);
-  }
-
-  private hasActiveRelayReassembly(): boolean {
-    for (const peer of this.peerTransport.values()) {
-      if (peer.lastInboundPath === 'direct') continue;
+  private hasActiveRelayReassembly(dst?: string): boolean {
+    const cutoff = this.monotonicNow() - 2 * this.timing.pingIntervalMs;
+    const peers = dst === undefined ? this.peerTransport.values() : [this.peerTransport.get(dst)];
+    for (const peer of peers) {
+      if (!peer) continue;
       for (const stream of peer.receive.values()) {
-        if (stream.assemblies.size > 0) return true;
+        for (const assembly of stream.assemblies.values()) {
+          if (assembly.lastRelayProgressAt !== undefined && assembly.lastRelayProgressAt > cutoff) return true;
+        }
       }
     }
     return false;
@@ -3941,7 +3929,7 @@ export class DeviceLinkClient {
       : base + HEARTBEAT_ADAPTIVE_MAX_EXTRA_MISSES;
     const maxExtra = weakNetCap - base;
     if (maxExtra <= 0) return base;
-    const rttMs = this.observedRelayRttMs();
+    const rttMs = this.getRelayRttMs();
     const streaming = this.hasActiveRelayReassembly();
     if (rttMs !== null && rttMs > HEARTBEAT_SEVERE_RTT_THRESHOLD_MS) {
       return base + maxExtra;
@@ -3958,10 +3946,7 @@ export class DeviceLinkClient {
   private effectivePongTimeoutMs(): number | undefined {
     const base = this.timing.pongTimeoutMs;
     if (!base || !Number.isFinite(base) || base < 0) return undefined;
-    // Monitor client <-> relay pong latency directly once measured; only fall back
-    // to peer SRTT before the first pong arrives so a slow remote peer does not
-    // inflate a fast host's own relay slow-pong watchdog.
-    const socketRttMs = this.relayHeartbeat?.lastRelayRttMs ?? this.maxNonDirectPeerSrttMs();
+    const socketRttMs = this.getRelayRttMs();
     const streaming = this.hasActiveRelayReassembly();
     let multiplier = 1;
     if (socketRttMs !== null && socketRttMs > HEARTBEAT_SEVERE_RTT_THRESHOLD_MS) {
@@ -3975,18 +3960,14 @@ export class DeviceLinkClient {
     return Math.round(base * multiplier);
   }
 
-  private effectiveRequestTimeoutMs(dst?: string): number {
+  private effectiveRequestTimeoutMs(dst: string | undefined): number {
     const base = this.timing.requestTimeoutMs;
     const weakNet = this.timing.weakNetRequestTimeoutMs;
     if (typeof weakNet !== 'number' || !Number.isFinite(weakNet) || weakNet <= base) return base;
     const peer = dst ? this.peerTransport.get(dst) : undefined;
     if (dst && peer?.lastInboundPath === 'direct' && this.usableDirectPath(dst)) return base;
-    const relayRtt = this.relayHeartbeat?.lastRelayRttMs ?? null;
-    const peerSrtt = peer?.rtt.srttMs ?? null;
-    const rttMs = peerSrtt !== null
-      ? (relayRtt !== null ? Math.max(peerSrtt, relayRtt) : peerSrtt)
-      : this.observedRelayRttMs();
-    if ((rttMs !== null && rttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS) || this.hasActiveRelayReassembly()) {
+    const rttMs = Math.max(this.getRelayRttMs() ?? 0, peer?.rtt.srttMs ?? 0);
+    if (rttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS || (dst !== undefined && this.hasActiveRelayReassembly(dst))) {
       return weakNet;
     }
     return base;
@@ -4012,18 +3993,26 @@ export class DeviceLinkClient {
     const onlineMinimum = streak === 0 ? 0 : Math.min(
       SLOW_PONG_RECONNECT_BASE_ONLINE_MS * 2 ** (streak - 1), SLOW_PONG_STABLE_MS,
     );
-    const deadline = oldest === undefined ? undefined : Math.max(oldest + timeout, this.relayOnlineAt + onlineMinimum);
-    if (deadline === this.slowPongDeadline) return;
-    this.clearSlowPongWatchdog();
+    if (oldest === undefined) {
+      this.clearSlowPongWatchdog();
+      return;
+    }
+    const grantedTimeout = this.slowPongBudget?.pingAt === oldest
+      ? Math.max(timeout, this.slowPongBudget.timeoutMs)
+      : timeout;
+    this.slowPongBudget = { pingAt: oldest, timeoutMs: grantedTimeout };
+    const deadline = Math.max(oldest + grantedTimeout, this.relayOnlineAt + onlineMinimum);
+    if (deadline === this.slowPongDeadline && this.slowPongTimer !== null) return;
+    if (this.slowPongTimer !== null) clearTimeout(this.slowPongTimer);
     this.slowPongDeadline = deadline;
-    if (deadline === undefined || oldest === undefined) return;
     const epoch = this.connEpoch;
     this.slowPongTimer = setTimeout(() => {
       if (this.connEpoch !== epoch || this.relayHeartbeat !== heartbeat) return;
-      this.clearSlowPongWatchdog();
+      this.slowPongTimer = null;
       const checkedAt = this.monotonicNow();
       const oldestNow = heartbeat.oldestPendingPingAt;
-      const currentTimeout = this.effectivePongTimeoutMs() ?? timeout;
+      const currentTimeout = Math.max(this.effectivePongTimeoutMs() ?? timeout,
+        this.slowPongBudget?.pingAt === oldestNow ? this.slowPongBudget?.timeoutMs ?? 0 : 0);
       if (checkedAt < deadline || oldestNow === undefined || checkedAt - oldestNow < currentTimeout) {
         this.updateSlowPongWatchdog(checkedAt);
         return;
@@ -4040,6 +4029,7 @@ export class DeviceLinkClient {
     if (this.slowPongTimer !== null) clearTimeout(this.slowPongTimer);
     this.slowPongTimer = null;
     this.slowPongDeadline = undefined;
+    this.slowPongBudget = undefined;
   }
 
   private clearTimers(): void {
@@ -4876,6 +4866,7 @@ export class DeviceLinkClient {
               : Math.max(assembly.readyDeadlineAt, frameDeadlineAt);
         }
       }
+      let relayProgress = false;
       if (!assembly.chunks.has(segment.index)) {
         const bytes = byteLength(parsed.data);
         const rejection = bytes > MAX_TRANSPORT_CHUNK_BYTES ? 'chunk_too_large'
@@ -4889,6 +4880,8 @@ export class DeviceLinkClient {
           return { handled: true };
         }
         assembly.chunks.set(segment.index, parsed.data);
+        relayProgress = path === 'relay' && bytes > 0;
+        if (relayProgress) assembly.lastRelayProgressAt = frameReceivedAt;
         assembly.bytes += bytes;
         stream.bufferedBytes += bytes;
         if (isBusinessTraffic(env)) peer.lastBusinessReceivedAt = this.monotonicNow();
@@ -4897,7 +4890,6 @@ export class DeviceLinkClient {
       if (assembly.chunks.size === assembly.total) {
         const json = Array.from({ length: assembly.total }, (_, index) => assembly.chunks.get(index) ?? '').join('');
         stream.assemblies.delete(meta.seq);
-        if (path === 'relay' && this.timing.pongTimeoutMs) this.updateSlowPongWatchdog();
         try {
           decodeTransportJson(json, assembly.totalBytes);
         } catch {
@@ -4913,8 +4905,8 @@ export class DeviceLinkClient {
           readyAt: frameReceivedAt,
           ...(assembly.readyDeadlineAt !== undefined ? { readyDeadlineAt: assembly.readyDeadlineAt } : {}),
         });
-      } else if (path === 'relay' && this.timing.pongTimeoutMs) {
-        this.updateSlowPongWatchdog();
+      } else if (relayProgress && this.timing.pongTimeoutMs) {
+        this.updateSlowPongWatchdog(frameReceivedAt);
       }
     }
 
@@ -7594,7 +7586,6 @@ export class DeviceLinkClient {
     }
     if (rttSample !== null) {
       updateRetransmitEstimate(peer.rtt, rttSample);
-      if (this.timing.pongTimeoutMs) this.updateSlowPongWatchdog();
     }
     if (peer.recoveryNeedsAck) {
       peer.confirmedGapRepair = null;
