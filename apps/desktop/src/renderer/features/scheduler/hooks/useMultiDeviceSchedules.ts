@@ -118,6 +118,76 @@ export function reconcileRemoteFullScheduleCache(
   }
 }
 
+/**
+ * 同步解析远程任务的完整定义缓存：
+ * - 本机任务或已含完整字段的非摘要任务直接返回；
+ * - 摘要任务命中同 updatedAt 的完整缓存时直接返回，无需发起远程 RPC（支持离线复制与详情预览）；
+ * - 未命中或版本已过期时返回 null，交由调用方决定走在线水合或离线提示。
+ */
+export function resolveCachedRemoteFullSchedule(
+  cache: ReadonlyMap<string, ReadonlyMap<string, Schedule>>,
+  deviceId: string | null,
+  schedule: Schedule,
+): Schedule | null {
+  if (!deviceId || !isSummarySchedule(schedule)) return schedule;
+  const cached = cache.get(deviceId)?.get(schedule.id);
+  if (cached && cached.updatedAt === schedule.updatedAt) {
+    return cached;
+  }
+  return null;
+}
+
+/**
+ * 筛选当前范围允许汇聚到任务列表中的远程设备：
+ * 无论单机还是「全部设备」视图，都必须排除已被撤销控制权限的设备。
+ */
+export function selectAggregatedRemoteDevices<
+  T extends Pick<SchedulerRemoteDeviceInfo, 'deviceId' | 'revoked'>,
+>(remoteDevices: readonly T[], effectiveScope: SchedulerDeviceScope): T[] {
+  if (effectiveScope === LOCAL_SCHEDULE_DEVICE) return [];
+  return remoteDevices.filter(
+    (d) =>
+      !d.revoked && (effectiveScope === ALL_SCHEDULE_DEVICES || d.deviceId === effectiveScope),
+  );
+}
+
+/**
+ * 剔除已解绑或被撤销控制权限的远程设备桶（纯函数，无变化时原样返回以跳过重渲染）。
+ */
+export function pruneDisallowedRemoteBuckets<TBucket>(
+  buckets: Record<string, TBucket>,
+  isAllowed: (deviceId: string) => boolean,
+): Record<string, TBucket> {
+  let next: Record<string, TBucket> | null = null;
+  for (const deviceId of Object.keys(buckets)) {
+    if (!isAllowed(deviceId)) {
+      if (!next) next = { ...buckets };
+      delete next[deviceId];
+    }
+  }
+  return next ?? buckets;
+}
+
+/**
+ * 清理已解绑或被撤销控制权限的远程设备完整定义缓存，并递增序号令在途请求失效。
+ */
+export function pruneDisallowedRemoteRefs(
+  fullCache: Map<string, Map<string, Schedule>>,
+  seqByDevice: Map<string, number>,
+  isAllowed: (deviceId: string) => boolean,
+): void {
+  for (const deviceId of [...fullCache.keys()]) {
+    if (!isAllowed(deviceId)) {
+      fullCache.delete(deviceId);
+    }
+  }
+  for (const [deviceId, seq] of [...seqByDevice.entries()]) {
+    if (!isAllowed(deviceId)) {
+      seqByDevice.set(deviceId, seq + 1);
+    }
+  }
+}
+
 export interface UseMultiDeviceSchedulesResult {
   /** 归一化后的实际生效设备范围（已移除/被拒设备在加载完成后自动回落到 'local'）。 */
   effectiveScope: SchedulerDeviceScope;
@@ -139,6 +209,8 @@ export interface UseMultiDeviceSchedulesResult {
   refreshDevice: (deviceId: string | null) => Promise<void>;
   /** 刷新当前范围内所有在线设备。 */
   refreshScope: () => Promise<void>;
+  /** 同步读取本机/非摘要/同版本已缓存的完整 Schedule；未命中时返回 null。 */
+  getCachedFullSchedule: (deviceId: string | null, schedule: Schedule) => Schedule | null;
   /** 编辑前按需水合完整 Schedule（含 prompt / preRunHook 等字段）。 */
   hydrateSchedule: (deviceId: string | null, schedule: Schedule) => Promise<Schedule>;
 }
@@ -216,16 +288,21 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
   const fullCacheRef = useRef<Map<string, Map<string, Schedule>>>(new Map());
   const mountedRef = useRef(true);
 
-  // 对端设备解绑或移除时同步清理该设备的完整缓存，避免残留历史定义。
+  const devicesLoaded =
+    deviceListStatus === 'ready' || deviceListStatus === 'error' || deviceList !== null;
+
+  const availableRemoteIds = useMemo(
+    () => new Set(peerDescriptors.filter((d) => !d.revoked).map((d) => d.deviceId)),
+    [peerDescriptors],
+  );
+
+  // 对端设备解绑、移除或被撤销控制权限时，立即清理该设备的桶缓存与完整定义缓存，并令在途拉取失效。
   useEffect(() => {
-    if (!deviceList) return;
-    const knownPeerIds = new Set(peerDescriptors.map((p) => p.deviceId));
-    for (const cachedDeviceId of [...fullCacheRef.current.keys()]) {
-      if (!knownPeerIds.has(cachedDeviceId)) {
-        fullCacheRef.current.delete(cachedDeviceId);
-      }
-    }
-  }, [deviceList, peerDescriptors]);
+    const isAllowed = (id: string) =>
+      !revokedSet.has(id) && (deviceList === null || availableRemoteIds.has(id));
+    pruneDisallowedRemoteRefs(fullCacheRef.current, seqByDeviceRef.current, isAllowed);
+    setBuckets((prev) => pruneDisallowedRemoteBuckets(prev, isAllowed));
+  }, [availableRemoteIds, deviceList, revokedSet]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -235,6 +312,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
   }, []);
 
   const fetchRemoteDevice = useCallback(async (deviceId: string, opts?: { silent?: boolean }) => {
+    if (revokedDevicesStore.getSnapshot().has(deviceId)) return;
     const nextSeq = (seqByDeviceRef.current.get(deviceId) ?? 0) + 1;
     seqByDeviceRef.current.set(deviceId, nextSeq);
 
@@ -257,7 +335,13 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
         listSchedulesOnDevice(deviceId, { summaryOnly: true }),
         getScheduleRuntimeStateOnDevice(deviceId).catch(() => null),
       ]);
-      if (!mountedRef.current || seqByDeviceRef.current.get(deviceId) !== nextSeq) return;
+      if (
+        !mountedRef.current ||
+        seqByDeviceRef.current.get(deviceId) !== nextSeq ||
+        revokedDevicesStore.getSnapshot().has(deviceId)
+      ) {
+        return;
+      }
       const filtered = rawList.filter((item) => item && item.source !== 'bot');
       const summaryOnly = filtered.some(isSummarySchedule);
       reconcileRemoteFullScheduleCache(fullCacheRef.current, deviceId, filtered);
@@ -273,7 +357,13 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
         },
       }));
     } catch (err) {
-      if (!mountedRef.current || seqByDeviceRef.current.get(deviceId) !== nextSeq) return;
+      if (
+        !mountedRef.current ||
+        seqByDeviceRef.current.get(deviceId) !== nextSeq ||
+        revokedDevicesStore.getSnapshot().has(deviceId)
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setBuckets((prev) => {
         const current = prev[deviceId] ?? EMPTY_BUCKET;
@@ -288,14 +378,6 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       });
     }
   }, []);
-
-  const devicesLoaded =
-    deviceListStatus === 'ready' || deviceListStatus === 'error' || deviceList !== null;
-
-  const availableRemoteIds = useMemo(
-    () => new Set(peerDescriptors.filter((d) => !d.revoked).map((d) => d.deviceId)),
-    [peerDescriptors],
-  );
 
   // 设备列表就绪后，若当前 scope 指向已解绑或被撤销控制权的设备，立即回落到本机，
   // 保证 items、远程同步和顶部选择器始终使用同一份 effectiveScope。
@@ -345,6 +427,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     const off = onRemotePush((push, stamp) => {
       if (push.channel !== 'maker:schedule:event') return;
       if (!activeSet.has(push.deviceId)) return;
+      if (revokedDevicesStore.getSnapshot().has(push.deviceId)) return;
       if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
       const ev = push.payload as SchedulerEvent | undefined;
       if (!ev || typeof ev !== 'object') return;
@@ -414,10 +497,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       }
     }
     if (effectiveScope !== LOCAL_SCHEDULE_DEVICE) {
-      const targetDevices =
-        effectiveScope === ALL_SCHEDULE_DEVICES
-          ? remoteDevices
-          : remoteDevices.filter((d) => d.deviceId === effectiveScope);
+      const targetDevices = selectAggregatedRemoteDevices(remoteDevices, effectiveScope);
       for (const device of targetDevices) {
         const bucket = buckets[device.deviceId];
         if (!bucket) continue;
@@ -443,12 +523,12 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       map.set(LOCAL_SCHEDULE_DEVICE, local.runtimeSnapshot);
     }
     for (const [deviceId, bucket] of Object.entries(buckets)) {
-      if (bucket.runtimeSnapshot) {
+      if (bucket.runtimeSnapshot && availableRemoteIds.has(deviceId)) {
         map.set(deviceId, bucket.runtimeSnapshot);
       }
     }
     return map;
-  }, [buckets, local.runtimeSnapshot]);
+  }, [availableRemoteIds, buckets, local.runtimeSnapshot]);
 
   const refreshDevice = useCallback(
     async (deviceId: string | null) => {
@@ -472,21 +552,27 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     await Promise.allSettled(tasks);
   }, [activeRemoteDeviceIds, effectiveScope, fetchRemoteDevice, local]);
 
+  const getCachedFullSchedule = useCallback(
+    (deviceId: string | null, schedule: Schedule): Schedule | null =>
+      resolveCachedRemoteFullSchedule(fullCacheRef.current, deviceId, schedule),
+    [],
+  );
+
   const hydrateSchedule = useCallback(
     async (deviceId: string | null, schedule: Schedule): Promise<Schedule> => {
-      if (!deviceId || !isSummarySchedule(schedule)) return schedule;
-      const cached = fullCacheRef.current.get(deviceId)?.get(schedule.id);
-      if (cached && cached.updatedAt === schedule.updatedAt) {
-        return cached;
-      }
+      const cached = resolveCachedRemoteFullSchedule(fullCacheRef.current, deviceId, schedule);
+      if (cached) return cached;
+      if (!deviceId) return schedule;
       const full = await getScheduleOnDevice(deviceId, schedule.id);
       if (full) {
-        let deviceCache = fullCacheRef.current.get(deviceId);
-        if (!deviceCache) {
-          deviceCache = new Map<string, Schedule>();
-          fullCacheRef.current.set(deviceId, deviceCache);
+        if (!revokedDevicesStore.getSnapshot().has(deviceId)) {
+          let deviceCache = fullCacheRef.current.get(deviceId);
+          if (!deviceCache) {
+            deviceCache = new Map<string, Schedule>();
+            fullCacheRef.current.set(deviceId, deviceCache);
+          }
+          deviceCache.set(schedule.id, full);
         }
-        deviceCache.set(schedule.id, full);
         return full;
       }
       return schedule;
@@ -507,6 +593,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     runtimeSnapshotsByDevice,
     refreshDevice,
     refreshScope,
+    getCachedFullSchedule,
     hydrateSchedule,
   };
 }

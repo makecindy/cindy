@@ -192,6 +192,7 @@ export function SchedulerPage() {
     runtimeSnapshotsByDevice,
     refreshDevice,
     refreshScope,
+    getCachedFullSchedule,
     hydrateSchedule,
   } = useMultiDeviceSchedules(rawScope);
 
@@ -335,7 +336,9 @@ export function SchedulerPage() {
       errorKey: 'scheduler.toast.actionFailed' | 'scheduler.toast.hydrateFailed',
     ): Promise<Schedule | null> => {
       const seq = ++formHydrateSeqRef.current;
-      if (!item.deviceId || !item.summaryOnly) return item.schedule;
+      // 命中本机、非摘要或同版本完整缓存时直接复用，仅在确实需要远程拉取时要求对端在线。
+      const cached = getCachedFullSchedule(item.deviceId, item.schedule);
+      if (cached) return cached;
       if (!item.deviceOnline) {
         toast.info(t('scheduler.devicePicker.offlineActionHint'));
         return null;
@@ -350,7 +353,7 @@ export function SchedulerPage() {
         return null;
       }
     },
-    [hydrateSchedule, t],
+    [getCachedFullSchedule, hydrateSchedule, t],
   );
 
   const openEditDialog = useCallback(
@@ -484,11 +487,22 @@ export function SchedulerPage() {
   // 选中远程摘要任务时按需静默拉取完整定义，供右侧「指令」摘要条展示 prompt 与前置检查。
   // 全量缓存由 useMultiDeviceSchedules.fullCacheRef 托管，此处只保留当前选中这一条。
   useEffect(() => {
-    if (!selected || !selected.summaryOnly || !selected.deviceOnline || !selected.deviceId) {
+    if (!selected || !selected.summaryOnly || !selected.deviceId) {
       setHydratedSelected(null);
       return;
     }
     const cacheKey = `${selected.key}:${selected.schedule.updatedAt}`;
+    const cached = getCachedFullSchedule(selected.deviceId, selected.schedule);
+    if (cached) {
+      setHydratedSelected((prev) =>
+        prev?.cacheKey === cacheKey ? prev : { cacheKey, schedule: cached },
+      );
+      return;
+    }
+    if (!selected.deviceOnline) {
+      setHydratedSelected(null);
+      return;
+    }
     if (hydratedSelected?.cacheKey === cacheKey) return;
     let cancelled = false;
     void hydrateSchedule(selected.deviceId, selected.schedule)
@@ -502,7 +516,7 @@ export function SchedulerPage() {
     return () => {
       cancelled = true;
     };
-  }, [hydrateSchedule, hydratedSelected?.cacheKey, selected]);
+  }, [getCachedFullSchedule, hydrateSchedule, hydratedSelected?.cacheKey, selected]);
 
   const selectedSchedule = useMemo(() => {
     if (!selected) return null;

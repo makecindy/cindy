@@ -14,7 +14,13 @@ import {
   type ScheduleFormState,
 } from '../scheduleFormLogic';
 import { flattenVisualScheduleKeys } from '../../components/TaskListPane';
-import { reconcileRemoteFullScheduleCache } from '../../hooks/useMultiDeviceSchedules';
+import {
+  pruneDisallowedRemoteBuckets,
+  pruneDisallowedRemoteRefs,
+  reconcileRemoteFullScheduleCache,
+  resolveCachedRemoteFullSchedule,
+  selectAggregatedRemoteDevices,
+} from '../../hooks/useMultiDeviceSchedules';
 import {
   collectActionableUnreadRuns,
   markScopedSchedulesRead,
@@ -449,6 +455,70 @@ describe('reconcileRemoteFullScheduleCache', () => {
     ]);
     expect(cache.has('studio')).toBe(false);
     expect([...(cache.get('mini')?.keys() ?? [])]).toEqual(['m1']);
+  });
+
+  it('resolves fresh cached full schedule for offline summary duplication and rejects stale/uncached summaries', () => {
+    const cache = new Map<string, Map<string, Schedule>>();
+    const full = makeSchedule('s1', 100, { prompt: 'full remote prompt' });
+    reconcileRemoteFullScheduleCache(cache, 'studio', [full]);
+
+    const sameVersionSummary = makeSchedule('s1', 100, { prompt: '', summaryOnly: true });
+    expect(resolveCachedRemoteFullSchedule(cache, 'studio', sameVersionSummary)).toBe(full);
+
+    const staleSummary = makeSchedule('s1', 200, { prompt: '', summaryOnly: true });
+    expect(resolveCachedRemoteFullSchedule(cache, 'studio', staleSummary)).toBeNull();
+
+    const uncachedSummary = makeSchedule('s2', 100, { prompt: '', summaryOnly: true });
+    expect(resolveCachedRemoteFullSchedule(cache, 'studio', uncachedSummary)).toBeNull();
+
+    // Non-summary or local schedules always resolve directly without cache lookup.
+    expect(resolveCachedRemoteFullSchedule(cache, null, uncachedSummary)).toBe(uncachedSummary);
+    expect(resolveCachedRemoteFullSchedule(cache, 'studio', full)).toBe(full);
+  });
+
+  it('excludes revoked devices from aggregated remote lists and evicts their buckets, full caches, and in-flight seqs', () => {
+    const devices = [
+      { deviceId: 'studio', revoked: false },
+      { deviceId: 'revoked-mac', revoked: true },
+      { deviceId: 'offline-mini', revoked: false },
+    ];
+    expect(selectAggregatedRemoteDevices(devices, ALL_SCHEDULE_DEVICES).map((d) => d.deviceId)).toEqual([
+      'studio',
+      'offline-mini',
+    ]);
+    expect(selectAggregatedRemoteDevices(devices, 'revoked-mac')).toEqual([]);
+    expect(selectAggregatedRemoteDevices(devices, 'offline-mini').map((d) => d.deviceId)).toEqual([
+      'offline-mini',
+    ]);
+    expect(selectAggregatedRemoteDevices(devices, LOCAL_SCHEDULE_DEVICE)).toEqual([]);
+
+    const buckets = {
+      studio: { schedules: [makeSchedule('s1', 1)] },
+      'revoked-mac': { schedules: [makeSchedule('r1', 1)] },
+      'removed-win': { schedules: [makeSchedule('w1', 1)] },
+    };
+    const fullCache = new Map<string, Map<string, Schedule>>([
+      ['studio', new Map([['s1', makeSchedule('s1', 1)]])],
+      ['revoked-mac', new Map([['r1', makeSchedule('r1', 1)]])],
+      ['removed-win', new Map([['w1', makeSchedule('w1', 1)]])],
+    ]);
+    const seqByDevice = new Map<string, number>([
+      ['studio', 2],
+      ['revoked-mac', 3],
+      ['removed-win', 4],
+    ]);
+    const isAllowed = (id: string) => id === 'studio';
+
+    pruneDisallowedRemoteRefs(fullCache, seqByDevice, isAllowed);
+    const prunedBuckets = pruneDisallowedRemoteBuckets(buckets, isAllowed);
+
+    expect(Object.keys(prunedBuckets)).toEqual(['studio']);
+    expect([...fullCache.keys()]).toEqual(['studio']);
+    expect(seqByDevice.get('studio')).toBe(2);
+    expect(seqByDevice.get('revoked-mac')).toBe(4);
+    expect(seqByDevice.get('removed-win')).toBe(5);
+    // Idempotent second pass preserves reference when nothing needs pruning.
+    expect(pruneDisallowedRemoteBuckets(prunedBuckets, isAllowed)).toBe(prunedBuckets);
   });
 });
 
