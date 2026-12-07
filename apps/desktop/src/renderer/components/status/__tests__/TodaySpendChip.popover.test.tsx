@@ -212,7 +212,10 @@ vi.mock('@/lib/makerChatStore', () => ({
 import { TodaySpendChip } from '../TodaySpendChip';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
-import { __resetUsageChipCollapsedForTests } from '@/hooks/useUsageChipCollapsed';
+import {
+  __receiveExternalPreferenceSignalForTests,
+  __resetUsageChipCollapsedForTests,
+} from '@/hooks/useUsageChipCollapsed';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 const TURN_USAGE_DETAILS = {
@@ -430,7 +433,10 @@ it('storage event replaces a failed-write fallback with the shared preference', 
 
   setItem.mockRestore();
   localStorage.setItem('usageChip.collapsed', 'false');
+  // 生产序列：另一窗口的写入伴随携带可比较 revision 的 REV 事件；值事件在
+  // 本窗口有更晚选择时不再单独生效（#14774 Codex follow-up）。
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 5}-cafe1-1` }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 
   view.unmount();
@@ -460,6 +466,7 @@ it('remounted chip adopts a preference written while unmounted', () => {
   setItem.mockRestore();
   localStorage.setItem('usageChip.collapsed', 'false');
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 5}-cafe1-2` }));
 
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
@@ -493,10 +500,82 @@ it('recovered same-value write still reaches the other window', () => {
   expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
   writes.mockRestore();
 
-  // The other window receives the revision event and adopts the shared value.
-  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev' }));
+  // The other window receives the revision event and adopts the shared value;
+  // the event carries the revision the writer just persisted.
+  fireEvent(window, new StorageEvent('storage', {
+    key: 'usageChip.collapsed.rev',
+    newValue: localStorage.getItem('usageChip.collapsed.rev') ?? '',
+  }));
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+});
+
+// #14774 Codex follow-up（"Reject delayed persistence signals after newer
+// choices"）/ unit：A 窗口先写入、随后才做出相反选择且 setItem 失败的 B 窗口，
+// 会先收到 A 排队的旧信号。旧值事件/旧 REV 事件都不得清掉 B 更新的失败写入
+// 回退、不得把 state 拉回旧持久化值（否则 A 已采纳 B 的 memory 广播时双窗口
+// 分叉，且 B 重挂载保留错值）；真正更新的外部写入仍照常生效。最小失败输入 =
+// 回退后先派发 t 更早的 REV 事件（旧行为立即翻回旧值转红）。
+it('ignores delayed storage revisions older than a newer failed-write choice', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(setItem).toHaveBeenCalled();
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  setItem.mockRestore();
+
+  // A 窗口更早的 persisted 'false'：值事件 + 携带更早 revision 的 REV 事件此刻
+  // 才迟到到达。两者都必须被拒绝。
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: '1-aaa0-1' }));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  // 重挂载仍保持本窗口的选择（失败写入回退），不是旧持久化的展开态。
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  // 真正更新的外部写入（revision 更晚）照常解除回退并同步到共享值。
+  fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 10}-cafe1-9` }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+});
+
+// 同一竞态的 BroadcastChannel 路径（jsdom 没有 BroadcastChannel，经生产入口
+// `__receiveExternalPreferenceSignalForTests` 注入与 channel 派发等价的信号）：
+// 排队的裸 'persisted' 与旧版本 memory 信号被拒，更新的 memory 信号被采纳且
+// 作为失败写入回退跨重挂载保留。
+it('rejects delayed channel signals and adopts newer memory signals by revision', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  const view = render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+  });
+  act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  setItem.mockRestore();
+
+  // A 窗口排队的旧信号此刻才到：裸 'persisted'（旧窗口无版本）与旧版本
+  // memory（展开）都不得覆盖本窗口更新的收起选择。
+  act(() => __receiveExternalPreferenceSignalForTests('persisted'));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+  act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: 1, w: 'aaa0', c: 1 } }));
+  expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+
+  // 更新的 memory 广播被采纳：展开，且 canPersist=false 的回退链路保持到重挂载。
+  act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: Date.now() + 10, w: 'cafe1', c: 2 } }));
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+  view.unmount();
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
 // #14774 Codex follow-up / unit: a synchronized collapse from another window unmounts

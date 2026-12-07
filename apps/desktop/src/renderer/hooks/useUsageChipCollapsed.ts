@@ -3,11 +3,77 @@ import { useCallback, useEffect, useState } from 'react';
 const STORAGE_KEY = 'usageChip.collapsed';
 // 同值写入不会触发 storage 事件；revision 是支持存储事件的备用公告信号。
 // 配额满时 revision 可能无法写入，下面的 BroadcastChannel 不依赖存储分配。
+// revision 携带可比较的操作序（迟到/回放的旧信号不得覆盖更新的本地选择，
+// #14774 Codex follow-up），格式 `${t}-${w}-${c}`：t 为毫秒时间戳，w 为窗口
+// 随机 id（同毫秒并列时给出全序），c 为窗口内单调计数。
 const STORAGE_REV_KEY = 'usageChip.collapsed.rev';
 const CHANGE_EVENT = 'usage-chip-collapsed-changed';
+
+interface PreferenceRevision {
+  t: number;
+  w: string;
+  c: number;
+}
+
+const WINDOW_ID = Math.random().toString(36).slice(2);
 let memoryPreference: boolean | null = null;
 let canPersistPreference = true;
 let revCounter = 0;
+// 本窗口已做出或已采纳的最新选择的序；晚于它的外部信号才被采纳。
+let latestChoice: PreferenceRevision | null = null;
+
+function encodeRevision(revision: PreferenceRevision): string {
+  return `${revision.t}-${revision.w}-${revision.c}`;
+}
+
+function parseRevision(raw: unknown): PreferenceRevision | null {
+  if (typeof raw === 'string') {
+    const match = /^(\d+)-([0-9a-z]+)-(\d+)$/.exec(raw);
+    return match ? { t: Number(match[1]), w: match[2], c: Number(match[3]) } : null;
+  }
+  if (
+    typeof raw === 'object'
+    && raw !== null
+    && typeof (raw as PreferenceRevision).t === 'number'
+    && typeof (raw as PreferenceRevision).w === 'string'
+    && typeof (raw as PreferenceRevision).c === 'number'
+  ) {
+    return raw as PreferenceRevision;
+  }
+  return null;
+}
+
+function compareRevisions(a: PreferenceRevision, b: PreferenceRevision): number {
+  return a.t - b.t
+    || (a.w < b.w ? -1 : a.w > b.w ? 1 : 0)
+    || a.c - b.c;
+}
+
+/**
+ * 本窗口的新选择必须严格晚于已知的一切（含已采纳的远端选择）：同毫秒且窗口
+ * id 排序可能不利时把时钟向前拨 1ms，保证比较结果确定。
+ */
+function nextLocalRevision(): PreferenceRevision {
+  revCounter += 1;
+  const now = Date.now();
+  const bump = latestChoice !== null
+    && latestChoice.w !== WINDOW_ID
+    && latestChoice.t >= now;
+  return { t: bump ? latestChoice!.t + 1 : now, w: WINDOW_ID, c: revCounter };
+}
+
+/** 迟到信号判定：无版本的信号只在本地没有任何选择记录时才可采纳。 */
+function shouldAdoptExternal(revision: PreferenceRevision | null): boolean {
+  if (latestChoice === null) return true;
+  if (revision === null) return false;
+  return compareRevisions(revision, latestChoice) > 0;
+}
+
+function noteAdopted(revision: PreferenceRevision | null): void {
+  if (revision !== null && (latestChoice === null || compareRevisions(revision, latestChoice) > 0)) {
+    latestChoice = revision;
+  }
+}
 
 /** Only the display preference is persisted; quota data and session identity are not stored. */
 export function getUsageChipCollapsed(): boolean {
@@ -24,6 +90,7 @@ export function getUsageChipCollapsed(): boolean {
 export function __resetUsageChipCollapsedForTests(): void {
   memoryPreference = null;
   canPersistPreference = true;
+  latestChoice = null;
 }
 
 /**
@@ -31,11 +98,81 @@ export function __resetUsageChipCollapsedForTests(): void {
  * obsolete and the shared storage wins again. Registered once at module load —
  * the hook's own storage listener dies with its effect, and an event landing
  * while every chip is unmounted must still lift the fallback before a remounting
- * initializer reads the preference.
+ * initializer reads the preference. 调用方先用 revision 门禁判定先后。
  */
 function adoptExternalPreferenceWrite(): void {
   memoryPreference = null;
   canPersistPreference = true;
+}
+
+/**
+ * 处理一条外部持久化信号（BroadcastChannel 消息）。迟到/回放的旧信号直接忽略，
+ * 不清本窗口的失败写入回退、不触发同步——否则 A 窗口排队的旧 `persisted` 会
+ * 清掉 B 更新的本地选择，而 A 可能已采纳 B 的 memory 广播，双窗口从此分叉
+ * （#14774 Codex follow-up）。jsdom 没有 BroadcastChannel，测试经
+ * `__receiveExternalPreferenceSignalForTests` 走同一个入口。
+ */
+function handleExternalSignal(data: unknown): void {
+  if (data === 'persisted') {
+    // 旧窗口的裸信号无版本可比，只在本地没有更晚选择时采纳。
+    if (!shouldAdoptExternal(null)) return;
+    adoptExternalPreferenceWrite();
+    window.dispatchEvent(new Event(CHANGE_EVENT));
+    return;
+  }
+  if (typeof data !== 'object' || data === null) return;
+  const revision = parseRevision((data as { revision?: unknown }).revision);
+  const type = (data as { type?: unknown }).type;
+  if (type === 'persisted') {
+    if (!shouldAdoptExternal(revision)) return;
+    noteAdopted(revision);
+    adoptExternalPreferenceWrite();
+    window.dispatchEvent(new Event(CHANGE_EVENT));
+    return;
+  }
+  if (type === 'memory' && typeof (data as { value?: unknown }).value === 'boolean') {
+    if (!shouldAdoptExternal(revision)) return;
+    noteAdopted(revision);
+    canPersistPreference = false;
+    memoryPreference = (data as { value: boolean }).value;
+    window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: (data as { value: boolean }).value }));
+  }
+}
+
+/**
+ * 处理一条跨窗口 storage 事件；返回是否真正采纳（true 时调用方再同步本实例
+ * state）。STORAGE_KEY 的值事件不携带版本，本窗口有更晚选择时先不采纳，由
+ * 随后到达的 REV 事件（携带 revision）决定先后。
+ */
+function consumeExternalStorageEvent(event: StorageEvent): boolean {
+  if (event.key === STORAGE_REV_KEY) {
+    const revision = parseRevision(event.newValue);
+    if (!shouldAdoptExternal(revision)) {
+      // 与已采纳 revision 相同的重复事件仍要同步本实例（模块级监听先于
+      // effect 监听运行，已翻转全局量、更新了 latestChoice）；只有严格更旧
+      // 的信号才整体忽略，不触发任何同步。
+      if (
+        revision !== null
+        && latestChoice !== null
+        && compareRevisions(revision, latestChoice) === 0
+      ) {
+        return true;
+      }
+      return false;
+    }
+    noteAdopted(revision);
+    adoptExternalPreferenceWrite();
+    return true;
+  }
+  if (event.key === STORAGE_KEY) {
+    if (!shouldAdoptExternal(null)) return false;
+    adoptExternalPreferenceWrite();
+    return true;
+  }
+  if (event.key !== null) return false;
+  // storage 整体被清空：失败写入回退失去对照，沿用既有语义直接采纳。
+  adoptExternalPreferenceWrite();
+  return true;
 }
 
 // BroadcastChannel does not consume storage quota, so it can announce even a
@@ -47,30 +184,20 @@ if (typeof window !== 'undefined') {
     if (typeof window.BroadcastChannel === 'function') {
       preferenceChannel = new window.BroadcastChannel('usage-chip-collapsed');
       preferenceChannel.addEventListener('message', (event: MessageEvent) => {
-        if (event.data === 'persisted') {
-          adoptExternalPreferenceWrite();
-          window.dispatchEvent(new Event(CHANGE_EVENT));
-          return;
-        }
-        if (
-          typeof event.data === 'object'
-          && event.data !== null
-          && event.data.type === 'memory'
-          && typeof event.data.value === 'boolean'
-        ) {
-          canPersistPreference = false;
-          memoryPreference = event.data.value;
-          window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: event.data.value }));
-        }
+        handleExternalSignal(event.data);
       });
     }
   } catch {
     // Storage events remain available if the channel cannot be opened.
   }
   window.addEventListener('storage', (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY && event.key !== STORAGE_REV_KEY && event.key !== null) return;
-    adoptExternalPreferenceWrite();
+    consumeExternalStorageEvent(event);
   });
+}
+
+/** Test-only: jsdom 没有 BroadcastChannel，用它把信号送进生产处理入口。 */
+export function __receiveExternalPreferenceSignalForTests(data: unknown): void {
+  handleExternalSignal(data);
 }
 
 /** Task and plugin-engine usage chips share one local collapse preference (#14690). */
@@ -79,6 +206,11 @@ export function useUsageChipCollapsed() {
 
   const setCollapsed = useCallback((next: boolean) => {
     setCollapsedState(next);
+    // 本地选择先于持久化结果成立：它必须比本窗口已知的一切都新，此后到达的
+    // 迟到信号（含随后 setItem 失败时仍在排队的旧 `persisted`/旧 REV 事件）
+    // 不得覆盖它（#14774 Codex follow-up）。
+    const revision = nextLocalRevision();
+    latestChoice = revision;
     try {
       localStorage.setItem(STORAGE_KEY, String(next));
       canPersistPreference = true;
@@ -90,19 +222,18 @@ export function useUsageChipCollapsed() {
     }
     if (canPersistPreference) {
       try {
-        revCounter += 1;
-        localStorage.setItem(STORAGE_REV_KEY, `${Date.now()}-${revCounter}`);
+        localStorage.setItem(STORAGE_REV_KEY, encodeRevision(revision));
       } catch {
         // BroadcastChannel below does not require storage allocation.
       }
       try {
-        preferenceChannel?.postMessage('persisted');
+        preferenceChannel?.postMessage({ type: 'persisted', revision });
       } catch {
         // A successful preference write still applies in this window.
       }
     } else {
       try {
-        preferenceChannel?.postMessage({ type: 'memory', value: next });
+        preferenceChannel?.postMessage({ type: 'memory', value: next, revision });
       } catch {
         // Keep this window's fallback even when cross-window messaging is unavailable.
       }
@@ -122,10 +253,9 @@ export function useUsageChipCollapsed() {
       }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY && event.key !== STORAGE_REV_KEY && event.key !== null) return;
-      // The module-level listener already lifted the fallback (it registers
-      // before any effect); this duplicate is order-safe and idempotent.
-      adoptExternalPreferenceWrite();
+      // 模块级监听已按 revision 门禁维护全局量；这里仅在真正采纳时同步本
+      // 实例 state，迟到的旧事件不得把 state 拉回旧持久化值。
+      if (!consumeExternalStorageEvent(event)) return;
       sync();
     };
     window.addEventListener('storage', onStorage);
