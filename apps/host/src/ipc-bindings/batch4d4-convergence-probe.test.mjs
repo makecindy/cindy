@@ -182,7 +182,7 @@ test('cancelling active B while recovery is proving A', {timeout:12000}, async t
   console.log('CROSS', {before,after,cancel,row,snapshot,commits:f.commits.length});
   assert.equal(before.includes(f.name),true);assert.deepEqual(after,before,'cancelling B keeps the historical receipt');assert.equal(row?.version,'1.1.0','remote committed A should reconcile after B is cancelled');
 });
-test('delete waits for the historical publication receipt and is never replayed', async t=>{
+test('delete waits for the historical publication receipt and is never replayed', {timeout:12000}, async t=>{
   const c={holdCommit:true,holdDelete:true};const f=await fixture(t,c);
   assert.equal((await f.publish()).success,true);await f.resetRoute(false);
   const before=f.stages();assert.equal(before.length,1);
@@ -194,8 +194,16 @@ test('delete waits for the historical publication receipt and is never replayed'
   assert.equal(retry.code,'REMOTE_RESULT_UNKNOWN');
   assert.equal(f.requestsOf('DELETE','/skills/'+f.name),0,'the unresolved receipt blocks remote deletion');
   assert.deepEqual(f.stages(),before,'cancel keeps the historical receipt');
+  const retired=deferred();
+  const receiptDir=path.join(f.work,before[0]);
+  const remove=fs.rmSync;
+  t.mock.method(fs,'rmSync',(target,options)=>{
+    remove(target,options);
+    if(target===receiptDir) retired.resolve();
+  });
   c.missing=false;
-  await f.resetRoute(false);
+  assert.equal((await f.resetRoute()).success,true);
+  await retired.promise;
   assert.equal((await f.invoke('delete-published',[{name:f.name}],null)).success,true);
   assert.equal(f.held(),true,'the hold during deletion does not discard its acknowledgement');
   await f.resetRoute();await f.invoke('cancel-publish');
