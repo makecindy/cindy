@@ -288,6 +288,30 @@ describe('cindy_feishu_local MCP server', () => {
       expect(clear.reason_code).toBe('CLI_FAILED');
       expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get', '+cells-get']);
     });
+
+    it.each([
+      { axis: '92:92', bounded: 'A92:B92', rows: [92], columns: ['A', 'B'], cells: [['identity', 'clear me']] },
+      { axis: 'B:B', bounded: 'B1:B2', rows: [1, 2], columns: ['B'], cells: [['identity'], ['clear me']] },
+    ])('rejects a clear of $axis before probing but allows a bounded target', async ({ axis, bounded, rows, columns, cells }) => {
+      const { port, state } = makeFakePort(() => indexedCells(rows, columns, cells));
+      const read = await callTool(port, 'read_cells', { ...sheet, range: axis });
+      expect(read.row_hash).toBe(rowHash(cells));
+      const probe = vi.spyOn(port, 'probeBinary');
+      const args = { ...sheet, range: axis, row_range: axis, expected_row_hash: read.row_hash };
+
+      for (const dryRun of [true, false]) {
+        const result = await callTool(port, 'clear_cells', {
+          ...args, dry_run: dryRun, confirm: !dryRun, verify: false,
+        });
+        expect(result).toMatchObject({ ok: false, reason_code: 'INVALID_ARGS', message: expect.stringContaining('bounded A1 range') });
+      }
+      expect(probe).not.toHaveBeenCalled();
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get']);
+
+      const preview = await callTool(port, 'clear_cells', { ...args, range: bounded });
+      expect(preview).toMatchObject({ ok: true, preview: { range: bounded, row_range: axis } });
+      expect(state.calls.at(-1)?.argv).toContain('--dry-run');
+    });
   });
 
   it('requires a dry-run token, uses a relative managed image, and verifies the embedded image', async () => {

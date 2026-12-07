@@ -472,6 +472,10 @@ export class FeishuLocalRunner {
     verified?: boolean;
     target_device: string;
   }>> {
+    const targetBounds = parseA1Range(input.range);
+    if (!targetBounds || targetBounds.firstRow === null || targetBounds.firstColumn === null) {
+      return error('INVALID_ARGS', 'Use a bounded A1 range such as A85:K85 for clear_cells; whole-row and whole-column targets cannot be verified.', input.device_id);
+    }
     let target: TargetInfo | undefined;
     try {
       const operation = this.operationBinding();
@@ -481,8 +485,7 @@ export class FeishuLocalRunner {
       const scope = input.scope ?? 'content';
       const dryRun = input.dry_run !== false;
       const rowBounds = parseA1Range(input.row_range);
-      const targetBounds = parseA1Range(input.range);
-      if (!rowBounds || !targetBounds || !a1RangeCovers(rowBounds, targetBounds)) {
+      if (!rowBounds || !a1RangeCovers(rowBounds, targetBounds)) {
         return error('INVALID_ARGS', 'row_range must cover every target cell; re-read the whole containing range.', target!.target_device);
       }
       const row = await this.guarded(operation, () => this.readValues({
