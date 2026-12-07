@@ -48,10 +48,6 @@ it('standalone headers without native geometry retain the dimension and safe-are
   expect(h.commits).toBe(3);
 });
 
-// #10349: the native toolbar used to spend UIKit's inter-item space on the identity,
-// hiding both custom actions in an empty overflow menu. Existing cases only covered
-// geometry subscriptions. Unit regression: render the production header at 402pt
-// with two actions, and check its actual width budget (also narrow/group variants).
 it.each([402, 393, 375])('reserves native bar space at %spt without shrinking action targets', (width) => {
   for (const actionCount of [1, 2]) {
     act(() => root.render(<GeometryContext.Provider value={{ ...initial, width }}>
@@ -60,7 +56,6 @@ it.each([402, 393, 375])('reserves native bar space at %spt without shrinking ac
         accessory={actionCount === 2 ? <span>Glance</span> : undefined} testIDPrefix="companion" />
     </GeometryContext.Provider>));
     const identityWidth = Number.parseFloat(container.querySelector<HTMLElement>('div[style]')!.style.width);
-    // Back + identity gap + trailing targets/gap leave 64pt for native margins/gaps.
     const customControlsWidth = 44 + 12 + actionCount * 44 + (actionCount - 1) * 12;
     expect(identityWidth).toBeGreaterThan(0);
     expect(width - identityWidth - customControlsWidth).toBeGreaterThanOrEqual(64);

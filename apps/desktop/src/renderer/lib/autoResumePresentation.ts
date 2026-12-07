@@ -11,21 +11,14 @@ import type { ChatMessage, ContinuationInFlightProjectionCapability } from './ma
 
 export interface AutoResumeCardInfo {
   recoveryAction?: ModelRecoveryAction;
-  /** 账号用量上限重置后自动继续（不是重连：不展示重试次数）。 */
   usageLimitReset?: boolean;
-  /** 断网/远端设备恢复后自动继续。 */
   networkRecovery?: boolean;
   reconnectStalled?: boolean;
   geminiInputRetry?: true;
-  /** 供应商组自动换电脑后继续(与 usageLimitReset 同时出现)。 */
   agentSwitch?: AutoResumeAgentSwitch;
-  /** 供应商组等原电脑恢复后在原电脑继续(与 usageLimitReset 同时出现)。 */
   agentReconnect?: AutoResumeAgentReconnect;
-  /** 分享者的供应商组替分享的人换了一台电脑后继续(不知道是哪台，不显示电脑名称)。 */
   groupSwitch?: AutoResumeGroupSwitch;
-  /** 进行中：供应商组正在为这次失败换电脑(错误先不呈现)。 */
   groupSwitchPending?: AutoResumeGroupSwitch;
-  /** 进行中：已收到对端供应商重启通知，静默等待其恢复并自动重试。 */
   providerRestarting?: true;
   error?: string;
   attempt?: number;
@@ -34,7 +27,6 @@ export interface AutoResumeCardInfo {
   outcome?: 'succeeded' | 'failed';
 }
 
-/** Silent-stop continuations have no interruption context and are not reconnects. */
 export function hasInterruptionContext(info: AutoResumeCardInfo): boolean {
   return (
     info.usageLimitReset === true ||
@@ -99,7 +91,6 @@ function readGroupSwitch(value: unknown): AutoResumeGroupSwitch | null {
   return { cause: cause as AutoResumeAgentSwitchCause };
 }
 
-/** Synthetic continuation inputs own turns; steering messages do not replace that owner. */
 export function findLastUserInputClientId(messages: readonly ChatMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'user' && messages[i].delivery !== 'steer') {
@@ -109,11 +100,6 @@ export function findLastUserInputClientId(messages: readonly ChatMessage[]): str
   return null;
 }
 
-/**
- * Only legacy hosts may fall back to the last user input; newer hosts publish the turn owner.
- * That legacy heuristic cannot distinguish a Goal turn without a user row from a continuation,
- * so never apply it to supported/unknown hosts.
- */
 export function isAutoResumeRowInFlight(args: {
   isContinuationTurnOwner: boolean;
   sessionRunning: boolean;
@@ -126,7 +112,6 @@ export function isAutoResumeRowInFlight(args: {
   );
 }
 
-/** The composer follows the same live rows and outcomes as the message stream. */
 export function findActiveReconnect(args: {
   messages: readonly ChatMessage[];
   sessionRunning: boolean;
@@ -138,13 +123,11 @@ export function findActiveReconnect(args: {
   for (let i = args.messages.length - 1; i >= 0; i--) {
     const message = args.messages[i];
     if (message.systemCardType === 'auto-resume-pending') {
-      // Also covers backoff: there may not be a running vendor turn yet.
       return readAutoResumeInfo(message.systemCardData);
     }
     if (message.role !== 'user' || message.systemCardType !== 'auto-resume') continue;
     const info = readAutoResumeInfo(message.systemCardData);
     if (
-      // 用量上限重置或断网恢复后的自动继续不是重连：输入框不显示「重新连接中」。
       !info.usageLimitReset &&
       !info.networkRecovery &&
       hasInterruptionContext(info) &&

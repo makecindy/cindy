@@ -24,8 +24,6 @@ interface ProjectArchivePorts {
   ): Promise<void>;
 }
 
-// Device Link groups by owning device + normalized project directory. Read only
-// ordinary visible task metadata; sidebar pagination and filters do not limit the operation.
 export async function runProjectArchive(
   input: unknown,
   viaDeviceLink: boolean,
@@ -34,7 +32,6 @@ export async function runProjectArchive(
   const request = requireObject(input, 'request');
   const directory = requireString(request.directory, 'directory');
   const { operation } = request;
-  // A distinct action fails closed on versions without file-preserving archive.
   const preserveFiles = !viaDeviceLink && request.remoteHostId == null && request.action === 'archiveOnRemoval';
   const action = preserveFiles ? 'archive' : request.action;
   const remoteHostId =

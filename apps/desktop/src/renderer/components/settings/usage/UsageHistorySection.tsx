@@ -1,24 +1,5 @@
 import { usageHistorySettings } from './UsageHistorySection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * UsageHistorySection — 设置 → 用量历史 (issue #2785)。
- *
- * 职责边界 (维护者裁决): Billing 管 Cindy AI 的账单与账户信息; 本页只统计
- * **Cindy App 内产生的 token 消耗**, 不出现金额、账户额度、预算或限额窗口,
- * 也不纳入外部 Claude Code / Codex CLI / 网页版的用量 (那是 #2618)。
- *
- * 设备范围: 默认合并同账号所有电脑 (本机库 + 经 device-link 读到并缓存的其它电脑原始行),
- * 也可切到单台设备。页面上每个数字仍来自 useUsageHistory → maker:usage:history, 不读任何
- * 账号快照。「最耗 token 的任务」只有本机任务数据, 选中其它电脑时隐藏。
- *
- * 两个窗口不同, 标题里分别写明:
- *   - 热力图走完整 days[]，固定显示近一年，方格按卡片宽度自适应；连续活跃天数也走同一份历史
- *   - 按模型 / 按 agent 走按筛选范围重聚合的 models[] 与 modelDaily
- *   - 每日柱图固定展示近 30 天, 与筛选范围无关
- *
- * 首页的 HomeUsageDashboard 是金额口径的姊妹实现, 本页不复用它的外壳组件
- * (见 UsageTokenBars 的注释), 但共享同一条聚合链路。配色仅在用量历史页内统一。
- */
 
 import './usageCharts.css';
 
@@ -91,7 +72,6 @@ function Card({
 export function UsageHistorySection(): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const { user } = useAuth();
-  // 设备选择与记住的设备目录都属于某个账号:切换账号后不得带着旧账号的设备名或 deviceId。
   const accountKey = user?.id ?? null;
   const [deviceState, setDeviceState] = useState<{ accountKey: string | null; device: string }>({
     accountKey,
@@ -107,7 +87,6 @@ export function UsageHistorySection(): React.JSX.Element {
     device,
     includeTasks: true,
   });
-  // 切换设备时新范围首帧可能还没有 payload; 沿用上次读到的设备列表, 选择器不闪没。
   const [known, setKnown] = useState<{
     accountKey: string | null;
     devices: UsageHistoryDevice[];
@@ -118,14 +97,12 @@ export function UsageHistorySection(): React.JSX.Element {
   const devices =
     history?.devices ?? (known?.accountKey === accountKey ? known.devices : undefined);
   const showDevicePicker = hasPeerUsageDevices(devices) || device !== USAGE_DEVICE_ALL;
-  // 选中的电脑从账号里移除后回到合并视图, 不让选择器停在一个不存在的选项上。
   React.useEffect(() => {
     if (!devices || device === USAGE_DEVICE_ALL || device === USAGE_DEVICE_LOCAL) return;
     if (!buildUsageDeviceOptions(devices).some((option) => option.value === device)) {
       setDevice(USAGE_DEVICE_ALL);
     }
   }, [device, devices]);
-  // 进入页面后第一次读取其它电脑期间给一个轻量提示;之后每分钟的后台同步不再提示,避免闪烁。
   const [firstSyncSettled, setFirstSyncSettled] = useState<string | null | undefined>(undefined);
   React.useEffect(() => {
     if (history && !history.devicesSyncing) setFirstSyncSettled(accountKey);
@@ -135,8 +112,6 @@ export function UsageHistorySection(): React.JSX.Element {
   const [range, setRange] = useState<UsageHistoryRange>('30d');
   const [heatmapWeeks, setHeatmapWeeks] = useState(53);
 
-  // The Today option is an exact-day range too: use the payload's main-side
-  // date anchor so both dropdown and chart entry points show the same selection.
   const selectedDay = usageRangeDay(range, history?.todayKey);
   const rangeLabel = useMemo(() => {
     if (selectedDay) {
@@ -162,14 +137,11 @@ export function UsageHistorySection(): React.JSX.Element {
   const modelRows = useMemo(() => buildModelRows(filteredHistory), [filteredHistory]);
   const auxiliaryRows = useMemo(() => buildAuxiliaryRows(filteredHistory), [filteredHistory]);
   const agentRows = useMemo(() => buildAgentRows(filteredHistory), [filteredHistory]);
-  // 完整历史按 token 排序建立所有模型的配色，不截断前五名，也不随日期筛选重排。
-  // 表格与柱图共用此顺序；history.models 的金额排序不适用于这里。
   const colorOrder = useMemo(
     () => buildModelRows(history).map((m) => usageModelKey(m.agentKind, m.model, m.providerId)),
     [history],
   );
 
-  // 所选范围内产生过 token 的任务(多设备范围含其它电脑的任务)。没有时整张卡片不渲染。
   const taskRows = useMemo(() => buildUsageTaskRows(history, range), [history, range]);
   const taskCoverageStart = useMemo(() => usageTaskCoverageStart(history, range), [history, range]);
   const loading = history === null && refreshing;

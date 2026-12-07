@@ -1,8 +1,3 @@
-/**
- * Quiet in-group 话题 index panel (Desktop): lives inside the shared right-side ThreadPanel
- * slot so the main timeline stays unobstructed and list ↔ thread transitions happen in place.
- * Decouples findability (participated / @mentioned / followed) from notifications (follow).
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -652,7 +647,6 @@ export function ChatThreadListPanel({
       scheduleAfterRateLimit();
       return;
     }
-    // Fixed coalescing deadline: keep an already-armed timer so continuous bursts cannot starve refreshes.
     if (liveRefreshTimerRef.current) return;
     liveRefreshTimerRef.current = setTimeout(() => {
       liveRefreshTimerRef.current = null;
@@ -866,7 +860,6 @@ export function ChatThreadListPanel({
             });
           }
         } catch {
-          // Best-effort status coloring; chips remain readable with neutral icon + PR number.
         } finally {
           for (const item of batch) inFlightPrKeysRef.current.delete(item.key);
         }

@@ -43,7 +43,6 @@ import type { createHostRuntimeSelection } from './runtime-selection.js';
 type InputQueue = ReturnType<typeof createInputQueue>;
 type RuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
-/** One production assembly for Device Link and this Host's own cindy_helper. */
 export function createHostSessionControl(ports: {
   input: InputQueue;
   runtime: RuntimeSelection;
@@ -52,10 +51,8 @@ export function createHostSessionControl(ports: {
   isSelfDeviceId(deviceId: string): boolean;
   getKnownDeviceName(deviceId: string): string | null;
   readProviderGroupBinding(sessionId: string): unknown;
-  /** 与上下文圆环浮层同一份读取与写入（maker-context-window.ts）。 */
   readSessionContextWindow: SessionControlServiceDeps['readSessionContextWindow'];
   commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
-  /** 与任务里「退出智能路由」同一条（model-groups unbindSession）。 */
   detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
 }) {
@@ -94,10 +91,6 @@ export function createHostSessionControl(ports: {
       const plugin = getPluginHostToolCaller();
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
-    // 停点必须走宿主队列的持久化闸门(与界面 mutate 同一条路径):先暂停执行、
-    // 等快照写好再放行;保存失败时队列保持暂停,不会先把消息发出去。
-    // 权限断言随请求带进闸门:入口拦不住「排队等压缩/发送让完之后被撤销」,
-    // 实际改动前重断言才是最后一道(与 stop 的 assertAuthority 同口径)。
     holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
     releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
     runSessionAction: async params => {
@@ -115,7 +108,7 @@ export function createHostSessionControl(ports: {
       }
       return ports.input.sessionControlCommand(params.targetSessionId, () => runSessionExecutionAction(params, {
         coordinator: coordinator(),
-        persist: async () => undefined, // sessionControlCommand flushes the queue before its reply.
+        persist: async () => undefined,
         compact: () => { throw new Error('compact uses the native Host route lock'); },
       }), { resumeInteractions: params.action === 'resume' });
     },
@@ -326,8 +319,6 @@ export function createHostSessionControl(ports: {
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
-      // Read-only inspection never restores Host input state, settles discarded
-      // items, or repairs a snapshot, even when the Host owns the profile.
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
       const live = liveQueue();
@@ -360,7 +351,6 @@ export function createHostSessionControl(ports: {
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
-    /** 跨电脑 set-runtime 可带 modelGroup:null（退出智能路由）。 */
     supportsModelGroupDetach: true as const,
   };
   return { ...controlled, readLocalActivity: activity };

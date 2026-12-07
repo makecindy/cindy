@@ -47,7 +47,6 @@ const log = createLogger('bot-authorization');
 export { isBotAuthorizationSession } from './botAuthorizationIdentity.js';
 import { isBotAuthorizationSession, readBotAuthorizationBot } from './botAuthorizationIdentity.js';
 
-/** Adapts existing Host credentials and plugin configuration into the same card lifecycle. */
 export function initializeBotAuthorizationHost(
   resume: (card: BotAuthorizationCard, validate: () => Promise<void>, assertCurrent: () => void) => Promise<void>,
   captureInputGuard: (sessionId: string) => () => void = () => () => {},
@@ -100,7 +99,6 @@ export function initializeBotAuthorizationHost(
                 await getGrokAccessToken();
                 ready = hasGrokOAuthLogin();
               } catch {
-                /* offer login */
               }
             }
             await assertSession(sessionId);
@@ -181,8 +179,6 @@ export function initializeBotAuthorizationHost(
           const assessment = getGhostSetupAssessment(instanceId);
           if (!target.reauthorize) return assessment;
           const suggested = toReauthInteractionAssessment(assessment);
-          // A plugin-wide OAuth event (or successful action) cannot satisfy a
-          // credential whose authoritative scope/reauth requirement still exists.
           if (suggested) return suggested;
           if (reconnected) return assessment;
           if (assessment.state !== 'ready') return assessment;
@@ -264,7 +260,6 @@ export function initializeBotAuthorizationHost(
         const clientId = `bot-authorization:${card.snapshot.requestId}`;
         const phase = card.snapshot.steps.find((s) => s.phase !== 'satisfied')?.phase ?? 'satisfied';
         const fallback = `${card.snapshot.ghost.name} · ${t(`newChat.pluginSetup.phase.${phase}`)}${card.snapshot.terminal ? '' : ` · ${t('newChat.pluginSetup.completeOnDesktop')}`}`;
-        // Only the presentation is stored. Current assessment/actions are re-read on every click.
         assertCurrent?.();
         await createMessage(
           card.sessionId,

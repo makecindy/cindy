@@ -15,10 +15,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// The second fixture also catches Stats.mtime rounding up into the next second.
-// The third models clock rollback: copied index < cached file < original index.
-// The remaining fixtures model Windows CopyFileW preserving the index mtime,
-// with a clock at the end of a second, crossing forward, or rolling backward.
 const futureTick = Math.floor(Date.now() / 1000) + 3600;
 it.each<[number, number, { before: number; after: number }?]>([
   [1_700_000_000, 1_700_000_000],
@@ -42,8 +38,6 @@ it.each<[number, number, { before: number; after: number }?]>([
   try {
     await writeFile(env.GIT_CONFIG_GLOBAL, '');
     await git(['init', '--initial-branch=main'], root);
-    // Model a same-tick, equal-size rewrite without depending on runner speed
-    // or whether this Git build compares subsecond timestamps.
     await git(['config', 'core.trustctime', 'false'], root);
     await git(['config', 'core.checkStat', 'minimal'], root);
     const file = path.join(root, 'feature.txt');

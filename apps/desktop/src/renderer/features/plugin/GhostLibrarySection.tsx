@@ -1,14 +1,3 @@
-/**
- * GhostLibrarySection — 插件资料中的存储管理行。
- * ---------------------------------------------------------------------------
- * 只在 manifest 声明 library 能力时渲染。职责:
- *   - 展示位置(默认/自定义)、占用、磁盘余量、状态横幅(漂移/只读/orphaned);
- *   - 更改位置(宿主弹原生选择器 → 候选校验 → 确认 → 迁移状态机);
- *   - 恢复默认位置(反向迁移 + 撤销 binding);漂移时的「解除位置记录」恢复;
- *   - 删除作品数据——与卸载是**两个独立操作**,独立破坏性确认,进 30 天回收站。
- * 全部动作走 window.electronAPI.ghosts.library*(宿主裁决,插件无权发起)。
- * 样式常量与 GhostPluginDetailView 同值(语义 token,Light/Dark 自动适配)。
- */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HardDrive, Loader2, RefreshCw } from 'lucide-react';
@@ -131,8 +120,6 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
 
   const handleDelete = async () => {
     if (busy) return;
-    // 删除确认由 Main 原生确认框裁决(唯一有效确认):preload 即使被其它
-    // trusted renderer 调用也绕不过去。Renderer 不再先弹一次,避免双重确认。
     setBusy('delete');
     try {
       const res = await window.electronAPI.ghosts.libraryDelete(ghostId);
@@ -146,7 +133,6 @@ export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
 
   const handleReattachLegacy = async () => {
     if (busy) return;
-    // 确认框由 Main 弹出(换掉当前作品数据，唯一有效确认在 Main)。
     setBusy('reattach');
     try {
       const res = await window.electronAPI.ghosts.libraryReattachLegacy(ghostId);

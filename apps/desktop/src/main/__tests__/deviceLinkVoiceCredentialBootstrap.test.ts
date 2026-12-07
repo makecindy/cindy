@@ -1,12 +1,3 @@
-/**
- * Locks the real Electron desktop path for device-link voice channels.
- *
- * Mobile voice credential sync itself is removed (mobile voice input now uses
- * the managed Cindy voice service); the channel stays matched so old mobile
- * builds get a readable rejection. This source guard prevents a future
- * bootstrap refactor from leaving dispatch unreachable from the running
- * desktop DeviceLinkClient.
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createContext, Script } from 'node:vm';
@@ -52,9 +43,6 @@ import type * as SubscriptionRegistry from '../device-link/subscriptions';
 
 const mainRoot = resolve(__dirname, '..');
 
-// Guard contract (engineering-conventions §3.2): execute the real bootstrap
-// registration without starting its Electron host. Extract and compile once;
-// never reproduce the callback's branch logic in the test harness.
 const deviceLinkSource = ts.createSourceFile(
   'device-link/index.ts',
   readFileSync(resolve(mainRoot, 'device-link/index.ts'), 'utf8'),
@@ -103,12 +91,6 @@ function productionFunction(source: ts.SourceFile, name: string): string {
   return declaration.getText(source).replace(/^export /, '');
 }
 
-// Shared-provider recovery uses the same real bootstrap callbacks as the replay
-// cases below. Guard tier: importing index.ts starts the Electron singleton.
-// The tracker unit tests set presence manually and cannot catch missing wiring.
-// Minimum regressions: three timeouts followed by route-offline, with or without
-// a fresh handshake. A scoped host has no ordinary device-presence online edge;
-// waiting for acceptance before allowing the probe that opens the link deadlocks.
 function productionExpression(predicate: (node: ts.Node) => boolean): Script {
   const matches: ts.Node[] = [];
   const visit = (node: ts.Node): void => {
@@ -170,6 +152,7 @@ function providerRecoveryHarness() {
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
+    clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
     peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
     primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
@@ -252,8 +235,6 @@ describe('provider-share recovery bootstrap', () => {
     }
   });
 
-  // Guard regression (2026-11-30): only the active share owner or a delegated executor with an
-  // active direct task/probe may bypass ordinary presence gating for background breaker probes.
   it('blocks background probes for unleased delegated executors and inactive shares', () => {
     const h = providerRecoveryHarness();
     const delegatedExecutor = providerShareHostPeer('recovery-share', 'executor-m');
@@ -325,6 +306,7 @@ if (!modernTopicCapabilities) throw new Error('Missing production constant: MODE
 const inboundDispatch = new Script(ts.transpileModule([
   modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
+  productionFunction(dispatchSource, 'sameAccountCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText);
@@ -332,9 +314,6 @@ const remoteSubscribeEntry = new Script(ts.transpileModule(
   `${productionFunction(deviceLinkSource, 'remoteSubscribe')}\nremoteSubscribe;`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText);
-// Each simulated desktop needs its own module-level registry. Compile the actual
-// module once, then instantiate separate exports; no resetModules. Its only runtime
-// import is the shared device-link package, handed to each instance as-is.
 const subscriptionRegistry = new Script(ts.transpileModule(
   readFileSync(resolve(mainRoot, 'device-link/subscriptions.ts'), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -344,7 +323,6 @@ function subscriptionRegistryRequire(id: string): unknown {
   throw new Error(`subscriptions.ts sandbox: unexpected runtime import ${id}`);
 }
 
-/** FIFO relay adapter only: production clients perform handshake, ACK and recovery. */
 class RecoveryRelay {
   readonly sockets = new Map<string, RecoverySocket>();
   readonly sent: Array<{ sender: string; envelope: Envelope }> = [];
@@ -367,7 +345,6 @@ class RecoveryRelay {
       return;
     }
     if (!envelope.dst) return;
-    // Compatibility cell: a peer with reliable transport but no confirmation capability.
     if (!this.confirm && envelope.kind === 'link-open') {
       const payload = envelope.payload as LinkOpenPayload;
       envelope = { ...envelope, payload: { ...payload,
@@ -425,8 +402,6 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
-    // This recovery-only harness fixes permissions to allowed; bind the new
-    // admission observer so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
@@ -436,13 +411,13 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
     CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
     CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
     scheduleLinkAcceptRetry: () => { throw new Error('Unexpected failed link accept'); },
     onOrdinaryPeerLinkAccepted: undefined,
     setOrdinaryPeerLinkAcceptedListener: (listener: (peer: string) => void) => { context.onOrdinaryPeerLinkAccepted = listener; },
-    // Extracted production callbacks retain their real diagnostic dependency.
     log: diagnostic, shortId: shortDeviceRef, shortDeviceRef,
   });
   const accept = inboundDispatch.runInContext(context) as
@@ -459,8 +434,6 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     }
     if (frame.kind === 'push') pushes.push(frame.payload);
   });
-  // Fault injection uses the real registry cleanup primitive, preserving remembered
-  // topics exactly as transient signaling loss does; unrelated host cleanup is excluded.
   client.onStatusChange((status) => {
     if (status !== 'online') for (const peer of registry.getControllerIds()) registry.clearController(peer);
   });
@@ -495,18 +468,12 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
   it('replays desktop subscriptions when a remote device becomes controllable again', () => {
     const deviceLinkHost = readFileSync(resolve(mainRoot, 'device-link/index.ts'), 'utf8');
 
-    // Guard the host wiring; the production projection's offline/control-off
-    // outcomes are exercised in deviceLinkControllerPresenceDirectory.test.ts.
     expect(deviceLinkHost).toMatch(
       /resolveControllerPresence\(\s*snap,\s*hasOfflineDirectPath\(snap\.deviceId\),\s*wasAvailable,?\s*\)/,
     );
-    // `!== true` 而非 `=== false`:断线时 availability 视图整体清空,重连后首帧
-    // presence(wasAvailable=undefined)同样必须触发重放,接续 DEVICE_OFFLINE
-    // 结束的恢复轮次(#1520 review P1)。
     expect(deviceLinkHost).toContain('if (available && wasAvailable !== true)');
     expect(deviceLinkHost).toContain('replayActiveSubscriptions(`presence-online:${shortDeviceRef(snap.deviceId)}`, snap.deviceId);');
     expect(deviceLinkHost).toContain('createSubscriptionReplayScheduler({');
-    // Preserve unknown after reconnect; only explicit unavailability stops retries.
     expect(deviceLinkHost).toContain(
       'getPresenceAvailability: (deviceId) => presenceAvailableByDevice.get(deviceId)',
     );
@@ -523,17 +490,9 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     { label: 'shared-task host / same stream', peer: sharedTaskHostPeer('task', 'remote-device'), replay: true, sameStream: true },
     { label: 'shared-task guest', peer: sharedTaskGuestPeer('task', 'member', 'remote-device'), replay: true },
   ])('出站 link 接受后按 peer 重放订阅，排除 provider-share：$label', ({ peer, replay, sameStream }) => {
-    // 失效后果(2026-10-20 线上事故):被控端 relay 探活超时 3s 重连,deactivateAllControllers
-    // 清掉它那边本机的活跃订阅注册;本机 relay/presence/熔断全程无感知,传输层 link 经
-    // replay 透明恢复,既有的 ws-online/presence/熔断恢复触发器一个都不 firing——push 驱动的
-    // 列表 running 转圈与完成未读绿点永久冻结在旧值,新运行的远程任务不显示状态,
-    // 而 invoke 与 session 事件流完全正常。onPeerStreamAccepted 是出站握手已验证、
-    // 对端恢复业务帧投递之前的恢复入口;反向入站握手另由下面的回归覆盖。provider-share
-    // peer 只轮询不订阅(协议契约),是唯一被排除的类型。旧 indexOf 顺序断言在
-    // replay 移出排除条件块后仍通过(#6572 review);这里执行实际注册的回调,
-    // 验证恢复事件是否交给该 peer 的调度器。不是双机故障恢复的端到端验收。
     const callbacks: Array<(peer: string, streamId: string) => void> = [];
     const replayActiveSubscriptions = vi.fn();
+    const clearPeerUntrustedTransport = vi.fn();
     const broadcast = vi.fn();
     const sharedHostStreams = new Map<string, { streamId: string; epoch: number }>();
     if (sameStream) sharedHostStreams.set(peer, { streamId: 'accepted-stream', epoch: 1 });
@@ -543,6 +502,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       parseSharedTaskPeer,
       shortDeviceRef,
       replayActiveSubscriptions,
+      clearPeerUntrustedTransport,
       sharedHostStreams,
       sharedHostSourceEpoch: 1,
       presenceOnlineByDevice: new Map(),
@@ -555,27 +515,18 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     expect(replayActiveSubscriptions).not.toHaveBeenCalled();
 
     callbacks[0](peer, 'accepted-stream');
-    // #11120: even the same stream can have a gap with a tokenless completion.
-    // Run the actual acceptance callback and verify notification precedes replay.
+    expect(clearPeerUntrustedTransport).toHaveBeenCalledExactlyOnceWith(peer);
     if (parseSharedTaskPeer(peer)?.role === 'host') {
       expect(broadcast).toHaveBeenCalledWith(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: peer });
       expect(broadcast.mock.invocationCallOrder[0]).toBeLessThan(replayActiveSubscriptions.mock.invocationCallOrder[0]);
     } else expect(broadcast).not.toHaveBeenCalled();
 
-    // Exact target matters: losing the peer argument would replay healthy peers.
-    // Ordinary/guest peers and an unchanged shared-host stream must still replay
-    // before the callback's existing early return; provider-share must never do so.
     expect(replayActiveSubscriptions.mock.calls).toEqual(
       replay ? [[`link-accepted:${peer.slice(0, 8)}`, peer]] : [],
     );
   });
 
   it.each([false, true])('互控设备 B 先反向重连时恢复 A→B 订阅，不扰动健康 C（确认能力=%s）', async (confirm) => {
-    // #6572 Codex review: B relay reconnect drops A's active subscriptions; B's
-    // inbound handshake can restore A's bidirectional transport without any A
-    // outbound-accept event. Exercise real clients, handleLinkOpen, remoteSubscribe,
-    // replay scheduler and registry. This guard isolates Electron side effects;
-    // its observable result is a topic-gated push reaching A again, not a spy call.
     vi.useFakeTimers();
     const relay = new RecoveryRelay(confirm);
     const a = recoveryDesktop(relay, 'desktop-a');
@@ -627,6 +578,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
       Object.assign(a.context, {
         replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast: vi.fn(),
+        clearPeerUntrustedTransport: () => {},
         parseSharedTaskPeer, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
       });
       inboundAcceptedRegistration.runInContext(a.context);
@@ -642,12 +594,10 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       expect(b.registry.getControllersForTopic('session:remote-b')).toEqual([]);
       expect(b.registry.getKnownControllersForTopic('session:remote-b')).toEqual(['desktop-a']);
       await vi.advanceTimersByTimeAsync(10); await relay.flush();
-      const reopened = open(b.client, 'desktop-a'); // B recovers first; A receives no reconnect/presence trigger.
+      const reopened = open(b.client, 'desktop-a');
       await relay.flush(); await reopened;
 
       expect(a.client.isLinkReady('desktop-b')).toBe(true);
-      // Legacy reliable peer proves the missing edge with no outbound callback at A.
-      // Confirmation-aware peers may need one existing readiness-driven reciprocal open.
       expect(outboundAccepted.mock.calls.length).toBeLessThanOrEqual(confirm ? 1 : 0);
       expect(relay.sent.slice(recoveryStart).filter(({ sender, envelope }) =>
         sender === 'desktop-a' && envelope.kind === 'link-open')).toHaveLength(outboundAccepted.mock.calls.length);
@@ -676,7 +626,6 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
   it('每个 relay 连接代上线时从设备目录补齐展示名与已在线桌面', () => {
     const deviceLinkHost = readFileSync(resolve(mainRoot, 'device-link/index.ts'), 'utf8');
 
-    // 自建中转必须经统一路由，避免目录刷新把 Cindy 账号 token 发给用户服务器。
     expect(deviceLinkHost).toContain("deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices'");
     const onlineBranch = deviceLinkHost.indexOf("if (status === 'online') {");
     const seedCachedNames = deviceLinkHost.indexOf(
@@ -735,10 +684,6 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     const dispatch = readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
 
-    // The presence callback is now a shared handler so the daemon inbound
-    // subscription path and the direct client path both use it. Assert the
-    // registration points at that handler and the handler itself applies the
-    // authoritative display name.
     expect(deviceLinkHost).toContain('client.onPresenceChanged(handlePresenceEvent);');
     const handlerStart = deviceLinkHost.indexOf(
       'const handlePresenceEvent = (received: PresenceSnapshot): void => {',
@@ -760,7 +705,6 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     );
     expect(nameUpdater).toContain('applyControllerDisplayNamePresence({');
 
-    // guard 不写缓存时，dispatch 继续按「数据库名 → 自报名 → 短 ID」回退。
     expect(dispatch).toContain(
       'return controllerDisplayNameByDevice.get(deviceId)\n    ?? normalizedReportedName\n    ?? reportedControllerNameByDevice.get(deviceId);',
     );

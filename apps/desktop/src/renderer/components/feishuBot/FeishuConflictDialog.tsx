@@ -1,17 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * FeishuConflictDialog
- * ---------------------------------------------------------------------------
- * 通用弹窗：当 main 进程检测到当前 App ID 已被另一台设备使用时弹出。
- *
- * 触发方式：在 App.tsx 顶层 mount 一个 <FeishuConflictDialogHost />，host
- * 订阅 `window.electronAPI.feishuBot.onConflict` 事件，把 dialog open 状态
- * 注入这个组件。
- *
- * 视觉对标 UpdateNoticeDialog（Radix AlertDialog）。两个 action：
- *  - "创建我的 App"：跳到当前 IM 服务的开放平台新建独立 App
- *  - "忽略"：仅关闭，bot 状态保持 conflict
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { AlertTriangle } from 'lucide-react';
@@ -47,15 +34,12 @@ export function FeishuConflictDialog({
         <AlertDialog.Content
           className={cn(
             'modal-panel fixed left-1/2 top-1/2 z-modal-raised -translate-x-1/2 -translate-y-1/2',
-            // 与 ConfirmDialog 同款入场(250ms 淡入+缩放);keyframe 自带
-            // translate(-50%,-50%) 居中,与上面的 -translate-x/y-1/2 终态一致。
             'w-[440px] max-w-[90vw]',
             'p-6',
             'flex flex-col gap-4',
             'focus:outline-none',
           )}
         >
-          {/* Header */}
           <div className="flex items-center gap-3">
             <div
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
@@ -68,7 +52,6 @@ export function FeishuConflictDialog({
             </AlertDialog.Title>
           </div>
 
-          {/* Body */}
           <AlertDialog.Description className="text-13 leading-[1.6] text-[var(--settings-section-desc)]">
             {t('imBot.conflictDialog.bodyPrefix')}
             {appId ? (
@@ -92,7 +75,6 @@ export function FeishuConflictDialog({
             {t('imBot.conflictDialog.suggestion2', { service: serviceName })}
           </AlertDialog.Description>
 
-          {/* Actions */}
           <div className="flex justify-end gap-2 pt-2">
             <AlertDialog.Cancel asChild>
               <Button variant="secondary" size="lg" type="button" onClick={onDismiss}>

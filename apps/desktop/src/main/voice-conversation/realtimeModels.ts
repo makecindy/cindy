@@ -40,8 +40,6 @@ const OFFICIAL_REALTIME_PROVIDERS = {
   'gemini-live': 'google',
 } as const satisfies Record<RealtimeProtocol, NonNullable<RealtimeConnection['diagnostics']>['provider']>;
 
-// Only checked-in IDs can reach the log, including GLM Flash which is verified
-// through the provider discovery flow rather than the bundled model registry.
 const PUBLIC_REALTIME_MODEL_IDS = new Set([
   GLM_REALTIME_FLASH,
   ...(BUNDLED_CATALOG.modelRegistry?.baseModels ?? [])
@@ -83,21 +81,13 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
       const base = apiBase(connection.baseUrl);
       const apiKey = connection.apiKey.trim();
       if (!apiKey || !base) continue;
-      // Server credentials carry the deployment base shared by chat/media.
-      // Version only Gateway Realtime; BYOK keeps its explicitly configured API prefix.
       const trimmedPath = base.pathname.replace(/\/+$/, '');
       base.pathname = trimmedPath.endsWith('/v1') ? trimmedPath : `${trimmedPath}/v1`;
-      // V5 is the only source of Cindy AI voice routes. Use the catalog's
-      // explicit audio capabilities instead of assuming what a model ID means.
       for (const entry of deps.gatewayModels ?? []) {
         const { id } = entry;
         const hasAudioModalities =
           Boolean(entry.modalities?.input.includes('audio')) &&
           Boolean(entry.modalities?.output.includes('audio'));
-        // Pre-#1894 model-access servers emit cindy/realtime and cindy/realtime-pro
-        // via realtime_aliases without a modalities field; admit only those two
-        // dedicated conversational aliases when realtimeVoiceDefaults is absent so
-        // clients never lose Realtime Voice during server rollout.
         const legacyRealtimeAliasWithoutModalities =
           !deps.realtimeVoiceDefaults &&
           !entry.modalities &&
@@ -201,11 +191,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           configured.mode !== 'realtime' || (configured.availability && configured.availability !== 'available') ||
           !hasGlmFlashDiscovery(configured.userModelConfig) || configured.userModelConfig?.missingUpstream
         )) continue;
-        // Known official conversational models have documented audio I/O. Unknown
-        // proxies must explicitly declare both modalities as well as their protocol.
         if (!fixed && !media.modalities) continue;
-        // Official services cannot be reinterpreted as compatible proxies. In particular
-        // Coding Plan, US/unsupported regions, Gemini Translate and Qwen Omni are not this adapter.
         const official =
           base.hostname === 'open.bigmodel.cn' ||
           base.hostname === 'api.openai.com' ||
@@ -272,7 +258,6 @@ export function resolveRealtimeConnection(
   return binding.connection;
 }
 
-/** Never move a BYOK credential to another origin or query an arbitrary WS proxy. */
 export function realtimeCustomVoiceConnection(deps: SpeechCatalogDeps, route: RealtimeRoute) {
   if (route.providerId === 'xd' || !route.agent) throw new Error('voice_catalog_unavailable');
   const connection = resolveRealtimeConnection(deps, route);

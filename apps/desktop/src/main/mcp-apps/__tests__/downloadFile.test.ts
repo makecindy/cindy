@@ -6,17 +6,12 @@ const nativeReplace = vi.hoisted(() => vi.fn<(source: string, destination: strin
 vi.mock('../../windowsAtomicRename.js', () => ({ atomicReplaceWindowsDirectoryEntry: nativeReplace }));
 import { saveAppDownload } from '../downloadFile.js';
 
-// Draft ui/download-file. Tier: unit. Minimum missing cases: embedded bytes,
-// a granted file stream, dialog cancellation, and a revoked View before publication.
 const roots: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   nativeReplace.mockReset();
   await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true })));
 });
-// PR #7924 / 4420174702: saveAppDownload must replace a confirmed existing file.
-// Unit: prior coverage only created a new target; minimum failure is rename EPERM/EEXIST.
-// Real file contents and staging cleanup are verified; the Windows syscall is simulated.
 it.each(['new', 'existing', 'EPERM', 'EEXIST'])('saves embedded text after the dialog confirms a sanitized name (%s)', async mode => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-app-download-')); roots.push(root);
   const destination = path.join(root, 'chosen.txt');

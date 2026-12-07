@@ -2,7 +2,6 @@ import { atomicReplaceWindowsDirectoryEntry } from '../windowsAtomicRename.js';
 import { rename } from 'node:fs/promises';
 import path from 'node:path';
 
-/** Publish a verified sibling file without deleting the previous destination. */
 export async function replaceFile(source: string, destination: string): Promise<void> {
   try {
     await rename(source, destination);

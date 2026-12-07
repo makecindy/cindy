@@ -1,5 +1,3 @@
-// Unit: a cloud instance whose device the owner removed must come back after the owner logs in
-// again; Device Link answers 4410 until the device has rejoined.
 import { describe, expect, it, vi } from 'vitest';
 import { ServerApiError } from '../../serverApiClient.js';
 import type { AuthRecoveryRequest } from '../auth-recovery.js';

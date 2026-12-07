@@ -1,16 +1,3 @@
-/**
- * Settings of the accounts Cindy manages for plugin engines (subscription-account-pools.md
- * 插件引擎的账号), per Cindy account in `owners/<account>/plugin-engine-accounts.json`:
- *
- * - `engines[<plugin instance>:<engine id>]`: the engine's accounts with the same settings as a
- *   built-in pool (pause, concurrency limit, weight), its assignment strategy, the separate
- *   providers accounts were taken out into (`providers[suffix]`) and which account sits where
- *   (`placement[accountId] = suffix`; absent = the engine's own provider).
- * - `bindings[<engine key>|task:<id>|native:<id>]`: which account a task and its native session use.
- *
- * An engine without a record has only the agent's original login (`default`), like the built-in
- * pool before its first setting. No credentials, identities or messages are stored here.
- */
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -21,33 +8,23 @@ import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './p
 export interface PluginEngineAccountConfig {
   id: string;
   paused: boolean;
-  /** Stored value; effectiveConcurrencyLimit applies `limitSet` (unset = unlimited), as built-in. */
   limit: number;
   limitSet?: true;
   weight: number;
-  /** Optional owner-chosen display label for this account. */
   label?: string;
-  /** Display identity the plugin last confirmed; kept across sign-out so the row stays recognisable. */
   lastConfirmedIdentity?: string;
-  /**
-   * Set while an explicit re-login of this account is in progress or ended signed in as someone
-   * else: the account takes no task until the plugin confirms this identity again (as built-in).
-   */
   reloginIdentity?: string;
 }
 
 export interface PluginEnginePoolConfig {
   strategy: RouteStrategy;
   accounts: PluginEngineAccountConfig[];
-  /** Separate providers the user took accounts out into, by provider id suffix. */
   providers?: Record<string, { strategy: RouteStrategy }>;
-  /** Account → separate provider suffix; absent = the engine's own provider. */
   placement?: Record<string, string>;
 }
 
 export interface PluginEngineBinding {
   accountId: string;
-  /** The provider the task named when it was bound (its own id or a taken-out provider). */
   via?: string;
 }
 
@@ -139,13 +116,11 @@ const store = createOverrideSettingsFile<PoolFile>({
   logLoadedValue: false,
 });
 
-/** The engine's recorded pool, or null when nothing was ever set (only the original login). */
 export function readPluginEnginePool(engineKey: string): PluginEnginePoolConfig | null {
   store.invalidateIfChanged();
   return store.read().engines[engineKey] ?? null;
 }
 
-/** The pool to use: recorded, or only the agent's original login. */
 export function effectivePluginEnginePool(engineKey: string): PluginEnginePoolConfig {
   return readPluginEnginePool(engineKey) ?? defaultPluginEnginePool();
 }
@@ -165,7 +140,6 @@ export async function updatePluginEnginePool(
 
 const bindingKey = (engineKey: string, key: string) => `${engineKey}|${key}`;
 
-/** `key` is `task:<id>` or `native:<id>`. */
 export function readPluginEngineBinding(engineKey: string, key: string): PluginEngineBinding | undefined {
   store.invalidateIfChanged();
   return store.read().bindings[bindingKey(engineKey, key)];
@@ -181,7 +155,6 @@ export async function writePluginEngineBindings(
   await store.updateAtomic(({ value }) => {
     const bindings = { ...value.bindings };
     for (const key of keys.filter(Boolean)) {
-      // Re-insert so the newest bindings survive the size bound.
       delete bindings[bindingKey(engineKey, key)];
       bindings[bindingKey(engineKey, key)] = { accountId, ...through };
     }
@@ -199,7 +172,6 @@ export function hasPluginEngineAccountBinding(engineKey: string, accountId: stri
   return false;
 }
 
-/** Uninstall: the plugin's engines lose the accounts Cindy added, their settings and directories. */
 export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assertCurrent?: () => void): Promise<void> {
   assertCurrent?.();
   const prefix = `${ghostId}:`;

@@ -43,7 +43,7 @@ it('rewrites a fragmented masked request while preserving interleaved control fr
 });
 
 it.each([
-  Buffer.from([0xc1, 0x80, 0, 0, 0, 0]), // extension without negotiation
+  Buffer.from([0xc1, 0x80, 0, 0, 0, 0]),
   frame(Buffer.from('unmasked'), false),
   frame(Buffer.from('orphan continuation'), true, 0),
   frame(Buffer.from('binary'), true, 2),

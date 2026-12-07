@@ -238,7 +238,7 @@ export default {
       const opacity = (button) => button.evaluate((element) => getComputedStyle(element).opacity);
       await page.mouse.move(0, 0);
       assert.equal(await opacity(systemPreview), '0');
-      assert.equal(await opacity(audition), '1'); // Buddy has keyboard focus.
+      assert.equal(await opacity(audition), '1');
       await systemName.hover();
       assert.equal(await opacity(systemPreview), '1');
       const before = await picker.getAttribute('value');
@@ -360,7 +360,6 @@ export default {
       return;
     }
     if (ui.data.gatewayReference) {
-      // Use raw catalog names in the host fixture; localization belongs to the UI.
       if (ui.data.menu) await page.keyboard.press('Escape');
       const modelLabel = await ui.t('bots.voiceMode.model');
       await page.getByRole('combobox', { name: modelLabel, exact: true }).click();
@@ -376,9 +375,6 @@ export default {
         1,
       );
       await page.keyboard.press('Escape');
-      // Radix restores focus after closing the model menu. Do not type the
-      // manual draft until that transition completes: its late focus restore
-      // would otherwise blur the input and correctly save the new draft.
       await page.getByRole('listbox').waitFor({ state: 'hidden' });
       await page.waitForFunction(
         (label) => document.activeElement?.getAttribute('aria-label') === label,
@@ -518,7 +514,6 @@ export default {
           : 'Bella3.0';
       await menu.getByRole('button', { name: firstName, exact: true }).focus();
       await page.keyboard.press('End');
-      // Manual entry is the final action after all provider/system voices.
       await page.keyboard.press('ArrowUp');
       const last = menu.getByRole('button', { name: lastName, exact: true });
       assert.equal(await last.evaluate((el) => el === document.activeElement), true);
@@ -551,7 +546,6 @@ export default {
         Math.round((await trigger.boundingBox()).width),
       );
       await ui.capture('hover-preview');
-      // Native Tab reaches the distinct audition action without selecting the name.
       await name.focus();
       await page.keyboard.press('Tab');
       assert.equal(await preview.evaluate((el) => el === document.activeElement), true);
@@ -602,8 +596,6 @@ export default {
       .getByRole('button', { name: await ui.t('bots.voiceMode.resetPreference'), exact: true })
       .click();
     if (ui.data.custom) {
-      // Reset removes the proxy override. With no detected protocol, settings
-      // correctly waits for an explicit interface choice before exposing speed.
       assert.equal(await slider.count(), 0);
     } else assert.equal(Number(await slider.getAttribute('aria-valuenow')), 1);
   },

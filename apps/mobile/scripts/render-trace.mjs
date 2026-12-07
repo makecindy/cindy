@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-/**
- * 渲染风暴测量:经 Metro CDP 抓取 React Performance trace(dev-only 排查工具)。
- * ---------------------------------------------------------------------------
- * 用法(模拟器 App 连着 Metro 时,在仓库根或 apps/mobile 下执行):
- *   node apps/mobile/scripts/render-trace.mjs [--seconds 120] [--port 8081] [--out /tmp/render-trace]
- * 采集期间正常操作 App(复现目标场景),到时自动收卷,输出 <out>/trace.json;
- * 再用 render-trace-analyze.mjs 做组件级归因。Ctrl+C 可提前收卷。
- *
- * 背景(2026-07-18 首页重渲染风暴):手机端无落盘日志、hermes 采样 Profiler 域
- * 在新架构不可用,这条 Tracing 管线是拿到「组件名 + 渲染耗时 + Changed Props
- * 供词」的唯一取证通道,也是重构后回归对比的测量基准(配合 js-stall 探测器)。
- *
- * 实现坑位(踩过的都写在这里,别再踩):
- *  - Origin 必须是 http://127.0.0.1:<port>(localhost 会被静默断 1006);
- *  - open 后必须延迟再发首条消息(与 proxy 设备侧装配竞态,立发必断 1006);
- *  - 老 CDP `Profiler` 域在 RN 新架构返回 Unsupported,只能走 `Tracing`。
- */
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +6,6 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 let WebSocket;
 try {
-  // ws 由仓库根依赖树提供(desktop 侧依赖);解析不到时给出明确指引而不是裸栈。
   WebSocket = require('ws');
 } catch {
   console.error('无法解析 ws 模块:请在仓库根执行(pnpm install 后),或先 pnpm add -D ws');

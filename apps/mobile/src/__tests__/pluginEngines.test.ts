@@ -1,20 +1,3 @@
-/**
- * 手机选择 / 使用被控电脑上的插件引擎(Desktop docs/plans/acp-plugin-bridge.md，第二期第二项)。
- *
- * 测试价值
- * - 生产入口与可观察结果：transport 的 listPluginEngines(经 device-link invoke)、sessions:patched 意图
- *   拆分(sessionAgentSwitchIntentPatch，store 入口同一函数)、新建任务的 create-session 参数
- *   (buildRemoteCreateSessionOptions + applyPluginEnginePick)、插件引擎任务的能力视图与选择器分组；
- *   看发出的参数、写进会话的字段与选择器行。
- * - 规则依据：2026-11-19 用户要求手机能正确选到插件引擎；协议兼容规则要求新手机连旧电脑时入口隐藏、
- *   不发 'acp'，旧意图链路看不到 'acp'。
- * - 现有覆盖缺口：手机此前不认识插件引擎：没有引擎列表读取，'acp' 意图被当成 Claude Code 展示，
- *   新建只能发三种内置引擎。
- * - 最小失败输入：旧电脑回 CHANNEL_NOT_ALLOWED 时列表不为空 / 抛错；不带引擎标识的 'acp' 意图被接受；
- *   插件引擎任务的 create 参数仍带内置 agentKind、Fast 或另一台电脑的位置；能力视图带 Fast / 计划模式；
- *   不可用的引擎能被选中。
- * - tier：unit(纯函数与注入 invoke 的 transport，无原生依赖)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -77,9 +60,6 @@ const desktopView = {
   defaultPermissionMode: 'default',
 };
 
-// Unit / #12735: old desktops can send generic engine IDs and stale artwork
-// to the model picker and task metadata. The exact engine name normalizes the
-// provider identity to Google Gemini without changing the task-row harness.
 it('projects the legacy Antigravity engine as Google Gemini and preserves other artwork', () => {
   const legacy = { ...desktopView, providerId: 'acp-plugin:legacy:cli', ghostId: 'legacy', name: 'Antigravity' };
   const [antigravity, other] = normalizePluginEngines([legacy, desktopView]);
@@ -119,8 +99,6 @@ describe('reading the engines of the controlled computer', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
-  // Reopening a menu creates a new transport. The account, computer and engine still own
-  // one request until the minute expires; expiry while hidden does not start a refresh.
   it('shares a usage read between menus and expires it without a background invoke', async () => {
     vi.useFakeTimers();
     try {
@@ -147,8 +125,6 @@ describe('reading the engines of the controlled computer', () => {
     }
   });
 
-  // Unit, #11563: model discovery previously discarded every menu's pending balance.
-  // Keep the reporting engine's reply while rejecting the other engine's old reply after regrant.
   it('preserves a pending balance only for engines that keep reporting it', async () => {
     const device = 'changing-catalogue';
     const second = { ...desktopView, providerId: 'acp-plugin:second:engine' };
@@ -183,8 +159,6 @@ describe('reading the engines of the controlled computer', () => {
     await expect(maker.getPluginEngineUsage("demo:engine")).resolves.toBeNull();
   });
 
-  // Unit, #11563: a failed refresh used to look like a real empty catalogue,
-  // hiding a working engine's quota. An actual empty reply still withdraws it.
   it('keeps the last known usage capability through a temporary connection failure', async () => {
     setMobileAuthOwner('catalogue-owner');
     const deviceId = 'interrupted-refresh';
@@ -202,8 +176,6 @@ describe('reading the engines of the controlled computer', () => {
     }
   });
 
-  // The catalogue may contain private model names and plugin metadata. An old account's
-  // unresolved list must neither be reused nor publish into the next account's picker.
   it('discards a late engine list when the mobile account changes', async () => {
     setMobileAuthOwner('older-account');
     const [oldEngine] = normalizePluginEngines([desktopView]);
@@ -232,14 +204,10 @@ describe('the pending engine switch the computer projects', () => {
       .toEqual({ agentSwitchIntent: null, pluginEngineSwitchIntent: { providerId: DSH, model: 'deepseek-v4', effort: 'max' } });
     expect(sessionAgentSwitchIntentPatch({ targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null }))
       .toEqual({ agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null }, pluginEngineSwitchIntent: null });
-    // Without the engine identity an 'acp' intent is not an intent at all.
     expect(sessionAgentSwitchIntentPatch({ targetAgentKind: 'acp', model: 'default', providerId: 'openai' }))
       .toEqual({ agentSwitchIntent: null, pluginEngineSwitchIntent: null });
   });
 
-  // PR #13360, unit: the public patch used by history and push must preserve
-  // progress for the plugin picker too. Existing location cases never carried
-  // preparation fields; one preparing -> failed patch covers the dropped state.
   it('retains preparation progress and failure details in the plugin selection patch', () => {
     const choice = { targetAgentKind: 'acp', model: 'deepseek-v4', providerId: DSH };
     for (const preparation of ['preparing', 'failed'] as const) {
@@ -253,8 +221,6 @@ describe('the pending engine switch the computer projects', () => {
     }
   });
 
-  // The store receives a scoped ACP intent over the existing task patch. The picker must
-  // distinguish another computer from an explicit return home or a legacy omitted device.
   it.each([
     [{ agentDeviceId: 'studio' }, 'studio'],
     [{ agentDeviceId: null }, null],
@@ -303,8 +269,6 @@ describe('creating a task on a plugin engine', () => {
     expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
   });
 
-  // 静态声明 hostModelRoutingDeclared（即使 CLI 尚未安装）被识别为纯宿主路由 Harness，
-  // 同时带有 accounts（如 Antigravity / Google Gemini）或自有模型的引擎不被误判为纯 Harness。tier: unit。
   it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
     const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
       {
@@ -342,7 +306,6 @@ describe('creating a task on a plugin engine', () => {
     expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
   });
 
-  // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
   it('does not send extra directories the engine cannot use', () => {
     const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick({ ...draft, extraDirs: ['/docs'] }, {
       providerId: DSH, model: 'deepseek-v4', effort: '', permissionMode: 'default',
@@ -357,8 +320,6 @@ describe('creating a task on a plugin engine', () => {
     });
   });
 
-  // 2026-12-01 防御性回归：若草稿曾残留 pluginEngine，取消插件引擎或改选远程内置模型后不得继续幽灵发送 acp。
-  // 最小失败输入：带 pluginEngine + agentDeviceId 的草稿经 applyPluginEnginePick(_, null) 或 applyRemoteAgentPick(_, remote)。
   it('clears a stale pluginEngine when switching back to a local or remote built-in model', () => {
     const poisoned = applyPluginEnginePick(draft, {
       providerId: DSH, model: 'deepseek-v4', effort: 'high', permissionMode: 'default', agentDeviceId: 'mac-studio',
@@ -414,8 +375,6 @@ describe('a task running on a plugin engine', () => {
     expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
   });
 
-  // 2026-11-20 用户反馈：只安装了插件但尚未登录/不可用(unavailable)的引擎不在模型选择器里占位；仅当前已选该引擎时保留提示。
-  // An explicitly closed default is absent even with an empty catalog (unit, mobile picker).
   it('does not recreate a default when the host has turned it off', () => {
     const engines = normalizePluginEngines([{ ...desktopView, models: [], defaultModelAllowed: false }]);
     expect(engines[0]).toMatchObject({ defaultModelAllowed: false, models: [] });
@@ -443,10 +402,6 @@ describe('a task running on a plugin engine', () => {
     })).toEqual([]);
   });
 
-  // 2026-11-22：电脑上的「设置 → 模型供应商」可以把插件引擎从模型选择器中隐藏(引擎列表追加可选 hidden)。
-  // 生产入口：normalizePluginEngines(device-link 回包) + buildPluginEngineGroups(选择器分组)。
-  // 依据：隐藏只改陈列，Desktop 与 Mobile 选择器同一口径，已选着它的任务照常显示。此前的用例没有这个字段。
-  // 最小失败输入：隐藏的引擎仍列在选择器里；当前任务选着的引擎被隐藏后选不中 / 不显示；hidden 不是 true 也被隐藏。
   it('omits an engine hidden on its computer unless the task is already on it', () => {
     const [hidden, notHidden] = normalizePluginEngines([
       { ...desktopView, hidden: true },
@@ -461,10 +416,6 @@ describe('a task running on a plugin engine', () => {
     expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Google Gemini']);
   });
 
-  // Unit: Mobile model picker plugin engine group header + Sources quota formatting aligned
-  // with built-in subscription providers (weekly primary %, reset-soon countdown, Sources
-  // `[countdown, remaining]` order, expired fallback to currency balance, and depleted warning).
-  // Minimal failing input: weekly window ignored in favor of 5h or balance-only returns undefined.
   it('formats plugin engine picker quota from weekly window (with reset-soon metadata) or currency balance', () => {
     const now = 1_700_000_000_000;
     const countdown = (resetsAtSec: number) => `${Math.round((resetsAtSec * 1000 - now) / 3_600_000)}h`;
@@ -491,7 +442,6 @@ describe('a task running on a plugin engine', () => {
       accessibilityLabel: 'Weekly · 80% left · Resets soon · Resets in 24h',
     });
 
-    // Multi-group plugin engine (Antigravity): Gemini and Claude & GPT stay separate.
     const agyUsage = {
       updatedAt: now,
       windows: [
@@ -501,7 +451,6 @@ describe('a task running on a plugin engine', () => {
         { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
       ],
     };
-    // Each pool keeps its own weekly-first value; Gemini's 5h at 8% only raises that pool to warn.
     expect(formatPluginEnginePickerQuota(agyUsage, now, 'en-US', countdown)).toEqual({
       summary: 'Gemini 89% · Claude & GPT 84%',
       sourceLabel: 'Gemini 89% · Claude & GPT 84%',
@@ -530,8 +479,6 @@ describe('a task running on a plugin engine', () => {
         },
       ],
     });
-    // Focused narrowing for model picker headers: viewing Gemini models surfaces only Gemini,
-    // and an exhausted 5h pool surfaces calm neutral status text instead of hiding behind 50% or red.
     const partialExhaustedUsage = {
       updatedAt: now,
       windows: [
@@ -585,7 +532,6 @@ describe('a task running on a plugin engine', () => {
         statusText: '5 hours · Quota exhausted · Resets in 2h',
       }],
     });
-    // Sources page (unfocused) prioritizes still-available pools for bar remaining (Gemini 50%, not exhausted Claude 10%).
     expect(formatPluginEnginePickerQuota(
       {
         updatedAt: now,
@@ -602,7 +548,6 @@ describe('a task running on a plugin engine', () => {
       remaining: 50,
       level: 'normal',
     });
-    // When the focused pool has expired while another pool stays live, return undefined instead of leaking the other pool.
     expect(formatPluginEnginePickerQuota(
       {
         updatedAt: now,
@@ -620,7 +565,6 @@ describe('a task running on a plugin engine', () => {
         activeModelId: 'gemini-4-neon',
       },
     )).toBeUndefined();
-    // Single-pool exhausted window stays calm neutral ('normal'), exposes statusText, and omits reset-soon reminders.
     expect(formatPluginEnginePickerQuota(
       {
         updatedAt: now,
@@ -647,7 +591,6 @@ describe('a task running on a plugin engine', () => {
       accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
     });
 
-    // Model rows follow their own pool (weekly-first on Mobile) and surface exhausted 5h windows instead of healthy weekly %.
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-pro-orchestrator-neon', now, countdown, 'Orchestrator (Neon)')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'claude-sonnet-5-5', now, countdown, 'Claude Sonnet 5.5')).toBe('144h · 84%');
@@ -674,7 +617,6 @@ describe('a task running on a plugin engine', () => {
     expect(formatPluginEnginePickerQuota(null, now, 'en-US', countdown)).toBeUndefined();
   });
 
-  // 回归：Mobile 会话页的模型选择器需与 Desktop 保持一致，对除 review 外的所有任务来源开放插件引擎切换。
   it.each([
     ['desktop', true],
     ['bot', true],
@@ -697,10 +639,6 @@ describe('a task running on a plugin engine', () => {
     expect(isPluginEngineSwitchSourceAllowed(source)).toBe(allowed);
   });
 
-  // 生产入口：resolveMobilePluginEngineFavorite + matchesPluginEngineFavoriteQuery。
-  // 规则依据：protocol-compatibility/plugin-harnesses.md「插件引擎模型收藏」— 已隐藏但可用的引擎照常解析收藏，
-  // 不可用引擎、被关闭模型与 defaultModelAllowed=false 不解析也不删原收藏。
-  // 覆盖缺口：此前手机端无插件引擎收藏解析逻辑。最小失败输入与 tier：unit，传入 hidden/unavailable/defaultModelAllowed=false。
   it('resolves plugin engine favorites including hidden engines while rejecting unavailable or disallowed models', () => {
     const [hidden] = normalizePluginEngines([{ ...desktopView, hidden: true }]) as [MobilePluginEngine];
     const [unavailable] = normalizePluginEngines([{
@@ -739,14 +677,11 @@ describe('a task running on a plugin engine', () => {
     });
     expect(matchesPluginEngineFavoriteQuery(resolved!, 'deepseek')).toBe(true);
     expect(matchesPluginEngineFavoriteQuery(resolved!, 'nonexistent')).toBe(false);
-    // Unavailable engine, missing model, and closed default do not resolve.
     expect(resolveMobilePluginEngineFavorite({ ...fav, providerId: unavailable.providerId }, [hidden, unavailable], labels)).toBeNull();
     expect(resolveMobilePluginEngineFavorite({ ...fav, modelId: 'removed' }, [hidden], labels)).toBeNull();
     expect(resolveMobilePluginEngineFavorite({ ...fav, providerId: noDefault.providerId, modelId: 'default' }, [noDefault], labels)).toBeNull();
   });
 
-  // Unit: remote & shared plugin engines via maker:model-catalog:read (excluding built-in shares),
-  // per-model quota window filtering, and agentDeviceId round-trip in create-session options.
   it('filters remote model locations, normalizes offered remote engines, and formats per-model quotas', async () => {
     const locations = parseControlledModelLocations('host-a', {
       locations: [
@@ -806,7 +741,6 @@ describe('a task running on a plugin engine', () => {
         deviceName: 'Studio Mac',
       });
 
-      // Transient timeout keeps the last known catalog; PRECONDITION_FAILED (revoked source) evicts it.
       const timeoutInvoke = vi.fn(async () => {
         throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
       }) as unknown as RemoteInvoke;
@@ -837,15 +771,12 @@ describe('a task running on a plugin engine', () => {
       ],
     };
     expect(formatPluginEngineModelQuota(usage, 'deepseek-v4', now, countdown)).toBe('3h · 42%');
-    // Models outside explicit scopes inherit the engine's unscoped Global window, matching built-in Claude/Codex.
     expect(formatPluginEngineModelQuota(usage, 'other-model', now, countdown)).toBe('5h · 80%');
     expect(formatPluginEngineModelQuota(usage, 'default', now, countdown)).toBeNull();
-    // Strictly model-scoped snapshots never borrow another model's window.
     expect(formatPluginEngineModelQuota({
       updatedAt: now,
       windows: [{ label: 'V4-5h', remainingPercent: 42, resetsAt: now + 3 * 3_600_000, models: ['deepseek-v4'] }],
     }, 'other-model', now, countdown)).toBeNull();
-    // Multi-group snapshots without `models[]` (Antigravity v0.5.0): prefer each model group's weekly window.
     const antigravityUsage = {
       updatedAt: now,
       windows: [
@@ -858,7 +789,6 @@ describe('a task running on a plugin engine', () => {
     expect(formatPluginEngineModelQuota(antigravityUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('7d · 95%');
     expect(formatPluginEngineModelQuota(antigravityUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7')).toBe('6d · 60%');
     expect(formatPluginEngineModelQuota(antigravityUsage, 'unknown-model', now, countdown, 'Mystery')).toBeNull();
-    // When Gemini's windows all expire while Claude/GPT stays live, Gemini and unmatched rows must return null, never Claude's quota.
     const geminiExpiredUsage = {
       updatedAt: now,
       windows: [
@@ -887,8 +817,6 @@ describe('a task running on a plugin engine', () => {
     });
   });
 
-  // 协议兼容(plugin-harnesses.md 2026-11-30): 收到 maker:plugin-engines:changed 时保留旧缓存防闪烁、
-  // 失败不清除失效标记、卸载后不发补读、并在活跃读取在途失效后自动补读一次。
   it('retains cached engines on push invalidation, keeps stale on failure, stops trailing reads when inactive, and rereads when active', async () => {
     vi.useFakeTimers();
     try {
@@ -896,11 +824,9 @@ describe('a task running on a plugin engine', () => {
       const [engine] = normalizePluginEngines([desktopView]);
       setCachedPluginEngines('desk-push', [engine!], true);
 
-      // Invalidating outside an in-flight read keeps cached entries visible and makes icon prefetch re-read.
       invalidatePluginEnginesCache('desk-push');
       expect(getCachedPluginEngines('desk-push')).toEqual([engine]);
 
-      // A failed read keeps the cached list and leaves the device stale so the next prefetch retries.
       const failingList = vi.fn<() => Promise<MobilePluginEngine[]>>()
         .mockRejectedValueOnce(new Error('timeout'))
         .mockResolvedValueOnce([engine!]);
@@ -909,12 +835,9 @@ describe('a task running on a plugin engine', () => {
       expect(failingList).toHaveBeenCalledTimes(1);
       await prefetchPluginEngineIcons('desk-push', failingReader);
       expect(failingList).toHaveBeenCalledTimes(2);
-      // Once succeeded for the current generation, a subsequent prefetch reuses the cache.
       await prefetchPluginEngineIcons('desk-push', failingReader);
       expect(failingList).toHaveBeenCalledTimes(2);
 
-      // An empty catalogue (e.g. legacy host whose plugin was not yet ready) retries on full prefetch,
-      // but push-driven `onlyStale` prefetch skips unrelated non-stale empty catalogues.
       setCachedPluginEngines('desk-empty', [], true);
       const emptyList = vi.fn<() => Promise<MobilePluginEngine[]>>(async () => []);
       const emptyReader = { listPluginEngines: emptyList, refreshPluginEngines: async () => undefined };
@@ -926,7 +849,6 @@ describe('a task running on a plugin engine', () => {
       await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
       expect(emptyList).toHaveBeenCalledTimes(2);
 
-      // Same `onlyStale` gating for controlled remote/shared routes on push invalidations.
       const controlledInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
       await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
       expect(controlledInvoke).toHaveBeenCalledTimes(0);
@@ -934,7 +856,6 @@ describe('a task running on a plugin engine', () => {
       await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
       expect(controlledInvoke).toHaveBeenCalledTimes(1);
 
-      // Invalidating while an active read is in-flight queues one coalesced trailing re-read; inactive skips it.
       let resolveInactive!: (list: MobilePluginEngine[]) => void;
       const inactiveList = vi.fn<() => Promise<MobilePluginEngine[]>>()
         .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveInactive = resolve; }));
@@ -1028,16 +949,6 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：loadControlledPluginEngines / prefetchControlledPluginEngineIcons /
-  //   loadControlledPluginEngineLocations / resetControlledPluginEnginesBackoff / invalidateControlledPluginEnginesCache；
-  //   验证弱网连续瞬时失败按 5s → 10s → 20s → 60s（封顶）指数退避并按 peer/路由隔离、窗口内复用缓存且不轰炸通道、
-  //   force: true 穿透、成功后清零、重连/显式失效重置且在途过期失败不污染新状态、永久错误语义不变。
-  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:model-catalog:read 出现 91 次慢调用（56 次 ok=false），
-  //   原实现瞬时失败后不写退避状态，每次重渲/预取立即重发；server-channel-review.md 失败退避要求。
-  // - 现有覆盖缺口：原有单测仅验证单次 timeout 保留缓存与 PRECONDITION_FAILED 逐出，未覆盖连续瞬时失败退避与各类重置边界。
-  // - 最小失败输入：连续 5 次 DEVICE_LINK_TIMEOUT 后窗口内重复非强制调用、同 host 不同 peer 隔离、force: true 穿透、重连后在途旧超时落回。
-  // - tier：unit（vi.useFakeTimers() 确定性假时钟，无原生依赖）。
   it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
@@ -1046,15 +957,12 @@ describe('a task running on a plugin engine', () => {
       const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
       const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
 
-      // Seed existing cached catalog so we verify backoff retains it during transient outages.
       const seedInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'studio', seedInvoke, { deviceName: 'Studio', force: true });
       expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
 
-      // Move past the 15s fresh-read TTL so non-forced reads actually hit the wire.
       await vi.advanceTimersByTimeAsync(16_000);
 
-      // 1) Consecutive transient failures follow 5s -> 10s -> 20s -> 60s -> 60s (capped).
       const failingMock = vi.fn(async () => { throw timeoutError(); });
       const failingInvoke = failingMock as unknown as RemoteInvoke;
       const expectedSteps = [...CONTROLLED_CATALOG_FAILURE_BACKOFF_MS, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!];
@@ -1062,33 +970,27 @@ describe('a task running on a plugin engine', () => {
         const callsBefore = failingMock.mock.calls.length;
         await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
         expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
-        // Existing cached engines remain intact across transient failures.
         expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
 
         const stepMs = expectedSteps[i]!;
         await vi.advanceTimersByTimeAsync(stepMs - 1);
-        // Suppressed inside backoff window (both direct load and icon prefetch).
         await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
         await prefetchControlledPluginEngineIcons('host-a', 'studio', failingInvoke);
         expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
 
-        // Exactly at deadline, next non-forced read is permitted.
         await vi.advanceTimersByTimeAsync(1);
       }
 
-      // 2) Per-route / per-peer isolation: host-a/studio backoff must not block host-a/laptop or host-b/studio.
-      await loadControlledPluginEngines('host-a', 'studio', failingInvoke); // now backed off for 60s
+      await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
       const otherRouteInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'laptop', otherRouteInvoke);
       await loadControlledPluginEngines('host-b', 'studio', otherRouteInvoke);
       expect(otherRouteInvoke).toHaveBeenCalledTimes(2);
 
-      // 3) force: true penetrates the active 60s backoff window; success resets failure streak back to 5s.
       const recoverInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'studio', recoverInvoke, { force: true });
       expect(recoverInvoke).toHaveBeenCalledTimes(1);
 
-      // Move past fresh-read TTL and fail once -> backoff must start at 5s again (not 60s).
       await vi.advanceTimersByTimeAsync(16_000);
       const resetCheckInvoke = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
@@ -1100,17 +1002,14 @@ describe('a task running on a plugin engine', () => {
       await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
       expect(resetCheckInvoke).toHaveBeenCalledTimes(2);
 
-      // 4) Explicit invalidation and reconnect reset clear backoff immediately.
       invalidateControlledPluginEnginesCache('host-a', 'studio');
       await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
       expect(resetCheckInvoke).toHaveBeenCalledTimes(3);
 
-      // Source push invalidation also clears controlled routes targeting that source.
       invalidatePluginEnginesCache('studio');
       await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
       expect(resetCheckInvoke).toHaveBeenCalledTimes(4);
 
-      // Reconnect reset clears backoff and prevents an already in-flight failure from re-poisoning backoff.
       let rejectStale!: (reason?: unknown) => void;
       const inFlightInvoke = vi.fn()
         .mockImplementationOnce(() => new Promise((_res, rej) => { rejectStale = rej; }))
@@ -1120,24 +1019,20 @@ describe('a task running on a plugin engine', () => {
       resetControlledPluginEnginesBackoff('host-a');
       rejectStale(timeoutError());
       await staleRead;
-      // Stale pre-reconnect timeout did not install backoff -> immediate non-forced read proceeds.
       await loadControlledPluginEngines('host-a', 'studio', inFlightInvoke);
       expect(inFlightInvoke).toHaveBeenCalledTimes(2);
 
-      // 5) Permanent error still evicts cache immediately and does not leave transient backoff behind.
       const permInvoke = vi.fn(async () => {
         throw Object.assign(new Error('[PRECONDITION_FAILED] revoked'), { code: 'PRECONDITION_FAILED' });
       }) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'studio', permInvoke, { force: true });
       expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
-      // Invalidating after permanent error immediately allows a fresh read (no lingering transient backoff).
       invalidateControlledPluginEnginesCache('host-a', 'studio');
       const afterPermInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngines('host-a', 'studio', afterPermInvoke);
       expect(afterPermInvoke).toHaveBeenCalledTimes(1);
       expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
 
-      // 6) loadControlledPluginEngineLocations follows the same capped backoff, cache retention, force bypass, isolation and reset.
       const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
       const locSeed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
       expect(await loadControlledPluginEngineLocations('host-loc-a', locSeed, true)).toEqual([
@@ -1149,7 +1044,6 @@ describe('a task running on a plugin engine', () => {
       const locFail = locFailMock as unknown as RemoteInvoke;
       for (const stepMs of CONTROLLED_CATALOG_FAILURE_BACKOFF_MS) {
         const before = locFailMock.mock.calls.length;
-        // Transient failure returns the cached locations instead of clearing them.
         expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
           { agentDeviceId: 'studio', name: 'Studio Mac' },
         ]);
@@ -1161,13 +1055,11 @@ describe('a task running on a plugin engine', () => {
         expect(locFailMock).toHaveBeenCalledTimes(before + 1);
         await vi.advanceTimersByTimeAsync(1);
       }
-      // Peer isolation: host-loc-b is unaffected while host-loc-a is in 60s backoff.
       await loadControlledPluginEngineLocations('host-loc-a', locFail);
       const locOther = vi.fn(async () => locReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngineLocations('host-loc-b', locOther);
       expect(locOther).toHaveBeenCalledTimes(1);
 
-      // force: true penetrates locations backoff and success resets streak back to 5s.
       const locRecover = vi.fn(async () => locReply) as unknown as RemoteInvoke;
       await loadControlledPluginEngineLocations('host-loc-a', locRecover, true);
       expect(locRecover).toHaveBeenCalledTimes(1);
@@ -1176,12 +1068,10 @@ describe('a task running on a plugin engine', () => {
       const locAfterRecoverFail = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
       await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
       expect(locAfterRecoverFail).toHaveBeenCalledTimes(1);
-      // Reconnect reset clears locations backoff immediately.
       resetControlledPluginEnginesBackoff('host-loc-a');
       await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
       expect(locAfterRecoverFail).toHaveBeenCalledTimes(2);
 
-      // Permanent error evicts cached locations immediately.
       const locPerm = vi.fn(async () => {
         throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' });
       }) as unknown as RemoteInvoke;

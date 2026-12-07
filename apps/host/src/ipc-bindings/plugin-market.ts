@@ -6,7 +6,6 @@ import type { HostPluginMarketReads } from '../plugins/plugin-market-reads.js';
 export interface PluginMarketIpcDeps {
   pluginMarket: {
     reads: HostPluginMarketReads;
-    /** Current owner; the Host fails a read once it no longer matches the caller. */
     owner: () => { dataOwnerId: string | null; ownerGeneration: number };
     isBoundaryPending: () => boolean;
   };
@@ -20,11 +19,6 @@ export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): 
       throw createIpcError('PRECONDITION_FAILED', 'The active account changed during the Plugin operation');
     }
   };
-  /**
-   * A failure still has to leave the wire in the shape the desktop proxy knows: the route
-   * re-checks the owner after a failure and answers owner_scope_changed, and allowlisted
-   * server business codes are converted here exactly as the desktop's registerIpc does.
-   */
   const read = (handler: HostIpcBinding): HostIpcBinding => async (args, ctx) => {
     assertCaller(ctx);
     try {

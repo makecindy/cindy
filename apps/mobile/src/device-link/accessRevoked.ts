@@ -16,7 +16,6 @@ import {
   isAccessRevokedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 
-/** A late operation cannot restore cached data after an account switch or revocation. */
 export function captureMobileRemoteControlScope(deviceId: string): () => boolean {
   const owner = getMobileAuthOwner();
   const revocation = revokedDevicesStore.getRevocationToken(deviceId);
@@ -26,8 +25,6 @@ export function captureMobileRemoteControlScope(deviceId: string): () => boolean
 
 export function markDeviceAccessRevoked(deviceId: string): void {
   revokedDevicesStore.markRevoked(deviceId);
-  // 撤权优先于熔断(review P1):清掉该设备的 unresponsive 状态,撤权走自己的
-  // 专属 UI;后续在途请求的超时也由 settleDeviceSend 按已撤权降级为不定论。
   clearDeviceResponsivenessTrackingFor(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);
@@ -65,7 +62,6 @@ export async function withAccessRevokedHandling<T>(
   const revocationToken = revokedDevicesStore.getRevocationToken(deviceId);
   try {
     const result = await operation();
-    // A response started before a new revocation cannot restore access.
     if (revokedDevicesStore.getRevocationToken(deviceId) === revocationToken) {
       clearDeviceAccessRevoked(deviceId);
     }

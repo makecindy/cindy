@@ -7,9 +7,7 @@ import { errorPayload, okPayload } from './_payload.js';
 
 export type CreateTaskWorktreeCallback = (params: {
   callerSessionId: string;
-  /** Repository to branch from when the task's working directory is not the repository itself. */
   repoDir?: string;
-  /** Explicit base branch or remote ref to branch the worktree from. */
   baseRef?: string;
 }) => Promise<
   ControlResult<
@@ -18,13 +16,9 @@ export type CreateTaskWorktreeCallback = (params: {
       branch: string;
       baseRepo: string;
       sourceBranch: string;
-      /** False when the task already had a managed worktree; it is returned unchanged. */
       created: boolean;
-      /** Set when the remote default branch could not be refreshed, so the base may be out of date. */
       staleBaseReason?: string;
-      /** The repository sits in a folder the operating system purges on its own. */
       temporaryLocation?: true;
-      /** Non-fatal warnings emitted by Multibox (e.g., skipped Unity Library on major-version mismatch). */
       multiboxWarnings?: string[];
     },
     string
@@ -47,7 +41,6 @@ const DESCRIPTION =
   'that does not resolve fails instead of falling back to the default branch. send_to_session accepts ' +
   'the same base_ref for a new task\'s worktree. Local tasks only.';
 
-/** Shared with send_to_session's receipt for a worktree created in such a repository. */
 export const TEMPORARY_LOCATION_WARNING =
   'The repository is inside a system temporary folder that the operating system clears on its own ' +
   '(for example a scratchpad under /tmp), so this worktree and its uncommitted changes can disappear ' +
@@ -94,7 +87,6 @@ export function registerCreateTaskWorktreeTool(
         return errorPayload('NO_SESSION_CONTEXT', `No ${BRAND_NAME} task is bound to this call.`);
       if (context.remoteHostId)
         return errorPayload('UNSUPPORTED_CAPABILITY', 'Task worktrees can only be created for local tasks.');
-      // The worktree belongs to the task; a subagent must not bind one on the parent's behalf.
       if (context.mcpCallerKind === 'descendant')
         return errorPayload('ROOT_REQUIRED', 'Ask the parent agent to create the task worktree.');
       const result = await deps.createTaskWorktree({

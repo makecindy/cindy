@@ -41,7 +41,6 @@ function host(target: Target, command: SharedTaskHostCommand) {
     : window.electronAPI.sharedTask.host(command);
 }
 
-/** Both entry points share one window. Confirmations replace its content, not its identity. */
 export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, initialInvitation, presentation = 'dialog' }: {
   open: boolean; onOpenChange(open: boolean): void; session?: Session; returnFocus?(): void; initialInvitation?: string; presentation?: 'dialog' | 'settings' | 'join';
 }) {
@@ -149,7 +148,6 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         ? { available: true, detail: await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId: item.guestId }) as SharedTaskDetail }
         : await host(item, { action: 'state', sessionId: item.sessionId }) as SharedTaskHostState;
       if (!current()) return;
-      // A list item can expire/reopen while inspected. Do not silently manage its replacement.
       if (result.detail && (result.detail.sessionId !== item.sessionId
           || (item.sharedTaskId && result.detail.sharedTaskId !== item.sharedTaskId))) {
         setState(null); setDetailError('sharedTask.unavailable'); return;
@@ -261,7 +259,6 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       setConfirm(null); await loadDetail(snapshot.target); restore(confirmationOrigin.current);
     } else {
       await window.electronAPI.sharedTask.account({ action: 'leave', sharedTaskId: snapshot.item.sharedTaskId });
-      // A directory read already in flight may still list it; reread after.
       notifySharedTaskMembershipChanged();
       if (!current()) return;
       const peer = sharedTaskHostPeer(snapshot.item.sharedTaskId, snapshot.item.hostDeviceId);
@@ -436,7 +433,6 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const tabLabel = (key: Tab) => t(key === 'join' ? 'sharedTask.joinTab' : key === 'joined' ? 'sharedTask.joinedTab' : 'sharedTask.tabOwned');
   const tabCount = (key: Tab) => key === 'join' ? undefined : (key === 'owned' ? owned : joined)?.length;
   const hub = <>
-    {/* 设置页里是页面级导航，用 UnderlineTabs；弹窗里仍是整行按钮。 */}
     {embedded ? <UnderlineTabs aria-label={t('sharedTask.title')} className="mb-6" value={tab} onValueChange={switchTab} disabled={busy}
       items={tabKeys.map(key => ({ value: key, label: tabLabel(key), count: tabCount(key), id: `shared-task-tab-${key}`, 'aria-controls': `shared-task-panel-${key}` }))} />
     : <div role="tablist" aria-label={t('sharedTask.title')} className="mb-5 flex flex-wrap gap-1 border-b border-[var(--border-default)] pb-4">

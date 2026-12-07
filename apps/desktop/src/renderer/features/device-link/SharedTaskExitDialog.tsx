@@ -15,7 +15,6 @@ export type SharedTaskExitTarget =
   | { kind: 'close'; sharedTaskId: string; title: string; hostDeviceId?: string }
   | { kind: 'leave'; sharedTaskId: string; title: string; peer: string };
 
-/** A single confirmation for menu actions and joined-task management. */
 export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
   target: SharedTaskExitTarget;
   onDismiss(): void;
@@ -43,7 +42,6 @@ export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
     try {
       if (target.kind === 'leave') {
         await window.electronAPI.sharedTask.account({ action: 'leave', sharedTaskId: target.sharedTaskId });
-        // A directory read already in flight may still list it; reread after.
         notifySharedTaskMembershipChanged();
       } else {
         const closed = await closeOwnedSharedTask(target.sharedTaskId, target.hostDeviceId, current);

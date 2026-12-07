@@ -29,7 +29,6 @@ import type { createWireNoteMemory } from './wireNoteMemory.js';
 
 type IpcUserMessage = string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
-/** Launcher-owned IO; the same transaction delivers all accepted steers. */
 export interface MakerSteerTransactionDeps {
   maker: {
     getSession(id: string): Session | null | undefined;
@@ -71,15 +70,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       toolsDisabled?: boolean;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
-      /** coordinator 从队列项透传的手机来源(main 构造,非 wire 输入)。 */
       fromMobileClient?: boolean;
       uiLanguage?: string;
       classicalStyle?: string;
-      /**
-       * 消息来源(coordinator 从队列项透传;直连 maker:steer 只有 IPC 边界按 invoke
-       * context 盖的 sourceDevice,其余字段的 wire 值已被 stripMainOnlySendOpts 剥掉)。
-       * 只用于生成发给模型的说明,不是权限判据。
-       */
       sourceDevice?: unknown;
       sourceOrigin?: unknown;
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
@@ -142,8 +135,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       });
       throwIpcError('INTERNAL', messageText);
     }
-    // Attachment normalization can cross async boundaries. Re-check active turn so
-    // a just-finished turn does not accidentally accept a stale 插话 request.
     log.debug('steer: normalized message', {
       sessionId,
       agentKind: sess.agentKind,
@@ -154,7 +145,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (!sess.isTurnRunning()) {
       throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
     }
-    // Same `[引用说明]` as an ordinary send (steer does not go through the send transaction).
     const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
       ? ((await readReplyQuoteNote(sessionId, so[REPLY_QUOTE_SOURCE_CONTENT]).catch(() => null)) ?? null)
       : null;
@@ -171,8 +161,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
     }
-    // 来源说明与客户端说明同样只进 wire payload(steer 路径的落库由 coordinator 写原话,
-    // 天然不污染原话)。steer 不经 send 事务,两段说明只在这里加一次。
     const steerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
       ? buildWireMessageSourceNote({
           origin: so.sourceOrigin,
@@ -190,8 +178,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const withSteerSourceNote = steerSourceNote
       ? prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)
       : withSteerReplyQuoteNote;
-    // 设备来源只认盖章值(coordinator 透传 / 直连 IPC 边界按 async context 盖);没有设备
-    // 信息时沿用旧手机判据:IPC 直连 steer 时 async context 在;coordinator 投递时靠透传。
     const steerDevice = readWireSourceDevice(so.sourceDevice);
     const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
     const steerNote = steerAllowsEnvironmentNotes
@@ -207,7 +193,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
           classicalStyle: turnClassicalStyleFromSendOpts(so, getMainClassicalStyle()),
         })
       : null;
-    // 环境说明与 send 事务共用同一份去重记忆:插话进的是同一个原生上下文。
     const steerNotePlan = steerAllowsEnvironmentNotes
       ? wireNoteMemory.plan(sessionId, {
           'client-environment': steerNote,
@@ -218,12 +203,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const withSteerNote = steerPlannedNotes['client-environment']
       ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
       : withSteerSourceNote;
-    // Literary styles apply to this input only; do not deduplicate them across turns.
     let steerPayload = steerLanguageNote
       ? prependNoteToWireUserMessage(withSteerNote as HandoffWireMessage, steerLanguageNote)
       : withSteerNote;
-    // The owner's message closed a waiting 代输入 card: tell the agent, on this message only.
-    // Same owner test as the queue's: this runs outside the context that told a guest apart at enqueue.
     const pendingHandoffNote = isOwnerOwnMessage({
       sharedTaskAuthor: so.sharedTaskAuthor,
       sourcePlugin: so.sourcePlugin,
@@ -231,7 +213,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     })
       ? inputHandoffSteerNote(sessionId, message)
       : null;
-    // A native command keeps its first characters: it carries no note, and the note is dropped, not kept for later.
     const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind) ? pendingHandoffNote : null;
     if (pendingHandoffNote && !steerHandoffNote) inputHandoffNoteDelivered(sessionId);
     if (steerHandoffNote) {
@@ -265,10 +246,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
       await so.beforeProviderStart?.();
       sess = readCurrentSteerSession();
-      // 同轮插话也属于新输入。必须在 vendor await 前通知，旧轮可能先于 steer ack 结束。
-      // 共用入口同时覆盖 INPUT_STEER、队列提升和旧 STEER IPC。
       publishUiSessionIntervention(sessionId);
-      // A channel route vouches only for its triggering sender; steered input ends that.
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       await sess.steer(steerPayload as never, {
@@ -312,7 +290,6 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         error: messageText,
       });
       if (err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large') {
-        // The coordinator needs proof of non-delivery to restore the queued images.
         throw err;
       }
       throwIpcError('INTERNAL', messageText);
