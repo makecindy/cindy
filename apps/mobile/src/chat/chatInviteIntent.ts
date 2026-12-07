@@ -28,9 +28,12 @@ function invitationLink(path: string): string | null {
   return parseChatInvitationShareId(path) ? path.trim() : null;
 }
 
-export function chatInviteDedupeKey(link: string): string {
+export function chatInviteDedupeKey(link: string, ownRegion: 'cn' | 'global'): string {
   const address = parseGroupPublicAddress(link);
-  if (address) return `public-group:${address}`;
+  if (address) {
+    const region = groupPublicAddressHostRegion(link);
+    return region && region !== ownRegion ? `public-group:${region}:${address}` : `public-group:${address}`;
+  }
   const shareId = parseChatInvitationShareId(link);
   if (shareId) {
     const region = chatInvitationShareHostRegion(link);

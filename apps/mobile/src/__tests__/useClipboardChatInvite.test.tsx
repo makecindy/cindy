@@ -114,7 +114,7 @@ it('uses content deduplication on Android without an iOS version API', async () 
 });
 it('does not revive a copied public address after opening its native link', async () => {
   const native = 'cindy://public-group/cindy';
-  h.read.mockResolvedValue('https://share.cindy.app/g/cindy');
+  h.read.mockResolvedValue('https://share.cindy.com.cn/g/cindy');
   receiveChatInviteLink(native); await render();
   expect(getChatInviteIntent()?.link).toBe(native); close();
   await state('background'); await state('active');
@@ -124,6 +124,17 @@ it('does not let a dismissed cross-region link swallow the same share ID on this
   const id = 'R'.repeat(32);
   const foreign = `https://share.cindy.app/chat-invite/${id}`;
   const own = `https://share.cindy.com.cn/chat-invite/${id}`;
+  h.read.mockResolvedValue(foreign);
+  receiveChatInviteLink(foreign); await render(); close();
+  await state('background'); await state('active');
+  expect(getChatInviteIntent()).toBeNull();
+  h.version = '2'; h.read.mockResolvedValue(own);
+  await state('background'); await state('active');
+  expect(getChatInviteIntent()?.link).toBe(own);
+});
+it('does not let a dismissed cross-region public address swallow the local one', async () => {
+  const foreign = 'https://share.cindy.app/g/cindy';
+  const own = 'https://share.cindy.com.cn/g/cindy';
   h.read.mockResolvedValue(foreign);
   receiveChatInviteLink(foreign); await render(); close();
   await state('background'); await state('active');
