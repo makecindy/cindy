@@ -854,7 +854,7 @@ export interface ModelSelectorContentBaseProps {
   recordRecentUsage?: boolean;
   quickConfig?: {
     device?: { deviceId: string; name: string | null } | null;
-    onManageDeviceProviders?: (deviceId: string) => void;
+    onManageDeviceProviders?: (deviceId: string, target?: ProvidersNavigationTarget) => void;
   };
   selectedFavoriteUid?: string | null;
   onSessionFavoriteAnchorChange?: (
@@ -1119,9 +1119,14 @@ function ModelSelectorContentView({
   const navigateToProviders = () =>
     onNavigateToProviders?.(browsingShareId ? { shareId: browsingShareId } : undefined);
   const manageDeviceProviders = quickConfig?.onManageDeviceProviders;
-  const remoteProvidersManage = (targetDeviceId: string) =>
+  const remoteProvidersManage = (targetDeviceId: string, shareId: string | null) =>
     manageDeviceProviders && !isScopedPeer(targetDeviceId) && !isProviderShareAgentDeviceId(targetDeviceId)
-      ? { manage: { disabled: interactionDisabled, onClick: () => manageDeviceProviders(targetDeviceId) } }
+      ? {
+          manage: {
+            disabled: interactionDisabled,
+            onClick: () => manageDeviceProviders(targetDeviceId, shareId ? { shareId } : undefined),
+          },
+        }
       : {};
   const [paneElement, setPaneElement] = useState<HTMLDivElement | null>(null);
   const [paneWidth, setPaneWidth] = useState<number | null>(null);
@@ -3718,25 +3723,31 @@ function ModelSelectorContentView({
               : {})}
             {...(quickConfig ? {
               quickConfig: {
-                leading: quickConfig.device && deviceId
+                leading: quickConfig.device
                   ? {
                       kind: 'device' as const,
                       deviceId: quickConfig.device.deviceId,
                       name: quickConfig.device.name,
-                      ...(deviceId === quickConfig.device.deviceId
-                        ? remoteProvidersManage(quickConfig.device.deviceId)
-                        : {}),
+                      ...remoteProvidersManage(
+                        quickConfig.device.deviceId,
+                        providerShareIdOfAgentDeviceId(catalogTargetDeviceId),
+                      ),
                     }
-                  : showProvidersEntry
-                    ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
-                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
-                      ? {
-                          kind: 'device' as const,
-                          deviceId: remoteBrowse.deviceId,
-                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
-                          ...remoteProvidersManage(remoteBrowse.deviceId),
-                        }
-                      : null,
+                  : onNavigateToProviders
+                    ? {
+                        kind: 'connect' as const,
+                        disabled: interactionDisabled,
+                        onClick: navigateToProviders,
+                        ...(remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                          ? {
+                              browsing: {
+                                deviceId: remoteBrowse.deviceId,
+                                name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                              },
+                            }
+                          : {}),
+                      }
+                    : null,
               },
             } : {})}
           />

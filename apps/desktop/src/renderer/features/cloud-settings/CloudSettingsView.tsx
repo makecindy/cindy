@@ -969,7 +969,11 @@ function DeviceLinkSettingsView({
   const name = device
     ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
     : selected;
-  const returnTo: unknown = location.state?.returnTo;
+  const stateReturnTo: unknown = location.state?.returnTo;
+  const [opened, setOpened] = useState({ deviceId: selected, returnTo: stateReturnTo });
+  if (opened.deviceId !== selected || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
+    setOpened({ deviceId: selected, returnTo: stateReturnTo });
+  const returnTo = stateReturnTo ?? (opened.deviceId === selected ? opened.returnTo : undefined);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
