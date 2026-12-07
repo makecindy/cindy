@@ -29,6 +29,8 @@ import { createLogger } from '../logger';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import type { LedgerDb } from './ledger';
+import { reconcileBlobs, type ReconcileReport } from './storageReadCore';
+export type { ReconcileReport } from './storageReadCore';
 
 const log = createLogger('cindy-media-recycler');
 
@@ -44,6 +46,23 @@ export async function recycleClientWallpapers(keepUrls: string[], ext: '.webp' |
       await blobStore.deleteBlobFile(entry.hash, entry.ext, 'client-wallpaper');
   }
   await blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'client-wallpaper');
+}
+
+/** Reclaims unreferenced enterprise custom splash blobs inside the isolated `org-splash` scope. */
+export async function recycleOrgSplashFiles(keepUrls: string[]): Promise<void> {
+  const keep = new Set(
+    keepUrls
+      .map((url) => blobStore.parseOrgSplashUrl(url))
+      .filter((parsed): parsed is { hash: string; ext: string } => parsed !== null)
+      .map((parsed) => `${parsed.hash}${parsed.ext}`),
+  );
+  const { entries } = await blobStore.listBlobFiles('org-splash');
+  for (const entry of entries) {
+    if (!keep.has(`${entry.hash}${entry.ext}`)) {
+      await blobStore.deleteBlobFile(entry.hash, entry.ext, 'org-splash');
+    }
+  }
+  await blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'org-splash');
 }
 
 /** 零引用缓冲期(内部常量,规则 20 隐藏层):入库与最后访问都早于此才候选。 */
@@ -249,43 +268,6 @@ export async function evictCacheBlobs(
 
 // ── 对账(§4:只报不删)────────────────────────────────────────────────────
 
-export interface ReconcileReport {
-  /** 盘上有、账上无(孤魂文件)。刚写入未记账的在途件按 mtime 1h 内豁免。 */
-  orphanFiles: Array<{ absPath: string; bytes: number }>;
-  /** 账上有、盘上无(坏账:引用它的消息会缺图)。 */
-  missingFiles: Array<{ hash: string; ext: string; bytes: number }>;
-  /** 命名不合内容寻址形状的文件/目录。 */
-  strayPaths: string[];
-  /** 写入崩溃残留的 .tmp-* 文件数。 */
-  tmpFileCount: number;
-}
-
-/** 在途写入豁免窗口:writeBlob 与 recordBlob 之间的新文件不算孤魂。 */
-const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
-
-/** 字节仓 × 账本全量互 diff。任何结论都不动数据(账本是命脉,回收必须保守)。 */
-export async function reconcile(db?: LedgerDb): Promise<ReconcileReport> {
-  const [listing, records] = await Promise.all([
-    blobStore.listBlobFiles(),
-    ledger.listAllBlobRecords(db),
-  ]);
-  const onDisk = new Map(listing.entries.map((e) => [`${e.hash}${e.ext}`, e]));
-  const inLedger = new Map(records.map((r) => [`${r.hash}${r.ext}`, r]));
-  const now = Date.now();
-  const report: ReconcileReport = {
-    orphanFiles: [],
-    missingFiles: [],
-    strayPaths: listing.strayPaths,
-    tmpFileCount: listing.tmpFiles.length,
-  };
-  for (const [key, entry] of onDisk) {
-    if (inLedger.has(key)) continue;
-    if (now - entry.mtimeMs < ORPHAN_MIN_AGE_MS) continue;
-    report.orphanFiles.push({ absPath: entry.absPath, bytes: entry.bytes });
-  }
-  for (const [key, record] of inLedger) {
-    if (onDisk.has(key)) continue;
-    report.missingFiles.push(record);
-  }
-  return report;
+export function reconcile(db?: LedgerDb): Promise<ReconcileReport> {
+  return reconcileBlobs(blobStore, db);
 }

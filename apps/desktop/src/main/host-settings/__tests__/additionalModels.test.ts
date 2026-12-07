@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 const context = vi.hoisted(() => ({ root: '', owner: 'first', generation: 1, pending: false,
   connected: true, modelsPerAgent: 1, routeStamp: '1:0', catalogRevision: 1,
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
@@ -53,7 +54,8 @@ vi.mock('../../cindy-brain/index.js', () => ({ getHostPluginPreferenceContext: (
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
 vi.mock('../../utility-model/textOneshotPinOptions.js', () => ({ buildTextOneshotPinOptions: () => [{ id: 'fixture-pin', label: 'Fixture Auxiliary Model' }] }));
-vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: () => false }));
+const canClaimLegacy = vi.hoisted(() => vi.fn(() => false));
+vi.mock('../../ownerNamespaceMigration.js', () => ({ isLegacyOwnerNamespaceClaimedByOtherOwner: () => true, hasExclusiveSharedLegacyUserDataAccess: () => false, hasLegacyOwnerNamespaceClaim: canClaimLegacy }));
 
 import { configureHostSettingsApplication, getHostSettings, getHostSettingsOperation, updateHostSettings } from '../index.js';
 import { normalizeHostSettingsChange, type HostSettingsDomain, type HostSettingsUpdate } from '../../../shared/hostSettings.js';
@@ -303,6 +305,20 @@ it('reports an IM domain as unavailable on host-settings v1 when a plugin engine
     'feishu',
   );
   expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({ status: 'unavailable', revision: null });
+});
+
+it('does not let a desktop settings reset fall back to a claimed legacy document', async () => {
+  const legacy = path.join(context.root, 'im-default-settings.json');
+  await updateHostSettings(caller, await request('imFeishu', { set: { permissionMode: 'plan' } }));
+  fs.writeFileSync(legacy, JSON.stringify({ permissionMode: 'ask' }));
+  fs.writeFileSync(path.join(context.root, '.owner-namespace-claim-v1.json'), JSON.stringify({
+    version: 1, ownerKey: dataOwnerStorageKey(context.owner), complete: true,
+  }));
+
+  canClaimLegacy.mockReturnValueOnce(true);
+  expect(await updateHostSettings(caller, await request('imFeishu', { clear: ['permissionMode'] }))).toMatchObject({ saved: true });
+  expect(fs.existsSync(legacy)).toBe(false);
+  expect(await getHostSettings(caller, 'imFeishu')).toMatchObject({ status: 'ready', isCustomized: false });
 });
 
 it('preserves modelGroup on effort-only IM updates and clears modelGroup on default reset', async () => {

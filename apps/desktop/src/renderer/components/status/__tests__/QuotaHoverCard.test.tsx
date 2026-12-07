@@ -2,6 +2,8 @@
 
 import { fireEvent, isInaccessible, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { CAPACITY_WEEKLY_POOL_KEY } from '@cindy/maker-shared/subscription-capacity';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
 
@@ -1082,4 +1084,122 @@ it('renders returned Kimi windows without a fabricated empty state or token tota
   expect(screen.getByText('剩余 100%')).toBeTruthy();
   expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(2);
+});
+
+// Regression / unit: routing map and multi-member QuotaHoverCards receive `pool` so they render
+// dual-layer summary bars when all accounts are 5h-blocked, member capacity shares, pool-total
+// expiring percentage, and the recovery forecast.
+it('renders dual-layer pool summary, member shares, pool-total expiring %, and recovery forecast when pool is provided', () => {
+  const pool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 2 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 3 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 50, windowMinutes: 10_080, resetsAtMs: NOW_MS + 10 * 3_600_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 0%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 100 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 100 } },
+        ],
+        expiring: [
+          { key: 'pro', name: 'Claude Pro', remaining: 50, resetsAt: Math.round((NOW_MS + 10 * 3_600_000) / 1000), level: 'warn' },
+        ],
+      }}
+      pool={pool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.getByTestId('quota-pool-summary')).toBeTruthy();
+  expect(screen.getByTestId('quota-recovery')).toBeTruthy();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
+  expect(screen.getByTestId('quota-expiring').textContent).toContain('modelGroups.balance.expiringTotal');
+  expect(screen.getByTestId('quota-expiring').textContent).not.toContain('modelGroups.balance.expiringHint');
+});
+
+it.each([90, 100])('does not show an uncalibrated short token amount unless it is known to be zero (short utilization %s)', (utilization) => {
+  const pool = computeWeightedQuotaPool([{
+    id: 'claude', name: 'Claude', family: 'claude',
+    usage: { claude: {
+      fiveHour: { utilization, resetsAt: NOW_MS / 1000 + 3600 },
+      sevenDay: { utilization: 20, resetsAt: NOW_MS / 1000 + 86_400 },
+    } },
+    capacity: [{
+      poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: 10_080, status: 'ready',
+      fullUsd: 500, fullTokens: 1_000_000_000, remainingUsd: 400, remainingTokens: 800_000_000,
+      remainingPercent: 80, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: NOW_MS,
+    }],
+  }], NOW_MS);
+  render(<UsageCard account={{ title: 'Claude', windows: [
+    { key: 'short', title: '5 小时', showRemaining: true, window: { utilization } },
+  ] }} pool={pool} nowMs={NOW_MS} />);
+  expect(screen.queryByText('modelGroups.balance.tokensRemainingPartial')).toBeNull();
+  expect(pool.usableNowPercent).toBe(utilization === 100 ? 0 : 80);
+  expect(screen.queryAllByText('modelGroups.balance.tokensRemaining')).toHaveLength(utilization === 100 ? 1 : 0);
+  expect(pool.totalUsableTokens).toBe(utilization === 100 ? 0 : null);
+});
+
+it('hides the recovery block for a healthy pool whose resets are more than 5 hours away', () => {
+  const healthyPool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 4 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: 'weekly', remainingPercent: 70, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 79%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 20 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 30 } },
+        ],
+      }}
+      pool={healthyPool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.queryByTestId('quota-recovery')).toBeNull();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
 });

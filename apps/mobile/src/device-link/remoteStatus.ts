@@ -4,6 +4,7 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
   remoteCreateEngineFailureReason,
+  TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
 } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLinkStatus } from '@cindy/device-link';
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -11,7 +12,11 @@ import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
 import { knownMobileDeviceName } from './deviceName';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
+import { isBlockingConnectionIssue } from '@/components/connectionBannerVisibility';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import type { OutboxCreationFailureKind } from '@/session/durableOutbox';
+
+export type { OutboxCreationFailureKind };
 
 export {
   formatRemoteError,
@@ -46,7 +51,7 @@ const CONNECTION_ISSUE_COPY_KEYS: Record<
 };
 
 /**
- * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被主人移出或中转已停用),与 Cindy 登录无关:
+ * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被用户移出或中转已停用),与 Cindy 登录无关:
  * 不能沿用「请重新登录」,改为指向设置里的「切回官方中转」。
  */
 function isSelfHostedRelayRemoval(kind: DeviceLinkConnectionIssueKind): boolean {
@@ -64,8 +69,9 @@ export function connectionIssueHint(kind: DeviceLinkConnectionIssueKind): string
   return i18n.t(CONNECTION_ISSUE_COPY_KEYS[kind].hint);
 }
 
-/** Shared by Home and detail banners. Only native evidence blames the phone;
- * only an online service's device verdict blames the computer. */
+/** Shared by Home and detail banners. Phone network drops, transient reconnects,
+ * and unresponsive probes stay optimistic; only blocking connection issues and
+ * confirmed remote computer offline verdicts surface a health banner. */
 export function connectionHealthCopy(input: {
   network: LocalNetworkStatus;
   status: DeviceLinkStatus;
@@ -73,20 +79,15 @@ export function connectionHealthCopy(input: {
   deviceDisconnected?: boolean;
   deviceUnresponsive?: boolean;
 }): { title: string; hint: string } | null {
-  if (input.network === 'unavailable') {
-    return { title: i18n.t('deviceLink.localNetwork.title'), hint: i18n.t('deviceLink.localNetwork.hint') };
-  }
-  if (input.issue && (input.status !== 'online' || input.issue.kind === 'unstable')) {
-    return { title: connectionIssueTitle(input.issue.kind), hint: connectionIssueHint(input.issue.kind) };
-  }
+  if (input.network === 'unavailable') return null;
   if (input.status !== 'online') {
-    return { title: i18n.t('deviceLink.serviceConnection.title'), hint: i18n.t('deviceLink.serviceConnection.hint') };
+    if (isBlockingConnectionIssue(input.issue)) {
+      return { title: connectionIssueTitle(input.issue!.kind), hint: connectionIssueHint(input.issue!.kind) };
+    }
+    return null;
   }
   if (input.deviceDisconnected) {
     return { title: i18n.t('deviceLink.cachedHistory.title'), hint: i18n.t('deviceLink.cachedHistory.hint') };
-  }
-  if (input.deviceUnresponsive) {
-    return { title: i18n.t('deviceLink.deviceUnresponsiveTitle'), hint: i18n.t('deviceLink.deviceUnresponsiveHint') };
   }
   return null;
 }
@@ -193,6 +194,39 @@ export function describeOutboxEnqueueRefusal(error: unknown): string | undefined
   return reason ? i18n.t(`session.outbox.${reason}`) : undefined;
 }
 
+const RETRYABLE_UPLOAD_AND_LINK_CODES = new Set([
+  'SESSION_REFERENCE_OFFLINE',
+  'REQUEST_TIMEOUT',
+  'NETWORK_UNAVAILABLE',
+  'UPLOAD_RETRYABLE_HTTP',
+  'PEER_RESET',
+  'FILE_PEER_TIMEOUT',
+  'FILE_PEER_UNAVAILABLE',
+  'FILE_PEER_CLOSED',
+  'FILE_PEER_CHANGED',
+]);
+
+function isAutoRecoveringSingleError(error: unknown): boolean {
+  if (!error) return false;
+  if (typeof error === 'object') {
+    const obj = error as { code?: unknown; retryable?: unknown };
+    if (obj.retryable === true) return true;
+    if (typeof obj.code === 'string' && RETRYABLE_UPLOAD_AND_LINK_CODES.has(obj.code)) return true;
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes('SESSION_REFERENCE_OFFLINE')
+    // 桌面端 fail-closed：持久消息 / input coordinator 暂时无法完成 clientId
+    // 去重核验。原消息必须留在 outbox 等状态恢复，不能让用户换 id 重发。
+    || message.includes('REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE')
+    || message.includes('FILE_PEER_TIMEOUT')
+    || message.includes('FILE_PEER_UNAVAILABLE')
+    || message.includes('FILE_PEER_CLOSED')
+    || message.includes('FILE_PEER_CHANGED')
+    || isExpoAndroidDnsFailure(message)
+    || isTransientRemoteError(error)
+    || isDeviceUnresponsiveRemoteError(error);
+}
+
 /**
  * 连接恢复中的错误不会转成用户手动处理的失败态。
  *
@@ -201,15 +235,65 @@ export function describeOutboxEnqueueRefusal(error: unknown): string | undefined
  * 等熔断关闭，而不是让用户重发。
  */
 export function isAutoRecoveringRemoteError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  return code === 'SESSION_REFERENCE_OFFLINE'
-    || message.includes('SESSION_REFERENCE_OFFLINE')
-    // 桌面端 fail-closed：持久消息 / input coordinator 暂时无法完成 clientId
-    // 去重核验。原消息必须留在 outbox 等状态恢复，不能让用户换 id 重发。
-    || message.includes('REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE')
-    || isTransientRemoteError(error)
-    || isDeviceUnresponsiveRemoteError(error);
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current; depth += 1) {
+    if (isAutoRecoveringSingleError(current)) return true;
+    if (typeof current !== 'object' || !('cause' in current)) break;
+    const next = (current as { cause?: unknown }).cause;
+    if (!next || next === current) break;
+    current = next;
+  }
+  return false;
+}
+
+/** Structured terminal creation error so [sessionId].tsx can offer in-place recovery actions. */
+export class OutboxCreationError extends Error {
+  readonly failureKind: OutboxCreationFailureKind;
+  readonly cause?: unknown;
+
+  constructor(kind: OutboxCreationFailureKind, message: string, cause?: unknown) {
+    super(message);
+    this.name = 'OutboxCreationError';
+    this.failureKind = kind;
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
+export function classifyOutboxCreationFailure(error: unknown): OutboxCreationFailureKind {
+  if (error instanceof OutboxCreationError) return error.failureKind;
+  const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
+  if (parseAgentAuthError(formatted)) return 'auth';
+  const engineReason = remoteCreateEngineFailureReason(formatted);
+  if (engineReason === 'binary_not_ready' || engineReason === 'pi_selection_invalid') return 'model';
+  if (/MODEL_HIDDEN|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|INVALID_MODEL|PROVIDER_NOT_FOUND|UNKNOWN_MODEL/i.test(formatted)) {
+    return 'model';
+  }
+  if (/worktree/i.test(formatted)) return 'worktree';
+  if (/workingDir|WORKING_DIR|ENOENT|ENOTDIR|not a directory/i.test(formatted)) return 'workspace';
+  return 'other';
+}
+
+const RAW_WIRE_ERROR_PREFIX_RE = /^\[[A-Z0-9_]+\]\s/;
+
+/** Format an outbox failure string for UI display without leaking raw wire error prefixes. */
+export function humanizeOutboxFailureError(error: string | null | undefined, deviceName?: string): string | null {
+  if (!error) return null;
+  if (isExpoAndroidDnsFailure(error)) return i18n.t('apiErrors.networkUnavailable', { webHint: '' });
+  if (isAutoRecoveringRemoteError(error)) return humanizeRemoteError(error, deviceName);
+  const refusal = describeOutboxEnqueueRefusal(error);
+  if (refusal) return refusal;
+  const auth = describeAgentAuthError(error);
+  if (auth) return auth;
+  const engine = describeCreateEngineFailure(error, deviceName);
+  if (engine) return engine;
+  const runtime = localizedRuntimeErrorCopy(error);
+  if (runtime) return runtime;
+  const stable = localizedStableRemoteError(error, deviceName);
+  if (stable) return stable;
+  if (RAW_WIRE_ERROR_PREFIX_RE.test(error.trim())) {
+    return humanizeRemoteError(error, deviceName);
+  }
+  return error;
 }
 
 /**
@@ -263,6 +347,7 @@ function localizedStableRemoteError(error: string, deviceName?: string): string 
   if (error.includes('PRECONDITION_FAILED')) {
     if (error.includes('ACCOUNT_CHANGED')) return i18n.t('deviceLink.remoteError.accountChanged');
     if (error.includes('OFFER_EXPIRED')) return i18n.t('deviceLink.remoteError.offerExpired');
+    if (error.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)) return i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked');
     return i18n.t('deviceLink.remoteError.preconditionFailed');
   }
   if (isExpoAndroidDnsFailure(error) || isTransientRemoteError(error)) {

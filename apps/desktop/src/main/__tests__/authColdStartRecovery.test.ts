@@ -80,6 +80,7 @@ const names = new Set([
   'waitForColdStartRetry',
   'stopColdStartRecovery',
   'runLoginAction',
+  'getLoginState',
   // Sign-in entries whose temporary hostNotStartedInClientMode block was lifted in §3.5.
   'dispatchLoginAction',
   'enterLocalMode',
@@ -147,7 +148,7 @@ ${source.statements
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('))
   .join('\n')}
 return {
-  fetch: apiFetch, start: initialize, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
+  fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
   manualLogin: () => runLoginAction({ type: 'discover', identifier: 'test@example.invalid' }),
   state: snapshotAuthState,
   useProductionCandidates: () => { readStoredRefreshTokenCandidates = productionReadStoredRefreshTokenCandidates; },
@@ -323,6 +324,8 @@ function setup(random = 0) {
     readActiveVaultRefreshCandidate: vi.fn((): { accountKey: string; realm: string; refreshToken: string } | null => null),
     clearConfirmedDeadRefreshTokens: clear,
     resetActiveAuthRealmToBuild: vi.fn(),
+    app: { getPath: () => 'test-user-data' },
+    clearActiveDesktopOrgSplash: vi.fn(),
     isPassiveSharedUserDataInstance: vi.fn(() => false),
     canRestoreAuthSessionForMembership: () => true,
     getActiveAppSession: () => ({ mode: 'signed-out', dataOwnerId: null }),
@@ -340,6 +343,7 @@ function setup(random = 0) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     scheduleCanaryFlagSync: vi.fn(),
     scheduleXdOrgBetaDefault: vi.fn(),
+    scheduleDesktopOrgSplashSync: vi.fn(),
     notifyAccessTokenRefreshed: vi.fn(),
     mergeMembershipWithExisting: (membership: unknown) => membership,
     getProviderSecretStore: () => ({ reconcileOwner: vi.fn(), invalidateCaches: vi.fn() }),
@@ -447,6 +451,7 @@ describe('saved login recovery after startup network failure', () => {
     await vi.waitFor(() => expect(h.deps.watchCloudGuestReconnect).toHaveBeenCalledOnce());
     const options = h.deps.watchCloudGuestReconnect.mock.calls[0][5];
     expect(options.prepare()).toEqual(expect.any(Function));
+    await expect(h.getLoginState()).resolves.toEqual({ success: true, state: { step: 'identifier' } });
   });
 
   it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {
@@ -507,11 +512,27 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.saved.session.refreshToken).toBe('test-refresh');
   });
 
+  it('shows ordinary sign-in on first use and immediately after logout during recovery', async () => {
+    const ordinary = { success: true, state: { step: 'identifier' } };
+    const firstUse = setup();
+    firstUse.saved.session = null;
+    await expect(firstUse.getLoginState()).resolves.toEqual(ordinary);
+
+    const h = setup();
+    const pending = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await pending;
+    h.logoutForTest();
+    await expect(h.getLoginState()).resolves.toEqual(ordinary);
+  });
+
   it('retry wakes a network backoff and reuses the saved session immediately', async () => {
     const h = setup();
     void h.start();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(h.request).toHaveBeenCalledTimes(1);
+    await expect(h.getLoginState()).resolves.toMatchObject({ state: { step: 'identifier', canRetrySavedLogin: true } });
+    h.loadProviders.mockClear();
     h.request.mockResolvedValue(h.ok);
     await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
     expect(h.request).toHaveBeenCalledTimes(2);
@@ -1704,7 +1725,9 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       h.saved.session.refreshToken = 'test-newer-resource';
       h.request.mockResolvedValue(h.ok);
     } else {
+      h.deps.clearActiveDesktopOrgSplash.mockClear();
       h.clearRuntimeAuth();
+      expect(h.deps.clearActiveDesktopOrgSplash).toHaveBeenCalledExactlyOnceWith('test-user-data');
       h.request.mockResolvedValue({ ok: false, status: 0, data: null });
     }
     await vi.advanceTimersByTimeAsync(122_500);

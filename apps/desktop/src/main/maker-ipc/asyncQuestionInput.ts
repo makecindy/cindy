@@ -1,0 +1,80 @@
+import { createHash } from 'node:crypto';
+import type { Maker, Session, SendOrigin, AskUserQuestionImageAttachment } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import type { AgentInputCoordinator } from './agent-input-coordinator.js';
+import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+
+type SharedTask = NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['sharedTask'];
+type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
+  meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
+  files?: AgentInputQueuedMessage['files'] };
+
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, stampOrigin, noteAsyncQuestionReplyClientId }: {
+  maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
+  inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
+    'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
+  buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
+  stampOrigin(item: AgentInputQueuedMessage, sharedTask: SharedTask): AgentInputQueuedMessage;
+  noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
+}) {
+  return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
+    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+    const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
+    const inputGeneration = inputCoordinator.getGeneration(session.id);
+    // Stop aborts this boundary without bumping the generation, so capture it before any await.
+    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
+    await inputCoordinator.ensureQueueRestored(session.id);
+    const assertCurrent = () => {
+      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
+      if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
+      if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
+    };
+    const meta = await maker.getSessionMeta(session.id);
+    assertCurrent();
+    if (!meta) throw new Error('Question session is no longer available');
+    const hash = createHash('sha256').update(text);
+    if (attachments?.length) {
+      hash.update('\0');
+      hash.update(JSON.stringify(attachments.map((file) => [
+        file.url ?? '',
+        file.path,
+        file.name,
+        file.size,
+        file.mimeType,
+        file.annotated === true,
+        file.base64 ? file.base64.length : 0,
+      ])));
+    }
+    const digest = hash.digest('hex');
+    // The question card already shows this answer: history keeps the readable copy for
+    // search, previews and older clients, and this identity keeps it out of the conversation.
+    let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
+      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
+      ...(attachments?.length ? { files: attachments } : {}) });
+    item = stampOrigin(item, sharedTask);
+    assertCurrent();
+    const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
+    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
+    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
+      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
+        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
+      });
+      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
+      if (outcome === 'steered' || outcome === 'queued') {
+        noteAsyncQuestionReplyClientId(requestId, item.clientId);
+        return;
+      }
+      if (outcome === 'rejected') throw new Error('Question answer was not accepted');
+    }
+    assertCurrent();
+    inputCoordinator.enqueue(session.id, item);
+    noteAsyncQuestionReplyClientId(requestId, item.clientId);
+    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
+    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
+    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
+      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
+  };
+}

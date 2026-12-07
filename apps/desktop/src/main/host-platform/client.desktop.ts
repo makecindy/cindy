@@ -1,3 +1,6 @@
+import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
+import { registeredDesktopClientId } from '../devStartupStatus.js';
+import { runSshWindowRequest } from './ssh-window.desktop.js';
 import { checkForwardedProjectWrite } from './project-writes.desktop.js';
 import { app, webContents } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +18,7 @@ import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maint
 
 /** Only Main owns this socket and its bearer. It delegates to the existing signed
  * input and embedded browser implementations, not a second input coordinator. */
-export function connectHostPlatformClient(config: HostDelegationConfig) {
+export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -67,7 +70,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
           throw Error('PLATFORM_OWNER_CHANGED');
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null };
+        const registrationId = registeredDesktopClientId();
+        return { protocol: 1, id, pid: process.pid, frozen: pause !== null,
+          ...(registrationId && { sshWindowRegistrationId: registrationId }),
+        };
       }
       if (!ownerId) throw Error('PLATFORM_IDENTITY_REQUIRED');
       check(); signal.throwIfAborted();
@@ -100,6 +106,16 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'ssh.window-confirmation': {
+          if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId
+            || value.registrationId !== registeredDesktopClientId()) {
+            throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          }
+          const answer = await runSshWindowRequest(getMainWindow?.(), value.request, signal);
+          check(); signal.throwIfAborted();
+          if (value.registrationId !== registeredDesktopClientId()) throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          return { nonce: value.nonce, ownerId, answer };
+        }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();

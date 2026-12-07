@@ -33,6 +33,8 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var engineStartedAt = 0.0
   private var isCapturing = false
   private var allowBackgroundCapture = false
+  private var interruptionReason: UInt?
+  private var awaitingResumedChunk = false
   private var interruptedVoiceCall = false
   private var voiceCaptureMutedBeforeInterruption = false
   private var voicePlaybackSampleRate = 24_000.0
@@ -82,6 +84,8 @@ public class XdtMobileRealtimeAudioModule: Module {
           "inputPortTypes": session.currentRoute.inputs.map { $0.portType.rawValue },
           "inputSampleRate": session.sampleRate,
           "inputChannels": session.inputNumberOfChannels,
+          "sessionCategory": session.category.rawValue,
+          "sessionMode": session.mode.rawValue,
           "ioBufferDurationMs": session.ioBufferDuration * 1000,
           "sessionActivatedAt": self.sessionActivatedAt,
           "engineStartedAt": self.engineStartedAt,
@@ -281,6 +285,8 @@ public class XdtMobileRealtimeAudioModule: Module {
       return
     }
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -444,6 +450,12 @@ public class XdtMobileRealtimeAudioModule: Module {
       recentChunks.append(chunk)
       if recentChunks.count > 128 { recentChunks.removeFirst() }
       if emit {
+        if awaitingResumedChunk {
+          chunk["resumedAfterInterruption"] = true
+          chunk["interruptionReason"] = interruptionReason
+          awaitingResumedChunk = false
+          interruptionReason = nil
+        }
         let payload = chunk
         DispatchQueue.main.async { [weak self] in self?.sendEvent(onAudioChunk, payload) }
       }
@@ -466,6 +478,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     collectChunksLocked(emit: false)
     isCapturing = false
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -479,10 +493,15 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func emitError(_ message: String) {
-    let id = captureId
+  private func emitError(_ message: String, interruptionOutcome: String? = nil) {
+    var fields: [String: Any] = ["message": message, "captureId": captureId]
+    if let interruptionOutcome {
+      fields["interruptionOutcome"] = interruptionOutcome
+      fields["interruptionReason"] = interruptionReason
+    }
+    let payload = fields
     DispatchQueue.main.async { [weak self] in
-      self?.sendEvent(onAudioError, ["message": message, "captureId": id])
+      self?.sendEvent(onAudioError, payload)
     }
   }
 
@@ -548,6 +567,7 @@ public class XdtMobileRealtimeAudioModule: Module {
           if rawReason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue {
             return
           }
+          self.interruptionReason = rawReason
           // Pause cleanly for transient interruptions (e.g. CarPlay turn-by-turn navigation
           // prompts) and auto-resume when iOS delivers `.ended` with `.shouldResume`.
           if self.isCapturing {
@@ -564,7 +584,7 @@ public class XdtMobileRealtimeAudioModule: Module {
             guard let self, self.interruptedVoiceCall else { return }
             self.interruptedVoiceCall = false
             self.interruptionTimeoutWorkItem = nil
-            self.emitError("Realtime voice input was interrupted by the system.")
+            self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "timed_out")
             self.stopCaptureLocked(deactivateImmediately: true)
           }
           self.interruptionTimeoutWorkItem = timeout
@@ -588,7 +608,7 @@ public class XdtMobileRealtimeAudioModule: Module {
         self.interruptedVoiceCall = false
         self.cancelInterruptionTimeoutLocked()
         guard shouldResume else {
-          self.emitError("Realtime voice input was interrupted by the system.")
+          self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "resume_denied")
           self.stopCaptureLocked(deactivateImmediately: true)
           return
         }
@@ -614,13 +634,14 @@ public class XdtMobileRealtimeAudioModule: Module {
         playbackSampleRate: voicePlaybackSampleRate,
         allowCarRouteFallback: isCarAudioRoute(session)
       )
+      awaitingResumedChunk = true
       capture.captureMuted = voiceCaptureMutedBeforeInterruption
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
-      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)")
+      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)", interruptionOutcome: "resume_failed")
       stopCaptureLocked(deactivateImmediately: true)
     }
   }

@@ -22,7 +22,11 @@ import {
  */
 
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups';
+import {
+  sanitizeLocalCustomModelGroupSelection,
+  sanitizeModelGroupSelection,
+  type ModelGroupSelection,
+} from '../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -94,6 +98,8 @@ export interface VendorPrefs {
  */
 export interface CollabWorkerConfig {
   role: string;
+  /** 可选：首个 Worker 绑定已有本地伙伴（不跨重启持久化，与 initialTask 同口径）。 */
+  botId?: string;
   model: string;
   modelGroup?: string;
   effort?: Effort;
@@ -1980,6 +1986,65 @@ let pendingLocalPluginEngineNavigation = false;
 export function consumePendingLocalPluginEngineNavigation(): boolean {
   if (!pendingLocalPluginEngineNavigation) return false;
   pendingLocalPluginEngineNavigation = false;
+  return true;
+}
+
+/**
+ * device-link 被控端：应用控制端写穿的新建任务自定义路由偏好。
+ * - `selection === null`：清除当前新建默认的自定义路由，保留底层模型与窗口本地目标。
+ * - `selection = { type: 'route', id }`：校验为本机自定义路由后写入默认，清除互斥的插件模型/
+ *   插件引擎/远程模型覆盖，不改写当前窗口的 device-link / SSH 临时任务目标。
+ */
+export function applyRemoteDraftModelGroupPreference(
+  selection: { type: 'route'; id: string } | null,
+): boolean {
+  rebaseStoredDefaultTuplePreference();
+  if (selection === null) {
+    if (currentDraft.modelGroup === null) return false;
+    currentDraft = {
+      ...currentDraft,
+      modelGroup: null,
+    };
+    scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+    emit();
+    return true;
+  }
+  const valid = sanitizeLocalCustomModelGroupSelection(selection);
+  if (!valid) return false;
+  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const alreadyActive =
+    currentDraft.modelGroup?.type === 'route'
+    && currentDraft.modelGroup.id === valid.id
+    && !currentDraft.modelGroup.deviceId
+    && currentDraft.pluginModel === null
+    && currentDraft.pluginEngine === null
+    && !currentDraft.pluginEngineSourcePinned
+    && !currentDraft.remoteModelChoice
+    && currentDraft.sourcePinned === false
+    && currentDraft.defaultTupleCustomized
+    && currentDraft.defaultTupleSelectionCustomized
+    && (!isLocalTaskDraft || currentDraft.agentDeviceId === null);
+  if (alreadyActive) return false;
+  const clearedRemoteDefault =
+    Boolean(currentDraft.remoteModelChoice) || Boolean(currentDraft.pluginEngine);
+  const next: NewMakerDraft = {
+    ...currentDraft,
+    modelGroup: valid,
+    sourcePinned: false,
+    pluginModel: null,
+    pluginEngine: null,
+    pluginEngineSourcePinned: false,
+    defaultTupleCustomized: true,
+    defaultTupleSelectionCustomized: true,
+    ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+    ...(clearedRemoteDefault && currentDraft.localBuiltinVendor
+      ? { vendor: currentDraft.localBuiltinVendor }
+      : {}),
+  };
+  delete next.remoteModelChoice;
+  currentDraft = next;
+  scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+  emit();
   return true;
 }
 

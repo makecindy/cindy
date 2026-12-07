@@ -47,7 +47,16 @@ import { agentSenderFileContext, findSenderWorker } from '../agentMessageSender'
 import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 
 function Location() {
-  return <output data-testid="location">{useLocation().pathname}</output>;
+  const loc = useLocation();
+  const jump = (loc.state as { searchJump?: { sessionId?: string; messageClientId?: string } } | null)?.searchJump;
+  return (
+    <output
+      data-testid="location"
+      data-search-jump={jump ? `${jump.sessionId}:${jump.messageClientId}` : ''}
+    >
+      {loc.pathname}
+    </output>
+  );
 }
 
 function renderRow(
@@ -170,7 +179,7 @@ describe('agent messages in a collaboration', () => {
     const workerOpen = screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' });
     expect(workerOpen.hasAttribute('data-split-pane-route-action')).toBe(false);
     fireEvent.click(workerOpen);
-    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1' });
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1', searchJump: null });
     cleanup();
 
     vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });
@@ -183,6 +192,69 @@ describe('agent messages in a collaboration', () => {
     fireEvent.click(taskOpen);
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9'));
     expect(reportNavigation).toHaveBeenCalledWith('lead-9', 'lead-9');
+  });
+
+  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
+  // Orca sender actions forward senderMessageClientId into local/remote Worker searchJump and Lead route state.
+  it('forwards senderMessageClientId when opening local Worker, remote Worker, or Lead source', async () => {
+    mocks.workers = [
+      { workerId: 'w-local', sessionId: 'worker-1', role: 'frontend' },
+      {
+        workerId: 'w-remote',
+        sessionId: 'proxy-w-2',
+        role: 'qa',
+        executionDevice: { deviceId: 'dev-b', remoteSessionId: 'remote-w-2' },
+      },
+    ];
+    renderRow(report('local done'), {
+      kind: 'orca',
+      senderLabel: 'frontend',
+      senderSessionId: 'worker-1',
+      senderMessageClientId: 'w1-turn-5',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', {
+      focusWorkerSessionId: 'worker-1',
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId: 'worker-1',
+        messageId: 'w1-turn-5',
+        messageIdKind: 'clientId',
+        messageClientId: 'w1-turn-5',
+      },
+    });
+    cleanup();
+    mocks.reveal.mockClear();
+
+    renderRow(report('remote done'), {
+      kind: 'orca',
+      senderLabel: 'qa',
+      senderSessionId: 'dev-b::remote-w-2',
+      senderMessageClientId: 'rw2-turn-8',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' }));
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', {
+      focusWorkerSessionId: 'proxy-w-2',
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId: 'remote-w-2',
+        messageId: 'rw2-turn-8',
+        messageIdKind: 'clientId',
+        messageClientId: 'rw2-turn-8',
+      },
+    });
+    cleanup();
+
+    vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });
+    renderRow(JSON.stringify({ orcaSource: 'lead', content: 'please do' }), {
+      kind: 'orca',
+      senderLabel: 'Lead',
+      senderSessionId: 'lead-9',
+      senderMessageClientId: 'lead-turn-2',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.agentSender.openTask' }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cc-agent/lead-9'));
+    expect(screen.getByTestId('location').getAttribute('data-search-jump')).toBe('lead-9:lead-turn-2');
   });
 
   it.each([

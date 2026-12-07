@@ -28,12 +28,12 @@ export async function ensureOpenedProjectGit(row: {
   workingDir: string | null | undefined;
   workspaceKind: string | null | undefined;
   remoteHostId: string | null | undefined;
-}): Promise<void> {
+}, assertCurrent?: () => void): Promise<void> {
   const safety = readGitSafetySettings();
   await ensureProjectGitInitialized({ workingDir: row.workingDir, workspaceKind: row.workspaceKind,
     remoteHostId: row.remoteHostId ?? null, sessionId: row.id,
     autoSnapshotEnabled: safety.autoSnapshotEnabled,
-    autoInitProjectGit: safety.autoInitProjectGit, source: 'session-open' });
+    autoInitProjectGit: safety.autoInitProjectGit, source: 'session-open', assertCurrent });
 }
 
 /**

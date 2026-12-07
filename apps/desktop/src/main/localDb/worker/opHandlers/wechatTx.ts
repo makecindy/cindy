@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import type Database from 'better-sqlite3';
 
+import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } from '../../client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
   WechatCommitPollBatchResult,
   WechatCommitTerminalResult,
+  WechatExpiryHistoryRow,
+  WechatExpiryScanResult,
   WechatInboxStatus,
   WechatLeasedTask,
   WechatMarkOutboxDeliveredResult,
@@ -134,6 +137,11 @@ export function wechatCommitPollBatch(
       };
     }
 
+    // A poll can win the race with the delivery loop when the client wakes.
+    // Create due receipts before queue admission and before refreshing their contexts.
+    const history = payload.expiryNotice === undefined
+      ? []
+      : expirePendingTasks(db, bindingEpoch, now, payload.expiryNotice).history;
     let queuedTasks = Number(
       db
         .prepare(
@@ -237,9 +245,24 @@ export function wechatCommitPollBatch(
       insertedTaskIds,
       duplicateTaskIds,
       rejectedTaskIds,
+      ...(history.length ? { history } : {}),
     };
   });
   return transaction();
+}
+
+export function wechatExpirePendingTasks(db: Database.Database, args: unknown): WechatExpiryScanResult {
+  const payload = asRecord(args, 'wechatExpirePendingTasks args');
+  const bindingEpoch = expectId(payload.bindingEpoch, 'bindingEpoch');
+  const now = expectTimestamp(payload.now, 'now');
+  return db.transaction(() => {
+    const { history } = expirePendingTasks(db, bindingEpoch, now, payload.expiryNotice);
+    const nextExpiryAt = db.prepare(
+      `SELECT MIN(expires_at) FROM wechat_inbox
+       WHERE binding_epoch = ? AND status IN ('pending', 'dispatching')`,
+    ).pluck().get(bindingEpoch) as number | null;
+    return { nextExpiryAt, history };
+  })();
 }
 
 export function wechatLeaseNextTask(db: Database.Database, args: unknown): WechatLeasedTask | null {
@@ -252,7 +275,6 @@ export function wechatLeaseNextTask(db: Database.Database, args: unknown): Wecha
   return db.transaction(() => {
     if (readActiveEpoch(db)?.bindingEpoch !== bindingEpoch) return null;
 
-    expirePendingTasks(db, bindingEpoch, now, payload.expiredReply);
     db.prepare(
       `UPDATE wechat_inbox
        SET status = 'pending', lease_until = NULL
@@ -718,7 +740,7 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
        WHERE binding_epoch = ? AND status = 'sending'`,
     ).run(now, bindingEpoch);
     repairAcceptedTaskAttachments(db, bindingEpoch, now);
-    const expired = expirePendingTasks(db, bindingEpoch, now, cancelPending ? undefined : payload.expiredReply);
+    const { expired, history } = expirePendingTasks(db, bindingEpoch, now, payload.expiryNotice);
     const cancelled = cancelPending ? db.prepare(
       `UPDATE wechat_inbox SET status = 'cancelled', lease_until = NULL, last_error_code = ?
        WHERE binding_epoch = ? AND status IN ('pending', 'dispatching')`,
@@ -751,7 +773,7 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
       )
       .run(bindingEpoch).changes;
     releaseTerminalMediaRefs(db, bindingEpoch);
-    return { requeued, cancelled, interrupted, expired, repaired };
+    return { requeued, cancelled, interrupted, expired, repaired, history };
   })();
 }
 
@@ -856,7 +878,7 @@ export function wechatRefreshOutboxContexts(
   const peerId = expectString(payload.peerId, 'peerId', 512);
   const now = expectTimestamp(payload.now, 'now');
   const contexts = expectArray(payload.contexts, 'contexts');
-  enforceArrayLimit(contexts, 'contexts', 100);
+  enforceArrayLimit(contexts, 'contexts', WECHAT_CONTEXT_BATCH_SIZE);
 
   return db.transaction(() => {
     const updateContext = db.prepare(
@@ -865,7 +887,7 @@ export function wechatRefreshOutboxContexts(
        WHERE binding_epoch = ? AND id = ? AND peer_id = ? AND status IN ('delivery_pending', 'expired')
          AND EXISTS (
            SELECT 1 FROM wechat_outbox
-           WHERE binding_epoch = ? AND task_id = ? AND status = 'pending'
+           WHERE binding_epoch = ? AND task_id = ? AND status IN ${WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL}
          )`,
     );
     let refreshedTasks = 0;
@@ -1177,29 +1199,46 @@ function parseOutbox(value: unknown, label: string): WechatOutboxChunkInput[] {
   });
 }
 
-function expirePendingTasks(db: Database.Database, bindingEpoch: string, now: number, reply: unknown): number {
-  const expired = db
-    .prepare(
-      `UPDATE wechat_inbox
-       SET status = 'expired', lease_until = NULL, last_error_code = 'TASK_EXPIRED'
-       WHERE binding_epoch = ? AND status IN ('pending', 'dispatching') AND expires_at <= ?
-       RETURNING id`,
-    )
-    .pluck().all(bindingEpoch, now) as string[];
-  if (expired.length === 0) return 0;
-  if (reply !== undefined && readActiveEpoch(db)?.bindingEpoch === bindingEpoch) {
-    const text = expectString(reply, 'expiredReply', 4096);
-    const exists = db.prepare("SELECT 1 FROM wechat_outbox WHERE binding_epoch = ? AND task_id = ? AND kind = 'error' LIMIT 1");
-    const insert = prepareOutboxInsert(db);
-    for (const taskId of expired) {
-      if (exists.get(bindingEpoch, taskId)) continue;
-      insertOutboxChunk(insert, bindingEpoch, taskId, {
-        id: randomUUID(), clientId: randomUUID(), kind: 'error', chunkIndex: 0, text,
-      }, now);
+function expirePendingTasks(
+  db: Database.Database, bindingEpoch: string, now: number, notice: unknown,
+): { expired: number; history: WechatExpiryHistoryRow[] } {
+  const history: WechatExpiryHistoryRow[] = [];
+  const expired = db.prepare(
+    `UPDATE wechat_inbox
+     SET status = 'expired', lease_until = NULL, last_error_code = 'TASK_EXPIRED'
+     WHERE binding_epoch = ? AND status IN ('pending', 'dispatching') AND expires_at <= ?
+       AND EXISTS (SELECT 1 FROM wechat_sync_state WHERE binding_epoch = ? AND is_active = 1)
+     RETURNING id, session_id AS sessionId, received_at AS receivedAt`,
+  ).all(bindingEpoch, now, bindingEpoch) as { id: string; sessionId: string | null; receivedAt: number }[];
+  if (!expired.length) return { expired: 0, history };
+
+  const template = expectString(notice, 'expiryNotice');
+  const receivedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
+  const insertOutbox = prepareOutboxInsert(db);
+  const insertHistory = db.prepare(
+    `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+     SELECT ?, ?, id, 'assistant', ?, ? FROM sessions
+     WHERE id = ? AND status != 'deleted' AND (cleared_at IS NULL OR cleared_at < ?)`,
+  );
+  const invalidateListCache = db.prepare(
+    'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+  );
+  for (const task of expired) {
+    const id = randomUUID();
+    const text = template.replace('{{receivedAt}}', receivedTime.format(task.receivedAt));
+    insertOutboxChunk(insertOutbox, bindingEpoch, task.id, {
+      id, clientId: id, kind: 'error', chunkIndex: 0, text,
+    }, now);
+    if (task.sessionId) {
+      const inserted = insertHistory.run(id, id, JSON.stringify(text), now, task.sessionId, task.receivedAt);
+      if (inserted.changes) {
+        invalidateListCache.run(task.sessionId);
+        history.push({ id, sessionId: task.sessionId, text, createdAt: now, rowid: Number(inserted.lastInsertRowid) });
+      }
     }
   }
   releaseTerminalMediaRefs(db, bindingEpoch);
-  return expired.length;
+  return { expired: expired.length, history };
 }
 
 function releaseTaskMediaRefs(db: Database.Database, taskId: string): void {

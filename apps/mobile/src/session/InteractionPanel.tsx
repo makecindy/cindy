@@ -60,6 +60,7 @@ import { QuestionReferenceText } from '@/session/QuestionReferenceText';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
+import { isExecutionPausedLocks } from '@cindy/maker-shared/queue';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
 import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
@@ -796,8 +797,8 @@ function InteractionItem({
             if (!current()) return;
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
-            if (projection.queuePaused && inputProjection.queuePaused) {
-              projection = await maker.input.resume(sessionId);
+            if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+              projection = await maker.input.resume(sessionId, { resumeExecution: false });
             }
             if (!current()) return;
             remoteSessionStore.setInputProjection(sessionId, projection);
@@ -889,7 +890,8 @@ function InteractionItem({
               .catch(() => { snoozingQuestionRef.current = null; });
           }
         }}
-        resumeOnSubmit={item.retainedDraft && (inputProjection.queuePaused || !runStatus.isRunning)}
+        resumeOnSubmit={item.retainedDraft && !isExecutionPausedLocks(inputProjection.queueInteractionLocks)
+          && (inputProjection.queuePaused || !runStatus.isRunning)}
         touchLayout={touchLayout}
       />
     );

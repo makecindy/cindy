@@ -264,7 +264,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'click',
     description:
-      'Click a window by element or window-local coordinates. Always include pid for window input. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (which can be refused with select_menu_would_raise_window). For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
+      'Click a window by element or window-local coordinates. Always include pid for window input. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (which can be refused with select_menu_would_raise_window). To select a run of rows in a list or table (Finder, Mail, a file dialog), click the first row, then press_key down/up with modifiers:["shift"] once per extra row, in the background; shift/cmd-click needs foreground delivery. Text observations do not show selection: confirm it with observe:{include_screenshot:true}. For menu-bar/status items outside a window, use explicit target:{kind:"desktop",display_id:"primary"}, capture_id and screenshot pixels from get_desktop_state, with delivery_mode:"foreground" after user authorization. Do not reuse window elements for desktop input.',
     inputShape: {
       pid: z.number().int().positive().optional(),
       target: DESKTOP_TARGET_ARG,
@@ -376,7 +376,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'press_key',
-    description: 'Press a single key in the target app.',
+    description: 'Press one physical key by name in the target app: return, tab, escape, space, delete, up/down/left/right, pageup/pagedown, home/end, f1-f12, a letter, a digit or unshifted punctuation; modifiers adds held keys such as shift, cmd, option or ctrl. A shifted character (*, ?, +) is hotkey with shift and its base key; text goes through type_text or set_value.',
     inputShape: {
       pid: z.number().int().positive(),
       key: z.string(),
@@ -461,7 +461,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'run_steps',
     description:
-      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. Stops immediately on the first refusal, error, or uncertain outcome. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
+      'Execute 1 to 8 sequential window-scoped actions against one exact window through Cindy\'s normal per-step safety guards (snapshot freshness, password-field refusal, hotkey blocklist, user-input yield), with one optional final observe read. A step delivered without confirmed effect (most background keys and clicks) does not stop the batch; it is listed in unverified_steps and the batch outcome is unknown until the final read shows the result. Stops immediately on the first refusal, error, partial or suspected no-op input. Cannot target the whole desktop or nest run_steps/replay_trajectory.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),

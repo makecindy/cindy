@@ -39,6 +39,8 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let valueLabel: String?
   let level: String
   let fill: Double?
+  /// Optional cycle (e.g. weekly) remaining fraction shown behind the usable liquid when 5h throttles below it.
+  let cycleFill: Double?
   let reserve: Bool
   /// A running task is drawing on this source; its liquid ripples. Optional for older main.
   let active: Bool?
@@ -48,7 +50,46 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let expiringPercent: Double?
   /// Unique measured subscription accounts behind this tube when > 1; scales width and shows `×N`.
   let accountCount: Int?
+  /// Colored and still counted on (the All models verdict counts it). Optional for older main.
+  let low: Bool?
+  /// The pooled provider row this account joins on the All models tab (`MBGroup.id`).
+  let groupId: String?
   let accessibilityLabel: String
+
+  /// Used up with nothing keeping the account working: its bar's wall carries the color.
+  var drained: Bool { low == true && fill == 0 }
+}
+
+/// The line above the All models rows: what needs the user, before any number.
+struct MBVerdict: Decodable, Equatable {
+  let text: String
+  let level: String
+  let detail: String?
+  let count: String?
+}
+
+struct MBGroupSummary: Decodable, Equatable {
+  let text: String
+  let when: String
+  let level: String
+}
+
+/// A provider whose accounts share one row on the All models tab once the list is long; main decides which.
+struct MBGroup: Decodable, Identifiable, Equatable {
+  let id: String
+  let logoSvg: String
+  let name: String
+  /// The members' average level, judged by main. Optional for preview fixtures.
+  let fill: Double?
+  let cycleFill: Double?
+  let level: String?
+  let summary: MBGroupSummary?
+  let accessibilityLabel: String
+}
+
+/// The All models tab after the routing scopes; main sends it only when it shows something they do not.
+struct MBAllModels: Decodable, Equatable {
+  let label: String
 }
 
 /// What needs the user among the tubes on screen (everything used up, only the balance left, some used up).
@@ -91,6 +132,7 @@ protocol MBDetailContent {
   var legend: [MBLegend] { get }
   var sayPrimary: String { get }
   var saySecondary: String? { get }
+  var expiringPercent: Double? { get }
   var facts: [MBFact] { get }
 }
 
@@ -108,6 +150,7 @@ struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
 }
 
@@ -125,6 +168,7 @@ struct MBDetail: Decodable, Equatable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
   let groups: [MBDetailGroup]?
   let defaultGroupId: String?
@@ -210,6 +254,8 @@ struct MBDevice: Decodable, Identifiable, Equatable {
   let isSelf: Bool
   let controlling: Bool
   let lastSeenAtMs: Double?
+  /// Key into `MBView.deviceIcons`; optional for older main, which sends only the kind.
+  let icon: String?
 
   var symbol: String {
     switch kind {
@@ -338,6 +384,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let quotaAlert: MBQuotaAlert?
   let childIds: [String]
   let detailId: String?
+  let detailGroupId: String?
 }
 
 struct MBRoutingScope: Decodable, Equatable, Identifiable {
@@ -355,9 +402,12 @@ struct MBRoutingScope: Decodable, Equatable, Identifiable {
 
 /// Merged providers and custom routes as a tree; absent when the user has neither.
 struct MBRouting: Decodable, Equatable {
+  /// A scope id, or `all` for the All models tab.
   let defaultScope: String
   let scopes: [MBRoutingScope]
   let nodes: [String: MBRouteNode]
+  /// Every account on its own row (`MBView.sources`), as the last tab; absent when the scopes already show that.
+  let allModels: MBAllModels?
 }
 
 struct MBPanelDesign: Decodable, Equatable {
@@ -385,6 +435,9 @@ struct MBView: Decodable, Equatable {
   let remotelyControlled: Bool?
   /// Optional for older main: without it the header shows no devices chip.
   let devices: [MBDevice]?
+  /// The devices' icons by `MBDevice.icon`: an SVG document or `cindy:mark` drawn as a template,
+  /// or the user's PNG as a data URL drawn as is.
+  let deviceIcons: [String: String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -392,7 +445,7 @@ struct MBView: Decodable, Equatable {
   let headlineAlert: Bool?
   /// Section label for the unified compact flat header ("Providers" / "供应商").
   let providersLabel: String?
-  /// Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期").
+  /// Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用").
   let expiringLabel: String?
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
@@ -401,6 +454,10 @@ struct MBView: Decodable, Equatable {
   /// Alert for the flat row of `sources`; absent when every tube has room or main is older.
   let quotaAlert: MBQuotaAlert?
   let sources: [MBCell]
+  /// The All models tab's verdict over `sources`; sent with `routing.allModels`.
+  let quotaVerdict: MBVerdict?
+  /// Providers pooled into one row on the All models tab; a cell joins through `groupId`.
+  let sourceGroups: [MBGroup]?
   /// Optional for older main: without it the quota area is the flat list of `sources`.
   let routing: MBRouting?
   let details: [String: MBDetail]
@@ -530,6 +587,10 @@ enum Palette {
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
   /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
   static var warn: Color { shared("warn", Color(nsColor: hex(0xF3A115))) }
+  /// "Use freely" teal (owner decision 2026-12-05): quota that will not be used up before it
+  /// refills is good news, not a warning. The pie, the pill and the time until the refill wear
+  /// this one tone on every surface; it never steps up to yellow or red as the reset nears.
+  static var spare: Color { shared("spare", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
   /// Shared by the menu-bar dot and its explanation inside the panel.
   private static let remoteControlValue: UInt32 = 0xFF9F0A
   static let remoteControlHex = String(format: "#%06X", remoteControlValue)
@@ -558,6 +619,7 @@ enum Palette {
     case "fill2": return fill2
     case "fill3": return fill3
     case "warn": return warn
+    case "spare": return spare
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
@@ -581,6 +643,12 @@ enum Palette {
     case "error": return error
     default: return nil
     }
+  }
+
+  /// Color of the time under a tube. `whenLevel` is "warn" or "error" exactly when that quota
+  /// will still be left when it refills, so both read as the same "use freely" teal.
+  static func when(_ level: String) -> Color? {
+    level == "warn" || level == "error" ? spare : nil
   }
 
   static func harness(_ harness: String) -> Color {
@@ -998,6 +1066,12 @@ final class MenubarStore: ObservableObject {
   @Published var showingExpiring = false
   /// Optional model-pool id to preselect when opening a grouped `DetailPage` (e.g. from an expiring item).
   @Published var detailGroupId: String? = nil
+  /// Incremented on every `openDetail` so reopening the same account resets any previous manual tab pick.
+  @Published var detailOpenToken: Int = 0
+  /// `routeScope` was set to keep the open panel where it was, not by the user; the next opening drops it.
+  var routeScopeHeld = false
+  /// Pooled providers listed open on the All models tab; every opening of the panel folds them again.
+  @Published var openPools: Set<String> = []
 
   var strings: [String: String] { view?.strings ?? [:] }
 
@@ -1026,6 +1100,14 @@ final class MenubarStore: ObservableObject {
     tasksExpanded = false
     runningExpanded = false
     offlineDevicesShown = false
+    openPools = []
+  }
+
+  func togglePool(_ id: String) {
+    let change = {
+      if self.openPools.contains(id) { self.openPools.remove(id) } else { self.openPools.insert(id) }
+    }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.page, change) }
   }
 
   /// A running task shows its clock, any other how long ago it last moved.
@@ -1049,6 +1131,7 @@ final class MenubarStore: ObservableObject {
     Fmt.symbol = next.moneySymbol
     Fmt.taskSymbol = next.taskMoneySymbol ?? next.moneySymbol
     PanelDesign.current = next.presentation
+    let previousRouting = view?.routing
     view = next
     if refreshing { refreshing = false }
     if let draft = draftOrder, draft == next.settings.order || draftMatches(next) {
@@ -1058,8 +1141,10 @@ final class MenubarStore: ObservableObject {
     if next.gate != nil, page == .usage { page = .main }
     // Signed out, or the account's devices gone with device link: nothing left to list.
     if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
-    reconcileRoute(next.routing)
-    let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routeLayer($0)?.expiringItems } ?? next.expiringItems ?? []
+    reconcileRoute(next.routing, previous: previousRouting)
+    let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routing in
+      allModelsShown(routing) ? next.expiringItems ?? [] : routeLayer(routing)?.expiringItems
+    } ?? next.expiringItems ?? []
     if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
     let width = Self.narrowWidth(tubes: next.gate == nil ? Self.widestLayer(next) : 0)
     if width != narrowWidth { narrowWidth = width }
@@ -1069,20 +1154,30 @@ final class MenubarStore: ObservableObject {
   private static func widestLayer(_ view: MBView) -> Int {
     guard let routing = view.routing else { return view.sources.filter { $0.fill != nil }.count }
     let measured: ([String]) -> Int = { ids in ids.filter { routing.nodes[$0]?.cell.fill != nil }.count }
-    return max(routing.scopes.map { measured($0.nodeIds) }.max() ?? 0, routing.nodes.values.map { measured($0.childIds) }.max() ?? 0)
+    let tubes = max(routing.scopes.map { measured($0.nodeIds) }.max() ?? 0, routing.nodes.values.map { measured($0.childIds) }.max() ?? 0)
+    // An account row needs the full width for its name, bar, value and reset time.
+    return routing.allModels != nil ? max(tubes, 5) : tubes
   }
 
   // MARK: Routing tree
 
   /// Keeps the scope and path pointing at things that still exist after an update.
-  private func reconcileRoute(_ routing: MBRouting?) {
+  private func reconcileRoute(_ routing: MBRouting?, previous: MBRouting?) {
     guard let routing else {
       if routeScope != nil { routeScope = nil }
       if !routePath.isEmpty { routePath = [] }
       return
     }
-    if let scope = routeScope, !routing.scopes.contains(where: { $0.id == scope }) { routeScope = nil }
-    let resolved = routeLayer(routing)?.crumbs.map(\.id) ?? []
+    if let scope = routeScope, !routing.scopes.contains(where: { $0.id == scope }),
+       !(scope == Self.allModelsScope && routing.allModels != nil) { routeScope = nil }
+    // All models can go and come back with live readings. While the panel stays open it does not
+    // jump to that tab when it reappears; the next opening follows the saved choice again.
+    if panelVisible, routeScope == nil, let previous, !allModelsShown(previous), allModelsShown(routing) {
+      let onScreen = routeLayer(previous)?.scope.id
+      routeScope = routing.scopes.first(where: { $0.id == onScreen })?.id ?? routing.scopes.first?.id
+      routeScopeHeld = true
+    }
+    let resolved = allModelsShown(routing) ? [] : routeLayer(routing)?.crumbs.map(\.id) ?? []
     if resolved != routePath { routePath = resolved }
   }
 
@@ -1103,10 +1198,28 @@ final class MenubarStore: ObservableObject {
     if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
   }
 
+  /// The All models tab's id in `routeScope` and the saved `routingScope` setting.
+  static let allModelsScope = "all"
+
+  /// The All models tab is the one on screen: main offers it, and it is picked here or was last time.
+  func allModelsShown(_ routing: MBRouting) -> Bool {
+    routing.allModels != nil && (routeScope ?? routing.defaultScope) == Self.allModelsScope
+  }
+
+  /// The tabs above the quota area: the scopes of the tree, then All models when main offers it.
+  func scopeTabs(_ routing: MBRouting) -> [ScopeTab] {
+    routing.scopes.map { ScopeTab(id: $0.id, label: $0.label) }
+      + (routing.allModels.map { [ScopeTab(id: Self.allModelsScope, label: $0.label)] } ?? [])
+  }
+
   func selectRouteScope(_ id: String) {
-    guard let routing = view?.routing, let current = routeLayer(routing)?.scope.id, current != id || showingExpiring else { return }
-    let order = routing.scopes.map(\.id)
+    guard let routing = view?.routing,
+          let current = allModelsShown(routing) ? Self.allModelsScope : routeLayer(routing)?.scope.id,
+          current != id || showingExpiring,
+          id != Self.allModelsScope || routing.allModels != nil else { return }
+    let order = scopeTabs(routing).map(\.id)
     let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: current) ?? 0)
+    routeScopeHeld = false
     animateRoute(.scope(forward: forward)) {
       showingExpiring = false
       routeScope = id
@@ -1129,6 +1242,7 @@ final class MenubarStore: ObservableObject {
 
   func openDetail(_ id: String, groupId: String? = nil) {
     detailGroupId = groupId
+    detailOpenToken += 1
     go(.detail(id))
   }
 
@@ -1163,7 +1277,7 @@ final class MenubarStore: ObservableObject {
         routePath.append(node.id)
       }
     } else if let detail = node.detailId, view?.details[detail] != nil {
-      openDetail(detail)
+      openDetail(detail, groupId: node.detailGroupId)
     }
   }
 
@@ -1515,6 +1629,10 @@ final class StatusController: NSObject, NSWindowDelegate {
     store.page = .main
     store.resetMainPage()
     // A menu reopens at the top of the tree; the scope the user chose stays.
+    if store.routeScopeHeld {
+      store.routeScope = nil
+      store.routeScopeHeld = false
+    }
     store.routePath = []
     store.routeCollapsing = false
     store.showingExpiring = false
@@ -1857,7 +1975,7 @@ struct PanelRoot: View {
           ))
       }
       if case .detail(let id) = store.page, let detail = view.details[id] {
-        DetailPage(store: store, detail: detail, initialGroupId: store.detailGroupId, controller: controller)
+        DetailPage(store: store, detail: detail, initialGroupId: store.detailGroupId, openToken: store.detailOpenToken, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
@@ -2109,8 +2227,12 @@ struct TrackedScroll<Content: View>: View {
 
 struct TubeView: View {
   let fill: Double?
+  var cycleFill: Double? = nil
   let level: String
   let reserve: Bool
+  /// Set in the use-freely layer: the liquid takes the invitation color, and a low level raises no
+  /// alarm there (it refills before long, which is the whole point of the layer).
+  var tint: Color? = nil
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
@@ -2178,8 +2300,10 @@ struct TubeView: View {
   var body: some View {
     let wellHeight = height - Self.inset * 2
     let fraction = max(0, min(1, fill ?? 0))
+    let cycleFraction = max(0, min(1, cycleFill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
-    let warn = Palette.level(level)
+    let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquid + 3, cycleFraction * wellHeight)) : 0
+    let warn = tint == nil ? Palette.level(level) : nil
     ZStack {
       if fill == nil {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
@@ -2196,11 +2320,38 @@ struct TubeView: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
             .padding(Self.inset)
         }
+        if !reserve && cycleHeight > 0 {
+          let partialCap = cycleFraction < 0.985
+          VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            ZStack(alignment: .top) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if partialCap {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(height: 1)
+              }
+            }
+            .frame(height: cycleHeight)
+            .clipShape(UnevenRoundedRectangle(
+              topLeadingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              bottomLeadingRadius: 0,
+              bottomTrailingRadius: 0,
+              topTrailingRadius: partialCap ? min(4, cycleHeight / 2) : 0,
+              style: .continuous
+            ))
+          }
+          .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+          .padding(Self.inset)
+          .animation(fillAnimation, value: cycleHeight)
+        }
         // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
         // levels, so the liquid never touches the tube wall.
         VStack(spacing: 0) {
           Spacer(minLength: 0)
-          surface(warn: warn)
+          surface(color: tint ?? warn ?? Palette.liquid)
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
@@ -2299,8 +2450,7 @@ struct TubeView: View {
   }
 
   @ViewBuilder
-  private func surface(warn: Color?) -> some View {
-    let color = warn ?? Palette.liquid
+  private func surface(color: Color) -> some View {
     // The clock only runs for a source in use; when it stops, the amplitude eases to zero and
     // the frozen phase settles into a flat, still surface.
     TimelineView(.animation(minimumInterval: 1 / 30, paused: !(active || openedAt != nil || rippleEasing || nudgedAt != nil) || reduceMotion)) { context in
@@ -2608,6 +2758,16 @@ struct HatchPattern: Shape {
       path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
       x += step
     }
+    return path
+  }
+}
+
+/// Horizontal dashed target waterline at the top edge of a tube's next-recovery layer.
+struct RecoveryWaterline: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
     return path
   }
 }
@@ -2967,20 +3127,22 @@ enum WordmarkAsset {
   }
 }
 
-/// Small pie showing how much of an expiring-unused quota is left (same mark as the model picker):
-/// soft track disc with a clockwise yellow wedge from 12 o'clock and no outer stroke.
+/// Small pie showing how much of a quota is free to use before it refills (same mark as the model
+/// picker): soft track disc with a clockwise teal wedge from 12 o'clock and no outer stroke.
 struct QuotaLeftPieView: View {
   let percent: Double
   var size: CGFloat = 8.5
 
   var body: some View {
-    let fraction = max(0, min(1, percent / 100))
+    // 8% minimum visible wedge matches Desktop & Mobile so small pool-total expiring shares stay crisp.
+    let visiblePercent = percent > 0 ? max(8, min(100, percent)) : 0
+    let fraction = visiblePercent / 100
     ZStack {
       Circle().fill(Palette.ink4)
       if fraction >= 0.999 {
-        Circle().fill(Palette.warn)
+        Circle().fill(Palette.spare)
       } else if fraction > 0 {
-        QuotaPieWedge(fraction: fraction).fill(Palette.warn)
+        QuotaPieWedge(fraction: fraction).fill(Palette.spare)
       }
     }
     .frame(width: size, height: size)
@@ -3112,6 +3274,8 @@ struct CellView: View {
   var displayName: String? = nil
   /// Optional tooltip override when there is no routing context.
   var tooltipOverride: String? = nil
+  /// Liquid color override for the use-freely layer.
+  var liquidTint: Color? = nil
   /// Set for a tube of the routing tree: it arrives from another layer, and may pour out of a tube.
   var route: RouteCellContext? = nil
   let action: () -> Void
@@ -3136,6 +3300,7 @@ struct CellView: View {
           let home = parted && !route.collapsing ? nil : route.origin
           TubeView(
             fill: cell.kind == "payg" ? nil : (home?.fill ?? cell.fill),
+            cycleFill: cell.kind == "payg" ? nil : (home != nil ? nil : cell.cycleFill),
             level: home?.level ?? cell.level,
             reserve: cell.reserve,
             active: cell.active == true,
@@ -3154,8 +3319,10 @@ struct CellView: View {
         } else {
           TubeView(
             fill: cell.kind == "payg" ? nil : cell.fill,
+            cycleFill: cell.kind == "payg" ? nil : cell.cycleFill,
             level: cell.level,
             reserve: cell.reserve,
+            tint: liquidTint,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3196,7 +3363,7 @@ struct CellView: View {
               QuotaLeftPieView(percent: expiringPercent, size: 8.5)
             }
             NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-              .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
+              .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink2)
               .lineLimit(1)
               .minimumScaleFactor(0.75)
           }
@@ -3551,8 +3718,8 @@ struct RouteCellContext {
   }
 }
 
-/// Compact amber pill shared by both the routing header and the unified flat header whenever
-/// unused quota is resetting soon; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
+/// Compact teal "use freely" pill shared by both the routing header and the unified flat header
+/// whenever quota will still be left when it refills; it sits after the quota alert (`HeaderNotices`). Interactive when expiring items are available: tapping opens
 /// the focused expiring layer so the user can jump straight to any expiring account/model.
 struct ExpiringPill: View {
   let percent: Double
@@ -3586,12 +3753,12 @@ struct ExpiringPill: View {
       QuotaLeftPieView(percent: percent, size: 9)
       Text(badge)
         .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(Palette.warn)
+        .foregroundStyle(Palette.spare)
         .lineLimit(1)
       if interactive {
         Image(systemName: "chevron.right")
           .font(.system(size: 7.5, weight: .bold))
-          .foregroundStyle(Palette.warn.opacity(hovering ? 1 : 0.72))
+          .foregroundStyle(Palette.spare.opacity(hovering ? 1 : 0.72))
           .offset(x: hovering ? 1.5 : 0)
           .accessibilityHidden(true)
       }
@@ -3599,7 +3766,7 @@ struct ExpiringPill: View {
     .padding(.leading, 6)
     .padding(.trailing, interactive ? 6.5 : 8)
     .frame(height: 22)
-    .pillBacking(Palette.warn, strong: hovering && interactive, interactive: interactive)
+    .pillBacking(Palette.spare, strong: hovering && interactive, interactive: interactive)
     .contentShape(Capsule())
     .fixedSize()
   }
@@ -3695,7 +3862,7 @@ struct HeaderRow<Leading: View>: View {
   }
 }
 
-/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Expiring`).
+/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Use freely`).
 struct ExpiringBreadcrumb: View {
   let backLabel: String
   let crumbs: [String]
@@ -3726,14 +3893,14 @@ struct ExpiringBreadcrumb: View {
       }
       HStack(spacing: 5) {
         QuotaLeftPieView(percent: expiringPercent, size: 9)
-        Text(expiringLabel.isEmpty ? "Expiring" : expiringLabel)
+        Text(expiringLabel.isEmpty ? "Use freely" : expiringLabel)
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
         if count > 1 {
           Text("\(count)")
             .font(NumFont.font(13, .semibold))
-            .foregroundStyle(Palette.warn)
+            .foregroundStyle(Palette.spare)
             .lineLimit(1)
             .fixedSize()
         }
@@ -3771,7 +3938,8 @@ struct ExpiringLayerView: View {
               fillToken: store.fillToken,
               tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
               displayName: caption,
-              tooltipOverride: tooltip
+              tooltipOverride: tooltip,
+              liquidTint: Palette.spare
             ) {
               store.openDetail(item.detailId, groupId: item.detailGroupId)
             }
@@ -3821,7 +3989,7 @@ struct ExpiringItemRow: View {
           if let value = item.cell.value {
             Text(value + (item.cell.valueUnit ?? ""))
               .font(NumFont.font(14, .semibold))
-              .foregroundStyle(Palette.level(item.cell.level) ?? Palette.ink)
+              .foregroundStyle(Palette.ink)
               .monospacedDigit()
               .lineLimit(1)
               .fixedSize()
@@ -3833,7 +4001,7 @@ struct ExpiringItemRow: View {
             Text(item.cell.when)
               .font(.system(size: 11, weight: .medium))
               .monospacedDigit()
-              .foregroundStyle(Palette.level(item.cell.whenLevel) ?? Palette.warn)
+              .foregroundStyle(Palette.spare)
               .lineLimit(1)
           }
           .frame(minWidth: 58, alignment: .trailing)
@@ -3912,7 +4080,9 @@ struct RouteBar: View {
   let layer: RouteLayer
 
   var body: some View {
-    if store.showingExpiring, !layer.expiringItems.isEmpty {
+    if store.allModelsShown(routing) {
+      allModelsBar
+    } else if store.showingExpiring, !layer.expiringItems.isEmpty {
       let crumbTitles: [String] = [layer.scope.label] + layer.crumbs.enumerated().map { index, node in
         let before = index == 0 ? layer.scope.label : layer.crumbs[index - 1].title
         return node.title == before && !node.subtitle.isEmpty ? node.subtitle : node.title
@@ -3966,10 +4136,49 @@ struct RouteBar: View {
     }
   }
 
+  /// The All models tab reads the flat view: its own use-freely pill, and no alert pill, since the
+  /// verdict right below says the same in a sentence.
+  @ViewBuilder
+  private var allModelsBar: some View {
+    let view = store.view
+    let items = view?.expiringItems ?? []
+    let label = routing.allModels?.label ?? ""
+    if store.showingExpiring, !items.isEmpty {
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: [label],
+        expiringLabel: view?.expiringLabel ?? "",
+        expiringPercent: view?.headlineExpiringPercent ?? items.first?.cell.expiringPercent ?? 0,
+        count: items.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { _ in store.closeExpiring() }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else {
+      HeaderRow(notices: allModelsNotices) {
+        RouteScopeSwitch(store: store, tabs: store.scopeTabs(routing), selectedId: MenubarStore.allModelsScope)
+      }
+    }
+  }
+
+  private var allModelsNotices: HeaderNotices {
+    var expiring: ExpiringNotice?
+    if let view = store.view, let percent = view.headlineExpiringPercent, let badge = view.headlineExpiringBadge, !badge.isEmpty {
+      let items = view.expiringItems ?? []
+      expiring = ExpiringNotice(
+        percent: percent, badge: badge, tooltip: view.headlineExpiringDetail ?? badge,
+        action: items.isEmpty ? nil : { store.openExpiring() })
+    }
+    return HeaderNotices(alert: nil, expiring: expiring)
+  }
+
   @ViewBuilder
   private var top: some View {
-    if routing.scopes.count > 1 {
-      RouteScopeSwitch(store: store, scopes: routing.scopes, selectedId: layer.scope.id)
+    let tabs = store.scopeTabs(routing)
+    if tabs.count > 1 {
+      RouteScopeSwitch(store: store, tabs: tabs, selectedId: layer.scope.id)
     } else {
       Text(layer.scope.label)
         .font(.system(size: 12.5, weight: .semibold))
@@ -3979,22 +4188,40 @@ struct RouteBar: View {
   }
 }
 
+/// One tab above the quota area: a scope of the routing tree, or All models.
+struct ScopeTab: Identifiable, Equatable {
+  let id: String
+  let label: String
+}
+
 /// Frameless text tabs with a sliding underline.
 struct RouteScopeSwitch: View {
   @ObservedObject var store: MenubarStore
-  let scopes: [MBRoutingScope]
+  let tabs: [ScopeTab]
   let selectedId: String
   @Namespace private var underlineSpace
 
   var body: some View {
-    HStack(spacing: 14) {
-      ForEach(scopes) { scope in
+    // Three tabs in the longest languages ("Todos los modelos") overrun the panel at full size:
+    // they tighten first, and only scroll when even that does not fit.
+    ViewThatFits(in: .horizontal) {
+      row(spacing: 14, size: 12.5, variant: 0)
+      row(spacing: 10, size: 11.5, variant: 1)
+      ScrollView(.horizontal, showsIndicators: false) { row(spacing: 10, size: 11.5, variant: 2) }
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(store.s("routingScope"))
+  }
+
+  private func row(spacing: CGFloat, size: CGFloat, variant: Int) -> some View {
+    HStack(spacing: spacing) {
+      ForEach(tabs) { scope in
         let active = scope.id == selectedId
         Button {
           store.selectRouteScope(scope.id)
         } label: {
           Text(scope.label)
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: size, weight: .semibold))
             .foregroundStyle(active ? Palette.ink : Palette.ink3)
             .lineLimit(1)
             .fixedSize()
@@ -4004,7 +4231,7 @@ struct RouteScopeSwitch: View {
                 Capsule()
                   .fill(Palette.ink)
                   .frame(height: 1.5)
-                  .matchedGeometryEffect(id: "route-scope-underline", in: underlineSpace)
+                  .matchedGeometryEffect(id: "route-scope-underline-\(variant)", in: underlineSpace)
               }
             }
             .contentShape(Rectangle())
@@ -4013,8 +4240,6 @@ struct RouteScopeSwitch: View {
         .accessibilityAddTraits(active ? .isSelected : [])
       }
     }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(store.s("routingScope"))
   }
 }
 
@@ -4060,16 +4285,19 @@ struct RouteBreadcrumb: View {
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
         if let value {
           Text(value)
             .font(NumFont.font(14, .semibold))
             .foregroundStyle(Palette.ink2)
             .lineLimit(1)
             .fixedSize()
+            .layoutPriority(2)
         }
       }
-      .layoutPriority(1)
       .padding(.horizontal, 3)
+      .layoutPriority(1)
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
     } else {
@@ -4261,7 +4489,22 @@ struct RouteSection: View {
         .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
 
       ZStack(alignment: .top) {
-        if store.showingExpiring, !layer.expiringItems.isEmpty {
+        if store.allModelsShown(routing) {
+          let items = store.view?.expiringItems ?? []
+          if store.showingExpiring, !items.isEmpty {
+            ExpiringLayerView(store: store, items: items)
+              .id("\(MenubarStore.allModelsScope)\u{1F}expiring")
+              .transition(.asymmetric(
+                insertion: .offset(x: 16).combined(with: .opacity),
+                removal: .opacity.animation(Motion.routeExit)))
+          } else if let view = store.view {
+            AllModelsList(store: store, view: view)
+              .id(MenubarStore.allModelsScope)
+              .transition(.asymmetric(
+                insertion: insertion,
+                removal: .opacity.animation(Motion.routeExit)))
+          }
+        } else if store.showingExpiring, !layer.expiringItems.isEmpty {
           ExpiringLayerView(store: store, items: layer.expiringItems)
             .id("\(layer.key)\u{1F}expiring")
             .transition(.asymmetric(
@@ -4284,6 +4527,428 @@ struct RouteSection: View {
       return .offset(x: forward ? 28 : -28).combined(with: .opacity)
     }
     return .identity
+  }
+}
+
+// MARK: - All models
+
+/// The All models tab: the verdict, then every account on its own row with its level lying on its
+/// side, so names stay whole and levels compare down the list (the 2026-12-02 account rows, kept as
+/// a tab beside the routing tree; owner request, 2026-12-06).
+struct AllModelsList: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+
+  var body: some View {
+    // Only sources with a level get a bar; the rest (not read yet, pay-as-you-go) say why instead,
+    // so an empty bar never stands in for missing data.
+    let measured = view.sources.filter { $0.fill != nil }
+    let unmeasured = view.sources.filter { $0.fill == nil }
+    VStack(alignment: .leading, spacing: 0) {
+      if let verdict = view.quotaVerdict {
+        VerdictLine(text: verdict.text, level: verdict.level, quiet: verdict.level == "normal", side: verdict.count, detail: verdict.detail)
+          .padding(.top, store.short ? 4 : 8)
+      }
+      QuotaList(store: store, cells: measured, groups: view.sourceGroups ?? [])
+      ForEach(unmeasured) { cell in
+        ReasonRow(cell: cell, short: store.short) { store.openDetail(cell.id) }
+      }
+    }
+    .padding(.horizontal, 14)
+  }
+}
+
+/// Column widths shared by every row of the All models tab, so bars, values and reset times line
+/// up down the list whatever the row shows.
+enum QuotaMetrics {
+  static let gap: CGFloat = 8
+  static let logo: CGFloat = 16
+  static let bar: CGFloat = 88
+  static let value: CGFloat = 44
+  /// Fits "3d 11h"; longer forms ("3 T. 11 Std.") scale down a little.
+  static let when: CGFloat = 60
+  static let barThickness: CGFloat = 8
+  static func rowHeight(short: Bool) -> CGFloat { short ? 24 : 26 }
+}
+
+/// One line of the All models list. Main decides which accounts pool into their provider's row
+/// (`MBCell.groupId`); this only arranges them. A pooled provider is one row with a strip of
+/// its accounts. Closed, the accounts running low stay listed beneath it, or one line sums
+/// them up when main says there are too many to list; open, every account is listed.
+enum QuotaRow: Identifiable, Equatable {
+  case account(MBCell, child: Bool)
+  case pool(MBGroup, members: [MBCell], open: Bool)
+  case summary(MBGroup)
+
+  var id: String {
+    switch self {
+    case .account(let cell, _): return cell.id
+    case .pool(let group, _, _): return group.id
+    case .summary(let group): return group.id + ":summary"
+    }
+  }
+
+  static func build(cells: [MBCell], groups: [MBGroup], open: Set<String>) -> [QuotaRow] {
+    let byId = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var placed = Set<String>()
+    var rows: [QuotaRow] = []
+    for cell in cells {
+      // A cell naming a group main did not send stays an ordinary row rather than vanishing.
+      guard let groupId = cell.groupId, let group = byId[groupId] else {
+        rows.append(.account(cell, child: false))
+        continue
+      }
+      // The pool sits where its first account is, even when the user's order splits them.
+      guard placed.insert(groupId).inserted else { continue }
+      let members = cells.filter { $0.groupId == groupId }
+      let isOpen = open.contains(groupId)
+      rows.append(.pool(group, members: members, open: isOpen))
+      if isOpen {
+        rows += members.map { .account($0, child: true) }
+      } else if group.summary != nil {
+        rows.append(.summary(group))
+      } else {
+        rows += members.filter { $0.low == true }.map { .account($0, child: true) }
+      }
+    }
+    return rows
+  }
+}
+
+struct QuotaList: View {
+  @ObservedObject var store: MenubarStore
+  let cells: [MBCell]
+  let groups: [MBGroup]
+
+  var body: some View {
+    let rows = QuotaRow.build(cells: cells, groups: groups, open: store.openPools)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+        switch row {
+        case .account(let cell, let child):
+          AccountRow(cell: cell, child: child, index: index, fillToken: store.fillToken, short: store.short) {
+            store.openDetail(cell.id)
+          }
+        case .pool(let group, let members, let open):
+          PoolRow(group: group, members: members, open: open, hint: store.s(open ? "collapseTasks" : "expand"), index: index, fillToken: store.fillToken, short: store.short) {
+            store.togglePool(group.id)
+          }
+        case .summary(let group):
+          PoolSummaryRow(group: group, short: store.short) { store.togglePool(group.id) }
+        }
+      }
+    }
+  }
+}
+
+/// A usage tube lying on its side: the same glass, liquid tones, state colors and credits hatch,
+/// run in from the left on the tubes' curve each time the panel opens.
+struct QuotaBar: View {
+  let fill: Double?
+  let level: String
+  var cycleFill: Double? = nil
+  var reserve = false
+  /// Used up with nothing keeping it working: there is no liquid left to carry red, so the wall does.
+  var drained = false
+  let index: Int
+  let fillToken: Int
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var shown = true
+
+  private static let inset: CGFloat = 1.5
+
+  var body: some View {
+    let fraction = CGFloat(max(0, min(1, fill ?? 0)))
+    let cycleFraction = CGFloat(max(0, min(1, cycleFill ?? 0)))
+    ZStack(alignment: .leading) {
+      if !PanelGlass.on {
+        Capsule()
+          .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
+            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 0.5)))
+      }
+      if reserve {
+        HatchPattern(step: 4)
+          .stroke(Palette.ink4, lineWidth: 1.2)
+          .clipShape(Capsule())
+          .padding(Self.inset)
+      }
+      GeometryReader { geo in
+        let height = max(0, geo.size.height - Self.inset * 2)
+        let well = max(0, geo.size.width - Self.inset * 2)
+        let width = fraction > 0 ? min(well, max(height, fraction * well)) : 0
+        let cycleWidth = min(well, max(width + 3, cycleFraction * well))
+        ZStack(alignment: .leading) {
+          if fill != nil, !reserve, cycleFraction > fraction + 0.01, cycleWidth > width {
+            ZStack(alignment: .trailing) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if cycleFraction < 0.985 {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(width: height, height: 1)
+                  .rotationEffect(.degrees(90))
+                  .frame(width: 1, height: height)
+              }
+            }
+            .frame(width: cycleWidth, height: height)
+            .clipShape(Capsule())
+          }
+          Capsule()
+            .fill(Palette.level(level) ?? Palette.liquid)
+            .frame(width: width, height: height)
+            .scaleEffect(x: shown ? 1 : 0.001, y: 1, anchor: .leading)
+        }
+          .offset(x: Self.inset, y: Self.inset)
+          .animation(Motion.liquid, value: width)
+          .animation(Motion.liquid, value: cycleWidth)
+      }
+      Capsule()
+        .strokeBorder(drained ? Palette.error : Palette.ink4, lineWidth: drained ? 1 : 0.5)
+    }
+    .frame(height: QuotaMetrics.barThickness)
+    .glassBacking(in: Capsule(), enabled: fill != nil) { EmptyView() }
+    .onChange(of: fillToken) { replay() }
+    .onAppear { replay() }
+    .accessibilityHidden(true)
+  }
+
+  private func replay() {
+    guard !reduceMotion else { shown = true; return }
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) { shown = false }
+    DispatchQueue.main.async {
+      withAnimation(Motion.liquid.delay(Double(index) * 0.06)) { shown = true }
+    }
+  }
+}
+
+/// One account: logo, name, bar, what is left, and when it resets. Opens the detail page.
+struct AccountRow: View {
+  let cell: MBCell
+  /// Listed under its provider's pooled row: no logo of its own.
+  var child = false
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  /// An account with room, listed under its provider, steps back; one running low does not.
+  private var quiet: Bool { child && cell.low != true }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        Group {
+          if child { Color.clear } else { LogoView(svg: cell.logoSvg, size: 13) }
+        }
+        .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: quiet ? .regular : .medium))
+          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
+          .frame(width: QuotaMetrics.bar)
+        valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
+        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink3)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .help(cell.name)
+    .accessibilityLabel(cell.accessibilityLabel)
+    // The time column is the reset countdown, or the age of an unreachable computer's reading.
+    .accessibilityValue(cell.when)
+  }
+
+  @ViewBuilder
+  private var valueLabel: some View {
+    if cell.reserve, let value = cell.value {
+      // Credits have no percentage denominator: their unit sits under the amount, inside the
+      // value column, so the bar beside it keeps its length.
+      VStack(alignment: .trailing, spacing: -2) {
+        NumFont.adaptive(value, size: 13, weight: .semibold, textSize: 10.5)
+          .foregroundStyle(Palette.ink)
+        if let unit = cell.valueUnit {
+          Text(unit).font(.system(size: 8)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.75)
+    } else if let value = cell.value {
+      // The % sign uses the number font at about 60% of the value, on the same baseline.
+      HStack(alignment: .firstTextBaseline, spacing: 1) {
+        CountUpText(text: value, font: NumFont.font(16), replayToken: fillToken, delay: Double(index) * 0.04)
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+        if let unit = cell.valueUnit {
+          Text(unit).font(NumFont.font(10.5)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .monospacedDigit()
+      // The number keeps its ink; the liquid carries the quota color.
+      .foregroundStyle(Palette.ink)
+      .animation(Motion.quick, value: value)
+    } else if let label = cell.valueLabel {
+      Text(label)
+        .font(.system(size: 11))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+    }
+  }
+}
+
+/// A provider with several accounts: brand, how many, and one short bar per account.
+/// Clicking lists or folds its accounts.
+struct PoolRow: View {
+  let group: MBGroup
+  let members: [MBCell]
+  let open: Bool
+  /// What a click does, so VoiceOver tells an open provider from a folded one.
+  let hint: String
+  let index: Int
+  let fillToken: Int
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  /// One bar per account stays readable up to this many; a larger pool shows one bar with its
+  /// average level instead of slivers.
+  static let maxBars = 10
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: group.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          Text(group.name)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Palette.ink)
+          Text(String(members.count))
+            .font(.system(size: 11.5))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Open, the accounts are listed right below with full bars; the strip would repeat them.
+        HStack(spacing: 3) {
+          if !open, members.count > Self.maxBars {
+            QuotaBar(
+              fill: group.fill ?? members.compactMap(\.fill).reduce(0, +) / Double(members.count),
+              level: group.level ?? "normal",
+              cycleFill: group.cycleFill,
+              // Red only when no member is kept working by credits or a balance.
+              drained: members.allSatisfy(\.drained),
+              index: index,
+              fillToken: fillToken)
+          } else if !open {
+            ForEach(Array(members.enumerated()), id: \.element.id) { offset, cell in
+              QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index + offset, fillToken: fillToken)
+            }
+          }
+        }
+        .frame(width: QuotaMetrics.bar + QuotaMetrics.gap + QuotaMetrics.value)
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .frame(width: QuotaMetrics.when, alignment: .trailing)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(group.accessibilityLabel)
+    .accessibilityValue(members.filter { $0.low == true }.map(\.accessibilityLabel).joined(separator: ", "))
+    .accessibilityHint(hint)
+  }
+}
+
+/// Stands in for a pooled provider's low accounts when there are too many to list.
+struct PoolSummaryRow: View {
+  let group: MBGroup
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        // No bar on this line to carry the level, so a dot does. The time keeps its ink: a
+        // teal time means quota about to go unused, which is the opposite of this.
+        Circle()
+          .fill(Palette.level(group.summary?.level ?? "normal") ?? Palette.ink3)
+          .frame(width: 6, height: 6)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(group.summary?.text ?? "")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        NumFont.adaptive(group.summary?.when ?? "", size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(1)
+          .fixedSize()
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+  }
+}
+
+/// A source without a level on the All models tab: logo, name and why there is no bar, in the
+/// same columns as the account rows, opening the detail page.
+struct ReasonRow: View {
+  let cell: MBCell
+  var short = false
+  let action: () -> Void
+  @State private var hovering = false
+
+  private var status: String {
+    [cell.valueLabel, cell.when]
+      .compactMap { $0 }
+      .filter { !$0.isEmpty && $0 != "—" }
+      .joined(separator: " · ")
+  }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: QuotaMetrics.gap) {
+        LogoView(svg: cell.logoSvg, size: 13)
+          .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
+        Text(cell.name)
+          .font(.system(size: 11.5, weight: .medium))
+          .lineLimit(1)
+        Spacer(minLength: 8)
+        Text(status)
+          .font(.system(size: 11))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+      }
+      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .modifier(RowChrome(hovering: hovering))
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel(cell.accessibilityLabel)
   }
 }
 
@@ -4870,6 +5535,7 @@ struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
   var initialGroupId: String? = nil
+  var openToken: Int = 0
   let controller: StatusController
   @State private var offset: CGFloat = 0
   @State private var contentHeight: CGFloat = 0
@@ -4961,12 +5627,20 @@ struct DetailPage: View {
             .padding(.top, 10)
         }
 
-        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
-          .font(.system(size: 15.5, weight: .semibold))
-          .tracking(-0.3)
-          .lineSpacing(2)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          if let spare = content.expiringPercent {
+            // The same pie as the pill and the list that led here: this account is one to use freely.
+            QuotaLeftPieView(percent: spare, size: 12)
+              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+          }
+          sayText(primary: content.sayPrimary, secondary: content.saySecondary, spare: content.expiringPercent != nil)
+            .font(.system(size: 15.5, weight: .semibold))
+            .tracking(-0.3)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
           ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
@@ -5004,6 +5678,8 @@ struct DetailPage: View {
     .frame(maxHeight: .infinity, alignment: .top)
     .onChange(of: detail.id) { selectedGroupId = initialGroupId ?? detail.defaultGroupId }
     .onChange(of: initialGroupId) { _, next in selectedGroupId = next ?? detail.defaultGroupId }
+    .onChange(of: openToken) { selectedGroupId = initialGroupId ?? detail.defaultGroupId }
+    .onDisappear { selectedGroupId = nil }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -5041,8 +5717,8 @@ struct DetailPage: View {
   }
 
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private func sayText(primary: String, secondary: String?) -> Text {
-    var text = Text(primary)
+  private func sayText(primary: String, secondary: String?, spare: Bool = false) -> Text {
+    var text = spare ? Text(primary).foregroundColor(Palette.spare) : Text(primary)
     if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
@@ -5415,7 +6091,7 @@ struct UsagePage: View {
       ForEach(plans) { plan in
         UsagePlanRow(plan: plan, maxFull: maxFull) {
           if view.details[plan.sourceId] != nil {
-            store.go(.detail(plan.sourceId))
+            store.openDetail(plan.sourceId)
           }
         }
       }
@@ -5645,7 +6321,7 @@ struct DevicesPage: View {
     return VStack(alignment: .leading, spacing: 0) {
       heading(store.s("devicesOnline"), online.count)
       VStack(spacing: 0) {
-        ForEach(online) { DeviceRow(store: store, device: $0, controllers: controllers) }
+        ForEach(online) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
       }
       .padding(.horizontal, 8)
       if !offline.isEmpty {
@@ -5659,18 +6335,23 @@ struct DevicesPage: View {
         .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
         if store.offlineDevicesShown {
           VStack(spacing: 0) {
-            ForEach(offline) { DeviceRow(store: store, device: $0, controllers: controllers) }
+            ForEach(offline) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
           }
           .padding(.horizontal, 8)
           .transition(.opacity)
         }
       }
-      SettingsLinkRow(title: store.s("devicesRemoteSettings")) {
-        controller.emitAndClose(["type": "open-remote-control-settings"])
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
       }
       .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
     }
     .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private func iconSource(_ device: MBDevice) -> String? {
+    guard let key = device.icon else { return nil }
+    return view.deviceIcons?[key]
   }
 
   /// A section title with its count; `expanded` adds the disclosure chevron after the count.
@@ -5692,10 +6373,12 @@ struct DevicesPage: View {
   }
 }
 
-/// One device: its symbol, name, and one quiet line saying what it is doing.
+/// One device: its icon, name, and one quiet line saying what it is doing.
 struct DeviceRow: View {
   @ObservedObject var store: MenubarStore
   let device: MBDevice
+  /// The icon Cindy shows for this device elsewhere; nil draws the kind's symbol.
+  let icon: String?
   /// Names of the devices controlling this computer, for this computer's own line.
   let controllers: [String]
 
@@ -5721,9 +6404,7 @@ struct DeviceRow: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(systemName: device.symbol)
-        .font(.system(size: 14, weight: .regular))
-        .foregroundStyle(Palette.ink2)
+      DeviceIconView(source: icon, symbol: device.symbol)
         .frame(width: 30, height: 30)
         .background(Circle().fill(Palette.ink5))
         .accessibilityHidden(true)
@@ -5764,6 +6445,47 @@ struct DeviceRow: View {
     .padding(.vertical, 6)
     .opacity(device.online ? 1 : 0.6)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// A device's icon at the app's tile size: a 16pt glyph tinted like the panel's symbols, or the
+/// user's picture with 25% corners; without either, the kind's symbol.
+struct DeviceIconView: View {
+  let source: String?
+  let symbol: String
+
+  var body: some View {
+    if let source, let picture = DeviceIcons.picture(source) {
+      Image(nsImage: picture)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 16, height: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    } else if let source, Logos.image(source) != nil {
+      LogoView(svg: source, size: 16, color: Palette.ink2)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+    }
+  }
+}
+
+enum DeviceIcons {
+  private static let prefix = "data:image/png;base64,"
+  private static var cache: [String: NSImage] = [:]
+
+  /// The user's uploaded picture; nil for anything that is not a PNG data URL.
+  static func picture(_ source: String) -> NSImage? {
+    guard source.hasPrefix(prefix) else { return nil }
+    if let cached = cache[source] { return cached }
+    guard let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          let image = NSImage(data: data) else { return nil }
+    // A handful of devices at most; a new picture for the same device replaces nothing worth keeping.
+    if cache.count > 64 { cache.removeAll() }
+    cache[source] = image
+    return image
   }
 }
 

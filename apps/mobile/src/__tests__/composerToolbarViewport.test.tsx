@@ -11,6 +11,8 @@ const nativeLayout = vi.hoisted(() => new WeakMap<Element, (height: number) => v
 const scrollViewProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
 const glass = vi.hoisted(() => ({ available: false }));
+const keyboardListeners = vi.hoisted(() => new Map<string, Set<(event?: unknown) => void>>());
+const attachTextInputHandle = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('@/session/ComposerFrame', async () => {
   const actual = await vi.importActual<typeof import('@/session/ComposerFrame')>('@/session/ComposerFrame');
   return { ...actual, get nativeComposerFrameAvailable() { return glass.available; } };
@@ -36,14 +38,38 @@ vi.mock('react-native', async () => {
   }) => React.createElement('div', { 'data-testid': testID, onClick: onPress,
     'data-accessible': accessible === undefined ? undefined : String(accessible), 'data-a11y': importantForAccessibility,
     'data-focusable': focusable === undefined ? undefined : String(focusable) }, children);
-  return { View, ScrollView, Pressable, Platform: { get OS() { return platform.OS; } },
+  const Keyboard = {
+    addListener(event: string, listener: (payload?: unknown) => void) {
+      let set = keyboardListeners.get(event);
+      if (!set) {
+        set = new Set();
+        keyboardListeners.set(event, set);
+      }
+      set.add(listener);
+      return { remove: () => { set?.delete(listener); } };
+    },
+  };
+  return { View, ScrollView, Pressable, Keyboard, Platform: { get OS() { return platform.OS; } },
     StyleSheet: { hairlineWidth: 1, absoluteFill: {}, flatten }, Animated: {}, Easing: {} };
 });
 const textInputProps = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock('@/components/AppText', async () => {
   const React = await import('react');
   return {
-    TextInput: (props: Record<string, unknown>) => { textInputProps.current = props; return React.createElement('i', { 'data-native-input': '' }); },
+    TextInput: React.forwardRef((props: Record<string, unknown>, ref: React.ForwardedRef<unknown>) => {
+      textInputProps.current = props;
+      React.useEffect(() => {
+        if (!attachTextInputHandle.current) return undefined;
+        const handle = attachTextInputHandle.current;
+        if (typeof ref === 'function') ref(handle);
+        else if (ref) (ref as { current: unknown }).current = handle;
+        return () => {
+          if (typeof ref === 'function') ref(null);
+          else if (ref) (ref as { current: unknown }).current = null;
+        };
+      }, [ref]);
+      return React.createElement('i', { 'data-native-input': '' });
+    }),
     Text: ({ children, testID, numberOfLines, style }: { children?: ReactNode; testID?: string; numberOfLines?: number; style?: unknown }) =>
       React.createElement('span', { 'data-testid': testID, 'data-lines': numberOfLines,
         'data-bg': (Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { backgroundColor?: string }).backgroundColor ?? 'none' }, children),
@@ -322,5 +348,71 @@ it.each(['ios', 'android'] as const)('opens and focuses on the first tap over a 
   } finally {
     act(() => root.unmount());
     platform.OS = 'ios';
+  }
+});
+
+it('routes programmatic inputRef.current.focus() through iOS keyboard focus recovery on plain TextInput', () => {
+  vi.useFakeTimers();
+  platform.OS = 'ios';
+  keyboardListeners.clear();
+  const rawFocus = vi.fn();
+  const rawBlur = vi.fn();
+  const setNativeProps = vi.fn();
+  attachTextInputHandle.current = { focus: rawFocus, blur: rawBlur, setNativeProps };
+  const inputRef: { current: { focus?(): void; blur?(): void; setNativeProps?(props: object): void } | null } = { current: null };
+  const onFocus = vi.fn();
+  const onBlur = vi.fn();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<MobileComposerInputRow
+      accessibilityLabel="Message" inputTestID="input" placeholder="Message" placeholderTextColor="inherit"
+      value="hello" onChangeText={() => {}} cardActive inputRef={inputRef} onFocus={onFocus} onBlur={onBlur} testID="composer"
+    />));
+    expect(inputRef.current).not.toBeNull();
+    // Other TextInput methods forward cleanly through the wrapper proxy.
+    inputRef.current?.setNativeProps?.({ selection: { start: 1, end: 1 } });
+    expect(setNativeProps).toHaveBeenCalledWith({ selection: { start: 1, end: 1 } });
+
+    // Input focuses, software keyboard appears, then hides without resigning focus (e.g. Alert.alert).
+    act(() => {
+      (textInputProps.current.onFocus as (e: unknown) => void)?.({});
+      for (const listener of [...(keyboardListeners.get('keyboardDidShow') ?? [])]) {
+        listener({ endCoordinates: { height: 336 } });
+      }
+      for (const listener of [...(keyboardListeners.get('keyboardDidHide') ?? [])]) {
+        listener();
+      }
+    });
+
+    // Programmatic focus (e.g. replyToAuthor / mentionMember -> focusFromTimeline) must cycle blur -> focus.
+    act(() => {
+      inputRef.current?.focus?.();
+    });
+    expect(rawBlur).toHaveBeenCalledTimes(1);
+    expect(rawFocus).not.toHaveBeenCalled();
+
+    // Native blur arrives -> suppressed so composer stays open -> next-frame rawFocus().
+    act(() => {
+      (textInputProps.current.onBlur as (e: unknown) => void)?.({});
+    });
+    expect(onBlur).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(rawFocus).toHaveBeenCalledTimes(1);
+
+    // Focus completes recovery; explicit inputRef.current.blur() resets and calls rawBlur.
+    act(() => {
+      (textInputProps.current.onFocus as (e: unknown) => void)?.({});
+      inputRef.current?.blur?.();
+    });
+    expect(rawBlur).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    attachTextInputHandle.current = null;
+    keyboardListeners.clear();
+    platform.OS = 'ios';
+    vi.useRealTimers();
   }
 });

@@ -69,7 +69,7 @@ describe('WechatTaskStore', () => {
     });
     const store = new WechatTaskStore(fakeDb(tx), key);
 
-    await expect(store.leaseNextTask({ bindingEpoch: 'epoch-1', now: 200, expiredReply: 'Please resend.' })).resolves.toMatchObject(
+    await expect(store.leaseNextTask({ bindingEpoch: 'epoch-1', now: 200 })).resolves.toMatchObject(
       {
         id: 'task-1',
         contextToken: 'plain-context-secret',
@@ -77,33 +77,15 @@ describe('WechatTaskStore', () => {
     );
   });
 
-  it('returns decrypted context with each due durable outbox item', async () => {
+  it('reads the current recipient and decrypts its task-bound token for a send attempt', async () => {
     const key = randomBytes(32);
     const encrypted = encryptWechatContextToken('fresh-send-context', key, 'epoch-1', 'task-1');
-    const query = vi.fn().mockResolvedValue([
-      {
-        id: 'outbox-1',
-        bindingEpoch: 'epoch-1',
-        taskId: 'task-1',
-        clientId: 'client-1',
-        kind: 'final',
-        chunkIndex: 0,
-        text: 'done',
-        mediaJson: '[]',
-        attempts: 0,
-        contextNonce: encrypted.nonce,
-        contextCiphertext: encrypted.ciphertext,
-        contextTag: encrypted.tag,
-      },
-    ]);
-    const store = new WechatTaskStore(fakeDb(vi.fn(), query), key);
-
-    await expect(store.listDueOutbox('epoch-1', 200)).resolves.toEqual([
-      expect.objectContaining({
-        id: 'outbox-1',
-        contextToken: 'fresh-send-context',
-      }),
-    ]);
+    const db = fakeDb(vi.fn());
+    vi.mocked(db.queryOne).mockResolvedValue({ peerId: 'peer-1', ...encrypted });
+    const store = new WechatTaskStore(db, key);
+    await expect(store.getOutboxTarget('epoch-1', 'task-1')).resolves.toEqual({
+      peerId: 'peer-1', contextToken: 'fresh-send-context',
+    });
   });
 
   it('re-encrypts a newer peer token separately for every pending reply task', async () => {
@@ -133,18 +115,6 @@ describe('WechatTaskStore', () => {
       }),
     );
     expect(JSON.stringify(tx.mock.calls[0]?.[1])).not.toContain('new-peer-context');
-  });
-
-  it('refreshes all 101 pending replies within the worker transaction limit', async () => {
-    const rows = Array.from({ length: 101 }, (_, index) => ({ taskId: String(index) }));
-    const tx = vi.fn().mockResolvedValue({ refreshedTasks: 0, outboxWoken: 0 });
-    const store = new WechatTaskStore(fakeDb(tx, vi.fn().mockResolvedValue(rows)), randomBytes(32));
-    await store.refreshPendingOutboxContext({
-      bindingEpoch: 'epoch-1', peerId: 'peer-1', contextToken: 'fresh', now: 300,
-    });
-    const batches = tx.mock.calls.map(([, args]) => args.contexts as { taskId: string }[]);
-    expect(batches.map(batch => batch.length)).toEqual([100, 1]);
-    expect(batches.flat().map(row => row.taskId)).toEqual(rows.map(row => row.taskId));
   });
 });
 

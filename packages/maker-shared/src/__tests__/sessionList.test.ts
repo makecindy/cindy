@@ -11,6 +11,7 @@ import {
   deviceSessionEmptyState,
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  isAutomationHiddenSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1406,5 +1407,19 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
   ] as const)('classifies %s', (_label, input, expectedChannel) => {
     expect(getImSidebarSessionChannel(input)).toBe(expectedChannel);
     expect(isImSidebarSession(input)).toBe(expectedChannel !== null);
+  });
+});
+
+// Unit: unified hideAutomations classifier hides only automation-generated tasks (scheduler, legacy [Schedule],
+// legacy V1 companion routine) and never hides ordinary tasks that started auto follow-up.
+describe('isAutomationHiddenSidebarSession', () => {
+  it('hides only automation-generated sessions and keeps ordinary follow-up tasks visible', () => {
+    expect(isAutomationHiddenSidebarSession({ source: 'scheduler', title: 'Daily' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '[Schedule] Nightly' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Routine', companion: { role: 'routine' } })).toBe(true);
+    // Ordinary tasks (including those with active follow-up / PR watchers) remain visible.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
   });
 });

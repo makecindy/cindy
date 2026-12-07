@@ -567,7 +567,7 @@ describe('resolveTurnCost', () => {
 
   it('keeps a USD Gateway quote unconverted on a CN build (XD enterprise settles in USD)', () => {
     // 存在恒以 USD 结算的账号,即便客户端是 CN 构建也不能按
-    // USD_TO_CNY_FIXED_RATE 折成人民币:账号配额那条路径(gatewayMoney)保留 USD 原值,
+    // 汇率折成人民币:账号配额那条路径(gatewayMoney)保留 USD 原值,
     // turn 若被换算就会在同一行出现 $ / ¥ 混排,且金额差一个汇率倍数、无法与账单核对。
     const result = resolveTurnCost({
       rawModel: 'gpt-5.5',

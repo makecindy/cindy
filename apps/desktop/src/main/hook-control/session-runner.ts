@@ -1,4 +1,5 @@
-import { beginOfficialCardTurn } from './taskCards.js';
+import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
+import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -31,15 +32,17 @@ import { beginOfficialCardTurn } from './taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { refineCreatedTaskTitle } from '../maker-ipc/createdTaskTitles.js';
 import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelToolScope.js';
+import { isImAccountScopeClosedError } from '../im/accountBoundary.js';
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -116,15 +119,21 @@ import {
 } from '../im/shared/openChannelSession.js';
 import { describeInteractionSource } from '../im/shared/interactionSource';
 import { hookAutoReviewReferences } from '../im/shared/autoReviewReferences.js';
-import { isQuotaExhaustionFailure, terminalErrorText } from '../im/shared/turnRetryNotice.js';
+import {
+  isQuotaExhaustionFailure,
+  subscriptionAccountErrorNotice,
+  terminalErrorText,
+} from '../im/shared/turnRetryNotice.js';
 import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from '../im/shared/overloadAutoRetry.js';
 import type { ModelGroupSwitchCause } from '../maker-ipc/botCandidateRecovery.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
@@ -159,6 +168,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { imText } from '../im/shared/imText.js';
+import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
@@ -406,7 +416,7 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: { dryRun?: boolean },
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -463,6 +473,7 @@ async function resolveNewSessionConfig(
           ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
           permissionMode,
           fingerprint,
+          modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
         };
       }
@@ -506,6 +517,7 @@ async function resolveNewSessionConfig(
         ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
         permissionMode,
         fingerprint,
+        modelGroup: activeModelGroupId,
         ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
       };
     }
@@ -1350,7 +1362,7 @@ export function createMakerHookSessionRunner(
           if (ports.getWorktree(req.sessionId)) {
             void ports.removeWorktree(req.sessionId).catch(() => undefined);
           }
-          return fail(err instanceof Error ? err.message : String(err));
+          return fail(subscriptionAccountErrorNotice(err) ?? (err instanceof Error ? err.message : String(err)));
         }
       }
       try {
@@ -1399,7 +1411,7 @@ export function createMakerHookSessionRunner(
         if (req.isNew && ports.getWorktree(req.sessionId)) {
           void ports.removeWorktree(req.sessionId).catch(() => undefined);
         }
-        return fail(err instanceof Error ? err.message : String(err));
+        return fail(subscriptionAccountErrorNotice(err) ?? (err instanceof Error ? err.message : String(err)));
       }
 
       // 项目资源漂移(会话中途新增 skill/extension):createSession 可能复用活实例,
@@ -1436,7 +1448,7 @@ export function createMakerHookSessionRunner(
           if (req.isNew && ports.getWorktree(req.sessionId)) {
             void ports.removeWorktree(req.sessionId).catch(() => undefined);
           }
-          return fail(err instanceof Error ? err.message : String(err));
+          return fail(subscriptionAccountErrorNotice(err) ?? (err instanceof Error ? err.message : String(err)));
         }
       }
 
@@ -1851,9 +1863,9 @@ export function createMakerHookSessionRunner(
       // 渲染层展示的用户消息保持来源 IM 原话。逐 turn 追加固定文本,教模型
       // 用 xdt-file 引用回传文件而非误用 cindy_feishu_bot(规则 9,实踩背景
       // 见 outbound.ts 的常量注释)。
-      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是主人与伙伴的私聊 / 群, 不加这条。
+      // 只有 X 是公开回帖; 其它官方渠道交给伙伴时是用户与伙伴的私聊 / 群, 不加这条。
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
-        ? '\n[渠道说明] 本轮是主人通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
+        ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
       const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
@@ -2001,7 +2013,9 @@ export function createMakerHookSessionRunner(
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,
-            chatKind: req.laneKind === 'group' ? 'group' : 'direct',
+            // Slack channel threads share the 'dm' lane kind; only DM keys (also pre-prefix `dm:`) are private chats.
+            chatKind: req.laneKind === 'group'
+              || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
@@ -2034,7 +2048,20 @@ export function createMakerHookSessionRunner(
                     activeObserver?.setNotice([...pendingInteractionNotices.values()].at(-1) ?? null);
                   }).catch(() => undefined);
                 }
-                await req.onQuestion!(question, controls);
+                const send = req.sendQuestionReply;
+                if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
+                  const questionSession = session;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  await req.onQuestion!(question, { ...controls, answer(decision) {
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
+                  } });
+                } else {
+                  await req.onQuestion!(question, controls);
+                }
               },
             } : {}),
             sourceDescription: describeInteractionSource({
@@ -2225,7 +2252,7 @@ export function createMakerHookSessionRunner(
                 errorMessage: `send not dispatched: ${outcome.reason}`,
               };
             } else {
-              return fail(`send not dispatched: ${outcome.reason}`);
+              return fail(subscriptionAccountErrorNotice(startupErrData) ?? `send not dispatched: ${outcome.reason}`);
             }
           }
           if (!pendingStartupFailure) {
@@ -2252,7 +2279,7 @@ export function createMakerHookSessionRunner(
           ) {
             pendingStartupFailure = { errorData: err, errorMessage: errMsg };
           } else {
-            return fail(errMsg);
+            return fail(subscriptionAccountErrorNotice(err) ?? errMsg);
           }
         } finally {
           // 与个人 IM 一样，锁只保护切换到 send 完成，不跨整轮等待。
@@ -2298,13 +2325,15 @@ export function createMakerHookSessionRunner(
               )
               : { finalText: '' };
             // 额度类失败要说清是哪个供应商: 名字只在这里按需读一次(读不到退回「当前供应商」)。
-            const message = !fromStartupFailure && isQuotaExhaustionFailure(errData)
-              ? terminalErrorText(errData, {
-                ...await resolveSessionErrorContext(session.id),
-                botLabel: req.source?.im === 'telegram' ? imText('imBot.text.hook.run.telegramOfficialBot') : req.origin.connectionName,
-                surface: 'official',
-              })
-              : err instanceof Error ? err.message : String(err);
+            const message = subscriptionAccountErrorNotice(errData) ?? subscriptionAccountErrorNotice(err) ?? (
+              !fromStartupFailure && isQuotaExhaustionFailure(errData)
+                ? terminalErrorText(errData, {
+                  ...await resolveSessionErrorContext(session.id),
+                  botLabel: req.source?.im === 'telegram' ? imText('imBot.text.hook.run.telegramOfficialBot') : req.origin.connectionName,
+                  surface: 'official',
+                })
+                : err instanceof Error ? err.message : String(err)
+            );
             return { ...fail(message, '', errReason ?? undefined), ...collected };
           };
           const activeSessionControl = readImRuntimePorts().sessionControl;
@@ -2345,6 +2374,10 @@ export function createMakerHookSessionRunner(
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
           let recoveryMaxAttempts: number;
+          if (setActivityNotice(sharedPresenter.activity, formatChannelRecoveryNotice(recovery, errData))) {
+            sharedPresenter.ensureProgressTicker();
+            sharedPresenter.scheduleProgress();
+          }
           if (recovery.action === 'switch-model-group') {
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxTotalAttempts;
@@ -2383,7 +2416,7 @@ export function createMakerHookSessionRunner(
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
-            if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
+            if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
               sharedPresenter.ensureProgressTicker();
               sharedPresenter.scheduleProgress();
             }
@@ -2395,10 +2428,6 @@ export function createMakerHookSessionRunner(
             log.warn(
               `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
             );
-            if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
-              sharedPresenter.ensureProgressTicker();
-              sharedPresenter.scheduleProgress();
-            }
             await new Promise<void>((resolve) => {
               const shouldStop = (): boolean =>
                 Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
@@ -2649,7 +2678,7 @@ export function createMakerHookSessionRunner(
                   continue;
                 }
                 notifyTurnTerminalOnce();
-                return fail(`send not dispatched: ${retryOutcome.reason}`);
+                return fail(subscriptionAccountErrorNotice(retryStartupErrData) ?? `send not dispatched: ${retryOutcome.reason}`);
               }
               if (fromStartupFailure) {
                 try {
@@ -2674,7 +2703,7 @@ export function createMakerHookSessionRunner(
                 continue;
               }
               notifyTurnTerminalOnce();
-              return fail(retryErrMsg);
+              return fail(subscriptionAccountErrorNotice(retryErr) ?? retryErrMsg);
             } finally {
               releaseRetryLock();
             }
@@ -2742,8 +2771,138 @@ export function createMakerHookSessionRunner(
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
-      if (req.companionBotId) {
-        const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
+      // A task that moved to another computer takes no input here; the chat learns where it went.
+      const movedNotice = taskMoveImNotice(req.sessionId);
+      if (movedNotice) return { status: 'error' as const, finalText: '', errorMessage: movedNotice, durationMs: 0 };
+      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
+      const tryPreDispatchRecovery = async (
+        err: unknown,
+        allowAccountSwitch: boolean,
+      ): Promise<'switched' | 'account-switched' | 'none'> => {
+        if (req.isCancelRequested?.() || req.cancelSignal?.aborted || !isPreDispatchFallbackCandidateError(err)) {
+          return 'none';
+        }
+        const activeSessionControl = readImRuntimePorts().sessionControl;
+        const allowPoolSwitch = allowAccountSwitch && isPreDispatchAccountSwitchError(err);
+        const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
+          activeSessionControl.canUseModelGroupOverloadFallback
+            ? activeSessionControl.canUseModelGroupOverloadFallback(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+          activeSessionControl.canUseBotRuntimeFallback
+            ? activeSessionControl.canUseBotRuntimeFallback(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+          allowPoolSwitch
+            ? activeSessionControl.canSwitchTaskAccount(req.sessionId).catch(() => false)
+            : Promise.resolve(false),
+        ]);
+        const isCurrent = () => !req.isCancelRequested?.() && req.cancelSignal?.aborted !== true;
+        if (!isCurrent()) return 'none';
+        if (modelGroupAutoSwitch && activeSessionControl.tryChannelModelGroupOverloadFallback) {
+          const decision = decideChannelFallbackRecovery({
+            errorData: err,
+            sameSourceAttempt: 0,
+            totalAttempt: 0,
+            hasOutput: false,
+            hadInTurnOverloadRetry: false,
+            canSwitchAccount: false,
+            modelGroupAutoSwitch: true,
+            botFallback,
+            fromStartupFailure: true,
+          });
+          if (decision.action === 'switch-model-group') {
+            try {
+              const fallbackResult = await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                hasImages: hookReqHasImages,
+                accountUnavailable: decision.accountUnavailable,
+                providerGroupExhausted: decision.providerGroupExhausted,
+                fallbackReason: decision.cause,
+                allowBotFallback: decision.allowBotFallback,
+                isCurrent,
+              });
+              if (fallbackResult.outcome === 'switched') return 'switched';
+            } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+              log.warn(
+                `hook pre-dispatch Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+              );
+            }
+          }
+          return 'none';
+        }
+        if (canSwitchAccount) {
+          try {
+            const switched = await activeSessionControl.prepareUnhealthySessionForSend(req.sessionId);
+            if (switched) return 'account-switched';
+          } catch (accountErr) {
+            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
+            log.warn(
+              `hook pre-dispatch subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+            );
+          }
+        }
+        if (botFallback && activeSessionControl.tryChannelModelGroupOverloadFallback) {
+          const decision = decideChannelFallbackRecovery({
+            errorData: err,
+            sameSourceAttempt: 0,
+            totalAttempt: 0,
+            hasOutput: false,
+            hadInTurnOverloadRetry: false,
+            canSwitchAccount: false,
+            modelGroupAutoSwitch: false,
+            botFallback: true,
+            fromStartupFailure: true,
+          });
+          if (decision.action === 'switch-model-group') {
+            try {
+              const fallbackResult = await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
+                hasImages: hookReqHasImages,
+                accountUnavailable: decision.accountUnavailable,
+                providerGroupExhausted: decision.providerGroupExhausted,
+                fallbackReason: decision.cause,
+                allowBotFallback: true,
+                isCurrent,
+              });
+              if (fallbackResult.outcome === 'switched') return 'switched';
+            } catch (fallbackErr) {
+              if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+              log.warn(
+                `hook pre-dispatch companion fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+              );
+            }
+          }
+        }
+        return 'none';
+      };
+      if (req.companionBotId && ports.prepareBotSessionForImSend) {
+        let blocked: string | null = null;
+        try {
+          blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
+        } catch (err) {
+          if (isImAccountScopeClosedError(err)) throw err;
+          let finalErr: unknown = err;
+          const recovery = await tryPreDispatchRecovery(err, true);
+          if (recovery === 'switched') {
+            finalErr = null;
+          } else if (recovery === 'account-switched') {
+            try {
+              blocked = await ports.prepareBotSessionForImSend(req.sessionId, req.cancelSignal);
+              finalErr = null;
+            } catch (retryErr) {
+              if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+              const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
+              if (botFallbackRecovery === 'switched') {
+                finalErr = null;
+              } else {
+                finalErr = retryErr;
+              }
+            }
+          }
+          if (finalErr !== null) {
+            const localized = subscriptionAccountErrorNotice(finalErr);
+            if (localized) return { status: 'error' as const, finalText: '', errorMessage: localized, durationMs: 0 };
+            throw finalErr;
+          }
+        }
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };
       }
       // 切换可能重建引擎，必须先应用选择，再读 meta、建会话和挂观察器。
@@ -2765,12 +2924,48 @@ export function createMakerHookSessionRunner(
         // 新任务配置解析已校验来源和模型可用性。
         isRouteUsable: async () => true,
       });
-      const hookReqHasImages = Boolean(req.attachments?.some((a) => a.mimeType?.startsWith('image/')));
-      let release: (() => void) | undefined = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(
+      const acquireSwitch = () => readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(
         req.sessionId,
         () => follower.syncUnderLock(req.sessionId),
         hookReqHasImages ? { hasImages: true } : undefined,
       );
+      let release: (() => void) | undefined;
+      try {
+        release = await acquireSwitch();
+      } catch (err) {
+        if (isImAccountScopeClosedError(err)) throw err;
+        let finalErr: unknown = err;
+        const recovery = await tryPreDispatchRecovery(err, true);
+        if (recovery !== 'none') {
+          try {
+            release = await acquireSwitch();
+            finalErr = null;
+          } catch (retryErr) {
+            if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+            if (recovery === 'account-switched') {
+              const botFallbackRecovery = await tryPreDispatchRecovery(retryErr, false);
+              if (botFallbackRecovery === 'switched') {
+                try {
+                  release = await acquireSwitch();
+                  finalErr = null;
+                } catch (afterBotErr) {
+                  if (isImAccountScopeClosedError(afterBotErr)) throw afterBotErr;
+                  finalErr = afterBotErr;
+                }
+              } else {
+                finalErr = retryErr;
+              }
+            } else {
+              finalErr = retryErr;
+            }
+          }
+        }
+        if (finalErr !== null) {
+          const localized = subscriptionAccountErrorNotice(finalErr);
+          if (localized) return { status: 'error' as const, finalText: '', errorMessage: localized, durationMs: 0 };
+          throw finalErr;
+        }
+      }
       const releaseOnce = (): void => {
         const unlock = release;
         release = undefined;

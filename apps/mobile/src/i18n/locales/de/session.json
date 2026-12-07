@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Fragen-Navigation",
+    "current": "Aktuell",
+    "loadEarlier": "Frühere Fragen laden",
+    "loading": "Wird geladen…",
+    "count_one": "{{count}} Frage",
+    "count_other": "{{count}} Fragen",
+    "attachments_one": "{{count}} Anhang",
+    "attachments_other": "{{count}} Anhänge",
+    "all": "Alle",
+    "mine": "Meine",
+    "showAll": "Alle Fragen anzeigen",
+    "onlyMine": "Nur meine Fragen anzeigen"
+  },
   "githubPrs": {
     "status": {
       "open": "Offen",
       "draft": "Entwurf",
       "merged": "Zusammengeführt",
       "closed": "Geschlossen"
+    },
+    "details": {
+      "comments": "Kommentare",
+      "unresolvedCount": "{{count}} ungeklärt",
+      "approvals": "Freigaben",
+      "approved": "Genehmigt",
+      "changesRequested": "Änderungen angefordert",
+      "reviewRequired": "Review erforderlich",
+      "running": "Läuft",
+      "queued": "In der Warteschlange",
+      "openProvider": "In {{provider}} öffnen",
+      "checks": "Prüfungen",
+      "passed": "Bestanden",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen oder neutral"
     },
     "statusUnavailable": "Status noch nicht geladen",
     "title": "PR-Links verwalten",
@@ -60,7 +89,19 @@
     "loadFailed": "Nebenchats konnten nicht geladen werden. Prüfe die Verbindung zum Computer; ältere Desktopversionen benötigen ein Update.",
     "createFailed": "Nebenchat konnte nicht erstellt werden. Die Hauptaufgabe bleibt unverändert.",
     "unsupported": "Dieser Computer unterstützt noch keine Nebenchats. Aktualisiere die Desktop-App.",
-    "waitForReply": "Warte auf die erste abgeschlossene Antwort der Hauptaufgabe, bevor du einen Nebenchat erstellst."
+    "waitForReply": "Warte auf die erste abgeschlossene Antwort der Hauptaufgabe, bevor du einen Nebenchat erstellst.",
+    "close": "Nebenchat schließen",
+    "closeShort": "Schließen",
+    "closeItem": "{{item}} schließen",
+    "closeConfirmTitle": "Diesen Nebenchat schließen?",
+    "closeConfirmBody": "Durch das Schließen wird dieser Nebenchat entfernt. Die Hauptaufgabe bleibt unverändert.",
+    "closePendingBody": "Dieser Nebenchat wurde noch nicht fertig erstellt. Durch das Schließen wird der Entwurf verworfen; die Hauptaufgabe bleibt unverändert.",
+    "closeConfirmAction": "Nebenchat schließen",
+    "closePromotedTitle": "Diesen Nebenchat schließen und archivieren?",
+    "closePromotedBody": "Die zugehörige Aufgabe in der Aufgabenliste wird ebenfalls archiviert.",
+    "closePromotedRunningBody": "Die zugehörige Aufgabe in der Aufgabenliste wird ebenfalls archiviert und ihre Worker werden angehalten.",
+    "closePromotedAction": "Schließen und archivieren",
+    "closeFailed": "Der Nebenchat konnte nicht geschlossen werden. Versuch es erneut."
   },
   "leaveWhileUploading": {
     "title": "Diese Nachricht verwerfen?",
@@ -332,6 +373,8 @@
     "createFailedNotice": "Sitzung konnte nicht erstellt werden: {{message}}",
     "backToEdit": "Zurück zum Bearbeiten",
     "retry": "Erneut versuchen",
+    "changeModel": "Modell wechseln",
+    "useProjectFolder": "Projektordner verwenden",
     "firstMessageNotSent": "Die erste Nachricht wurde nicht gesendet. Ihr Inhalt wurde im Eingabefeld wiederhergestellt.",
     "attachmentsNotCarriedBack": "{{count}} Anhänge konnten nicht wiederhergestellt werden – füge sie bitte erneut hinzu.",
     "pendingAttachmentsNotCarriedBack": "Anhänge, die noch ausgewählt oder hochgeladen wurden, konnten nicht wiederhergestellt werden. Füge sie bitte erneut hinzu.",
@@ -410,7 +453,9 @@
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
       "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
-    }
+    },
+    "taskMoved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
+    "taskMoving": "Wird nach {{name}} verschoben… Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an."
   },
   "shareImage": {
     "title": "Unterhaltung teilen",
@@ -750,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "Das ausgewählte Modell ist bei seinem Anbieter nicht mehr verfügbar. Prüfe die Verbindung in den Einstellungen oder wähle ein anderes verfügbares Modell.",
     "MODEL_CATALOG_UNCONFIRMED": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Nachricht nicht gesendet. Cindy konnte den Sicherheitseintrag nicht rechtzeitig bestätigen.",
-    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Prüfe die Fehlerdetails und versuche es erneut, sobald der Harness bereit ist.",
+    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Versuche es gleich noch einmal.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Die verfügbaren Konten für dieses Modell haben ihr Nutzungslimit erreicht. Wechsle das Modell oder fahre fort, wenn das Kontingent zurückgesetzt wird.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Derzeit kann kein Computer in der Computergruppe diese Aufgabe ausführen. Sie sind möglicherweise offline, pausiert, in einer Abkühlphase oder haben dieses Modell nicht. Prüfe die Gruppe auf der Seite „Remote & Freigabe“ dieses Anbieters auf dem Computer.",
     "REMOTE_DAEMON_CLOSED": "Die Remote-Verbindung wurde unterbrochen, möglicherweise während eines Updates. Diese Runde wurde beendet. Sende die Nachricht erneut.",

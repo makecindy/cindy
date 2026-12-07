@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 
 const { storage, asyncStorageMock } = vi.hoisted(() => {
   const storage = new Map<string, string>();
@@ -196,5 +197,38 @@ describe('mobile offlineInboxIntents', () => {
     expect(getMobileOfflineInboxIntentsForDevice('dev-1').map(intent => intent.sessionId)).toEqual(queued ? [raw6.id] : []);
     if (error && !queued) expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: raw6.id }), 'complete-failed');
     else expect(notifyRejected).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: raw6.id }), expect.anything());
+  });
+
+  it('reports running rejection when patchMeta fails with busy-archive precondition', async () => {
+    const raw = makeSession({ id: 'sess-busy', title: 'Busy background task' });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-busy', raw);
+
+    const notifyRejected = vi.fn();
+    await replayMobileOfflineInboxIntentsForDevice({
+      userId: 'user-a',
+      deviceId: 'dev-1',
+      getIntents: getMobileOfflineInboxIntentsForDevice,
+      getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent,
+      isStillCurrent: () => true,
+      getCachedFreshSession: () => raw,
+      fetchFreshSession: async () => raw,
+      isRunning: () => false,
+      checkActiveBoundAutomation: async () => 'none',
+      checkActiveOwnedSharedTask: async () => 'inactive',
+      preflightWorktree: async () => 'clean',
+      patchMeta: async () => {
+        throw new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+      },
+      applyPatchedSession: (dev, id, patch) => remoteSessionStore.applySessionPatch(dev, id, patch),
+      markAutomationTaskRead: vi.fn(async () => undefined),
+      notifyRejected,
+      notifySnoozeFailed: vi.fn(),
+      nowMs: () => Date.parse('2026-11-26T11:00:00.000Z'),
+    });
+
+    expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-busy' }), 'running');
+    expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
   });
 });

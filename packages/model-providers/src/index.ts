@@ -1,3 +1,4 @@
+export { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
 export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
@@ -350,7 +351,7 @@ export type { ProviderModelRecord } from "./providerModelCatalog.js";
 export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from "./providerEndpointTemplate.js";
 
 export { providerSetupLink } from './providerSetupLinks.js';
-export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract } from './providerPresetOAuth.js';
+export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';
 
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
 

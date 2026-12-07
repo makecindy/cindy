@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import type { AgentSessionHandle, BaseAgent } from './agents/base-agent.js';
+import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
 import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
@@ -132,7 +132,7 @@ describe('Maker: agent on another computer', () => {
 
   // 测试价值：引擎在另一台电脑时 Maker 经 startDeviceAgentSession 转发的 userPrompt，执行端插件引擎会把它作为
   // ACP systemPrompt 发出。依据：#13564 审查 P1，隔离伙伴档案不过线，执行端无法排除，只能在这里决定。
-  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的主人个性化。unit tier。
+  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的用户个性化。unit tier。
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
   it.each([
     { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
@@ -373,7 +373,8 @@ describe('Maker: agent on another computer', () => {
   it('only starts hosted sessions that carry the controller workspace', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
-    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toThrow(/deviceHosted/);
+    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    expect(agent.startSession).not.toHaveBeenCalled();
     await maker.startHostedAgentSession('pi', {
       workingDir: '/shadow',
       model: 'm',

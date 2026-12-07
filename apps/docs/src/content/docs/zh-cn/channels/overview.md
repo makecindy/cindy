@@ -9,8 +9,10 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/im/wechat/taskStore.ts"
+  - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
+verified: 2026-12-05
+verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -24,3 +26,7 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 微信提示消息排队已过期怎么办？
+
+如果前一条消息还在处理，后续消息会在同一任务里排队。从收到起满 30 分钟仍未开始处理时，Cindy 会在微信中提醒你，并在原桌面任务中留下过期记录。请重新发送这条消息及其附件，过期消息的暂存附件会被释放。

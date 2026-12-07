@@ -242,12 +242,15 @@ afterEach(() => {
 
 // Production Desktop resolver: a full display-only quota is not evidence that
 // the model key is exhausted (#14976), through either overview snapshot path.
-it.each(['routing', 'display'] as const)('does not route on Bailian display quota (%s)', async snapshot => {
+it.each([
+  ['bailian-personal', 'routing'], ['bailian-personal', 'display'],
+  ['qianfan-personal', 'routing'], ['qianfan-personal', 'display'],
+] as const)('does not route on %s display quota (%s)', async (family, snapshot) => {
   const now = Date.now();
   host.route = { ...route, strategy: 'order' };
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: sources[0], providerId: sources[0],
-    family: 'bailian-personal', brand: 'Bailian', logoSvg: '', account: null, plan: null,
+    family, brand: family, logoSvg: '', account: null, plan: null,
     windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + 86_400_000, windowMinutes: 43_200 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
   };
@@ -293,6 +296,7 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
     parent: { id: 'source-route', name: 'OpenAI' },
     candidates: host.accounts.map(({ id: accountId }) => ({
       agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6',
+      ...(accountId === 'paid' ? { tier: 'fallback' as const } : {}),
     })),
   };
   const selection = { type: 'route', id: host.route.id } as const;
@@ -536,7 +540,7 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // Remote PAYG-only pool (subscription exhausted, merged API key ready) is kept in paygReserve under expiring (Auto) mode.
+  // A remote pool explicitly set to fallback reports paygReserve when its API key is the only available account.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -553,7 +557,7 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     name: 'Auto',
     strategy: 'expiring',
     candidates: [
-      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', agentDeviceId: 'mac-mini' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2', agentDeviceId: 'mac-mini', tier: 'fallback' },
       { agentKind: 'codex', providerId: 'first-source', model: 'gpt-6' },
     ],
   };

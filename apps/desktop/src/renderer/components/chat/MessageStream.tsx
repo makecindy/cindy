@@ -2330,7 +2330,7 @@ export function buildRenderItems(
       // intermediate-file suppression for paths produced by deferred tools too.
       for (const message of slice) {
         if (message.role !== 'tool_use') continue;
-        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput, message);
         for (const path of sourcePathCandidatesFromDescriptor(descriptor)) {
           generatedByPath.delete(pathKey(resolveToolFilePath(path, workingDir)));
         }
@@ -7753,6 +7753,7 @@ export function MessageStream({
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
                 sessionId={sessionId}
+                // 只重置刻度几何与预览等临时状态；筛选选择由全局偏好跨任务保留。
                 resetKey={sessionId}
               />
             )}

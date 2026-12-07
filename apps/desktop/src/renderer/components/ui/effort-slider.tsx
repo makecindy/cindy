@@ -33,6 +33,7 @@ export function EffortSlider({
   value,
   recommended,
   unselectedLabel = null,
+  canCommitCurrent = false,
   labelOf,
   onChange,
   disabled = false,
@@ -50,6 +51,8 @@ export function EffortSlider({
   recommended?: Effort | null;
   /** value 为 null 时的读屏文案（如「自定义」）。 */
   unselectedLabel?: string | null;
+  /** 允许显式确认当前显示档，用于默认档尚未写入的任务。 */
+  canCommitCurrent?: boolean;
   /** 档位 → 显示文案(i18n,绝不入库)。 */
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
@@ -118,11 +121,11 @@ export function EffortSlider({
   );
 
   const commit = useCallback(
-    (index: number) => {
+    (index: number, explicitlyConfirmed = false) => {
       const next = stops[Math.min(lastIndex, Math.max(0, index))];
-      if (next && next !== value) onChange(next);
+      if (next && (next !== value || (explicitlyConfirmed && canCommitCurrent))) onChange(next);
     },
-    [lastIndex, onChange, stops, value],
+    [canCommitCurrent, lastIndex, onChange, stops, value],
   );
 
   // pointerup 挂在 document 上:拖出滑杆范围松手也要收尾,否则 dragging 态卡住、
@@ -140,7 +143,7 @@ export function EffortSlider({
       setDragging(false);
       draggingRef.current = false;
       // 先落值再清连续坐标:清早了会先闪回旧档再跳到新档。
-      if (!disabled) commit(index);
+      if (!disabled) commit(index, true);
       setDragPos(null);
     };
     const onCancel = (event?: PointerEvent | Event) => {
@@ -176,10 +179,10 @@ export function EffortSlider({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
-    if (!hasSelectedValue && (event.key === 'Enter' || event.key === ' ')) {
+    if ((!hasSelectedValue || canCommitCurrent) && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
       event.stopPropagation();
-      commit(valueIndex);
+      commit(valueIndex, true);
       return;
     }
     const delta =

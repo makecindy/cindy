@@ -31,9 +31,13 @@ describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   it('accepts legacy requests and copies bounded input correlation', () => {
     expect(parseOrcaRemoteWorkerBridgeRequest(request)).toEqual(request);
     const ids = ['a', 'a', 'b'];
-    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids });
+    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids, senderMessageClientId: 'a' });
     ids.push('c');
     expect(parsed.reportedInputClientIds).toEqual(['a', 'b']);
+    expect(parsed.senderMessageClientId).toBe('a');
+  });
+  it.each(['../x', 'unsafe anchor', 'x'.repeat(129)])('drops the invalid navigation anchor without blocking the report', (anchor) => {
+    expect(parseOrcaRemoteWorkerBridgeRequest({ ...request, senderMessageClientId: anchor })).toEqual(request);
   });
   it.each([null, 'a', ['../x'], Array.from({ length: 65 }, (_, i) => `input-${i}`)])(
     'rejects invalid input correlation %j', (ids) => {
@@ -104,8 +108,19 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
 
+  it('preserves optional companion botId and model default flag', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({
+      ...base,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
+    ['unsafe bot id', { ...base, botId: '../bot' }],
+    ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],

@@ -113,6 +113,15 @@ export type RsbBrowserBridgeTabOp =
       op: 'probe';
     }
   | {
+      /**
+       * Read-only enumeration of a session's logical `web-browser` tabs from
+       * the RSB store. Must not materialize `<webview>` guests, mutate store
+       * cache, open windows, or switch sessions.
+       */
+      op: 'list';
+      sessionId: string;
+    }
+  | {
       op: 'open';
       sessionId: string;
       /** Initial URL for the new web-browser tab. */
@@ -139,12 +148,57 @@ export type RsbBrowserBridgeTabOp =
       tabId?: string;
     };
 
+/**
+ * Safe logical browser tab metadata returned by `op: 'list'`.
+ *
+ * Intentionally excludes renderer/runtime internals (`favicon`, `isAudible`,
+ * `nativePopupSurfaceId`, `pluginPreview`, arbitrary persisted state blobs).
+ */
+export interface RsbBrowserLogicalTab {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
+const SAFE_LOGICAL_BROWSER_URL_PROTOCOLS = new Set(['http:', 'https:', 'file:', 'about:']);
+
+/**
+ * Normalize a logical browser tab URL into safe metadata:
+ *  - allows only display/navigation schemes (`http:`, `https:`, `file:`, `about:`)
+ *  - strips embedded userinfo credentials when present
+ *  - returns `''` for non-strings, malformed URLs, or unsafe schemes (`javascript:`, `data:`, `blob:`)
+ */
+export function sanitizeLogicalBrowserUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (!SAFE_LOGICAL_BROWSER_URL_PROTOCOLS.has(parsed.protocol)) return '';
+  if (parsed.username !== '' || parsed.password !== '') {
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  }
+  return raw;
+}
+
+/** Extract strictly safe `{ tabId, url, title }` metadata from a logical RSB browser tab state. */
+export function sanitizeLogicalBrowserTab(tabId: string, state: unknown): RsbBrowserLogicalTab {
+  const obj = state && typeof state === 'object' ? (state as Record<string, unknown>) : null;
+  const url = sanitizeLogicalBrowserUrl(obj?.url);
+  const title = typeof obj?.title === 'string' ? obj.title : '';
+  return { tabId, url, title };
+}
+
 /** Tab-op request that main pushes to renderer (op + reqId for correlation). */
 export type RsbBrowserBridgeTabOpRequest = { reqId: string } & RsbBrowserBridgeTabOp;
 
 /** Tab-op response renderer pushes back. `ok: false` carries a short error. */
 export type RsbBrowserBridgeTabOpResult =
-  | { reqId: string; ok: true; tabId?: string }
+  | { reqId: string; ok: true; tabId?: string; tabs?: RsbBrowserLogicalTab[] }
   | { reqId: string; ok: false; error: string };
 
 /**

@@ -72,8 +72,11 @@ export function familyLogo(family: MenubarFamily): string {
   if (family === 'claude') return logoForKind('anthropic', 'Claude');
   if (family === 'kimi') return providerLogo('kimi-coding', 'Kimi Code');
   if (family === 'codex') return logoForKind('openai', 'Codex');
+  if (family === 'qianfan-personal') return providerLogo('qianfan', 'Baidu Qianfan Token Plan');
   if (family === 'bailian-personal') return providerLogo('aliyun-bailian-token-plan-cn', 'Bailian Token Plan');
+  if (family === 'command-code') return providerLogo('command-code', 'Command Code');
   if (family === 'stepfun-plan') return providerLogo('stepfun-plan-cn', 'Step Plan');
+  if (family === 'mimo-token-plan') return providerLogo('xiaomi-mimo-token-plan-cn', 'MiMo Token Plan');
   if (family === 'opencode-go') return providerLogo('opencode-go', 'OpenCode Go');
   if (family === 'plugin') return monogramLogo('P');
   return logoForKind('xai', 'Grok');

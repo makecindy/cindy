@@ -1499,23 +1499,18 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(toast.error).toHaveBeenLastCalledWith('settings.providers.models.refreshFailed');
   });
 
-  it('检测到本机 CLI 且渠道未连接 → 建议行出现,点击直达向导授权步', async () => {
+  it('检测到本机 CLI 时左栏不显示建议，仍可打开添加供应商', async () => {
     scanResult = {
-      detections: [
-        { cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true },
-        { cli: 'codex-cli', providerId: 'openai', installed: false, loggedIn: false },
-      ],
+      detections: [{ cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true }],
     };
     render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
 
-    // 建议组标签 + Anthropic 建议行(codex 未安装不出现)。
-    expect(await screen.findByText('settings.providers.detect.groupLabel')).not.toBeNull();
-    const action = screen.getByText('settings.providers.detect.action');
-    fireEvent.click(action.closest('button')!);
-
-    // 向导以 entry 直达 anthropic。向导按需加载(打开时才载入)，等它出现。
+    const add = await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
+    expect(screen.queryByText('settings.providers.detect.groupLabel')).toBeNull();
+    expect(screen.queryByText('settings.providers.detect.action')).toBeNull();
+    fireEvent.click(add);
     expect(await screen.findByTestId('wizard-stub')).not.toBeNull();
-    expect(wizardSpy).toHaveBeenCalledWith({ kind: 'builtin', providerId: 'anthropic' });
   });
 
   it('首次记录可见项，并用方向键提交新的可见顺序', async () => {

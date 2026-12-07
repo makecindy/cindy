@@ -45,11 +45,11 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { cn } from '@/lib/utils';
 
 import {
   isMergedRouteSource,
+  DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -88,6 +88,7 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { useProvidersPageApi } from './providersPageApi';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -145,6 +146,7 @@ function mayHaveAccounts(provider: Pick<Provider, 'subscriptionAccountPool' | 's
 
 /** 读一个供应商的账号池(有几个账号、现在按什么选法分)：只读；`providerId` 为 null 时不读。账号变了重读一次。 */
 function useAccountPool(providerId: string | null): SubscriptionPoolView | null {
+  const pageApi = useProvidersPageApi();
   const [view, setView] = useState<SubscriptionPoolView | null>(null);
   // 正在读时再来的变化合成读完后补读一次：账号池连发变化(额度刷新、几个账号依次更新)时不堆起并发读取。
   const reading = useRef<{ providerId: string; again: boolean } | null>(null);
@@ -160,7 +162,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
         reading.current.again = false;
         let next: SubscriptionPoolView | null;
         try {
-          next = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
+          next = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         } catch {
           // 读不到就不写这一句；供应商页里仍能看到账号和原因。
           next = null;
@@ -179,7 +181,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
     }
     void read();
     // 只响应这个供应商的账号变化：页上每个供应商各有一行，别的连接变了不重读。
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
     return () => {
       off();
       reading.current = null;
@@ -259,8 +261,6 @@ export interface SourceOption {
   pluginEngine?: PluginEngineView;
   /** 现在能用(已连接、没暂停)。不能用的也列着，只为成员行照样显示名字、标出「未连接」，不能新加。 */
   usable: boolean;
-  /** 本机多账号池内并入的按量 API Key 成员：自动选法下默认归入兜底档。 */
-  accountPayAsYouGo?: boolean;
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
@@ -277,6 +277,7 @@ const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
 export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
@@ -311,7 +312,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = pageApi.subscriptionAccounts;
     const ids = poolProviderKey ? poolProviderKey.split('\n') : [];
     if (!api || ids.length === 0) {
       setPoolViews({});
@@ -369,7 +370,6 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           accountId: account.id,
           ...accountFields(account, activeAccounts.length + index + 1),
           provider,
-          ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
           usable: false,
           fallbackOnly: true,
         }));
@@ -380,7 +380,6 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           accountId: account.id,
           ...accountFields(account, index + 1),
           provider,
-          ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
           usable: usableProvider(provider) && account.status !== 'signed-out' && account.status !== 'unavailable',
         }));
         return [
@@ -874,8 +873,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  // 成员的先后、权重、是否启用。自己建的路由直接改它的成员；自动合好的路由成员是谁仍跟着连接走，
-  // 用户调的这三样单独存(autoSources)，下次合成时按它排。
+  // 自建路由直接改成员；自动合成路由将用户选的顺序、权重、档位与开关保存在 autoSources。
   const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[]) => save((latest) => {
     const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
     if (!route.auto) {
@@ -953,7 +951,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
             <SettingsCard>
               <SettingsRow
                 title={t('modelGroups.settings.pick')}
-                hint={t(`modelGroups.strategy.${route.strategy}.hint`)}
+                hint={t(route.strategy === 'expiring' ? 'modelGroups.settings.tierHint' : `modelGroups.strategy.${route.strategy}.hint`)}
                 wrap
                 trailing={<StrategySelect label={t('modelGroups.settings.pick')} value={route.strategy}
                   strategies={MODEL_GROUP_STRATEGIES} onChange={setStrategy} />}
@@ -972,7 +970,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'
-                ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.tierHint')}`
+                ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.sourceTierHint')}`
                 : t('modelGroups.sources.models', { count: models })}
           >
             <SettingsCard>
@@ -996,27 +994,13 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                   showContainer ? option?.displayContainer : null,
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
+                const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 // 与按模型排的路由里来源那一行同一套：拖动手柄与序号、(按权重时)权重、(自己建的)移出、启用开关。
                 // 所有真实来源（本机单账号、本机多账号拆平后的每个账号、其他电脑、分享来源）一律平铺在这一张卡片里，
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
-                const tierSource = {
-                  agentKind: option?.pluginEngine ? 'acp' as const : undefined,
-                  providerId: source.providerId,
-                  agentDeviceId: source.agentDeviceId,
-                  provider: option?.provider,
-                  accountPayAsYouGo: option?.accountPayAsYouGo,
-                };
-                const engineTiers = option?.provider?.agents.map((agent) => defaultModelGroupSourceTier({
-                  ...tierSource,
-                  agentKind: agent === 'claude-code' ? 'cc' : agent,
-                })) ?? [];
-                const firstTier = engineTiers[0];
-                const defaultTier = engineTiers.every((tier) => tier === firstTier)
-                  ? firstTier ?? defaultModelGroupSourceTier(tierSource)
-                  : undefined;
                 // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
@@ -1050,16 +1034,11 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">
                         {route.strategy === 'expiring' && (
-                          <span className="mr-2 flex items-center" data-model-group-source-tier={source.tier ?? defaultTier ?? 'follow'}>
+                          <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
                             <TierSelect
-                              value={source.tier}
-                              defaultTier={defaultTier}
+                              value={tier}
                               label={t('modelGroups.settings.tierAria', { name: label })}
-                              onChange={(tier) => void patchSource(key, (item) => {
-                                const { tier: _tier, ...rest } = item;
-                                void _tier;
-                                return tier ? { ...rest, tier } : rest;
-                              })}
+                              onChange={(next) => void patchSource(key, (item) => ({ ...item, tier: next }))}
                             />
                           </span>
                         )}

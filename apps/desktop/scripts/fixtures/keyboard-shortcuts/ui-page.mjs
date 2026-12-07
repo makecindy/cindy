@@ -6,8 +6,35 @@ export default {
   viewport: { width: 800, height: 540 },
   real: 'KeyboardShortcutsSection, shortcut registry and renderer store, buttons and tooltips',
   notCovered: 'Main process persistence, OS shortcut registration and physical accessories',
-  cases: { default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} } },
+  stubs: { 'src/renderer/features/bots/botStore': './companion-roster.ts' },
+  cases: { companions: { about: 'Bind two synthetic Buddies and cancel a collision with Ctrl+1' }, default: { about: 'Align an unbound row with a bound neighbor and round-trip the binding', data: {} } },
   async check(page, ui) {
+    if (ui.case === 'companions') {
+      if (ui.role === 'before') return;
+      const record = async (name, combo) => {
+        const button = page.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
+        await button.click();
+        await page.keyboard.press(combo);
+        return button;
+      };
+      const a = await record('Atlas', 'Control+Alt+J');
+      const b = await record('Fern', 'Control+Alt+L');
+      await record('Fern', 'Control+1');
+      await page.getByRole('button', { name: await ui.t('settings.shortcuts.cancel'), exact: true }).click();
+      assert.match(await a.innerText(), /J$/);
+      assert.match(await b.innerText(), /L$/);
+      await page.getByRole('radio', { name: await ui.t('settings.shortcuts.filter.customizedWithCount', { count: 3 }) }).click();
+      const removed = await ui.t('settings.imBot.replyTarget.missingCompanion');
+      const clear = page.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name: removed }), exact: true });
+      await clear.scrollIntoViewIfNeeded();
+      await ui.capture('unavailable-buddy-binding');
+      await clear.click();
+      await clear.waitFor({ state: 'detached' });
+      assert.match(await a.innerText(), /J$/);
+      assert.match(await b.innerText(), /L$/);
+      await ui.capture('buddy-bindings');
+      return;
+    }
     const empty = page.locator('#settings-shortcut-copy-session-link');
     const bound = page.locator('#settings-shortcut-toggle-sidebar');
     const action = async (row, id, kind) => row.getByRole('button', {

@@ -1,3 +1,4 @@
+import { pluginMarketCategory, type PluginMarketCategory } from "@cindy/maker-shared/plugin-market-categories";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -275,6 +276,11 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const [filter, setFilterState] = useState<PluginMarketFilter>("official");
   const debouncedQuery = useDebounced(options.query, SEARCH_DEBOUNCE_MS).trim().slice(0, PLUGIN_MARKET_QUERY_MAX);
   const searching = !!options.query.trim();
+  const [selectedCategory, setSelectedCategory] = useState<PluginMarketCategory>("all");
+  const showCategories = searching || filter === "all" || filter === "official" || filter === "community";
+  const category = showCategories ? selectedCategory : "all";
+  const liveCategory = useRef(category);
+  liveCategory.current = category;
   const request = pluginMarketRequest(filter, debouncedQuery);
   const listKey = JSON.stringify([scope, request.scope, debouncedQuery]);
   const countsKey = JSON.stringify([scope, debouncedQuery]);
@@ -296,7 +302,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
    */
   const followUpAllowed = (list: CatalogList, query: string, publisher?: PluginMarketFilter) => readsOpen()
     && lists.current.get(list.key) === list && sameView(liveListKey, list.key, query)
-    && (publisher === undefined || liveFilter.current === publisher);
+    && (publisher === undefined || (query ? "all" : liveFilter.current) === publisher);
   /**
    * Every list and count read (first page, next pages, counts) is checked against the view it was made for when it
    * leaves the queue and when it lands: its key is still the one on screen and the typed search equals the one it
@@ -346,8 +352,10 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
       list.status = "ready"; list.loadingMore = false; list.at = Date.now();
       rerender();
       // A publisher tab may find nothing on a public page; continue a few pages, never unbounded.
-      const contributed = fresh.filter((item) => pluginMarketMatchesFilter(item, publisher)).length;
-      if (page.nextCursor && contributed === 0 && (publisher === "official" || publisher === "community")
+      const purpose = liveCategory.current;
+      const contributed = fresh.some(item => pluginMarketMatchesFilter(item, publisher)
+        && (purpose === "all" || pluginMarketCategory(item) === purpose));
+      if (page.nextCursor && !contributed && (purpose !== "all" || publisher === "official" || publisher === "community")
         && chain.current < MAX_EMPTY_CHAIN && followUpAllowed(list, debouncedQuery, publisher)) {
         chain.current += 1;
         list.loadingMore = true;
@@ -421,8 +429,11 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     .map((value) => ({ value, count: marketCounts?.[value] }));
   const setFilter = useCallback((value: PluginMarketFilter) => setFilterState(value), []);
   const effectiveFilter: PluginMarketFilter = searching ? "all" : filter;
-  const items = settled ? (list?.items ?? []).filter((item) => pluginMarketMatchesFilter(item, effectiveFilter)) : [];
-  const total = !settled ? undefined : searching ? marketCounts?.all : marketCounts?.[filter];
+  const items = settled ? (list?.items ?? []).filter((item) => pluginMarketMatchesFilter(item, effectiveFilter)
+    && (category === "all" || pluginMarketCategory(item) === category)) : [];
+  const total = !settled ? undefined : category !== "all"
+    ? list?.status === "ready" && !list.nextCursor ? items.length : undefined
+    : searching ? marketCounts?.all : marketCounts?.[filter];
 
   const status: PluginMarketStatus = !targets.length ? "noComputer" : !deviceId ? "loading" : !online ? "offline"
     : probeStatus === "outdated" ? "outdated" : probeStatus === "failed" ? "failed"
@@ -436,6 +447,12 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
     rerender();
     void readPage(current, current.nextCursor, publisher);
   }, [ready, listKey, readPage, publisher, debouncedQuery]);
+  function setCategory(value: PluginMarketCategory) {
+    liveCategory.current = value;
+    setSelectedCategory(value);
+    if (value !== "all" && list?.nextCursor && !list.items.some(item =>
+      pluginMarketMatchesFilter(item, effectiveFilter) && pluginMarketCategory(item) === value)) loadMore();
+  }
   const refresh = useCallback(async () => {
     if (!active) return;
     if (probeStatus !== "supported") { await readProbe(); return; }
@@ -703,7 +720,7 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
 
   return {
     target, online, targets, selectDevice,
-    filter, filters, setFilter, searching,
+    filter, filters, setFilter, searching, category, setCategory, showCategories,
     status, items, total,
     hasMore: !!list?.nextCursor && list.status === "ready",
     loadingMore: !!list?.loadingMore,

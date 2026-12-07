@@ -4,7 +4,7 @@ import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
-import { chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
 import { buildBotGroupCapabilityNotice, botGroupQuoteFromMessage, resolveBotGroupQuote, buildBotGroupQuoteCard, buildBotGroupTaskCard, botGroupProcessCard } from '@cindy/maker-shared/botGroupChat';
 import { orderedBotGroups } from '@/session/botGroupRemote';
@@ -1700,6 +1700,107 @@ it('uses the main-page cursor with an isolated cached lookup and retries missing
     .toContainEqual(expect.objectContaining({ rootId: root.id, participated: true, mentionedMe: true }));
 });
 
+// Unit, PR #15099 Codex Wave-8 (exclude known deleted/null roots before mobile 40-thread backfill budget):
+// Existing mobile backfill tests had <40 threads, so deleted followed roots never crowded out a surviving thread.
+// Minimal input: 40 followed roots marked deleted/null (20 deleted tombstones + 20 previous.roots === null) + 1 surviving unfollowed historical root whose only self reply is off-window.
+it('excludes known deleted and null roots before applying the mobile 40-thread backfill budget', async () => {
+  const deletedTombstones = Array.from({ length: 20 }, (_, i) => ({
+    ...message(100 + i),
+    id: id(1000 + i),
+    seq: String(100 + i),
+    authorId: id(11),
+    deleted: true,
+    replyCount: 1,
+    content: [],
+  }));
+  const nullRootIds = Array.from({ length: 20 }, (_, i) => id(2000 + i));
+  const survivingRoot = {
+    ...message(50),
+    id: id(3000),
+    seq: '50',
+    authorId: id(11),
+    author: { kind: 'human' as const, name: 'Peer' },
+    replyCount: 1,
+    content: [{ type: 'text' as const, text: 'Surviving mobile topic' }],
+  };
+  const survivingReply = {
+    ...message(51),
+    id: id(3001),
+    seq: '51',
+    authorId: id(10),
+    author: { kind: 'human' as const, name: 'Me' },
+    threadRootId: survivingRoot.id,
+    content: [{ type: 'text' as const, text: 'My mobile reply' }],
+  };
+  const filler = Array.from({ length: 79 }, (_, i) => ({
+    ...message(200 + i),
+    id: id(4000 + i),
+    seq: String(200 + i),
+    authorId: id(11),
+  }));
+  const snapshotMessages = [...filler, ...deletedTombstones, survivingRoot].reverse();
+  const snap = {
+    ...snapshot(),
+    messages: snapshotMessages,
+    reads: [
+      { thread_key: 'main', read_seq: '300' },
+      ...deletedTombstones.map(m => ({ thread_key: m.id, read_seq: m.seq, following: true })),
+      ...nullRootIds.map((rid, i) => ({ thread_key: rid, read_seq: String(150 + i), following: true })),
+    ],
+  };
+  const request = vi.fn(async (route: string) => {
+    if (route === '/actors') return [{ id: id(10), kind: 'human', name: 'Me' }];
+    if (route.includes(`threadRootId=${survivingRoot.id}`)) return [survivingReply];
+    return [];
+  });
+  const client = createChatServerClient(request as never);
+  const previous = {
+    messages: [],
+    roots: Object.fromEntries(nullRootIds.map(rid => [rid, null])),
+    retryRoots: [],
+    pendingEdits: new Set<string>(),
+  };
+  const backfilled = await client.backfillThreads(id(1), snap, snapshotMessages, undefined, [], previous, '300');
+  expect(request).toHaveBeenCalledWith(expect.stringContaining(`threadRootId=${survivingRoot.id}`), 'GET', undefined, undefined, undefined);
+  for (const rid of nullRootIds) expect(backfilled.roots[rid]).toBeNull();
+  const view = chatGroupView({ snapshot: snap, messages: snapshotMessages, cachedMessages: backfilled.messages, threadRoots: backfilled.roots, before: null }, id(10));
+  expect(view.threads).toContainEqual(expect.objectContaining({
+    rootId: survivingRoot.id,
+    rootText: 'Surviving mobile topic',
+    participated: true,
+    lastReply: expect.objectContaining({ text: 'My mobile reply' }),
+  }));
+});
+
+// Unit, PR #15099 Codex P2 (include snapshot.mentionReadIds in mobile threadReadSignature and live threadUnread):
+// Existing chatGroupView tests did not update mentionReadIds independently of thread read_seq.
+// Minimal failing input: snapshot with unchanged reads and mentionReadIds transitioning from [] to [mentionReply.id].
+it('reflects snapshot.mentionReadIds in mobile threadReadSignature and live thread unread state', () => {
+  const root = { ...message(10), id: id(5001), seq: '10', authorId: id(11), replyCount: 1 };
+  const mentionReply = {
+    ...message(11),
+    id: id(5002),
+    seq: '11',
+    authorId: id(11),
+    threadRootId: root.id,
+    mentions: [id(10)],
+  };
+  const reads = [{ thread_key: 'main', read_seq: '11' }, { thread_key: root.id, read_seq: '0', following: false }];
+  const baseSnap = { ...snapshot(), messages: [mentionReply, root], reads };
+
+  const before = chatGroupView({ snapshot: baseSnap, messages: [mentionReply, root], before: null }, id(10));
+  const after = chatGroupView({
+    snapshot: { ...baseSnap, mentionReadIds: [mentionReply.id] },
+    messages: [mentionReply, root],
+    before: null,
+  }, id(10));
+
+  expect(after.threadReadSignature).not.toBe(before.threadReadSignature);
+  expect(after.threadReadSignature).toContain(`#${mentionReply.id}`);
+  expect(before.threads?.[0]?.unread.mentioned).toBe(true);
+  expect(after.threads?.[0]?.unread.mentioned).toBe(false);
+});
+
 it('stops reactors pagination immediately when the caller aborts the signal', async () => {
   const controller = new AbortController();
   const fullPage = Array.from({ length: 100 }, (_, i) => ({ actor_id: id(300 + i) }));
@@ -1717,4 +1818,83 @@ it('stops reactors pagination immediately when the caller aborts the signal', as
   const result = await client.reactors(id(1), id(20), '👍', controller.signal);
   expect(result).toEqual([]);
   expect(request.mock.calls.filter(([route]) => route.includes('/reactions?'))).toHaveLength(1);
+});
+
+it('caps backward backfill pages in load() and preserves before cursor for manual scrollback', async () => {
+  let batchIndex = 0;
+  const request = vi.fn(async (route: string) => {
+    if (route === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (route.endsWith('/snapshot')) return { ...snapshot(), cursor: String(9007199254740992n + 2000n) };
+    if (route.includes('/messages?limit=100')) {
+      const start = 2000 - batchIndex * 100;
+      batchIndex += 1;
+      return Array.from({ length: 100 }, (_, i) => message(start - i));
+    }
+    if (route.endsWith('/executions') || route.endsWith('/plans')) return [];
+    return [];
+  });
+  const client = createChatServerClient(request as never);
+  const veryOld = String(9007199254740992n + 1n);
+  const page = await client.load(id(1), veryOld);
+  const messageCalls = request.mock.calls.filter(([route]) => route.includes('/messages?limit=100'));
+  // 1 latest page + CHAT_LOAD_MAX_BACKFILL_PAGES older pages.
+  expect(messageCalls).toHaveLength(1 + CHAT_LOAD_MAX_BACKFILL_PAGES);
+  expect(page.messages).toHaveLength((1 + CHAT_LOAD_MAX_BACKFILL_PAGES) * 100);
+  expect(page.before).toBe(page.messages.at(-1)!.seq);
+
+  // Explicit Infinity override (used by chatOutbox confirmation) fetches past the cap.
+  batchIndex = 0;
+  request.mockClear();
+  const sixPagesBack = String(9007199254740992n + 1450n);
+  const fullOutboxPage = await client.load(id(1), sixPagesBack, undefined, 0, undefined, {
+    maxBackfillNetworkPages: Number.POSITIVE_INFINITY,
+  });
+  expect(request.mock.calls.filter(([route]) => route.includes('/messages?limit=100'))).toHaveLength(6);
+  expect(fullOutboxPage.messages).toHaveLength(600);
+});
+
+it('does not count local ChatHistory cache hits toward the load() network backfill cap', async () => {
+  // Pre-seed ChatHistory with 600 messages (6 pages) so older pages are all cached locally.
+  const seeded = Array.from({ length: 600 }, (_, i) => message(600 - i));
+  const storedState = new Map<string, ChatHistoryState>();
+  let gen = 0;
+  const historyApi = vi.fn(async (route: string): Promise<unknown> => {
+    if (route.endsWith('/snapshot')) return { ...snapshot(), cursor: seeded[0]!.seq, messages: seeded.slice(0, 100) };
+    if (route.startsWith('/changes?')) return { cursor: seeded[0]!.seq, changes: [] };
+    if (route.includes('/messages?')) {
+      const qs = new URLSearchParams(route.split('?')[1] ?? '');
+      const before = qs.get('before');
+      const limit = Number(qs.get('limit') ?? '100');
+      return (before ? seeded.filter(m => BigInt(m.seq) < BigInt(before)) : seeded).slice(0, limit);
+    }
+    return [];
+  });
+  const history = createChatHistory({
+    api: historyApi as <T>(route: string) => Promise<T>,
+    store: {
+      read: async roomId => storedState.get(roomId),
+      write: async (roomId, state) => { if (state) storedState.set(roomId, state); else storedState.delete(roomId); },
+    },
+    current: () => true,
+    newGeneration: () => String(++gen),
+    readerId: id(10),
+  });
+  // Warm all 6 pages into the local ChatHistory store.
+  await history.snapshot(id(1));
+  await history.page(id(1), new URLSearchParams('limit=100'));
+  for (let i = 1; i < 6; i += 1) {
+    await history.page(id(1), new URLSearchParams(`limit=100&before=${seeded[i * 100 - 1]!.seq}`));
+  }
+  historyApi.mockClear();
+  const request = vi.fn(async (route: string) => {
+    if (route === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (route.includes('/executions') || route.includes('/plans') || route.includes('/execution-failures')) return [];
+    throw new Error(`unexpected network message read: ${route}`);
+  });
+  const client = createChatServerClient(request as never, undefined, async () => history);
+  // Requesting down to the oldest cached message (6 pages deep > CHAT_LOAD_MAX_BACKFILL_PAGES) returns all 600 messages without truncation.
+  const page = await client.load(id(1), seeded.at(-1)!.seq);
+  expect(page.messages).toHaveLength(600);
+  expect(historyApi).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([route]) => route.includes('/messages?'))).toHaveLength(0);
 });

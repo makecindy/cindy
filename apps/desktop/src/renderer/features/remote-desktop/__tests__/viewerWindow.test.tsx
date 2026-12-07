@@ -21,6 +21,7 @@ const lifecycle = vi.hoisted(() => ({
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
   settings: vi.fn(),
+  connectionRoute: vi.fn(),
   preference: vi.fn(),
   clipboard: vi.fn(async (_action: 'copy' | 'paste') => {}),
   update: null as ((state: ViewerSnapshot) => void) | null,
@@ -49,6 +50,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
     settings = lifecycle.settings;
+    connectionRoute = lifecycle.connectionRoute;
     preference = lifecycle.preference;
     clipboard = lifecycle.clipboard;
     close = () => this._api.close(1);
@@ -107,7 +109,9 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
       hostMute: false,
       clipboardSync: true,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice, clipboardProgress: null },
     credential: null,
     credentialBusy: false,
@@ -217,7 +221,9 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -301,7 +307,9 @@ it('hides view-only controls and enables desktop actions only after control is c
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -470,7 +478,9 @@ it.each([
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       receiveRate: 142_000,
       videoQuality: transport === 'screenshots' ? null : { decodedFps: 1.4, packetLossPercent: 0.4 },
@@ -556,7 +566,9 @@ it('announces an active privacy screen without a banner or toolbar setting marke
         hostMute: false,
         clipboardSync: true,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: true, notice: null, clipboardProgress: null },
       receiveRate: null,
       videoQuality: null,
@@ -781,7 +793,9 @@ it('splits display size into a ratio choice and recommended resolutions for this
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -880,7 +894,9 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       receiveRate: null,
       videoQuality: null,
@@ -936,4 +952,129 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
   lifecycle.clipboard.mockRejectedValueOnce(new Error('DESKTOP_STOPPED'));
   await act(async () => fireEvent.click(paste));
   expect(screen.queryByText(i18n.t('remoteDesktop.viewer.clipboardPasteFailed'))).toBeNull();
+});
+
+// Unit (§3.2): the Display & Sound panel exposes the connection route switch and surfaces
+// the no-relay fallback hint when the user chose relay without TURN available.
+it('switches connection route from Display & Sound and explains when relay has no TURN server', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const base: ViewerSnapshot = {
+    preferences: {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac' },
+    ready: true,
+    controlling: false,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: null,
+  };
+  await act(async () => lifecycle.update?.(base));
+  fireEvent.click(screen.getByRole('button', { name: '影音' }));
+  const panel = within(screen.getByRole('dialog', { name: '影音' }));
+  expect(panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteHint'))).toBeDefined();
+  fireEvent.click(panel.getByRole('radio', { name: i18n.t('remoteDesktop.viewer.routeRelay') }));
+  expect(lifecycle.connectionRoute).toHaveBeenCalledExactlyOnceWith('relay');
+  await act(async () =>
+    lifecycle.update?.({
+      ...base,
+      preferences: { ...base.preferences, connectionRoute: 'relay' },
+      turnAvailable: false,
+    }),
+  );
+  expect(
+    panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteRelayUnavailable')),
+  ).toBeDefined();
+});
+
+// 2026-12-07 regression: in a 代输入 window view the clipboard panel offered sync (always refused there) and no way
+// to paste; a paste shortcut that failed said nothing. It pastes text into the window, and says why it could not.
+it('offers only pasting text in a 代输入 window view, and explains a paste shortcut that failed', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const snapshot: ViewerSnapshot = {
+    preferences: {
+      audio: true, idleTimeoutMinutes: 5, privacyScreen: false, hostMute: false, clipboardSync: true,
+      lockOnExit: false, connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac', handoff: 'req1' },
+    window: { app: 'Google Chrome' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    // A window view's capabilities carry no clipboard at all.
+    caps: { version: 1, enabled: true, canControl: true, platform: 'darwin', displays: [], handoffWindow: true },
+  };
+  await act(async () => lifecycle.update?.(snapshot));
+  fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+  const panel = within(screen.getByRole('dialog', { name: '剪贴板' }));
+  expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
+  expect(panel.queryByRole('button', { name: i18n.t('remoteDesktop.copy') })).toBeNull();
+  expect(panel.queryByText(i18n.t('remoteDesktop.viewer.clipboardShortcutHint'))).toBeNull();
+  fireEvent.click(panel.getByRole('button', { name: i18n.t('remoteDesktop.paste') }));
+  expect(lifecycle.clipboard).toHaveBeenCalledWith('paste');
+  await act(async () => lifecycle.update?.({ ...snapshot, pasteFailure: { code: 'CLIPBOARD_EMPTY', attempt: 1 } }));
+  await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
 });

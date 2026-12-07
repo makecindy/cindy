@@ -25,6 +25,7 @@ import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDevice
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   createAuthService,
   type AuthService,
@@ -57,9 +58,11 @@ import { setProviderModelMemoryOwner } from '@/state/providerModelMemory';
 import { setModelDisplayNameCacheOwner } from '@/state/modelDisplayNameCache';
 import { setAgentDeviceModelMemoryOwner } from '@/state/agentDeviceModelMemory';
 import { setFavoriteAnchorMemoryOwner } from '@/state/favoriteAnchorMemory';
+import { setWorkdirModelMemoryOwner } from '@/state/workdirModelMemory';
 import { setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 import { setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { hydrateSessionAttentionForOwner } from '@/lib/sessionAttentionStore';
 import { setBotReadStateOwner } from '@/features/bots/botReadState';
 import { setPendingHandoffOwner } from '@/state/pendingFirstMessage';
 import { rememberSsoOrgIdentifier } from '@/state/ssoOrgHistory';
@@ -343,6 +346,8 @@ export function AuthProvider({
         && state.dataOwnerId === null
         && state.ownerGeneration !== activeDataOwnerGenerationRef.current;
       const ownerBoundaryCommitted = ownerChanged || committedNullOwnerProjection;
+      const memoryOwnerRecommitted = !pendingSignedOutProjection && state.dataOwnerId !== null
+        && state.ownerGeneration !== activeDataOwnerGenerationRef.current;
       if (pendingSignedOutProjection) pendingOwnerProjectionRef.current = true;
       // A same-owner push can arrive while an auth boundary is still waiting
       // for IPC. The pre-commit fence temporarily publishes null, so letting
@@ -383,7 +388,10 @@ export function AuthProvider({
       setRecentModelsOwner(state.dataOwnerId);
       // 收藏**锚点**记忆(面板上哪一行打勾)与收藏本体同分区:漏接同样是多账号串号。
       setFavoriteAnchorMemoryOwner(state.dataOwnerId);
+      // 按本机工作目录记忆的模型配置与 newMakerDraft 同分区:多账号不串目录偏好。
+      setWorkdirModelMemoryOwner(state.dataOwnerId);
       setComposerDraftOwner(state.dataOwnerId);
+      hydrateSessionAttentionForOwner(state.dataOwnerId);
       setBotReadStateOwner(state.dataOwnerId);
       setPendingHandoffOwner(state.dataOwnerId);
       setDeferredUiAssignmentOwner(state.dataOwnerId);
@@ -397,7 +405,7 @@ export function AuthProvider({
           && state.user?.membershipKind === 'org',
       );
       if (chatEmbeddingOwnerChanged) void refreshChatEmbeddingFromMain();
-      if (ownerBoundaryCommitted || ownerRollbackProjection) {
+      if (ownerBoundaryCommitted || ownerRollbackProjection || memoryOwnerRecommitted) {
         setMemorySettingsOwner(state.dataOwnerId);
         void bootstrapMemorySettingsFromMain();
       }
@@ -660,10 +668,21 @@ export function AuthProvider({
     } catch (error) {
       // The abandoned provider load can no longer settle preparing. Preserve any
       // usable form or newer operation, otherwise expose the existing retry screen.
+      // A blocked subagent boundary must always surface visibly so "Skip sign-in"
+      // never fails silently with no recovery path.
       if (operation === loginOperationRef.current) {
-        setLoginState((current) => current ?? {
-          step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier',
-        });
+        const ipcCode = extractIpcError(error)?.code;
+        if (ipcCode === 'SUBAGENT_BOUNDARY_BLOCKED') {
+          setLoginState({
+            step: 'error',
+            code: 'SUBAGENT_BOUNDARY_BLOCKED',
+            recoverTo: 'identifier',
+          });
+        } else {
+          setLoginState((current) => current ?? {
+            step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier',
+          });
+        }
       }
       throw error;
     }

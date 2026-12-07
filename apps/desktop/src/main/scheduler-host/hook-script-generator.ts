@@ -238,7 +238,11 @@ async function stabilizeHookScriptContent(script: string): Promise<string> {
   } catch {
     return script;
   }
-  const projectionsByRoot = new Map<string, Map<string, string>>();
+  const projectionsByRoot = new Map<string, {
+    projections: Map<string, string>;
+    installState: string;
+    realInstallState: string;
+  }>();
   let content = script;
   // Work backwards to keep the remaining parser offsets valid.
   for (const token of (tokens ?? []).reverse()) {
@@ -249,13 +253,21 @@ async function stabilizeHookScriptContent(script: string): Promise<string> {
     const normalized = path.normalize(value);
     const root = pluginSkillProjectionRoot(normalized);
     if (!root) continue;
-    let projections = projectionsByRoot.get(root);
-    if (!projections) {
-      projections = await readSkillProjections(root);
-      projectionsByRoot.set(root, projections);
+    let projectionRoot = projectionsByRoot.get(root);
+    if (!projectionRoot) {
+      const projections = await readSkillProjections(root);
+      const installState = path.dirname(path.dirname(root));
+      // Resolve the shared state directory like the projection targets, including Windows short names.
+      // Keep the snapshot and script suffix lexical so a link inside it cannot select another Skill.
+      const realInstallState = projections.size > 0
+        ? await realpath(installState).catch(() => installState)
+        : installState;
+      projectionRoot = { projections, installState, realInstallState };
+      projectionsByRoot.set(root, projectionRoot);
     }
-    for (const [entry, target] of projections) {
-      const stable = matchSkillProjection(normalized, entry, target);
+    const snapshot = path.join(projectionRoot.realInstallState, path.relative(projectionRoot.installState, normalized));
+    for (const [entry, target] of projectionRoot.projections) {
+      const stable = matchSkillProjection(snapshot, entry, target);
       if (!stable) continue;
       content = content.slice(0, token.start) + JSON.stringify(stable) + content.slice(token.end);
       break;

@@ -1,3 +1,4 @@
+import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 /**
  * main/im/shared/turnRetryNoticeCore.ts
@@ -18,18 +19,15 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
  * currentTurnProducedOutput 守卫), 于是那段退避窗口(交互式约 22-38s)里过程区
  * 与正文都是空的, 渠道那条占位消息一个字都不变 —— 用户看到的就是"卡死了"。
  *
- * 只认已有本地化契约的过载、终态 429 外层重投与 Auto 档审阅器不可用；其它非终止
- * error(普通 429 / 5xx / 网络重连等)保持既有静默行为:
- * 它们的 message 是内部英文串, 渠道侧没有对应的中文表达, 贸然透出等于把裸英文
- * 推给用户(这也是 maker-core 侧 claude translator 只透过载类的同一条理由)。
- * 将来要放开某一类, 在这里按 kind 补一条文案即可, 不要直接外发原文。
+ * 保留过载和限流的专属文案。其他明确的重试事件共用自动重试进度，不外发供应商原文。
  *
- * 文案走 imText(`imBot.text.shared.*`), 跟随主人的 Cindy 界面语言, 发送时现取。
+ * 文案走 imText(`imBot.text.shared.*`), 跟随用户的 Cindy 界面语言, 发送时现取。
  */
 
 import {
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  localizeSubscriptionAccountError,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -41,6 +39,7 @@ import {
   parseOverloadRetryProgress,
   parseTerminalRateLimitRetryProgress,
   parseToolLoopErrorDetails,
+  TERMINAL_RATE_LIMIT_RETRY_REASON,
 } from '@cindy/maker-core';
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
@@ -108,7 +107,10 @@ export function isQuotaExhaustionFailure(data: unknown): boolean {
 }
 
 /** Localize the existing turn decisions using this host’s locale. */
-export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) {
+export function createTurnRetryNotices(
+  imText: ReturnType<typeof createImText>,
+  getLocale: () => string | undefined,
+) {
   /**
    * Auto 档「自动审批不可用」-> 渠道说明。
    *
@@ -141,19 +143,24 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
   /** 已知的非终止自动重试事件 -> 渠道侧本地化进度；其它错误保持静默。 */
   function turnRetryNotice(data: unknown, options?: { channel?: string }): string | null {
     if (!data || typeof data !== 'object') return null;
-    const record = data as { message?: unknown; reason?: unknown };
+    const record = data as { message?: unknown; reason?: unknown; isTerminal?: unknown; willRetry?: unknown };
+    if (record.isTerminal === true || record.willRetry === false) return null;
     const message = typeof record.message === 'string' ? record.message : '';
     const reason = typeof record.reason === 'string' ? record.reason : undefined;
     const autoReviewNotice = autoReviewUnavailableNotice(message, options?.channel);
     if (autoReviewNotice) return autoReviewNotice;
-    const rateLimitProgress = parseTerminalRateLimitRetryProgress(message, reason);
+    const retry = readModelRequestRetry(data);
+    const rateLimitProgress = parseTerminalRateLimitRetryProgress(message, reason)
+      ?? (reason === TERMINAL_RATE_LIMIT_RETRY_REASON ? modelRetryCounts(retry?.attempt, retry?.maxAttempts) : null);
     if (rateLimitProgress) {
       return imText('imBot.text.shared.retry.rateLimitRetrying', {
         attempt: rateLimitProgress.attempt,
         maxAttempts: rateLimitProgress.maxAttempts,
       });
     }
-    return overloadRetryNotice(data);
+    const overload = overloadRetryNotice(data);
+    if (overload) return overload;
+    return retry ? formatModelRecoveryAction({ recoveryAction: 'retry', ...retry }, true, imText) : null;
   }
 
   /**
@@ -175,7 +182,8 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     // 空 payload 守卫也要算上 tag, 否则「无 message + 只有结构化 tag」会被提前挡掉。
     if (message.length === 0 && errorStatus === undefined && codexErrorInfo === undefined) return null;
     if (parseOverloadError(message, errorStatus, codexErrorInfo) === null) return null;
-    const progress = parseOverloadRetryProgress(message);
+    const retry = readModelRequestRetry(data);
+    const progress = parseOverloadRetryProgress(message) ?? modelRetryCounts(retry?.attempt, retry?.maxAttempts);
     // 次数缺省(上游没带 attempt/max_retries)时不编造分母, 只说明正在重试。
     return progress
       ? imText('imBot.text.shared.retry.overloadRetrying', {
@@ -183,6 +191,12 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
         maxAttempts: progress.maxAttempts,
       })
       : imText('imBot.text.shared.retry.overloadRetryingNoCount');
+  }
+
+  /** An early progress notice can be shown without consuming the channel's existing recovery budget. */
+  function countsAsInTurnOverloadRetry(data: unknown): boolean {
+    return (data as { retryProgressOnly?: unknown } | null)?.retryProgressOnly !== true
+      && overloadRetryNotice(data) !== null;
   }
 
   /**
@@ -257,6 +271,22 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     if (!(errorStatus === 401 || (errorStatus === undefined && /\b401\b/.test(message)))) return null;
     if (!/\bunauthorized_unknown\b|could not parse your authentication token/i.test(message)) return null;
     return imText('imBot.text.shared.openAiReconnect');
+  }
+
+  /**
+   * 脱敏本地化订阅账号启动/限额错误（如 `[SUBSCRIPTION_ACCOUNT_LIMITED]\nresetAtMs=...`）。
+   * 复用 maker-shared 单一解析逻辑与 `chat.subscriptionAccountError.*` 词库：只输出受控文案
+   * 与格式化后的未来重置时间，不透传原始错误正文、账号标识或凭据。
+   */
+  function subscriptionAccountErrorNotice(data: unknown): string | null {
+    if (data === null || data === undefined) return null;
+    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    if (!message) return null;
+    return localizeSubscriptionAccountError(
+      message,
+      (key, vars) => imText(key, vars),
+      getLocale(),
+    );
   }
 
   function quotaRecoveryHint(options: QuotaFailureNoticeOptions): string {
@@ -342,6 +372,7 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
+      (options ? subscriptionAccountErrorNotice(data) : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       (data && typeof data === 'object' && 'reason' in data
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
@@ -354,9 +385,11 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
   return {
     turnRetryNotice,
     overloadRetryNotice,
+    countsAsInTurnOverloadRetry,
     overloadFailureNotice,
     quotaFailureNoticePrefix,
     openAiSubscriptionReconnectNotice,
+    subscriptionAccountErrorNotice,
     quotaFailureNotice,
     terminalErrorText,
   };

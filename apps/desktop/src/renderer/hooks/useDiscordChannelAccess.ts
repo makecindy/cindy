@@ -21,7 +21,7 @@ export interface DiscordChannelAccessSource {
   save(access: DiscordChannelAccess): Promise<DiscordChannelAccess>;
 }
 
-/** 设置 → IM 机器人 里那份个人 bot：白名单只含主人。 */
+/** 设置 → IM 机器人 里那份个人 bot：白名单只含用户。 */
 export const personalDiscordChannelAccessSource: DiscordChannelAccessSource = {
   async load() {
     const [listing, access] = await Promise.all([

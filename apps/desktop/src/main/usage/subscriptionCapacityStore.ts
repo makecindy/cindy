@@ -72,7 +72,8 @@ export class SubscriptionCapacityStore {
     file.pools[key] = record;
     if (changed) {
       this.scheduleSave(target);
-      if (sampleEmitted) this.notify();
+      // Dropped samples move the estimate as much as a new one does.
+      if (sampleEmitted || (existing && existing.samples.length !== record.samples.length)) this.notify();
     }
     return { sampleEmitted };
   }
@@ -216,6 +217,7 @@ function didRecordChange(
 ): boolean {
   if (prev.samples.length !== next.samples.length) return true;
   if (prev.poolLabel !== next.poolLabel) return true;
+  if (prev.percentPrecision !== next.percentPrecision) return true;
   if (!prev.active !== !next.active) return true;
   if (!prev.active || !next.active) return false;
   return (

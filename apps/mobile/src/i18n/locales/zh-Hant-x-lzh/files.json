@@ -28,6 +28,8 @@
     "contentSummary": "相符 {{matches}} 處 · 卷 {{files}} 份",
     "contentSummaryTruncated": " · 已達上限而截",
     "indexing": "方建卷之索引…",
+    "partialNameSearch": "僅檢前 {{n}} 卷。",
+    "noPartialNameMatch": "僅檢前 {{n}} 卷，未見相符之名。",
     "noNameMatch": "無相符之卷名。",
     "nameSearchPrompt": "書關鍵字，依卷名尋之。",
     "nameResultSummary": "得 {{n}} 項 · 依名相符",
