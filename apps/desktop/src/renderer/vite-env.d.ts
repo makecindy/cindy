@@ -5175,7 +5175,13 @@ interface ElectronAPI {
   ) => Promise<
     | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
     | { state: 'no-worktree' }
-    | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+    | {
+        state: 'restorable';
+        worktreePath: string;
+        hasSnapshot: boolean;
+        /** 发消息时的自动重建失败过；旧被控端没有此字段（按旧行为提示）。 */
+        autoRestoreFailed?: boolean;
+      }
     | { state: 'gone'; worktreePath: string }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{

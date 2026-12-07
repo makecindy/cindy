@@ -74,6 +74,15 @@ export function isCodexResumeNotReadyProjectionError(error: string): boolean {
   return error.includes(CODEX_RESUME_NOT_READY_MARKER);
 }
 
+/**
+ * Projection error of a send the host refused because the task's working directory (including
+ * a recycled worktree it could not rebuild) is unavailable. Clients use it to recheck the
+ * worktree restore state instead of parsing localized event text.
+ */
+export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
+}
+
 /** Maximum copied target-message text kept in one Composer reference. */
 export const AGENT_MESSAGE_REFERENCE_MAX_CHARS = 12_000;
 

@@ -43,6 +43,7 @@ import {
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
 import { restoreRecordedWorktree } from './restoreRecovery';
+import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { readRecycleRecord } from './recycleJournal';
 import {
   findPendingSnapshot,
@@ -59,7 +60,10 @@ import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
-import { getManagedWorktreeBranchCandidates } from '../../shared/managedWorktreeBranches';
+import {
+  getManagedWorktreeBranchCandidates,
+  isManagedWorktreeBranchForName,
+} from '../../shared/managedWorktreeBranches';
 
 import type { WorktreeMeta } from './types';
 
@@ -91,6 +95,9 @@ export interface WorktreeRestoreResult {
   /** 诊断细节，不直接展示为用户文案。 */
   detail?: string;
 }
+
+/** 内部结果：额外标出这次是否把缺失的目录重建了出来（不进 IPC 返回值）。 */
+type RestoreAttempt = WorktreeRestoreResult & { rebuilt?: true };
 
 interface SessionWorktreeBinding {
   workingDir: string | null;
@@ -326,9 +333,21 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-/** 查询会话 worktree 的可恢复状态（restore 横幅数据源）。任何异常都归入 no-worktree/gone 保守分支。 */
+/**
+ * 发送期自动重建失败过的会话（本进程内）。目录缺失本身不再提示用户——发消息会自动重建；
+ * 只有自动重建真的失败了，恢复横幅才需要出现，给出原因和重试入口。成功恢复后清除。
+ */
+const autoRestoreFailedSessions = new Set<string>();
+
+/**
+ * 查询会话 worktree 的可恢复状态（restore 横幅数据源）。任何异常都归入 no-worktree/gone 保守分支。
+ * `restorable` 总带 `autoRestoreFailed`：旧宿主没有这个字段，控制端据此沿用旧的「目录缺失就提示」。
+ * Node Host 的同名通道（host-ipc-registry 锁定契约）不做发送期重建，也不返回该字段，同样按旧行为提示。
+ */
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
-  return (await getWorktreeRestorePlan(sessionId, restorePlanReads)).status;
+  const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
+  if (status.state !== 'restorable') return status;
+  return { ...status, autoRestoreFailed: autoRestoreFailedSessions.has(sessionId) };
 }
 
 /**
@@ -337,13 +356,19 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
  * 快照 apply 失败时保留目录与快照，但移除 store 登记，避免后续回收把新编辑
  * 覆盖到同一个 snapshot ref；重试成功后才恢复本地配置并重新登记。
  */
-async function restoreWorktreeForSessionOnce(sessionId: string): Promise<WorktreeRestoreResult> {
+async function restoreWorktreeForSessionOnce(sessionId: string): Promise<RestoreAttempt> {
   const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
   const { status } = plan;
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
-      if (restored !== null) return { ok: restored, snapshotApplied: restored, ...(restored ? {} : { reason: 'git-error' as const }) };
+      if (restored !== null) {
+        return {
+          ok: restored,
+          snapshotApplied: restored,
+          ...(restored ? (status.state === 'restorable' ? { rebuilt: true } : {}) : { reason: 'git-error' as const }),
+        };
+      }
     } catch (error) {
       return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
     }
@@ -428,18 +453,81 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
   log.info(
     `[restore] worktree restored at ${status.worktreePath} (session ${sessionId}, snapshotApplied=${snapshotApplied})`,
   );
-  return { ok: true, snapshotApplied };
+  return { ok: true, snapshotApplied, rebuilt: true };
 }
 
-/** 同一 session 的 UI 恢复与发送期自愈共享一次 git mutation，避免并发 worktree add。 */
-export function restoreWorktreeForSession(sessionId: string): Promise<WorktreeRestoreResult> {
+/** 发送期自愈把已合并的任务分支移到最新默认分支后，待告知 Agent 的一次性说明（按 owner 会话）。 */
+export interface WorktreeFreshStartNotice {
+  worktreePath: string;
+  branch: string;
+  baseLabel: string;
+  head: string;
+  previousHead: string;
+}
+
+const freshStartNotices = new Map<string, WorktreeFreshStartNotice>();
+type FreshStartListener = (sessionId: string, workingDir: string, notice: WorktreeFreshStartNotice) => void;
+let freshStartListener: FreshStartListener | null = null;
+
+/** 宿主注册：把「从最新默认分支重新开始」的说明交给下一条消息。未注册时说明被丢弃。 */
+export function setWorktreeFreshStartListener(listener: FreshStartListener | null): void {
+  freshStartListener = listener;
+}
+
+/**
+ * 只在刚重建出目录、且快照（如有）已完整放回之后调用；仍持有该会话的恢复互斥。
+ * 判断不成立或出错时什么都不改，等同原来的「恢复原分支」。
+ */
+async function startFreshIfMerged(sessionId: string): Promise<void> {
+  const meta = store.get(sessionId);
+  if (!meta?.branch || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return;
+  const result = await refreshMergedTaskBranch({
+    baseRepo: meta.baseRepo,
+    worktreePath: meta.path,
+    branch: meta.branch,
+  });
+  if (!result.refreshed) {
+    log.info(`[restore] kept restored branch for session ${sessionId}: ${result.reason}`);
+    return;
+  }
+  const current = store.get(sessionId);
+  if (current && pathKey(current.path) === pathKey(meta.path)) {
+    // 只影响界面上的「来源分支」显示，不参与任何 git 操作。
+    await store.set(sessionId, { ...current, sourceBranch: result.baseRef }, undefined, { syncDb: false })
+      .catch((error) => log.warn('[restore] source branch update failed:', error instanceof Error ? error.message : String(error)));
+  }
+  freshStartNotices.set(sessionId, {
+    worktreePath: meta.path,
+    branch: meta.branch,
+    baseLabel: result.baseLabel,
+    head: result.head,
+    previousHead: result.previousHead,
+  });
+}
+
+/**
+ * 同一 session 的 UI 恢复与发送期自愈共享一次 git mutation，避免并发 worktree add。
+ * `startFreshWhenMerged` 只由发送期自愈传入：目录是这次重建出来的、旧工作已全部进入最新
+ * 默认分支且没有未提交改动时，把任务分支移到最新默认分支（见 mergedBranchRefresh.ts）。
+ */
+export function restoreWorktreeForSession(
+  sessionId: string,
+  options?: { startFreshWhenMerged?: boolean },
+): Promise<WorktreeRestoreResult> {
   const existing = restoreInFlight.get(sessionId);
   if (existing) return existing;
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
-    return worktreePath
+    const { rebuilt, ...result } = await (worktreePath
       ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
-      : restoreWorktreeForSessionOnce(sessionId);
+      : restoreWorktreeForSessionOnce(sessionId));
+    if (result.ok) autoRestoreFailedSessions.delete(sessionId);
+    if (options?.startFreshWhenMerged && result.ok && rebuilt && result.snapshotApplied !== false) {
+      await startFreshIfMerged(sessionId).catch((error) => {
+        log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
+      });
+    }
+    return result;
   },
   ).finally(() => {
     if (restoreInFlight.get(sessionId) === tracked) {
@@ -491,6 +579,11 @@ async function confirmedMissingWorktree(worktreePath: string): Promise<boolean> 
   }
 }
 
+function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
+  if (result.ok) autoRestoreFailedSessions.delete(ownerSessionId);
+  else if (result.reason === 'git-error') autoRestoreFailedSessions.add(ownerSessionId);
+}
+
 async function ensureOwnedWorktreeReady(
   ownerSessionId: string,
   worktreePath: string,
@@ -507,6 +600,7 @@ async function ensureOwnedWorktreeReady(
       restoreInFlightVersions.get(ownerSessionId) ??
       getWorktreeRestoreMutationVersion(ownerSessionId);
     const result = await restoring;
+    noteAutoRestoreOutcome(ownerSessionId, result);
     if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
     const ready = await markSendReadyIfMutationStable(
       ownerSessionId,
@@ -537,11 +631,12 @@ async function ensureOwnedWorktreeReady(
     return 'ready';
   }
 
-  const restore = restoreWorktreeForSession(ownerSessionId);
+  const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: true });
   const restoreVersion =
     restoreInFlightVersions.get(ownerSessionId) ??
     getWorktreeRestoreMutationVersion(ownerSessionId);
   const result = await restore;
+  noteAutoRestoreOutcome(ownerSessionId, result);
   if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
   const ready = await markSendReadyIfMutationStable(
     ownerSessionId,
@@ -593,7 +688,13 @@ export async function getManagedWorktreeReadinessForSession(
   if (!ownerSessionId) return await pathIsDirectory(expectedWorkingDir) ? 'ready' : 'retry';
 
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
-  return ready === 'ready' ? (await pathIsDirectory(expectedWorkingDir) ? 'ready' : 'retry') : ready;
+  if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
+  const notice = freshStartNotices.get(ownerSessionId);
+  if (notice && pathKey(notice.worktreePath) === worktreeKey) {
+    freshStartNotices.delete(ownerSessionId);
+    freshStartListener?.(sessionId, expectedWorkingDir, notice);
+  }
+  return 'ready';
 }
 
 /** Compatibility wrapper for callers that only need readiness. */

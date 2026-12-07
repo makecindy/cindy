@@ -51,6 +51,11 @@ vi.mock('../worktree/worktreeStore', () => ({
   getAll: (...args: unknown[]) => storeGetAllMock(...args),
 }));
 
+const refreshMergedTaskBranchMock = vi.fn();
+vi.mock('../worktree/mergedBranchRefresh', () => ({
+  refreshMergedTaskBranch: (...args: unknown[]) => refreshMergedTaskBranchMock(...args),
+}));
+
 vi.mock('../worktree/includePatternsEngine', () => ({
   applyWorktreeIncludeFile: (...args: unknown[]) => applyIncludeMock(...args),
 }));
@@ -113,7 +118,9 @@ describe('worktree restore', () => {
     storeDelMock.mockReset();
     applyIncludeMock.mockReset().mockResolvedValue([]);
     copyClaudeSiviDirsMock.mockReset().mockResolvedValue(undefined);
+    refreshMergedTaskBranchMock.mockReset().mockResolvedValue({ refreshed: false, reason: 'not-merged' });
     mod = await import('../worktree/restore');
+    mod.setWorktreeFreshStartListener(null);
   });
 
   afterEach(() => {
@@ -352,6 +359,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: false,
+      autoRestoreFailed: false,
     });
   });
 
@@ -376,6 +384,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: false,
+      autoRestoreFailed: false,
     });
   });
 
@@ -417,6 +426,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: true,
+      autoRestoreFailed: false,
     });
   });
 
@@ -1102,6 +1112,7 @@ describe('worktree restore', () => {
       state: 'restorable',
       worktreePath: wtPath,
       hasSnapshot: true,
+      autoRestoreFailed: false,
     });
 
     const result = await mod.restoreWorktreeForSession('s1');
@@ -1233,5 +1244,70 @@ describe('worktree restore', () => {
     const result = await mod.restoreWorktreeForSession('s1');
 
     expect(result).toEqual({ ok: false, reason: 'no-worktree' });
+  });
+
+  describe('send-time fresh start and failure reporting', () => {
+    /** Rebuild `xdt/wt1` from its local branch; the Store returns what restore registered. */
+    function rebuildable(options: { addFails?: () => boolean } = {}) {
+      let registered: { branch: string } | null = null;
+      storeSetMock.mockImplementation(async (_id: string, meta: { branch: string }) => { registered = meta; });
+      storeGetMock.mockImplementation((id: string) => (id === 's1' ? registered : null));
+      gitExecMock.mockImplementation(async (args: string[]) => {
+        if (args[0] === 'rev-parse' && args.includes('refs/heads/xdt/wt1')) return { stdout: 'deadbeef\n', stderr: '' };
+        if (args[0] === '-c' && args[2] === 'worktree' && args[3] === 'add') {
+          if (options.addFails?.()) throw new Error('branch checked out elsewhere');
+          fsSync.mkdirSync(wtPath, { recursive: true });
+        }
+        return { stdout: '', stderr: '' };
+      });
+    }
+
+    it('moves a merged branch to the latest base after a send-time rebuild and tells the next message once', async () => {
+      rebuildable();
+      const notice = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
+      refreshMergedTaskBranchMock.mockResolvedValue(notice);
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
+      expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({ baseRepo, worktreePath: wtPath, branch: 'xdt/wt1' });
+      expect(storeSetMock).toHaveBeenLastCalledWith(
+        's1',
+        expect.objectContaining({ branch: 'xdt/wt1', sourceBranch: 'refs/remotes/origin/main' }),
+        undefined,
+        { syncDb: false },
+      );
+      expect(listener).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledWith('s1', wtPath, {
+        worktreePath: wtPath, branch: 'xdt/wt1', baseLabel: 'origin/main', head: notice.head, previousHead: notice.previousHead,
+      });
+    });
+
+    it('never moves the branch for an explicit restore or an existing directory', async () => {
+      rebuildable();
+      refreshMergedTaskBranchMock.mockResolvedValue({ refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) });
+
+      await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({ ok: true, snapshotApplied: true });
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      expect(refreshMergedTaskBranchMock).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed send-time rebuild in the status until a restore succeeds', async () => {
+      let failAdd = true;
+      rebuildable({ addFails: () => failAdd });
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
+
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: true });
+
+      failAdd = false;
+      await expect(mod.restoreWorktreeForSession('s1')).resolves.toMatchObject({ ok: true });
+      fsSync.rmSync(wtPath, { recursive: true, force: true });
+      await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
+    });
   });
 });

@@ -2,7 +2,11 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createWorkingDirectoryRecovery, worktreeConversationFallbackDir } from '../workingDirectoryRecovery';
+import {
+  createWorkingDirectoryRecovery,
+  worktreeConversationFallbackDir,
+  worktreeFreshStartNote,
+} from '../workingDirectoryRecovery';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -128,6 +132,33 @@ describe('working directory conversation recovery', () => {
     expect(allocate).toHaveBeenCalledOnce();
     expect(recovery.resolve('task', original)).toBe(fallback);
     expect(recovery.peek('task')).toBeNull();
+  });
+
+  // A rebuilt worktree moved to the default branch keeps its directory; the Agent must still learn
+  // once that earlier work is finished. Unit tier: no other test reaches attachNote.
+  it('tells the next message once that a rebuilt worktree starts fresh, without redirecting it', () => {
+    const worktree = path.resolve('/repo/.cindy-worktrees/wt1');
+    const recovery = createWorkingDirectoryRecovery({ stat: vi.fn(), mkdir: vi.fn() });
+    const note = worktreeFreshStartNote({
+      worktreePath: worktree, branch: 'cindy/wt1', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40),
+    });
+    recovery.attachNote('task', worktree, note);
+    expect(recovery.resolve('task', worktree)).toBe(worktree);
+    expect(recovery.isFallback('task', worktree)).toBe(false);
+    expect(recovery.peek('task', worktree)).toBe(note);
+    expect(note).toContain('origin/main (aaaaaaaaaaaa)');
+    expect(note).toContain('bbbbbbbbbbbb');
+    recovery.consume('task', note);
+    expect(recovery.peek('task', worktree)).toBeNull();
+  });
+
+  it('does not add a fresh-start note on top of a conversation fallback', async () => {
+    const original = path.resolve('/repo/.cindy-worktrees/missing');
+    const recovery = createWorkingDirectoryRecovery({ stat: vi.fn(), mkdir: vi.fn() }, async () => path.resolve('/owned/dialogues/task'));
+    expect(await recovery.recover('task', original, undefined, [], 'unrestored-worktree')).toBe(true);
+    const fallbackNote = recovery.peek('task', original);
+    recovery.attachNote('task', original, 'fresh start');
+    expect(recovery.peek('task', original)).toBe(fallbackNote);
   });
 
   it.each(['discard', 'clear', 'move'] as const)('does not revive worktree fallback after %s during allocation', async (operation) => {
