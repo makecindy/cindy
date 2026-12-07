@@ -425,6 +425,18 @@
   "market": {
     "title": "Marketplace dei plugin",
     "installDestination": "Installa su: {{device}}",
+    "categories": {
+      "label": "Filtra i plugin per categoria",
+      "all": "Tutte le categorie",
+      "productivity": "Produttività",
+      "communication": "Comunicazione",
+      "creative": "Creatività",
+      "knowledge": "Ricerca e conoscenza",
+      "development": "Strumenti di sviluppo",
+      "assistant": "Assistenti IA",
+      "lifestyle": "Stile di vita",
+      "other": "Altro"
+    },
     "filterLabel": "Filtra i plugin per fonte",
     "filter": {
       "all": "Tutte",

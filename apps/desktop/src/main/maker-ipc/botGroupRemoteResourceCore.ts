@@ -1,13 +1,5 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
-/**
- * Bot group chat for controllers (phones) through the Remote Resource protocol
- * (docs/product-rules/bot-group-chat.md §8, docs/dev-rules/remote-and-mobile-adaptation.md).
- *
- * The host keeps every rule: this module only projects groups and forwards actions to
- * the same group service the local window uses. Host paths never leave the computer, and a
- * group is shown only while every member is a remotely visible teammate.
- */
 
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
@@ -252,8 +244,6 @@ function groupRef(groupId: string): RemoteResourceRef {
   return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId };
 }
 
-/** Sidebar line for a group, the same states the desktop sidebar shows.
- *  In-progress executions stay inside the chat so the row keeps showing the latest message. */
 export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedText | string | undefined {
   const name = (botId: string | null) => group.members.find((member) => member.botId === botId)?.name ?? '';
   const plan = group.openPlan;
@@ -265,12 +255,10 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
   if (!last) return undefined;
   if (last.authorKind === 'system' && last.noticeCode === 'member-joined')
     return localized(COPY.memberJoined, { name: last.authorName });
-  // A share names who posted it; the card's own text is never quoted here.
   if (last.threadShare) {
     return last.authorKind === 'user' && last.isSelf !== false
       ? localized(COPY.sharedReplyYou) : localized(COPY.sharedReply, { name: last.authorName.trim() });
   }
-  // A group line always says who spoke (bot-group-chat.md「群里显示什么」第 2 条); a task card is its title.
   const text = (locale: keyof Copy) => last.task ? fill(COPY.task[locale], { text: last.preview }) : last.preview;
   if (last.authorKind === 'user' && last.isSelf !== false) return localizedText(COPY.lastMessageYou, locale => ({ text: text(locale) }));
   const author = last.authorName.trim();
@@ -278,7 +266,6 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
   return localizedText(COPY.lastMessage, locale => ({ name: author, text: text(locale) }));
 }
 
-/** `localized` whose variables depend on the locale (a phrase inside a phrase). */
 function localizedText(copy: Copy, vars: (locale: keyof Copy) => Record<string, string | number>): RemoteLocalizedText {
   const { en, ...rest } = copy;
   return {
@@ -299,7 +286,6 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       ...(preview ? { preview } : {}),
       timestamp: botGroupActivityAt(group),
       lastReplyAt: group.lastReplyAt,
-      // Early local groups keep their read position on this computer (server groups on the Chat Server).
       ...(group.serverBacked ? {} : { lastReadAt: readPosition(group.id) }),
       ...(group.external === true ? { badges: [{ tone: 'external', label: localized(COPY.externalBadge), accessibilityLabel: localized(COPY.externalBadge) }] } : {}),
     },
@@ -319,8 +305,6 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.members.map((member) => [member.botId, member.name, member.status]),
       group.organizerBotId,
       group.lastMessage?.createdAt ?? null,
-      // Topic replies no longer move the row's message, but they still change what is unread;
-      // a task card's title may change in place.
       group.lastReplyAt ?? null,
       group.lastMessage?.preview ?? null,
       group.openPlan,
@@ -335,7 +319,6 @@ function withoutPaths(attachments: BotGroupMessageView['attachments']): BotGroup
   return attachments.map((attachment) => ({ ...attachment, path: null }));
 }
 
-/** A shared reply carries its own attachments, downloaded to this computer. */
 function shareWithoutPaths(share: BotGroupThreadShareView): BotGroupThreadShareView {
   return share.attachments.length > 0 ? { ...share, attachments: withoutPaths(share.attachments) } : share;
 }
@@ -346,7 +329,6 @@ function canSetAutoContinue(detail: BotGroupDetail, plan: BotGroupPlanView): boo
     && typeof plan.autoContinue === 'boolean' && ['proposed', 'running', 'waiting'].includes(plan.status);
 }
 
-/** Host paths stay on the computer; the phone gets the folder name and attachment names only. */
 export function botGroupRemoteChatData(detail: BotGroupDetail, executionAvailable = true): BotGroupRemoteChatData {
   return {
     ...detail,
@@ -358,7 +340,6 @@ export function botGroupRemoteChatData(detail: BotGroupDetail, executionAvailabl
       ...(!executionAvailable ? { canStop: false, canAdd: false, canManage: false,
         steps: plan.steps.map(step => ({ ...step, canStop: false })) } : {}),
     })),
-    // Older phones consume message views only; derive from this read's state here.
     messages: projectBotGroupExecutionFailures(detail.messages, detail.executionFailures).map((message) => {
       const view = message.attachments.length > 0 ? { ...message, attachments: withoutPaths(message.attachments) } : message;
       return view.threadShare ? { ...view, threadShare: shareWithoutPaths(view.threadShare) } : view;
@@ -385,7 +366,6 @@ function fallbackMarkdown(detail: BotGroupDetail): string {
       (message.content.trim() || message.attachments.length > 0))
     .slice(-FALLBACK_MESSAGES)
     .map((message) => {
-      // Older phones cannot show attachments; they still see what was attached.
       const attached = message.attachments.map((attachment) => `📎 ${attachment.name}`).join(' ');
       const text = [message.content.replace(/\s+/g, ' ').trim(), attached].filter(Boolean).join(' ');
       const clipped = Array.from(text).length > FALLBACK_MESSAGE_CHARS
@@ -401,12 +381,10 @@ function recordOf(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** A refused action reports the group's own error code so controllers can word it. */
 function refuse(result: BotGroupFailure): never {
   throw new RemoteResourceRegistryError(result.errorCode === 'NOT_FOUND' ? 'NOT_FOUND' : 'INVALID_PARAMS', result.errorCode);
 }
 
-/** Server membership authorizes human/foreign members; local Bot hiding still applies. */
 async function visibleGroups<T extends Pick<BotGroupSummary, 'members' | 'serverBacked'>>(groups: readonly T[], remoteVisibility: (botIds: readonly string[]) => Promise<Map<string, boolean>>): Promise<T[]> {
   const localMembers = (group: T) => group.members.filter(member => !group.serverBacked || (member.actorKind === 'bot' && member.isOwned));
   const visibility = await remoteVisibility(groups.flatMap(group => localMembers(group).map(member => member.botId)));
@@ -415,8 +393,6 @@ async function visibleGroups<T extends Pick<BotGroupSummary, 'members' | 'server
 
 async function assertBotsVisible(botIds: readonly string[], remoteVisibility: (botIds: readonly string[]) => Promise<Map<string, boolean>>, server?: BotGroupRemoteService['chatServer']): Promise<void> {
   const visibility = await remoteVisibility(botIds);
-  // Only absent local rows can be resolved account-wide. A hidden local row is
-  // never made remotely visible by also appearing in the cloud directory.
   const missing = botIds.filter(botId => !visibility.has(botId));
   if (missing.length && server) {
     const owned = await server.ownedBots();
@@ -434,17 +410,12 @@ export interface BotGroupRemoteResourcePorts {
   remoteVisibility(botIds: readonly string[]): Promise<Map<string, boolean>>;
   readPosition?(groupId: string): number;
   markRead?(groupId: string, at: number): void;
-  /** Capture the verified controller's current write authority before any asynchronous precheck. */
   captureWrite?(context: RemoteResourceHostContext): () => void;
-  /** Bind each asynchronous server write to this verified controller's authority. */
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
-  /** G1 exposes group data and management before group execution is installed. */
   executionAvailable?: boolean;
-  /** A Host advertises execution only to controllers that negotiated it. */
   hostExecutionReady?(): boolean;
 }
 
-/** G1 only needs server-backed data and management; Desktop also supplies execution methods. */
 type ExecutionMethods = Pick<BotGroupChatService,
   'sendMessage' | 'continueRound' | 'stopRound' | 'startPlan' | 'dismissPlan' | 'continuePlan' | 'retryPlan' | 'editPlanStep'>;
 export type BotGroupRemoteService = Pick<BotGroupChatService,
@@ -454,7 +425,6 @@ export type BotGroupRemoteService = Pick<BotGroupChatService,
     & Partial<Pick<NonNullable<BotGroupChatService['chatServer']>, 'readers' | 'mask' | 'mentions'>>;
 };
 
-/** Shared controller projection and action rules; Desktop and Node Host supply their own service. */
 export function createBotGroupRemoteResourceProvider(
   service: () => BotGroupRemoteService | null,
   ports: BotGroupRemoteResourcePorts,
@@ -470,7 +440,6 @@ export function createBotGroupRemoteResourceProvider(
   const readOnlyUnsupported = (client: { primitives: readonly string[] }) =>
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
 
-  /** The group, if a phone may see it right now. */
   const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
     const owner = requireService();
     const result = execution && owner.getExecutionGroup ? await owner.getExecutionGroup(groupId) : await owner.getGroup(groupId);
@@ -531,7 +500,6 @@ export function createBotGroupRemoteResourceProvider(
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
             }
-            // Desktop hosts preserve the existing markdown fallback for older controllers.
             : { id: 'chat', primitive: 'markdown', fallbackMarkdown: fallbackMarkdown(detail) },
         ],
       };
@@ -543,8 +511,6 @@ export function createBotGroupRemoteResourceProvider(
       const run = async (): Promise<RemoteActionInvokeResponse> => {
       const assertWrite = ports.captureWrite?.(context) ?? (() => undefined);
       assertWrite();
-      // Checks read the current account's data; a switch before the write must not let them
-      // authorize a change to the next account.
       const scopeCurrent = ports.captureScope();
       const ownerService = (): BotGroupRemoteService => {
         if (!scopeCurrent()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
@@ -582,7 +548,6 @@ export function createBotGroupRemoteResourceProvider(
         ? request.resourceRef.id
         : null;
       if (!groupId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-      // Personal state is authorized by the account's historical membership, even after leave.
       if (actionId === 'hide') {
         const server = ownerService().chatServer;
         if (!server) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'LIFECYCLE_UNAVAILABLE');
@@ -590,11 +555,8 @@ export function createBotGroupRemoteResourceProvider(
         if (!hidden.ok) refuse(chatGroupFailure(new Error(hidden.errorCode)));
         return { result: { listState: hidden.listState }, effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
       }
-      // Every action re-checks that the phone may still see this group, and any teammate it names.
       const executionProjection = ['assistantDevice', 'cancelAssistantDeviceWait', 'set-assistant', 'plan-auto-continue'].includes(actionId);
       const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client));
-      // New controllers bind a write to the snapshot they edited. Older controllers
-      // retain their existing actions; the server remains the final permission owner.
       if (visibleGroup.serverBacked && input.expectedRevision !== undefined) {
         if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== visibleGroup.revision)
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'PRECONDITION_FAILED');
@@ -613,7 +575,6 @@ export function createBotGroupRemoteResourceProvider(
         } else await assertBotsVisible([candidateId], ports.remoteVisibility);
       }
       if (actionId === 'set-members') {
-        // Preserve existing server members; additions must be visible local or owned cloud companions.
         const currentMemberIds = new Set(visibleGroup.members.map(member => member.botId));
         await assertBotsVisible(botIdsInput().filter(botId => !currentMemberIds.has(botId)), ports.remoteVisibility, visibleGroup.serverBacked ? ownerService().chatServer : undefined);
       }
@@ -643,8 +604,6 @@ export function createBotGroupRemoteResourceProvider(
         case 'mask-mentions': {
           if (!visibleGroup.serverBacked || !current.chatServer?.mask || !current.chatServer.mentions)
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
-          // The ordinary account-scoped API validates the complete input and keeps
-          // the mask owner separate from the group's administrator.
           const receipt = actionId === 'mask'
             ? await current.chatServer.mask({ groupId, action: input.action as ChatMaskAction | undefined, operationId: input.operationId as string | undefined })
             : await current.chatServer.mentions({ groupId, ...(input.history === true ? { history: true } : {}), before: input.before as string | undefined,
@@ -663,7 +622,6 @@ export function createBotGroupRemoteResourceProvider(
           return { effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
         }
         case 'cancelAssistantDeviceWait': {
-          // Only a request this account sees as its own wait for a computer.
           const executionId = input.executionId;
           if (!current.chatServer || typeof executionId !== 'string' || !visibleGroup.assistantDeviceWaits?.some(wait => wait.executionId === executionId))
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
@@ -692,7 +650,6 @@ export function createBotGroupRemoteResourceProvider(
           return { effects: [] };
         }
         case 'readers': {
-          // Read-only: who has read one message, with the host's names. Hosts without it answer UNSUPPORTED_OPERATION.
           if (!visibleGroup.serverBacked || !current.chatServer?.readers || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
           const receipt = await current.chatServer.readers({ groupId, messageId: input.messageId });
@@ -702,7 +659,6 @@ export function createBotGroupRemoteResourceProvider(
         }
         case 'read': {
           if (!visibleGroup.serverBacked) {
-            // Early local group: the device showed it up to `at` (host time), never past its latest message.
             const at = input.at;
             if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
             const latest = Math.max(visibleGroup.lastReplyAt ?? 0, visibleGroup.lastMessage?.createdAt ?? 0);
@@ -725,7 +681,6 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('stopRound')(groupId, input.scope);
           break;
         case 'update': {
-          // A phone cannot point the group at a folder on this computer.
           const patch: Record<string, unknown> = { groupId };
           for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];

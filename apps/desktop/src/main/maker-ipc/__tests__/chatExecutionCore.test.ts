@@ -58,8 +58,6 @@ describe('chat execution core', () => {
 });
 
 
-// Unit regression for #14792: the task-card terminal entry itself starts a refresh. Existing Desktop
-// tests cover success and cadence, but do not throw from the first scope check after saving an outbox item.
 describe('group task card refresh', () => {
   it.each([
     { sessionId: 'child', kind: 'reply', threadRootId: 'card' },
@@ -93,6 +91,7 @@ describe('group task card refresh', () => {
         },
       }),
       deviceId: () => 'desktop', post, edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [],
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
       inputSender: async () => 'child', storedReply: async () => null,
@@ -115,5 +114,109 @@ describe('group task card refresh', () => {
     });
     expect(stored.card.outbox).toEqual([]);
     expect(stored.card.state).toBe('idle');
+  });
+
+  it.each<{ caseName: string; resultText: string; expectedText: string; requesterName?: string; labels?: string[]; rosterUnavailable?: boolean }>([
+    { caseName: 'already starts with @requester and space', resultText: '@小满 已修复', expectedText: '@小满 已修复' },
+    { caseName: 'already starts with @requester and comma', resultText: '@小满，已修复', expectedText: '@小满，已修复' },
+    { caseName: 'already starts with @requester and newline', resultText: '@小满\n已修复', expectedText: '@小满\n已修复' },
+    { caseName: 'is only @requester', resultText: '@小满', expectedText: '@小满' },
+    { caseName: 'already starts with full-width @requester', resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
+    { caseName: 'starts with prefix namesake @小满满', resultText: '@小满满 已修复', expectedText: '@小满 @小满满 已修复' },
+    { caseName: 'has no leading @mention', resultText: '已修复', expectedText: '@小满 已修复' },
+    { caseName: 'leading longer member name', requesterName: 'Alice', labels: ['Alice Smith'], resultText: '@Alice Smith 已修复', expectedText: '@Alice @Alice Smith 已修复' },
+    { caseName: 'full-width longer member name', requesterName: 'Alice', labels: ['Alice Smith'], resultText: '＠Alice Smith 已修复', expectedText: '@Alice ＠Alice Smith 已修复' },
+    { caseName: 'longer name is absent from roster', requesterName: 'Alice', labels: ['Alice Jones'], resultText: '@Alice Smith 已修复', expectedText: '@Alice Smith 已修复' },
+    { caseName: 'roster read fails without blocking result', rosterUnavailable: true, resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
+    { caseName: 'longer broadcast label', requesterName: 'All', resultText: '@All buddies done', expectedText: '@All @All buddies done' },
+    { caseName: 'legacy broadcast label despite roster read failure', requesterName: 'All', rosterUnavailable: true, resultText: '@All teammates done', expectedText: '@All @All teammates done' },
+    { caseName: 'localized broadcast label', requesterName: 'Tout', resultText: '@Tout le monde done', expectedText: '@Tout @Tout le monde done' },
+    { caseName: 'localized full-width broadcast', requesterName: 'Semua', resultText: '＠Semua Rekan done', expectedText: '@Semua ＠Semua Rekan done' },
+    { caseName: 'normal point to a requester whose name is a broadcast prefix', requesterName: 'All', resultText: '@All done', expectedText: '@All done' },
+    { caseName: 'typed-only alias is not a longer rendered name', requesterName: 'all', resultText: '@all bots done', expectedText: '@all bots done' },
+    { caseName: 'exact broadcast spelling with explicit requester ID', requesterName: 'Everyone', resultText: '@Everyone done', expectedText: '@Everyone done' },
+  ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText, requesterName = '小满', labels = [], rosterUnavailable }) => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Fix task result mention', requesterName, botName: 'Cindy', state: 'running',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
+      },
+    };
+    const post = vi.fn(async () => ({ id: 'posted' }));
+    let posted!: () => void;
+    const delivered = new Promise<void>(resolve => { posted = resolve; });
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post,
+      competingMentionLabels: async () => {
+        if (rosterUnavailable) throw new Error('Roster unavailable');
+        return labels;
+      },
+      edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Fix task result mention', state: 'idle' }),
+      inputSender: async () => 'child',
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() { posted(); },
+    });
+
+    await cards.noteTurn({ sessionId: 'opener', activeInputClientId: 'input', resultMessageClientId: 'reply', outcome: 'done', resultText }, false);
+    await delivered;
+    await cards.sync();
+
+    expect(post).toHaveBeenCalledExactlyOnceWith('room', 'bot', {
+      operationId: expect.stringMatching(/^task-result:card:/),
+      mentions: ['requester-1'],
+      content: [{ type: 'text', text: expectedText }],
+    });
+    expect(stored.card.outbox).toEqual([]);
+  });
+
+  it.each([
+    { text: '@Alice Smith done', expected: '@Alice @Alice Smith done', rosterReads: 1 },
+    { text: '@Alice', expected: '@Alice', rosterReads: 0 },
+    { text: '＠Alice', expected: '@Alice', rosterReads: 0 },
+    { text: 'done', expected: '@Alice done', rosterReads: 0 },
+    { text: '@Alice2 done', expected: '@Alice @Alice2 done', rosterReads: 0 },
+  ])('freezes the new result "$text" before posting and keeps it on retry', async ({ text, expected, rosterReads }) => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Review', requesterName: 'Alice', botName: 'Cindy', state: 'idle',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
+        outbox: [{ op: 'result-1', kind: 'result', text, deduplicateRequester: true }],
+      },
+    };
+    const prepared: Array<string | undefined> = [];
+    const post = vi.fn(async (_room: string, _actor: string, _body: unknown) => {
+      prepared.push(stored.card.outbox?.[0]?.postText);
+      if (prepared.length === 1) throw new Error('lost receipt');
+      return { id: 'posted' };
+    });
+    const competingMentionLabels = vi.fn().mockResolvedValueOnce(['Alice Smith']).mockResolvedValue([]);
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop', post, competingMentionLabels, edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Review', state: 'idle' }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    await cards.sync();
+    expect(stored.card.outbox?.[0]).toMatchObject({ postText: expected, attempts: 1 });
+    stored.card.outbox![0]!.retryAt = Date.now();
+    await cards.sync();
+    expect(competingMentionLabels).toHaveBeenCalledTimes(rosterReads);
+    expect(prepared).toEqual([expected, expected]);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: expected }] });
+    expect(stored.card.outbox).toEqual([]);
   });
 });

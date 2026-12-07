@@ -3,7 +3,6 @@ import { createId } from '@paralleldrive/cuid2';
 import { readReviewRunOwner, type ReviewRunOwner } from '../../shared/reviewRun.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 
-/** One hidden row per source task makes the cross-process Review gate atomic. */
 export const REVIEW_SOURCE_LEASE_CLIENT_ID = 'review:source-lease:v1';
 
 export interface ReviewSourceLease {
@@ -58,10 +57,6 @@ export function readReviewSourceLeaseFromAgentMeta(value: unknown): ReviewSource
   return valueRecord as unknown as ReviewSourceLease;
 }
 
-/**
- * The unique messages(session_id, client_id) index is the compare-and-insert.
- * A rewound assistant row stays out of history, FTS, prompts, and Review context.
- */
 export async function tryAcquireReviewSourceLease(
   dbClient: Pick<DbClient, 'tx'>,
   input: {
@@ -88,7 +83,6 @@ export async function tryAcquireReviewSourceLease(
   return result.changes === 1;
 }
 
-/** Delete only the exact lease acquired by this run, never a newer successor. */
 export async function releaseReviewSourceLease(
   dbClient: Pick<DbClient, 'tx'>,
   input: {
@@ -111,7 +105,6 @@ export async function releaseReviewSourceLease(
   return result.changes === 1;
 }
 
-/** Read one task's lease through the existing (session_id, client_id) index. */
 export async function readPersistedReviewSourceLease(
   dbClient: Pick<DbClient, 'query'>,
   sourceSessionId: string,
@@ -137,7 +130,6 @@ export async function readPersistedReviewSourceLease(
     : null;
 }
 
-/** Remove a malformed legacy/corrupt row only if its immutable id still matches. */
 export async function discardInvalidReviewSourceLease(
   dbClient: Pick<DbClient, 'tx'>,
   row: Pick<PersistedReviewSourceLeaseRow, 'id' | 'sourceSessionId'>,

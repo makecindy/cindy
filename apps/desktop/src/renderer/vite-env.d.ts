@@ -1614,6 +1614,7 @@ interface ElectronAPI {
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
     uiPrompts: () => Promise<Array<{id: string; name: string; version: string}>>;
     deferUiPrompt: (id: string, version: string) => Promise<void>;
+    onUiPromptsChanged: (callback: () => void) => () => void;
     requestUiApproval: (id: string) => Promise<{ granted: boolean }>;
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks') => Promise<{ granted: boolean }>;
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
@@ -1966,7 +1967,6 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
-    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -1975,6 +1975,12 @@ interface ElectronAPI {
     localIcons: (
       requests: import('../shared/pluginMarket').PluginMarketLocalIconRequest[],
     ) => Promise<import('../shared/pluginMarket').PluginMarketLocalIconResult[]>;
+    cachedServerIcon?: (request: {
+      sha256: string;
+      variant: 'thumb' | 'full';
+      url?: string | null;
+      fetch?: boolean;
+    }) => Promise<string | null>;
     install: (
       pluginId: string,
       options: import('../shared/pluginMarket').PluginMarketInstallOptions,
@@ -3039,14 +3045,14 @@ interface ElectronAPI {
     fast?: boolean | 'ultrafast';
   }) => void;
 
-  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast」pref(调本地 setter)。 */
+  /** 被控端本地 main → 自身 renderer:控制端写穿的草稿「模型 effort/fast/自定义路由」pref(调本地 setter)。 */
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
-      agent: 'claude-code' | 'codex' | 'pi' | 'acp';
-      providerId: string;
-      modelId: string;
+      agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
+      providerId?: string;
+      modelId?: string;
       active: boolean;
       markModelChoice?: boolean;
       /** 已有任务里只换模型时,任务沿用的来源(见 patchVendorPrefsFromTaskModelSwitch)。 */
@@ -3054,6 +3060,10 @@ interface ElectronAPI {
       effort?: string;
       fast?: boolean | 'ultrafast';
       thinking?: boolean;
+      /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+      /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
+      deviceId?: string;
     }) => void,
   ) => () => void;
 
@@ -3109,7 +3119,7 @@ interface ElectronAPI {
   binding: {
     resolveSession: (sessionId: string) => Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }>;
     revoke: (sessionId: string) => Promise<{
@@ -3118,12 +3128,12 @@ interface ElectronAPI {
     }>;
     listAttached: () => Promise<{ sessionIds: string[] }>;
     onChanged: (
-      callback: (payload: {
+      callback: (payload?: {
         sessionId: string | null;
         attached: boolean;
         channel: string | null;
         userId: string | null;
-      }) => void,
+      } | { unavailable: true }) => void,
     ) => () => void;
   };
 
@@ -4570,6 +4580,7 @@ interface ElectronAPI {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;
@@ -4777,6 +4788,7 @@ interface ElectronAPI {
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
+      untrustedTransportDeviceIds?: string[];
     }>;
     setEnabled: (enabled: boolean) => Promise<{ remoteControlEnabled: boolean }>;
     setRemoteTerminalEnabled?: (enabled: boolean) => Promise<{ remoteTerminalEnabled: boolean }>;
@@ -4821,7 +4833,7 @@ interface ElectronAPI {
     ) => Promise<{ deviceId: string; name: string; manualName?: string | null }>;
     deleteDevice: (deviceId: string) => Promise<{ deviceId: string; deleted: boolean }>;
     /** 本机被移除后「重新加入」(官方网络) */
-    rejoin: () => Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' }>;
+    rejoin: () => Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' | 'requires-approval' }>;
     /** 设备身份冲突时给这台电脑换一个新身份；成功后应用随即重启。 */
     replaceDeviceIdentity: () => Promise<{ restarting: true }>;
     // —— 控制端:远程会话视图 ——
@@ -4899,6 +4911,10 @@ interface ElectronAPI {
     onResponsivenessChanged: (
       cb: (payload: { deviceId: string; unresponsive: boolean; recovered?: boolean }) => void,
     ) => () => void;
+    /** 控制端:目标设备 Agent-Net 传输模式签名校验拒链状态翻转(presence 可能仍在线) */
+    onUntrustedTransportChanged?: (
+      cb: (payload: { deviceId: string; untrusted: boolean }) => void,
+    ) => () => void;
     /**
      * 控制端:远程会话镜像的本地冷缓存(main 落 userData,见
      * main/device-link/mirrorCacheStore.ts)。只做首屏加速、非权威 —— 缓存里没有 live 态,
@@ -4947,6 +4963,12 @@ interface ElectronAPI {
       ) => Promise<{ ok: true }>;
       /** 清掉一台设备的缓存;deviceId 必填(登出的整体清理由 main 在账号边界自己做) */
       clear: (deviceId: string) => Promise<{ ok: true }>;
+      getPluginIcons?: (deviceId: string) => Promise<{ refs: string[]; icons: Record<string, string> }>;
+      putPluginIcons?: (
+        deviceId: string,
+        refs: readonly string[],
+        icons: Readonly<Record<string, string>>,
+      ) => Promise<{ ok: true }>;
     };
     offlineInboxIntents: {
       list: () => Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]>;
@@ -5156,7 +5178,13 @@ interface ElectronAPI {
   ) => Promise<
     | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
     | { state: 'no-worktree' }
-    | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+    | {
+        state: 'restorable';
+        worktreePath: string;
+        hasSnapshot: boolean;
+        /** 发消息时的自动重建失败过；旧被控端没有此字段（按旧行为提示）。 */
+        autoRestoreFailed?: boolean;
+      }
     | { state: 'gone'; worktreePath: string }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
@@ -5992,6 +6020,8 @@ interface ElectronAPI {
     projectAliases: {
       autoIcon: (input: { projectKey: string }) => Promise<unknown>;
       iconImage: (input: { projectKey: string }) => Promise<string | null>;
+      cachedAutoIcon?: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }) => Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null>;
+      cachedIconImage?: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }) => Promise<string | null>;
       snapshot: (input?: { previewName: string }) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
       updateInfo: (input: {projectKey: string; create?: boolean; repositoryUrl?: string; field: 'name' | 'icon' | 'notificationsMuted' | 'profile'; value: string | boolean | null | {name?: string; icon?: string | null; notificationsMuted?: boolean; directories?: readonly import('@cindy/maker-shared/project-alias-sync').ProjectDirectory[]}; dataOwnerId: string | null; ownerGeneration: number}) => Promise<import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot>;
       list: () => Promise<import('../shared/projectAliases').ProjectAlias[]>;

@@ -502,6 +502,9 @@
     "hintMany_other": "Nuove risposte in {{count}} discussioni",
     "hintMany_many": "Nuove risposte in {{count}} discussioni",
     "syncingHistory": "Caricamento delle discussioni precedenti…",
+    "loadMore": "Carica altre discussioni",
+    "loadingMore": "Caricamento di altre discussioni…",
+    "loadFailed": "Caricamento non riuscito. Riprova",
     "rootKind": {
       "task": "Attività",
       "image": "Immagine",

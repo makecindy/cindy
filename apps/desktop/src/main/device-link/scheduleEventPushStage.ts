@@ -6,30 +6,6 @@ import {
   type ScheduleEventProjection,
 } from '@cindy/maker-shared/schedule-events';
 
-/**
- * 拥塞期的调度事件推送整流（per-peer 有界因果队列 + 超限权威状态补读 + 无进展停滞退避）。
- *
- * 背景：对端链路正常时（可靠发送队列 < SESSION_ACTIVITY_WINDOW_SOFT_CAP），刷新类
- * `maker:schedule:event` 保持 0ms 逐帧即时发送；一旦对端慢或停 ACK 越过软上限，
- * 心跳与高频自动化若继续逐帧灌入 64 帧可靠窗口，会挤占 `invoke-result` 并触发
- * `reliable transport buffer is full`（现场 38/64 帧为 `maker:schedule:event`）。
- *
- * 不变量：
- * 1. 严格因果顺序（未超限时）：新事件一律追加到队尾，绝不把旧事件挪到 `read` / `all-read` /
- *    `ready` / `unknown` 等屏障之后（如 `completed(A) -> read -> fired(B)` 按原因果顺序输出）。
- * 2. 接收端投影等价折叠（未超限时）：在同一 `scheduleId` 最后屏障之后的连续运行段内，仅当删除
- *    更早的未发运行事件不改变 `sessionIndex` 刷新、`unreadImpact === 'may-increase'` 以及任何
- *    非空绑定 `sessionId` 时，才淘汰该冗余中间事件。
- * 3. 硬上限条数与字节（64 条 / 16 KiB）+ 权威状态补读（绝不静默删终态）：一旦不可写对端持续产生
- *    不可等价合并的事件（如每轮新 `sessionId` 的 `completed + changed` 或 >64 个不同 `scheduleId`），
- *    立即切换为 `O(1)` 权威补读汇总：队头置 `{ type: 'resync' }`（新旧 Desktop / Mobile 端均按共享
- *    `projectScheduleEvent` 投影为 `runRefresh: all` + `scheduleList` + `sessionIndex` + `unreadSummary`
- *    全量重拉，并清空局部会话归属缓存以恢复全部未读、运行态与会话归属），同时按因果序保留至多 3 个紧凑槽位
- *    （最近已读清除、最近带 `sessionId` 事件以触发旧手机首页会话列表 reseed、以及最新末尾事件），不再逐条扫描数组。
- * 4. 无进展不永久空转：持续不可写时退避探测并在无进展达到上限后挂起定时器（0 次后台唤醒），由对端 ACK 排空窗口、
- *    重连、建链或重新可写时的 `nudge()` / `enqueue()` 唤醒。
- */
-
 export const SCHEDULE_EVENT_STAGE_DELAY_MS = 125;
 export const SCHEDULE_EVENT_STAGE_MAX_EVENTS = 64;
 export const SCHEDULE_EVENT_STAGE_MAX_BYTES = 16 * 1024;
@@ -93,7 +69,6 @@ function compactSlotEvent(item: StagedScheduleEvent): StagedScheduleEvent {
     return makeStagedEvent(compactPayload);
   }
   if (ev.type === 'unknown') return RESYNC_STAGED_EVENT;
-  // Strip any unexpected extra top-level fields on oversized known events.
   return makeStagedEvent(ev);
 }
 
@@ -187,7 +162,6 @@ export class ScheduleEventPushStage {
     this.schedule(this.nextDelayMs());
   }
 
-  /** 对端窗口排空或链路重连后由外层主动唤醒，只提前、绝不延后已排期的 drain。 */
   nudge(): void {
     if (this.disposed || this.queue.length === 0) return;
     if (!this.writable()) return;
@@ -236,7 +210,6 @@ export class ScheduleEventPushStage {
     const compact = compactSlotEvent(item);
     const ev = compact.proj.event;
     if (ev.type === 'ready') {
-      // Host restart / account switch resets previous run bindings before subsequent events.
       this.overflowSession = null;
       this.overflowTail = null;
       return;

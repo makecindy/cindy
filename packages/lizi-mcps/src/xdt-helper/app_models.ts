@@ -57,7 +57,6 @@ export const appModelConfiguration = z.discriminatedUnion('setting', [
   z.strictObject({ setting: z.literal('imageInput'), value: z.boolean().nullable() }),
   z.strictObject({ setting: z.literal('price'), value: quote.nullable() }),
 ]);
-/** A provider whose accounts Cindy manages: a subscription provider or a plugin engine provider. */
 const accountProviderId = z.string().regex(/^(?:[a-z0-9_-]{1,40}|acp-plugin:[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}(?:~[a-z0-9]{8})?)$/);
 export const appProviderChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), providerId: id, name: z.string().trim().min(1).max(128) }),
@@ -68,25 +67,18 @@ export const appProviderChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rediscover'), providerId: id }),
   z.strictObject({ action: z.literal('remove'), providerId: id }),
   z.strictObject({ action: z.literal('restore'), providerId: id }),
-  // 2026-11-13: any provider that holds subscription accounts (built-in, created by Cindy, or a
-  // legacy Codex connection); the host resolves it and rejects others with the settings page's checks.
-  // 2026-11-23: also plugin engine providers (acp-plugin:…). Never a secret: keys are typed on the
-  // computer that has the plugin, in its own window.
   z.strictObject({ action: z.literal('subscriptionAccounts'), providerId: accountProviderId,
     command: z.strictObject({
       action: z.enum(['read', 'add', 'create', 'login', 'cancel', 'remove', 'configure', 'place', 'merge', 'remove-provider', 'reorder']),
       accountId: id.optional(),
-      // reorder: every account id read returned for this provider, in the new order (Settings drag handle).
       accountIds: z.array(id).min(2).max(512).refine(values => new Set(values).size === values.length).optional(), loginKey: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional(),
       methodId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
       target: accountProviderId.nullable().optional(),
-      // Same strategies as smart routes; the four former names are still accepted and converted on the computer.
       strategy: z.enum(['expiring', 'order', 'rotate', 'weighted', 'drain', 'headroom', 'least', 'round', 'weight', 'usage']).optional(),
       paused: z.boolean().optional(), limit: z.number().int().min(1).max(16).nullable().optional(), weight: z.number().int().min(1).max(100).optional(),
       label: z.string().trim().min(1).max(64).nullable().optional(),
     }) }),
 ]);
-// Same limits and choices as Settings → Smart routing (apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS).
 const routeId = z.string().trim().min(1).max(64);
 const routeName = z.string().trim().min(1).max(40).describe('路由名称，最多 40 字。');
 const routeNote = z.string().max(300).describe('用途说明（最多 300 字）。');
@@ -191,8 +183,6 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
       return errorPayload('CODEX_CALLER_WOULD_STOP', '此操作会中断当前 Codex 执行。请用 Claude Code 或 Pi 执行这次连接修改。');
     try {
       signal?.throwIfAborted();
-      // 2026-11-28: an Agent gets the compact catalog (providers, then one provider's models by
-      // page). A plugin's own code keeps the full catalog shape it was installed against.
       const request = { ...input, callerSessionId: ctx.sessionId,
         ...((input.operation === 'list' || input.operation === 'provider') && ctx.hostCaller?.kind === 'plugin' ? { catalog: 'full' as const } : {}) };
       const result = await (signal ? callbacks.call(request, signal) : callbacks.call(request));

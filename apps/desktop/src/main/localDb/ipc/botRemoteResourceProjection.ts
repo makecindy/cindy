@@ -14,7 +14,6 @@ import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue.js';
 
 export const TEAMMATES_REMOTE_COLLECTION_ID = 'teammates';
 export const BOT_REMOTE_RESOURCE_KIND = 'bot';
-/** Link to an open task this teammate looks after; controllers draw the follow mark from it. */
 export const BOT_FOLLOWING_LINK_REL = 'following';
 
 export const TEAMMATES_TITLE: RemoteLocalizedText = {
@@ -103,7 +102,6 @@ function sourceRevision(source: BotRemoteResourceSource): string {
   ].join(':');
 }
 
-/** Short stand-in for the followed task list, so revisions stay small however many tasks. */
 function followingDigest(sessionIds: readonly string[]): string {
   if (!sessionIds.length) return '';
   return createHash('sha256').update(sessionIds.join('\n')).digest('hex').slice(0, 16);
@@ -123,9 +121,7 @@ export function botRemoteCollectionItemFromSource(
       teammateActivity: { phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
-      // Read position kept on this computer; also tells controllers the `read` action exists.
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
-      // Sent whenever the conversation exists: it also tells controllers this row can be snoozed.
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
@@ -160,12 +156,10 @@ export function botRemoteCollectionItemFromSource(
   };
 }
 
-/** Match the authoritative desktop roster: hidden rows stay recoverable on desktop only. */
 export function visibleBotRemoteResourceSources(
   sources: readonly BotRemoteResourceSource[],
 ): BotRemoteResourceSource[] {
   return sources
-    // A demoted copy runs on its home computer; listing it here would duplicate it on other devices.
     .filter(source => isBotVisibleRemotely(source) && !isCompanionShadowed(source.id))
     .sort((left, right) => {
       const pinned = Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt));

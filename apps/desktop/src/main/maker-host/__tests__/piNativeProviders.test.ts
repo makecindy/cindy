@@ -1,26 +1,19 @@
-/**
- * BYOM host 解析 —— 自定义 provider(pi runtime)→ pi 原生 provider spec + env。
- * 覆盖:wire protocol → pi api 映射、apiKey/none/oauth 三态、缺 key 跳过、env key 名。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
+import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 
-import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
 
-// Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
 }));
-// Account discovery persistence is outside this runtime/route fixture.
 vi.mock('../model-discovery/xai.js', () => ({
   discardXaiModelsDiskCache: vi.fn(async () => {}),
 }));
-// Native provider specifications do not dispatch accounts. Keep migration
-// admission fail-closed without booting share/credential services during collection.
-// Real account permissions are exercised by subscription-accounts/runtime.test.ts.
 vi.mock('../../subscription-accounts/legacyAccountAccess.js', () => ({
   legacyCodexAccountCanRun: () => false,
   openAiRouteAllowsModel: () => false,
@@ -68,11 +61,62 @@ import { deriveAvailableModels } from '../catalog-to-descriptors.js';
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
 
-// #15368, unit: bound only explicit output on the mainland M4 Messages route.
-// A compatible proxy can advertise the same model with a different limit.
+it.each([
+  ['minimax-cn', 'apiKey'], ['minimax-global', 'apiKey'],
+  ['minimax-cn', 'oauth'], ['minimax-global', 'oauth'],
+] as const)('serializes every declared M4 effort on %s with %s', async (id, method) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+  const runtime = (method === 'oauth' ? providerPresetOAuthRuntimes(preset) : preset.runtimes).pi!;
+  const auth = method === 'oauth' ? { method, oauth: providerPresetOAuth(id)! } : { method };
+  const config = { id: 'saved', name: preset.name, auth, runtimes: { pi: { ...runtime, catalogPresetId: id } } };
+  const proxy = 'http://127.0.0.1:18765';
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
+  const native = provider.models.find(row => row.id === 'MiniMax-M4')!;
+  expect(native.requiredThinkingDefault).toBe('max');
+  expect(native.baseUrl ?? provider.baseUrl).toBe(method === 'oauth' ? proxy : runtime.baseUrl);
+  const flash = provider.models.find(row => row.id === 'MiniMax-M3.1-Flash')!;
+  expect(flash.compat?.forceAdaptiveThinking).toBe(true);
+  expect(flash.requiredThinkingDefault).toBeUndefined();
+  const model: Model<'anthropic-messages'> = {
+    ...native, name: native.name!, api: 'anthropic-messages', provider: provider.id, baseUrl: native.baseUrl ?? provider.baseUrl,
+    reasoning: native.reasoning!, input: native.input!, contextWindow: native.contextWindow!, maxTokens: native.maxTokens ?? 4096,
+    cost: native.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  expect(getSupportedThinkingLevels(model)).toEqual(efforts);
+  for (const reasoning of efforts) {
+    const requests: unknown[] = [];
+    await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+      reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+        const request = new Request(input, init);
+        requests.push(await request.json());
+        return new Response('{}', { status: 400 });
+      },
+    }).result();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ model: native.id, thinking: { type: 'adaptive' }, output_config: { effort: reasoning } });
+    expect(requests[0]).not.toHaveProperty('thinking.budget_tokens');
+  }
+});
+
+it.each([
+  ['https://relay.example/anthropic', undefined],
+  ['https://api.minimaxi.com/anthropic', '/custom/messages'],
+  ['https://api.minimax.io/anthropic', '/custom/messages'],
+] as const)('keeps custom M4 Messages routes independent (%s, %s)', (baseUrl, requestPath) => {
+  const config: Cfg = { id: 'saved', name: 'Saved', runtimes: { pi: {
+    baseUrl, requestPath, wireProtocol: 'anthropic-messages', piCatalogProviderId: 'minimax-cn',
+    models: [{ id: 'MiniMax-M4', reasoning: true, reasoningEfforts: ['low', 'high'] }],
+  } } };
+  const spec = buildPiNativeProvidersFromConfigs([config], () => 'fixture').providers[0].models[0];
+  expect(spec.compat?.forceAdaptiveThinking).not.toBe(true);
+  expect(spec.requiredThinkingDefault).toBeUndefined();
+});
+
 it.each([
   ['https://api.minimaxi.com/anthropic', 32_768, 32_768],
-  // Missing active metadata falls back to the mainland generation record.
   ['https://api.minimaxi.com/anthropic', undefined, 262_144],
   ['https://proxy.example/anthropic', undefined, undefined],
   ['https://api.minimax.io/anthropic', 512_000, 512_000],
@@ -87,11 +131,9 @@ it.each([
   expect(result.providers[0].models[0].maxTokens).toBe(expected);
 });
 
-/** 连接态判定只需要目录里的 provider 身份与 auth 家族标记。 */
 const catalogOf = (providers: unknown[]): Catalog =>
   ({ providers } as unknown as Catalog);
 
-// #10434, unit: an empty UI intensity ladder must not disable the native switch.
 it.each(['xiaomi', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-sgp'])(
   'retains the %s native Pi on/off map behind the visible switch', source => {
     const row = PROVIDER_MODEL_CATALOG.providers[source].find(row => row.id === 'mimo-v2.6-pro')!;
@@ -107,8 +149,6 @@ it.each(['xiaomi', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-ams', 'xiaomi-toke
   },
 );
 
-// Unit: native Pi bypasses the Desktop proxy; assert the emitted model config,
-// including endpoint overrides and explicit user headers (not just a helper).
 it('attributes native Pi per model endpoint without lending identity to another service', () => {
   const cfg: Cfg = { id: 'router', name: 'Router', runtimes: { pi: {
     baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat',
@@ -193,7 +233,6 @@ it('materializes a separate native ChatGPT provider for each independent account
   expect(account.models.map((model) => model.id)).toEqual(builtin.models.map((model) => model.id));
 });
 
-// #12298: 订阅来源的连接态判定(桌面装配用的纯读判据)。
 describe('Pi subscription connection reader (#12298)', () => {
   const build = (options: {
     providers?: unknown[];
@@ -265,7 +304,6 @@ describe('Pi subscription connection reader (#12298)', () => {
   });
 
   it('reads the ChatGPT subscription without a pool to read', () => {
-    // Node Host 没有账号池可读(它的订阅账号各自判自己的登录态):只有本机登录这一条。
     const reader = createPiSubscriptionConnectionReader({
       getActiveCatalog: () => catalogOf([]),
       hasGrokOAuthLogin: () => false,
@@ -285,10 +323,8 @@ describe('Pi subscription connection reader (#12298)', () => {
       hasConnectedSubscriptionPool: () => false,
       onReadFailure,
     });
-    // 读不到结论时不得剔除来源。
     expect(reader('openai-a')).toBe(true);
     expect(onReadFailure).toHaveBeenCalledWith('openai-a', expect.any(Error));
-    // 目录里没有的来源也不剔除。
     expect(reader('unknown-provider')).toBe(true);
   });
 });
@@ -452,9 +488,6 @@ describe('ChatGPT image capability authority (#2674)', () => {
 });
 
 describe('CindyAI DeepSeek reasoning replay (#7296)', () => {
-  // Test value: the production Gateway spec must enable Pi's native empty-reasoning fallback.
-  // Existing Gateway coverage omitted Flash/V4.1; the minimal input is either exact Chat ID
-  // with no native compat row. Unit tier: no binary, network or account access.
   it.each([
     'deepseek/deepseek-v4.1-flash',
     'deepseek/deepseek-flash',
@@ -469,9 +502,6 @@ describe('CindyAI DeepSeek reasoning replay (#7296)', () => {
         compat: {
           requiresReasoningContentOnAssistantMessages: true,
           sendSessionAffinityHeaders: true,
-          // The loopback Gateway URL defeats Pi's deepseek.com detection. Without the exact
-          // DeepSeek row, V4.1 Flash sent `developer`, `max_completion_tokens` and no
-          // `thinking` toggle, so "thinking off" stayed on.
           thinkingFormat: 'deepseek',
           supportsDeveloperRole: false,
           maxTokensField: 'max_tokens',
@@ -605,7 +635,6 @@ describe('resolvePiCindyGatewayModelApi', () => {
       api: 'openai-completions',
       compat: { sendSessionAffinityHeaders: true, maxTokensField: 'max_tokens', thinkingFormat: 'openai' },
     });
-    // Returned profiles must not mutate the bundled/probed catalog shared with direct providers.
     chat!.compat!.sendSessionAffinityHeaders = false;
     expect(resolvePiCindyGatewayModelSpec('xd', 'moonshot/kimi-k3', { remote })?.compat)
       .toHaveProperty('sendSessionAffinityHeaders', true);
@@ -754,8 +783,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(providers[0].models[1]).not.toHaveProperty('baseUrl');
   });
 
-  // Tier 2: the launch mapper must retain a proxy prefix while removing the
-  // inherited /v1 that the Anthropic SDK itself appends; saved routes stay authoritative.
   it('keeps a proxy prefix for Messages without an effective route and preserves matching saved routes', () => {
     const baseUrl = 'https://proxy.example/custom/v1';
     const { providers } = buildPiNativeProvidersFromConfigs([{
@@ -826,8 +853,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     });
   });
 
-  // Tier 2: native SDK APIs have no HTTP-bridge route resolution, but their
-  // explicitly configured model endpoint still belongs in the Pi launch spec.
   it('keeps an explicit model endpoint for a native SDK API', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'azure-routed', name: 'Azure Routed', auth: { method: 'none' },
@@ -844,8 +869,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     });
   });
 
-  // Tier 2: the actual launch builder must carry a user's V6 selection, including
-  // protocol limits, instead of reverting to the connection's Messages default.
   it.each(['anthropic-messages', 'openai-completions', 'openai-responses'] as const)(
     'launches Kimi through the selected V6 %s interface', (api) => {
       const config = { id: 'kimi-v6', name: 'Kimi', runtimes: { pi: {
@@ -871,7 +894,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       } };
       const catalog = { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, buildUserProvider(config, { presets: [preset] })] };
       const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, catalog);
-      // Discovery keeps the OpenAI-compatible connection root; the native SDK must not inherit it.
       expect(providers[0].baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta/openai');
       expect(providers[0].models[0]).toMatchObject({
         api: 'google-generative-ai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -887,8 +909,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(providers[0].models[0].baseUrl ?? providers[0].baseUrl).toBe(baseUrl);
   });
 
-  // #10200: discovered models absent from the static native catalog still use
-  // Chat. Exercise the launch builder, including explicit per-model routing.
   it.each([
     { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', store: false },
     { baseUrl: 'https://generativelanguage.googleapis.com/v1/openai/', store: false },
@@ -1051,8 +1071,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       { id: 'native-google', piApi: 'google-generative-ai' as const },
       { id: 'custom-path', route: { baseUrl: official, wireProtocol: 'openai-chat' as const, requestPath: '/custom/chat' } },
       { id: 'bundled-chat' },
-      // #10225 review: these saved paths are discarded by the production route
-      // resolver. The effective official Chat endpoint still needs store omitted.
       { id: 'stale-api-route', api: 'openai-completions' as const,
         route: { baseUrl: proxy, wireProtocol: 'anthropic-messages' as const, requestPath: '/custom/messages' } },
       { id: 'stale-pi-api-route', piApi: 'openai-completions' as const,
@@ -1088,8 +1106,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
   });
 
   it('strips inherited /v1 only for an Anthropic model without its own route (#7258)', () => {
-    // The production launch mapper materializes models.json. A same-address model route may be
-    // intentional, so only the API-only override may inherit a corrected Anthropic SDK root.
     const baseUrl = 'http://127.0.0.1:8000/v1';
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'mixed-api',
@@ -1272,7 +1288,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       id: 'models-url-only',
       name: 'Models URL Only',
       contextWindow: 64_000,
-      // 无目录元数据的 Chat Completions 模型默认收敛 system role(#3832)。
       compat: { supportsDeveloperRole: false },
     });
   });
@@ -1557,7 +1572,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         xhigh: null,
         max: null,
       },
-      // Exact route metadata remains available without a preset marker; explicit user fields win.
       maxTokens: 384000,
       cost: { input: 0.14, output: 0.28, cacheRead: 0.0028, cacheWrite: 0 },
       compat: {
@@ -1705,7 +1719,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       api: 'anthropic-messages',
       compat: { forceAdaptiveThinking: true },
     });
-    // #4982: xd 网关的 Anthropic-Messages schema 不认 tools[].strict / tool_removal,按链路裁掉。
     expect(gatewayClaude?.compat).not.toHaveProperty('supportsStrictTools');
     expect(resolvePiCindyGatewayModelSpec('xd', 'gpt-5.6-sol')).toMatchObject({
       api: 'openai-responses',
@@ -1797,8 +1810,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       ]),
     );
 
-    // Claude 订阅只供内置 Claude Code CLI:即便目录残留 anthropic 的 Pi 清单,也不投影成
-    // Pi provider,更不下发冒充 Claude Code 的 `sk-ant-oat` 占位 token。
     expect(providers.map((provider) => provider.id)).toEqual(['openai-codex', 'xai']);
     expect(providers.some((provider) => provider.sourceProviderId === 'anthropic')).toBe(false);
     expect(JSON.stringify(env)).not.toContain('sk-ant-oat');
@@ -1868,8 +1879,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       },
     ];
     const bundled = piBundledModel('gpt-5.6-sol', 'openai-codex-responses', {
-      // readPiBundledModels probes with this deliberately unreachable endpoint.
-      // It must never override the provider-level runtime compat proxy.
       baseUrl: 'http://127.0.0.1:1',
       contextWindow: 272_000,
       maxTokens: 128_000,
@@ -2363,7 +2372,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         'http://127.0.0.1:4567/',
         bundled,
       ).providers;
-      // Claude 订阅不给 Pi:目录残留的 anthropic Pi 清单不投影。
       expect(providers.find((provider) => provider.id === 'anthropic')).toBeUndefined();
       expect(providers.find((provider) => provider.id === 'openai-codex')?.models[0]).toMatchObject(
         { wireId: 'gpt-daily', catalogAddition: true },
@@ -2382,7 +2390,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     }
   });
 
-  // #12651, unit: both catalog spellings must resolve the saved ChatGPT selection.
   it.each(['chatgpt/gpt-5.7', 'gpt-5.7'])('routes ChatGPT aliases to the subscription catalog id %s', (id) => {
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
     const openai = catalog.providers.find((provider) => provider.id === 'openai')!;
@@ -2841,7 +2848,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
             piBundledModel('bundled-reasoning-off', 'openai-completions', {
               baseUrl,
               reasoning: false,
-              // A stale/defensive map must not survive an authoritative false.
               thinkingLevelMap: { high: 'high' },
             }),
           ],
@@ -3016,7 +3022,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
   });
 
   it('disambiguates env var names when ids collapse to the same key (no cross-provider key leak)', () => {
-    // `my-vllm` 与 `my_vllm` 都归一成 CINDY_PI_KEY_MY_VLLM;必须各拿独立 env 名,否则后写覆盖 → 串号。
     const { providers, env } = buildPiNativeProvidersFromConfigs(
       [
         { id: 'my-vllm', name: 'A', auth: { method: 'apiKey' }, runtimes: { pi: piRuntime() } },
@@ -3026,9 +3031,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     );
     expect(providers).toHaveLength(2);
     const [a, b] = providers;
-    // 两个 provider 的 env 名互不相同
     expect(a.apiKeyEnvVar).not.toBe(b.apiKeyEnvVar);
-    // 各自 env 变量存的是各自的 key,没有互相覆盖
     expect(env[a.apiKeyEnvVar!]).toBe('KEY-A');
     expect(env[b.apiKeyEnvVar!]).toBe('KEY-B');
     expect(Object.keys(env)).toHaveLength(2);
@@ -3374,10 +3377,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         xhigh: null,
         max: 'max',
       },
-      // Serializer parameters travel with the generation, but a vendor thinking
-      // dialect does not: this runtime points at loopback, not api.deepseek.com.
-      // Pi then uses reasoning_effort instead of DeepSeek's top-level `thinking`
-      // object (#9808). Unknown models keep the Chat Completions system-role fallback.
       compat: id === 'deepseek-v4-pro' ? {
         supportsDeveloperRole: false, supportsStore: false,
         maxTokensField: 'max_tokens', requiresReasoningContentOnAssistantMessages: true,
@@ -3406,13 +3405,6 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     expect(custom).not.toHaveProperty('thinkingFormat');
   });
 
-  // #12928, unit: a model the user named explicitly (nameExplicit) must keep that name
-  // even when the active catalog carries a different one. Before the guard at
-  // pi-native-catalog.ts:442, a catalog name overwrote it unconditionally, so a stale or
-  // corrupted catalog entry silently replaced what the user (or a correct DB snapshot) said.
-  // Assert the emitted spec name, not the encoding: this case is about which name wins.
-  // The third row covers the source-switch branch: when the catalog carries no row for the
-  // model at all, the configured name stands on its own — a different branch from the two above.
   it.each([
     ['explicit name wins over the catalog', true, '·', true],
     ['an unnamed preset row still takes the catalog name', false, '路', true],
@@ -3552,7 +3544,6 @@ it.each([true, false, undefined])('preserves configured image input %s against a
   const launch = () => buildPiNativeProvidersFromConfigs([cfg], () => 'fixture-key', undefined, undefined, catalog)
     .providers[0]!.models[0]!;
   expect(launch().input).toEqual(supportsImageInput === false ? ['text'] : ['text', 'image']);
-  // The custom runtime identity owns the fully resolved local override layer.
   catalog.providers.push({ ...catalog.providers[0]!, id: 'custom:xai', source: 'user', models: { pi: [{
     ...catalog.providers[0]!.models.pi![0]!, supportsImageInput: supportsImageInput === false,
   }] } });
@@ -3591,9 +3582,6 @@ it.each(['field', 'model'] as const)('inherits a text-only default when the user
   expect(result.providers[0]!.models[0]!.input).toEqual(['text']);
 });
 
-// #11023, unit: an unknown Chat gateway must retain an explicit per-connection
-// capability through catalog refresh and launch. Existing Google-only tests do
-// not exercise local overrides; false is the minimal previously dropped value.
 it.each([false, true, undefined])('projects a scoped Pi Chat store override %s without changing routes', supportsStore => {
   const cfg = { id: 'store-fixture', name: 'Gateway', runtimes: { pi: {
     baseUrl: 'https://gateway.example/v1', wireProtocol: 'openai-chat' as const,
@@ -3616,7 +3604,6 @@ it.each([false, true, undefined])('projects a scoped Pi Chat store override %s w
       ...(supportsStore !== undefined ? { supportsStore } : {}) });
     expect(result.providers[0].models[1].compat).toEqual({ supportsDeveloperRole: false });
     expect(result.providers[0].models[2].compat).toBeUndefined();
-    // Removing the local setting restores the original native behavior.
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     const reset = buildPiNativeProvidersFromConfigs([cfg], () => 'fixture-key', undefined, undefined, getActiveCatalog());
     expect(reset.providers[0].models[0].compat).toEqual({ supportsDeveloperRole: false });
@@ -3630,8 +3617,6 @@ it.each([{ base: { supportsStore: false } }, { perAgent: { codex: { supportsStor
   expect(parsed.overrides.patches).toEqual({});
 });
 
-// #11108, unit: exercise the production catalog override -> Pi launch path,
-// not an injected Pi fixture. Unknown aliases must remain unchanged by default.
 it.each([64, null, undefined] as const)('projects the persisted Chat ID limit %s only to its configured model', maxToolCallIdLength => {
   const cfg = { id: 'id-limit-fixture', name: 'Gateway', runtimes: { pi: {
     baseUrl: 'https://gateway.example/v1', wireProtocol: 'openai-chat' as const,
@@ -3697,7 +3682,6 @@ it.each([true, false])('keeps local image override %s above the custom connectio
   }
 });
 
-// Check the actual Pi launch descriptor, not just the settings/catalog projection.
 it('keeps mixed OpenCode protocols and image inputs in the native Pi launch', () => {
   const { providers } = buildPiNativeProvidersFromConfigs([{
     id: 'custom-opencode', name: 'OpenCode', runtimes: { pi: {
@@ -3713,8 +3697,6 @@ it('keeps mixed OpenCode protocols and image inputs in the native Pi launch', ()
   expect(providers[0]?.models[3]).toMatchObject({ input: ['text', 'image'] });
 });
 
-// #10269, unit: OAuth Carbon needs both a per-model Chat API and IDE headers.
-// The existing Astra launch test uses an API key and never covers this failure.
 it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () => {
   const { providers } = buildPiNativeProvidersFromConfigs([{
     id: 'copilot-carbon', name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, runtimes: { pi: {
@@ -3734,8 +3716,6 @@ it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () 
   expect(providers[0].adapterProvider).toBe('github-copilot');
 });
 
-// #9863, unit: ID-only Copilot Astra must reach the actual native launch descriptor
-// as Responses. The generic catalog audit below supplies an API and mirrors the source.
 it('launches Copilot Astra with Responses while preserving other model APIs', () => {
   const { providers } = buildPiNativeProvidersFromConfigs([{
     id: 'copilot-regression', name: 'Copilot', runtimes: { pi: {
@@ -3773,7 +3753,6 @@ it('carries every unambiguous portable catalog model into the Pi descriptor', ()
         api, input: (row.modalities?.input ?? ['text']).filter(value => value === 'text' || value === 'image'),
         contextWindow: row.contextWindow,
       });
-      // Sparse transport-only records omit the optional output limit entirely.
       expect(providers[0]?.models[0].maxTokens).toBe(row.maxOutput);
       checked++;
     }
@@ -3834,7 +3813,6 @@ describe('Anthropic compat per-link pruning (#4982)', () => {
       new Map([['anthropic', new Map([['claude-opus-5', bundled]])]]),
     );
     expect(providers.find((provider) => provider.id === 'anthropic')).toBeUndefined();
-    // The probe catalog shared with other links must not be mutated.
     expect(bundled.compat).toMatchObject({ supportsMidConvoToolChanges: true, supportsMidConvoEffort: true });
   });
 
@@ -3846,7 +3824,6 @@ describe('Anthropic compat per-link pruning (#4982)', () => {
       supportsMidConvoEffort: true,
       supportsMidConvoSystemMessages: true,
     })).toEqual({ forceAdaptiveThinking: true, supportsMidConvoSystemMessages: true });
-    // Nothing to prune → same reference (no needless clone) and undefined passthrough.
     const plain = { forceAdaptiveThinking: true };
     expect(pruneAnthropicCompatForGateway(plain)).toBe(plain);
     expect(pruneAnthropicCompatForGateway(undefined)).toBeUndefined();
@@ -3884,8 +3861,6 @@ it('materializes a future GPT generation with inherited parameters in native Pi'
     { ...BUNDLED_CATALOG, providers: [provider] });
   expect(result.providers[0]).toMatchObject({ id: 'future-sub2api', baseUrl: 'https://relay.example/v1', api: 'openai-responses' });
   expect(result.providers[0]?.models[0]).toMatchObject({ id: 'gpt-9-sol',
-    // The newer API predecessor declares a 272K working window; a future ID
-    // must not inherit the Registry's exact-model 1M override.
     contextWindow: 272000, maxTokens: 128000, input: ['text', 'image'], reasoning: true,
     thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
   expect(result.providers[0]?.models[0]?.cost).toBeUndefined();
@@ -3920,13 +3895,10 @@ it('does not borrow a provider adapter for a future generation on an unrelated r
       models: [{ id: 'claude-opus-9' }] } } }], () => 'fixture-key');
   expect(result.providers[0]?.models[0].id).toBe('claude-opus-9');
   expect(result.providers[0]?.adapterProvider).toBeUndefined();
-  // #9630: this is the real custom-provider launch descriptor, not a Gateway link.
   expect(result.providers[0]?.models[0].compat).not.toHaveProperty('supportsMidConvoEffort');
   expect(result.providers[0]?.models[0].compat).toMatchObject({ forceAdaptiveThinking: true });
 });
 
-// #9630 review, unit: the saved preset survives URL edits, while an official
-// /v1 input is normalized by the native host before the SDK sends a request.
 it.each([
   { id: 'claude-opus-5', baseUrl: 'https://relay.example', catalogPresetId: 'anthropic-api', enabled: false },
   { id: 'claude-opus-5-5', baseUrl: 'https://relay.example', catalogPresetId: 'anthropic-api', enabled: false },

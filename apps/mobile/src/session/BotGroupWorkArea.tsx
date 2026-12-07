@@ -20,8 +20,6 @@ import { lineHeight, spacing, typeScale } from '@/theme/tokens';
 export interface BotGroupWorkRow { key: string; executionId?: string; sourceMessageId?: string; startedAt?: number; timelineAt?: number; node: ReactNode }
 const EMPTY_WORK_ROWS: BotGroupWorkRow[] = [];
 
-/** Live work is inserted into messages by its original timestamp. Only an owned companion's computer can
- * resolve its execution to a task; another member's private task is never queried. */
 export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMentionMember, onStop, stopping = false, onError, children, enabled = true }: {
   enabled?: boolean;
   children?: (rows: BotGroupWorkRow[]) => ReactNode;
@@ -66,7 +64,7 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
             const speaker = remote.round.speakers.find(speaker => speaker.executionId === candidate.executionId);
             if (speaker?.sessionId) targets.set(candidate.executionId, { deviceId: host, sessionId: speaker.sessionId, botId: speaker.botId, inputClientId: speaker.inputClientId });
           }
-        } catch { /* Generic server status remains available while the computer cannot be reached. */ }
+        } catch { }
       }));
       if (!cancelled) setResolved({ scope, targets });
       reading = false;
@@ -98,7 +96,6 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
   const laneOf = (speaker: BotGroupSpeaker) => group.members.find(member => member.botId === speaker.botId)?.isOwned === false ? null
     : speaker.sessionId ?? targetOf(speaker)?.sessionId ?? null;
   const revealsOf = (speaker: BotGroupSpeaker) => speaker.isSelfRequested === true || !group.serverBacked && !speaker.executionId;
-  // Several of my teammates at once: only the newest run opens by itself (bot-group-chat.md「群里显示什么」第 3 条).
   const openOnItsOwn = speakers.filter(speaker => laneOf(speaker) && revealsOf(speaker) && speaker.executionStatus !== 'queued')
     .reduce<BotGroupSpeaker | undefined>((newest, speaker) => !newest || (speaker.startedAt ?? 0) >= (newest.startedAt ?? 0) ? speaker : newest, undefined);
   const rows: BotGroupWorkRow[] = speakers.flatMap((speaker) => {

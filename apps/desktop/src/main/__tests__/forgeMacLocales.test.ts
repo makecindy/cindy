@@ -7,9 +7,6 @@ import { stageMacPermissionLocales } from '../../../forge-mac-locales';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
 
-// Unit: macOS reads permission copy from bundle resources, not the UI catalog.
-// Verify the production packaging entry writes main/helper bundles while retaining
-// Electron's existing UTF-16 localized bundle name. Existing staging tests cover notices only.
 const fixtures: string[] = [];
 afterEach(() => {
   for (const dir of fixtures.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -27,8 +24,6 @@ it('stages eleven native locales for the app and helpers without losing existing
   fs.mkdirSync(path.dirname(compiledStrings), { recursive: true });
   fs.mkdirSync(regional, { recursive: true });
   fs.writeFileSync(compiledStrings, Buffer.from('bplist00\0compiled-native-resource'));
-  // Only the native format decoder is substituted on Windows; the production
-  // staging/merge/write path must keep keys returned by macOS's plist reader.
   vi.mocked(execFileSync).mockReturnValue(JSON.stringify({ CFBundleDisplayName: 'Cindy Helper' }));
   fs.writeFileSync(strings, '\ufeff"CFBundleDisplayName" = "Cindy";\n', 'utf16le');
   stageMacPermissionLocales(resources);
@@ -39,8 +34,6 @@ it('stages eleven native locales for the app and helpers without losing existing
   expect(fs.readFileSync(compiledStrings)).toEqual(firstCompiled);
   const text = first.toString('utf16le');
   expect(text).toContain('"CFBundleDisplayName" = "Cindy";');
-  // Recording audio must reach the native permission prompt, including the
-  // existing UTF-16 resource and Electron's regional locale aliases below.
   expect(text).toContain('"NSMicrophoneUsageDescription" = "Cindy utilise le microphone pour la saisie vocale et les enregistrements d’écran.";');
   expect(text).toContain('"NSAudioCaptureUsageDescription" = "Cindy capture le son de l’ordinateur pour les enregistrements d’écran et le bureau à distance connecté.";');
   expect(text).toContain('"NSContactsUsageDescription"');

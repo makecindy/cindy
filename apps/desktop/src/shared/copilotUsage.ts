@@ -1,7 +1,19 @@
-import { copilotModelsUrl, providerOAuthContract, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { copilotModelsUrl, githubCopilotDomain, normalizeGitHubEnterpriseDomain, providerOAuthContract, providerPresetOAuth, type AgentKind, type OAuthProviderDescriptor, type Provider } from '@cindy/model-providers';
 
 export const COPILOT_USAGE_ENDPOINT = 'https://api.github.com/copilot_internal/user';
 export const COPILOT_USAGE_DASHBOARD = 'https://github.com/settings/copilot';
+
+export function copilotUsageEndpoint(oauth: OAuthProviderDescriptor): string {
+  const domain = githubCopilotDomain(oauth);
+  return domain && domain !== 'github.com' ? `https://api.${domain}/copilot_internal/user` : COPILOT_USAGE_ENDPOINT;
+}
+
+export function copilotUsageDashboard(endpoint: string): string | undefined {
+  if (endpoint === COPILOT_USAGE_ENDPOINT) return COPILOT_USAGE_DASHBOARD;
+  const host = /^https:\/\/api\.([^/]+)\/copilot_internal\/user$/.exec(endpoint)?.[1];
+  const domain = host && normalizeGitHubEnterpriseDomain(host);
+  return domain && domain === host ? `https://${domain}/settings/copilot` : undefined;
+}
 
 export interface CopilotUsageSnapshot {
   kind: 'copilot-quota';
@@ -50,7 +62,6 @@ export function parseCopilotUsage(value: unknown, fetchedAt: number): CopilotUsa
   const categories = ['premium_interactions', 'chat', 'completions'] as const;
   const available = categories.map(category => [category, object(snapshots[category])] as const)
     .filter(([, quota]) => quota.unlimited === true || (count(quota.entitlement) ?? 0) > 0);
-  // A free tier can return an unallocated premium snapshot alongside a usable chat budget.
   const [category, quota] = available.find(([kind, entry]) => kind === 'premium_interactions' || entry.unlimited === false)
     ?? available[0] ?? [null, {}];
   const ownerType = object(data.billable_owner).account_type;
@@ -72,7 +83,6 @@ export function parseCopilotUsage(value: unknown, fetchedAt: number): CopilotUsa
     kind: 'copilot-quota', plan, unit,
     state: personal ? 'personal' : shared ? 'shared' : quota.unlimited === true && !org ? 'unlimited' : 'unknown',
     hasQuota,
-    // credits_used is not on the finite allowance denominator. Match the same basis as remaining.
     used: personal && personalRemaining !== null ? total - personalRemaining : null,
     remaining: personalRemaining,
     percentRemaining: personal && percentage !== null && percentage <= 100 ? percentage : null,

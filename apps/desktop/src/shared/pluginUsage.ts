@@ -2,7 +2,6 @@ import type { PluginUsageKind, PluginUsageSource } from '@cindy/plugin-protocol'
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from './dataOwnerPush.js';
 import { isGhostInstanceId } from './pluginIdentity.js';
 
-/** Personal records belong to the executing host's account database. */
 export type PluginUsageOutcome = 'unknown' | 'succeeded' | 'failed' | 'timed-out' | 'cancelled';
 export type PluginUsageEntryKind = PluginUsageKind;
 
@@ -40,7 +39,6 @@ export interface PluginUsageSummary {
   recentTasks: { sessionId: string; title: string; lastUsedAt: number }[];
 }
 
-/** Host-verified source, never supplied by a plugin or renderer. */
 export interface PluginUsageIdentity {
   ghostId: string;
   displayName: string;

@@ -374,6 +374,8 @@
     "createFailedNotice": "Creazione della sessione non riuscita: {{message}}",
     "backToEdit": "Torna alla modifica",
     "retry": "Riprova",
+    "changeModel": "Cambia modello",
+    "useProjectFolder": "Usa la cartella del progetto",
     "firstMessageNotSent": "Il primo messaggio non è stato inviato; il suo contenuto è stato ripristinato nel campo di inserimento.",
     "attachmentsNotCarriedBack": "{{count}} allegati non sono stati ripristinati. Aggiungili di nuovo.",
     "pendingAttachmentsNotCarriedBack": "Non è stato possibile ripristinare gli allegati ancora in fase di selezione o caricamento. Aggiungili di nuovo.",
@@ -1075,6 +1077,7 @@
   },
   "worktreeRestore": {
     "text": "Il worktree “{{name}}” di questa sessione è stato rimosso (directory mancante).",
+    "textAutoRestoreFailed": "Impossibile ripristinare automaticamente il worktree “{{name}}” all’invio del messaggio: {{message}}.",
     "textPendingSnapshot": "Il worktree “{{name}}” di questa sessione ha un'istantanea delle modifiche non applicata.",
     "restoreAction": "Ripristina worktree",
     "applySnapshotAction": "Applica modifiche",

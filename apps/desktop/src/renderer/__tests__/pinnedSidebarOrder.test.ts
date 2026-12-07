@@ -17,8 +17,6 @@ import {
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
 describe('pinned sidebar mixed project/conversation order', () => {
-  // 测试价值：用户要求置顶可选最近活动。生产排序入口此前只有手动顺序覆盖；
-  // 最小输入为旧任务排在新任务前，另加项目混排、时间相同和空项目分支。unit。
   it('sorts mixed pins by task activity and restores the untouched manual order', () => {
     const task = (id: string, lastActivityAt: string, updatedAt = lastActivityAt) =>
       ({ id, lastActivityAt, updatedAt }) as Session;

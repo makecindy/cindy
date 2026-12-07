@@ -4,7 +4,6 @@ import type { createBotGroupOutboxStorage } from './botGroupOutboxStorage';
 
 type Storage = ReturnType<typeof createBotGroupOutboxStorage>;
 
-/** Production IPC entries preserve Electron's actual sender object, never a renderer window id. */
 export function createBotGroupOutboxIpc(deps: {
   assertCommandSender: (event: IpcMainInvokeEvent) => void;
   assertSendSender: (event: IpcMainInvokeEvent) => void;

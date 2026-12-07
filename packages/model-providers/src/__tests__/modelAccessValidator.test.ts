@@ -1053,10 +1053,6 @@ describe("public model registry contract", () => {
   });
 
   it("carries a materialization-complete presence shape on the current v2 wire", () => {
-    // The exact shape a policy-based client requires before deriving a
-    // selectable entry (MODEL_REGISTRY.md "Presence, entitlement, and sale
-    // availability"): explicit status + self-consistent capability set +
-    // per-agent divergence.
     expect(MODEL_REGISTRY_SCHEMA_VERSION).toBe(2);
     const wire = {
       ...VALID_REGISTRY,
@@ -1139,8 +1135,6 @@ describe("public model registry contract", () => {
   });
 
   it("keeps availability and selectability out of the wire schema", () => {
-    // Presence is the only registry-owned signal; availability/selectability
-    // markers are foreign fields at every level.
     const entry = VALID_REGISTRY.models[0]!;
     const route = entry.routes[0]!;
     const cases: [unknown, string][] = [
@@ -1157,8 +1151,6 @@ describe("public model registry contract", () => {
   });
 
   it("rejects client-derived agent harnesses on routes and per-agent overrides", () => {
-    // Projection harnesses (for example a client-side pi tab) never appear on
-    // the wire; the closed agent enum keeps them client-owned.
     const entry = VALID_REGISTRY.models[0]!;
     const route = entry.routes[0]!;
     const cases: [unknown, string][] = [
@@ -1256,10 +1248,6 @@ describe('V5 display pricing extension', () => {
   });
 });
 
-// Tier: unit. 协议契约：`X-Cindy-Model-Capabilities: exchange_rate` 时 V5 目录可带顶层 `exchangeRate`
-// （docs/dev-rules/protocol-compatibility/model-access-exchange-rate.md）。覆盖缺口：V5 解析器对未知顶层
-// 字段整份拒收，新字段若不进白名单，声明能力反而会丢掉整份目录；汇率是展示参考数据，格式不对只能丢掉
-// 汇率本身。最小失败输入：带合法 exchangeRate 的空 V5 目录被拒收。
 describe('V5 exchangeRate extension', () => {
   const v5 = (extra: Record<string, unknown>) => ({
     schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
@@ -1289,7 +1277,6 @@ describe('V5 exchangeRate extension', () => {
   });
 });
 
-// Tier: unit. Reject an entire malformed V6 snapshot before cache/route activation.
 describe('V6 interface contract', () => {
   const registry = (): ModelRegistry => ({ schemaVersion: 6, updatedAt: '2099-01-01T00:00:00.000Z',
     interfaceProfiles: [{ id: 'messages', providerId: 'vendor', api: 'anthropic-messages',
@@ -1312,7 +1299,6 @@ describe('V6 interface contract', () => {
     const value = registry(); value.interfaceProfiles![0].requires = ['future-runtime-v99'];
     expect(parseModelRegistry(value)).toEqual({ ok: true, value });
   });
-  // Recommendations are capability-gated: capable clients accept them, released parsers never see them.
   it('accepts recommended engines only as exact-or-prefix rules and strips them for older clients', async () => {
     const { withoutRecommendedAgents, projectRegistryV5 } = await import('../modelInterfaceContract.js');
     const { resolveRecommendedAgent } = await import('../modelRegistry.js');

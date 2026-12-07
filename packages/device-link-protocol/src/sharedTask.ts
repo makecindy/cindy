@@ -1,10 +1,8 @@
-/** Explicit task scope; src/dst always remain physical device identifiers. */
 export const SHARED_TASK_RELAY_CAPABILITY = 'shared-task-v2';
 export type SharedTaskEndpoint = { role: 'host' } | { role: 'guest'; memberId: string };
 export interface SharedTaskScope {
   sharedTaskId: string;
   target: SharedTaskEndpoint;
-  /** Authored by the relay, never trusted from a sending client. */
   source?: SharedTaskEndpoint;
 }
 export function sharedTaskDeviceId(value: unknown): string {
@@ -22,7 +20,6 @@ function endpoint(value: unknown): SharedTaskEndpoint {
   if (row.role === 'guest') return { role: 'guest', memberId: sharedTaskIdentifier(row.memberId) };
   throw new Error('Invalid sharedTask endpoint');
 }
-/** Request parsing deliberately discards any client-supplied source. */
 export function parseSharedTaskScope(value: unknown, withSource = false): SharedTaskScope | null {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

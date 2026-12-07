@@ -180,7 +180,6 @@ describe('remote composer catalog boundary', () => {
     const fresh = { ...ghost('fresh'), iconDataUrl: 'data:image/png;base64,BB==' };
     const handler = createGhostComposerListHandler({ list: () => [held, fresh], disabledIds: () => [] });
     mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });
-    // Old controllers send no options and keep receiving icons inline, untagged.
     expect(handler(event, '').map((entry) => [entry.iconDataUrl, entry.iconRef])).toEqual([
       [held.iconDataUrl, undefined],
       [fresh.iconDataUrl, undefined],
@@ -192,9 +191,16 @@ describe('remote composer catalog boundary', () => {
       [fresh.iconDataUrl, composerIconRef(fresh.iconDataUrl)],
     ]);
     expect(ghostComposerListSchema.safeParse(remote).success).toBe(true);
+
+    const metadataOnly = handler(event, '', { iconRefs: 1, omitIcons: true });
+    expect(metadataOnly.map((entry) => [entry.iconDataUrl, entry.iconRef, entry.manifest.tools?.length])).toEqual([
+      [undefined, heldRef, 1],
+      [undefined, composerIconRef(fresh.iconDataUrl), 1],
+    ]);
+    expect(ghostComposerListSchema.safeParse(metadataOnly).success).toBe(true);
   });
 
-  it.each([null, 'x', { iconRefs: 2 }, { iconRefs: 1, knownIcons: ['short'] }])(
+  it.each([null, 'x', { iconRefs: 2 }, { iconRefs: 1, knownIcons: ['short'] }, { iconRefs: 1, omitIcons: 'yes' }])(
     'rejects malformed catalog options from a controller',
     (options) => {
       mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });

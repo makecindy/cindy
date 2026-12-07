@@ -129,12 +129,9 @@ const nodeModule = Module as unknown as {
 };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  // Metro's static require assets are opaque identifiers; native decoding is
-  // driven explicitly below. Do not replace the component or layout builder.
   require.extensions[".jpg"] = require.extensions[".png"] = (module, file) => {
     module.exports = file;
   };
-  // Metro also resolves an unsuffixed asset to its checked-in density variant.
   nodeModule._resolveFilename = function (request, ...args) {
     return resolveFilename.call(
       this,
@@ -346,7 +343,6 @@ describe("SVG export lifecycle", () => {
       expect(host.textContent?.replace(/\u00a0/g, " ")).toContain(
         "broken inline",
       );
-      // Bundled resource names are not queryable via Android's URI-only cache API.
       expect(
         native.queryCache.mock.calls.every(([uris]) =>
           uris[0].startsWith("data:"),

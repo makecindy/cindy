@@ -1,18 +1,3 @@
-/**
- * localFileProtocolSandbox.test.ts
- * ---------------------------------------------------------------------------
- * End-to-end guard for the xdt-file:// directory-confinement layer added to
- * shrink the "arbitrary local file read" surface:
- *   - a whitelisted-extension URL whose target realpath's INTO a sensitive dir
- *     (symlink escape, e.g. ~/.ssh, /etc) → 403 (was 200 before the sandbox);
- *   - a broken symlink / missing target → 404;
- *   - an innocuous target → 200 (no regression).
- *
- * Mirrors the electron/fs mock setup of the sibling handler tests. The
- * blocklist is built from the real homedir + host platform; `fs.realpath`
- * (node:fs/promises) is mocked to simulate where a symlink resolves to.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
 import * as os from 'node:os';
@@ -34,8 +19,6 @@ vi.mock('node:fs/promises', () => ({
 
 vi.mock('node:fs', () => ({
   createReadStream: vi.fn(() => Readable.from([Buffer.from('FAKE_BYTES')])),
-  // identity keeps blocklist roots verbatim (resolved form) without touching a
-  // real filesystem, so the injected realpath targets below match exactly.
   realpathSync: { native: (p: string) => p },
 }));
 
@@ -64,8 +47,6 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
     statMock.mockResolvedValue({ isFile: () => true, size: 10 });
   });
 
-  // #11261, unit: real renderer URL conversion -> registered protocol handler.
-  // Slash-form Windows shares used to reach the filesystem; no real SMB is contacted.
   it.each(['file:////nas/share/a.png', 'file:///\\nas/share/a.png'])(
     'rejects rendered Windows shared image %s before any filesystem access', async (src) => {
       const url = normalizeMarkdownImageSrc(src, 'C:\\proj', true);
@@ -85,7 +66,6 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
   });
 
   it('rejects a target that resolves into a system dir (/etc) with 403', async () => {
-    // /etc is only meaningful on POSIX; on win32 use a system dir instead.
     const sysTarget =
       process.platform === 'win32'
         ? 'C:\\Windows\\System32\\evil.png'
@@ -97,9 +77,6 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
   });
 
   it('rejects a sensitive lexical path whose realpath points elsewhere with 403', async () => {
-    // Root created AFTER the blocklist was cached, as a symlink to an uncached
-    // target: the realpath no longer matches any cached root, but the lexical
-    // (requested) path does — the guard must consult both forms.
     const sshRequested = path.join(os.homedir(), '.ssh', 'id_rsa.png');
     const retargeted =
       process.platform === 'win32' ? 'C:\\secrets\\id_rsa.png' : '/mnt/secrets/id_rsa.png';
@@ -112,8 +89,6 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
   });
 
   it('denies a sensitive lexical path BEFORE realpath (realpath never called)', async () => {
-    // Literal blocklist must fire first so a permission failure on realpath
-    // can't turn a known-sensitive path into a 500.
     const sshRequested = path.join(os.homedir(), '.ssh', 'id_rsa.png');
     realpathMock.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EPERM' }));
     const handler = getHandler();
@@ -146,7 +121,7 @@ describe('localFileProtocol — sensitive-directory confinement', () => {
   });
 
   it('serves an innocuous target (outside every sensitive dir) as 200', async () => {
-    realpathMock.mockImplementation(async (p: string) => p); // identity → /tmp/ok.png
+    realpathMock.mockImplementation(async (p: string) => p);
     const handler = getHandler();
     const res = await handler(new Request(urlFor('ok.png')));
     expect(res.status).toBe(200);

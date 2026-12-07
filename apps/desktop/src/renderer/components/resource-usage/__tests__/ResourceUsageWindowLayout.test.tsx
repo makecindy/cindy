@@ -17,7 +17,6 @@ vi.mock('@/features/right-sidebar/plugins/resource-usage/ResourceUsageBody', () 
 }));
 
 vi.mock('@/components/title-bar/WindowControls', () => ({
-  // #3183: 暴露 onClose 触发,验证标题栏 X 走资源窗口专用关闭通道
   WindowControls: ({ onClose }: { onClose?: () => void }) => (
     <button data-testid="window-controls" onClick={onClose} />
   ),
@@ -87,7 +86,6 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
     expect(screen.getByText('titleBar.menuItems.resourceUsage')).toBeTruthy();
   });
 
-  // The window has no native backdrop bridge, so with no wallpaper it must stay opaque.
   it('does not enter the desktop background mode when no wallpaper is chosen', () => {
     const electronAPI = window.electronAPI as unknown as Record<string, unknown>;
     Object.defineProperty(window, 'electronAPI', {
@@ -126,7 +124,6 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
     expect(resourceBodyProps).toMatchObject({ active: false, shellVisible: false });
   });
 
-  // A cold-start system-locale broadcast used to overwrite the saved choice.
   it.each(['zh-CN', 'system'])('updates the prewarmed display and preserves %s', async preference => {
     localStorage.setItem('language', preference);
     const publish = vi.fn().mockResolvedValue({ ok: true });
@@ -173,8 +170,6 @@ describe('ResourceUsageWindowRoot prewarm lifecycle', () => {
       screen.getByTestId('window-controls').click();
     });
 
-    // 必须走 resourceUsageWindow.close(controller 隐藏窗口 + 焦点回归主窗口),
-    // 而不是通用 windowClose,否则用户点 X 后看起来"回不去"。
     expect(resourceClose).toHaveBeenCalledOnce();
   });
 

@@ -1,14 +1,3 @@
-/**
- * terminal-screen —— 把终端输出还原成屏幕上的文字(纯内存、无 IO)。
- *
- * 官方 CLI 的交互界面是增量刷新的:没变的字符不重发,只移动光标跳过去。直接去掉控制序列
- * 会漏字(2026-11-24 实测:读出的令牌少了两位)。这里按光标位置把每个字符落到网格上,
- * 读到的才是用户在终端里看到的那一屏。
- *
- * 只实现还原文字需要的部分:光标移动、擦除、插入删除、滚动;颜色等显示属性一律忽略。
- * 字符一律按一列计,东亚宽字符所在的行不保证列对齐(这里要读的行只有 ASCII)。
- */
-
 const ESC = '\x1b';
 
 export class TerminalScreen {
@@ -18,7 +7,6 @@ export class TerminalScreen {
   private row = 0;
   private col = 0;
   private saved = { row: 0, col: 0 };
-  /** An escape sequence split across two chunks waits here for its remainder. */
   private pending = '';
 
   constructor(cols: number, rows: number) {
@@ -27,7 +15,6 @@ export class TerminalScreen {
     this.grid = Array.from({ length: this.rows }, () => this.blankLine());
   }
 
-  /** Screen lines from top to bottom, trailing blanks removed. */
   lines(): string[] {
     return this.grid.map(line => line.join('').trimEnd());
   }
@@ -86,7 +73,6 @@ export class TerminalScreen {
     this.col = Math.min(this.cols - 1, Math.max(0, this.col));
   }
 
-  /** Consume one escape sequence starting at `start`; -1 when it is not complete yet. */
   private escape(data: string, start: number): number {
     const kind = data[start + 1];
     if (kind === undefined) return -1;
@@ -98,7 +84,6 @@ export class TerminalScreen {
       return end + 1;
     }
     if (kind === ']' || kind === 'P' || kind === '_' || kind === '^') {
-      // Operating-system command and similar strings: skipped up to their terminator.
       for (let end = start + 2; end < data.length; end += 1) {
         if (data[end] === '\x07') return end + 1;
         if (data[end] === ESC && data[end + 1] === '\\') return end + 2;
@@ -129,7 +114,6 @@ export class TerminalScreen {
   }
 
   private control(body: string, final: string): void {
-    // Private-mode sequences (cursor visibility, alternate screen, bracketed paste) change no text.
     if (/^[?<=>]/.test(body)) return;
     const params = body.split(';').map(value => Number.parseInt(value, 10));
     const arg = (index: number, fallback: number) => {

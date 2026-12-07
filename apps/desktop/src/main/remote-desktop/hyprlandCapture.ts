@@ -6,7 +6,6 @@ import type { RemoteDesktopCursorFrame, RemoteDesktopVideoSettings } from '@cind
 import { desktopVideoProfile } from '../../shared/remoteDesktopQuality';
 import { linuxMonitor } from './linuxDesktop';
 
-// Use the distribution's helper, never a command supplied by a remote peer or PATH.
 const executable = '/usr/bin/grim';
 function isHyprlandSession(): boolean {
   return (
@@ -23,12 +22,6 @@ export function supportsHyprlandCapture(): boolean {
   }
 }
 
-/** Hyprland's native screencopy respects compositor permissions without a portal
- * picker. The authorized desktop lease owns the helper and its frame cache.
- * Stopping aborts the process and discards a late result.
- * A persistent screencopy child serves supported layouts. grim composes the
- * whole desktop when the persistent helper is unavailable.
- */
 export class HyprlandCapture {
   private active: AbortController | null = null;
   private native = new NativeDesktopCapture();

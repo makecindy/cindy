@@ -1,9 +1,3 @@
-/**
- * 群设置「成员」标签：搜索 + 一张成员卡。每行头像、名字（别人带来的伙伴带所属用户名）和
- * 身份一行；点击可点名成员的头像或名字可直接 `@` 并收起抽屉。能管理的成员在行尾有「⋯」，
- * 右键任意可点名或可管理成员打开菜单：可点名成员首项为 `@ 名字`，下方是自己能做的管理项
- * （自己的伙伴调「在本群的权限」，群主/管理员设管理员、转让群主、移出）。
- */
 import { useMemo, useState } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import { canMentionBotGroupMember, sortBotGroupMembers } from '@cindy/maker-shared/botGroupPresentation';
@@ -24,9 +18,7 @@ const shared = (name: string) => `bots.groupChat.settings.${name}`;
 export const ACCESS_LABELS = { none: key('accessNone'), chat: key('accessChat'), tools: key('accessTools') } as const;
 
 export interface MemberActions {
-  /** Insert `@member ` in the group composer and close settings. */
   mention?(member: BotGroupMemberView): void;
-  /** Your own teammate's 在本群的权限 page. */
   access(member: BotGroupMemberView): void;
   role(member: BotGroupMemberView): void;
   transfer(member: BotGroupMemberView): void;
@@ -62,11 +54,8 @@ function MemberRow({ member, group, owner, manager, busy, actions }: {
   const bot = member.actorKind === 'bot';
   const paused = bot && member.status === 'paused';
   const mine = bot && member.isOwned === true && member.assistant !== true;
-  // The group's own Cindy is turned on and off in group management, never managed as a member.
   const assistant = member.assistant === true;
-  // Owners manage everyone but themselves; admins manage everyone but the owner.
   const manageable = manager && !assistant && !member.isSelf && !!member.actorId && (owner || member.role !== 'owner');
-  // Ownership goes to a person, including yourself when your teammate holds it.
   const transferable = owner && !!member.actorId && member.actorKind === 'human' && member.role !== 'owner';
   const menuable = !group.dissolvedAt && (manageable || transferable || (mine && !!member.actorId));
   const mentionable = Boolean(actions.mention) && canMentionBotGroupMember(member, {
@@ -100,7 +89,6 @@ function MemberRow({ member, group, owner, manager, busy, actions }: {
       {name}
     </button>
   ) : name;
-  // The wrapper carries the card divider: the row inside is always its first child.
   return <div
     className={SETTINGS_DIVIDER}
     onContextMenu={menuable || mentionable ? event => {

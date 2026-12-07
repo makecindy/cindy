@@ -4,8 +4,6 @@ import type { PluginTaskFollowUp } from './pluginTaskService.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 
-/** A fast child can call back before its create acknowledgement arrives. Fence that child's
- * lookup, not the opener's input queue, until its creation outcome and opt-in link are recorded. */
 export function withRemotePluginTaskCreation(
   child: string,
   noteOpened: ((qualifiedChild: string) => Promise<void>) | undefined,
@@ -14,8 +12,6 @@ export function withRemotePluginTaskCreation(
   if (!noteOpened) return create();
   return withSendToSessionLock(child, async () => {
     const result = await create();
-    // The UUID is host-generated and never reused. Keep possible delivery pending on a lost
-    // acknowledgement; only an authenticated return from that exact device/task can use it.
     if (result.ok || result.errorCode === 'CREATED_NOT_DELIVERED' || result.errorCode === 'DELIVERY_UNKNOWN') {
       await noteOpened(child);
     }
@@ -49,8 +45,6 @@ export async function deliverRemotePluginTaskReturn(
     assertAccess();
     return deps.send(params);
   }
-  // The stored run survives a restart, but the original queue item's authorization does not.
-  // Its presence proves neither dispatch nor safe re-admission, even with a fresh sender receipt check.
   if (followUp.previousDelivery) {
     assertAccess();
     return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action was previously recorded; inspect the existing turn before retrying.' };

@@ -28,7 +28,8 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online }: { online: boolean }) =>
+  createElement('div', { 'data-testid': 'companion.avatar', 'data-online': String(online) }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -62,8 +63,6 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// Unit regression: Duo's companion controls must live in the native bar, not a second row
-// below its status area. Existing navigation tests only exercised the in-content header.
 it('hosts the companion identity and actions in the system bar while keeping their behavior', async () => {
   const onBack = vi.fn();
   await act(async () => root.render(<CompanionHeader nativeHeader sessionId="s1"
@@ -92,14 +91,12 @@ it('goes back from the chat instead of opening a drawer, opens 近况 from the a
   expect(h.glance).toMatchObject({ visible: true, botId: 'bot', deviceId: 'pc', sessionId: 's1' });
   expect(h.profile.visible).toBe(false);
   await act(async () => h.glance.onClose());
-  // Same production sheet from the explicit entry; it must not open Settings.
   await act(async () => button('companion.glance.open').click());
   expect(h.glance).toMatchObject({ visible: true, botId: 'bot', deviceId: 'pc', sessionId: 's1' });
   expect(h.profile.visible).toBe(false);
   await act(async () => h.glance.onClose());
   await act(async () => button('companion.settings').click());
   expect(h.profile.visible).toBe(true);
-  // Search from the profile waits until the sheet has closed.
   await act(async () => h.profile.onOpenSearch());
   expect(onSearch).not.toHaveBeenCalled();
   await act(async () => h.profile.onClosed());
@@ -126,7 +123,14 @@ it('allows profile inspection from the header', async () => {
   expect(h.glance.visible).toBe(true);
 });
 
-// Execute the production page header state and JSX, following the existing page-hook tests.
+it('keeps the header optimistic while the avatar waits for a usable connection', async () => {
+  for (const avatarOnline of [false, true]) {
+    await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online avatarOnline={avatarOnline} onBack={() => {}} onSearch={() => {}} />));
+    expect(host.querySelector('[data-testid="companion.avatar"]')?.getAttribute('data-online')).toBe(String(avatarOnline));
+    expect(host.textContent).not.toContain('devices.resources.hostOffline');
+  }
+});
+
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -166,7 +170,7 @@ function PageHost({ bindings }) {
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
   const companionSettingsRequest = bindings.companionSettingsRequest;
-  const deviceName = 'PC', remoteUnavailableReason = null, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
+  const deviceName = 'PC', remoteUnavailableReason = null, companionOnline = true, companionAvatarOnline = true, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
   ${statements.slice(stateStart, stateEnd).map(n => n.getText(source)).join('\n')}
   ${statements[declaration('companionHeaderShown')].getText(source)}
   ${relevantJsx(header)}
@@ -189,12 +193,11 @@ it.each([false, true])('keeps profile controls stable across entry validation, w
   expect(button('companion.identity').disabled).toBe(false);
   await act(async () => button('companion.settings').click());
   expect(h.profile.visible).toBe(true);
-  expect(h.profile.online).toBe(true); // Synchronizing is not an offline connection.
+  expect(h.profile.online).toBe(true);
   bindings.companionEntry.ready = true; bindings.companionWorkingLabel = 'Thinking…';
   await showPage(bindings);
   expect(button('companion.settings').disabled).toBe(false);
   expect(host.querySelector('[data-testid="ring"]')).not.toBeNull();
-  // A warm return revalidates dispatch authority without dimming inspection controls.
   bindings.companionEntry.ready = false;
   await showPage(bindings);
   expect(button('companion.settings').disabled).toBe(false);
@@ -202,7 +205,6 @@ it.each([false, true])('keeps profile controls stable across entry validation, w
   expect(h.glance.onCheckTodos).toBeUndefined();
   await act(async () => button('companion.back').click());
   expect(bindings.deferredGoBackToHome).toHaveBeenCalledOnce();
-  // Replace the ordinary task title once the companion resolves, in either header host.
   expect(h.screenOptions).toContainEqual(expect.objectContaining({ headerShown: nativeHeader, headerTitle: '' }));
   if (nativeHeader) expect(h.screenOptions.some(options => options.headerShown === false)).toBe(false);
 });
@@ -214,7 +216,6 @@ it('shows the ordinary task header on non-companion pages and while sharing', as
   bindings.companionResource = pageBindings().companionResource; bindings.shareSelectionActive = true;
   await showPage(bindings);
   expect(host.querySelector('[data-testid="companion.header"]')).toBeNull();
-  // The task header keeps its native bar.
   expect(h.screenOptions.some((options) => options.headerShown === false)).toBe(false);
 });
 
@@ -246,14 +247,12 @@ it('names the main computer of a cloud companion and lets the profile change it'
   expect(host.textContent).toContain('devices.cloudCompanion.runsOn');
   await act(async () => button('companion.settings').click());
   await act(async () => h.profile.onOpenHome());
-  // Opens once the profile sheet has closed.
   expect(h.homeSheet.visible).toBe(false);
   await act(async () => h.profile.onClosed());
   expect(h.homeSheet.visible).toBe(true);
   expect(h.homeSheet).toMatchObject({ botId: 'bot', homeDeviceId: 'pc', homeName: 'Office iMac' });
   await act(async () => h.homeSheet.onMoved({ deviceId: 'mac', name: 'Mac', online: true }));
   expect(h.returnHome).toHaveBeenCalledOnce();
-  // 近况 offers the same switch (its row closes the sheet first).
   expect(h.glance.cloudHome).toBe(true);
   await act(async () => h.glance.onSwitchHome());
   expect(h.homeSheet.visible).toBe(true);

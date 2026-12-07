@@ -116,7 +116,6 @@ async function readOrCreateApiToken(tokenPath: string): Promise<string> {
       if (existing.length >= 32) return existing;
     }
   } catch {
-    /* generate new token */
   }
   await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
   const token = crypto.randomBytes(32).toString('hex');
@@ -151,19 +150,6 @@ async function readJsonBody(
   return parsed as Record<string, unknown>;
 }
 
-/**
- * Independent Cindy Remote Daemon runtime.
- *
- * - Owns the single machine remote-connection edge & native Remote Desktop service.
- * - Routes `device-link:remote-desktop:v1` directly inside the daemon (never touches
- *   Cindy Desktop Electron or cindy-host).
- * - Forwards all other business RPC channels (`maker:*`, `local-db:*`, etc.) to the
- *   attached Cindy Desktop or cindy-host upstream over authenticated loopback WebSocket.
- * - When Cindy Desktop detaches to upgrade/restart, remote desktop stays 100% live;
- *   business RPCs return transient `CINDY_APP_UPGRADING` until Desktop reattaches.
- * - Self-upgrades are staged into `versions/<ver>` and applied ONLY when zero remote
- *   desktop sessions are active (plus disconnect grace window).
- */
 export class RemoteDaemonServer {
   readonly version: string;
   readonly instanceId: string;
@@ -221,7 +207,6 @@ export class RemoteDaemonServer {
     this.onPushToRemote = options.onPushToRemote;
     this.onSettingsChanged = options.onSettingsChanged;
 
-    // Security boundary: refuse non-loopback bind addresses for the local bridge API.
     if (!['127.0.0.1', 'localhost', '::1'].includes(this.host)) {
       throw new Error(`REMOTE_DAEMON_NON_LOOPBACK_FORBIDDEN: ${this.host}`);
     }
@@ -431,13 +416,6 @@ export class RemoteDaemonServer {
     };
   }
 
-  /**
-   * Central edge router for inbound remote requests from Device Link / Agent-Net.
-   *
-   * - `device-link:remote-desktop:v1` is ALWAYS handled locally inside the daemon,
-   *   so upgrading Cindy Desktop or cindy-host NEVER interrupts remote desktop.
-   * - All other channels forward to the attached Cindy upstream over local WS.
-   */
   async routeInboundInvoke(
     srcDeviceId: string,
     channel: string,
@@ -575,7 +553,6 @@ export class RemoteDaemonServer {
     };
     this.endpoint = record;
 
-    // Atomically publish endpoint discovery file for Cindy Desktop & cindy-host.
     const tmp = `${this.store.paths.endpointFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
     await fs.writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, {
       encoding: 'utf8',
@@ -583,13 +560,11 @@ export class RemoteDaemonServer {
     });
     await fs.rename(tmp, this.store.paths.endpointFile);
 
-    // Mark running version committed after startup checks and the local bridge are healthy.
     await this.store.commitRunningVersion(this.version);
     return record;
   }
 
   private isLoopbackRequestAllowed(req: http.IncomingMessage): boolean {
-    // Reject browser cross-origin / DNS-rebinding requests carrying an Origin header.
     if (req.headers.origin !== undefined) return false;
     const rawHost = req.headers.host;
     if (typeof rawHost === 'string' && rawHost.length > 0) {
@@ -787,7 +762,6 @@ export class RemoteDaemonServer {
     let attached = false;
 
     ws.on('error', () => {
-      /* errors are followed by close; prevent uncaught EventEmitter crash */
     });
 
     ws.on('message', (data) => {
@@ -809,7 +783,6 @@ export class RemoteDaemonServer {
           ws.close(4002, 'unsupported-protocol-version');
           return;
         }
-        // Replace any stale upstream cleanly (e.g. upgraded Cindy Desktop reconnecting).
         if (this.upstream && this.upstream.ws !== ws) {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
@@ -887,9 +860,6 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'prepare-app-upgrade') {
-        // Cindy Desktop / cindy-host is about to quit and replace itself.
-        // Mark upstream upgrading so business RPCs return transient CINDY_APP_UPGRADING
-        // while active remote desktop sessions keep running completely undisturbed!
         this.upstreamUpgrading = true;
         return;
       }
@@ -902,10 +872,6 @@ export class RemoteDaemonServer {
           Number.isInteger(msg.linkGeneration)
             ? { connectionEpoch: msg.connectionEpoch, linkGeneration: msg.linkGeneration }
             : undefined;
-        // Best-effort delivery: an oversized frame rethrows PAYLOAD_TOO_LARGE
-        // from the edge, and letting it escape this synchronous socket listener
-        // would terminate the whole daemon (live remote-desktop sessions
-        // included). Drop just this frame.
         try {
           if (this.onPushToRemote) {
             this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload, msg.ownerStamp);
@@ -919,8 +885,6 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'notify') {
-        // Fire-and-forget phone alert: a failed delivery must not escape the
-        // synchronous socket listener (same containment as pushes).
         try {
           this.edgeManager?.sendNotify(msg.payload);
         } catch (error) {
@@ -1059,8 +1023,6 @@ export class RemoteDaemonServer {
         if (!this.upstreamUpgrading) {
           this.edgeManager?.reconcileUpstreamCapabilities([]);
         }
-        // CRITICAL INVARIANT: Do NOT stop active remote desktop sessions when
-        // Cindy Desktop / cindy-host disconnects or upgrades!
       }
     });
   }
@@ -1164,8 +1126,6 @@ export class RemoteDaemonServer {
         server.closeAllConnections?.();
       });
     }
-    // Only remove endpointFile if it still belongs to this daemon instance so a
-    // restarted successor's endpoint record is never deleted during shutdown overlap.
     try {
       const raw = await fs.readFile(this.store.paths.endpointFile, 'utf8');
       const parsed = JSON.parse(raw) as { instanceId?: unknown };
@@ -1173,7 +1133,6 @@ export class RemoteDaemonServer {
         await fs.rm(this.store.paths.endpointFile, { force: true });
       }
     } catch {
-      /* ignore missing/unreadable endpoint file */
     }
   }
 }

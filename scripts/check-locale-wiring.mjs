@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-/**
- * 新增语种的接线清点：把「加一个语言要在哪些地方同时出现」变成可执行检查。
- *
- * 加 id / it 时的真实痛点不是翻译量，而是散落在代码与资源里的字面量清单：有的靠
- * tsc 报错，有的只有跑测试才露，原生资源更要到打包才炸。本脚本把已知接线面列出来，
- * 逐面比对 SUPPORTED_LOCALES，缺一处报一处。
- *
- * 用法：
- *   node scripts/check-locale-wiring.mjs             # 人读清单，有缺口 exit 1
- *   node scripts/check-locale-wiring.mjs --json      # 机器可读
- *   node scripts/check-locale-wiring.mjs --locale it # 只看某个语种
- *
- * 新增接线面：在 main() 里加一段；确属有意缺席的，写进
- * scripts/locale-wiring-baseline.json（surface + locales + reason）。
- */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +15,6 @@ function parseLocales(path) {
   return [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]);
 }
 
-/** 各平台原生语言代号；新增语种时在这里补一行。 */
 const NATIVE = {
   'zh-CN': { nsis: 'zh_CN', android: 'zh-rCN', apple: 'zh-Hans' },
   'zh-TW': { nsis: 'zh_TW', android: 'zh-rTW', apple: 'zh-Hant' },
@@ -46,7 +30,6 @@ const NATIVE = {
   it: { nsis: 'it', android: 'it', apple: 'it' },
 };
 
-/** 按顶层逗号切参数（跳过字符串与括号嵌套）。 */
 function splitTopLevelArgs(src) {
   const out = [];
   let depth = 0;
@@ -77,11 +60,6 @@ function splitTopLevelArgs(src) {
   return out;
 }
 
-/**
- * `text(en, cn, tw, ja, ko, {额外的…})` 形式的调用：前五个语种走位置参数，
- * 其余语种必须出现在第六个参数的字面量里。helper 自身的 translations 块不是语种表，
- * 只看每个调用点。
- */
 function positionalCallCoverage(path, all) {
   if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
   const src = read(path);
@@ -121,7 +99,6 @@ function positionalCallCoverage(path, all) {
   return gaps;
 }
 
-/** `translations: {…}` 块里应有的语种；用 text(fallback, cn, tw, ja, ko, extra) 的文件靠位置参数给前四个。 */
 function catalogCoverage(path, all, positional = new Set(['en'])) {
   if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
   const src = read(path);
@@ -150,7 +127,6 @@ function catalogCoverage(path, all, positional = new Set(['en'])) {
       i += 1;
     }
     const block = src.slice(start, i + 1);
-    // text(fallback, cn, tw, ja, ko, {额外的…}) 是助手本体，靠位置参数，不是语种表。
     if (block.includes('...additionalTranslations')) return;
     const missing = required.filter((l) => !new RegExp(`['"]?${esc(l)}['"]?\\s*:`).test(block));
     if (missing.length) gaps.push({ surface: `${path}#${idx + 1}`, missing });
@@ -158,7 +134,6 @@ function catalogCoverage(path, all, positional = new Set(['en'])) {
   return gaps;
 }
 
-/** 以语种为键的 Record 表：键可能带引号也可能不带。 */
 function recordCoverage(path, all) {
   if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
   const src = read(path);
@@ -166,7 +141,6 @@ function recordCoverage(path, all) {
   return missing.length ? [{ surface: path, missing, note: '语种键缺失' }] : [];
 }
 
-/** 以 `=== 'xx'` / `case 'xx'` 分支写的表（英文是 fallback，不需要分支）。 */
 function branchCoverage(path, all) {
   if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
   const src = read(path);
@@ -204,18 +178,15 @@ function main() {
     gaps.push({ surface: 'desktop/mobile SUPPORTED_LOCALES', missing: ['列表不一致'] });
   }
 
-  // 1. locale 资源目录
   gaps.push(...dirCoverage('apps/desktop/src/renderer/i18n/locales', all, ['/common.json', '/cloud.json', '/aiRename.json']));
   gaps.push(...dirCoverage('apps/desktop/src/renderer/i18n/locales', all.filter((l) => l !== 'en'), ['/common.d.json.ts']));
   const mobileJson = readdirSync(join(ROOT, 'apps/mobile/src/i18n/locales/en')).filter((f) => f.endsWith('.json'));
   gaps.push(...dirCoverage('apps/mobile/src/i18n/locales', all, ['/index.ts', ...mobileJson.map((f) => `/${f}`)]));
 
-  // 2. 懒加载与目录清单（按语种为键）
   gaps.push(...recordCoverage('apps/desktop/src/renderer/i18n/index.ts', all.filter((l) => l !== 'en')));
   gaps.push(...recordCoverage('apps/desktop/src/renderer/i18n/cloudStrings.ts', all.filter((l) => l !== 'en')));
   gaps.push(...recordCoverage('apps/mobile/src/i18n/index.ts', all.filter((l) => l !== 'en')));
 
-  // 3. 语言选择器里的显示名（文言走 classical 入口，不单列）
   for (const locale of modern) {
     const desktopCopyPath = `apps/desktop/src/renderer/i18n/locales/${locale}/common.json`;
     const d = has(desktopCopyPath) ? readJson(desktopCopyPath)?.settings?.language?.options ?? {} : {};
@@ -225,7 +196,6 @@ function main() {
     if (!(locale in m)) gaps.push({ surface: 'mobile language.options', missing: [locale] });
   }
 
-  // 4. 手写多语表
   const recordTables = [
     'apps/desktop/src/main/applicationMenuLabels.ts',
     'apps/desktop/src/main/editableContextMenuLabels.ts',
@@ -245,7 +215,6 @@ function main() {
   ];
   for (const file of catalogTables) gaps.push(...catalogCoverage(file, all, new Set(['en'])));
 
-  // text(fallback, cn, tw, ja, ko, {额外的…})：前五个语种走位置参数，其余看每次调用的第六参数
   const positionalTables = [
     'apps/desktop/src/main/localDb/ipc/botRemoteMemory.ts',
     'apps/desktop/src/main/localDb/ipc/botRemoteSettingsResource.ts',
@@ -253,10 +222,8 @@ function main() {
   ];
   for (const file of positionalTables) gaps.push(...positionalCallCoverage(file, all));
 
-  // 5. 分支式清单
   gaps.push(...branchCoverage('apps/desktop/src/main/selection-context-menu.ts', all));
 
-  // 6. 原生资源
   gaps.push(...jsonCoverage('apps/desktop/resources/mac-permission-locales.json', all, 'mac-permission-locales.json', apple));
   gaps.push(...jsonCoverage('apps/mobile/plugins/incoming-share-strings.json', all, 'incoming-share-strings.json', apple));
   gaps.push(...jsonCoverage('apps/mobile/modules/cindy-usage-widgets/android/src/main/assets/usage-widgets/text.json', all, 'usage-widgets text.json', apple));
@@ -281,7 +248,6 @@ function main() {
     return code ? !androidRes.includes(`values-${code}`) : false;
   });
   if (androidMissing.length) gaps.push({ surface: 'android values-*', missing: androidMissing });
-  // iOS 快捷指令（App Intents / Siri 短语）与 Android 快捷方式的语种资源
   const shortcutsPlugin = read('apps/mobile/plugins/with-shortcuts.js');
   const shortcutsMissing = all.filter((l) => !new RegExp(`['\"]${esc(apple(l))}['\"]`).test(
     shortcutsPlugin.match(/const LOCALIZATIONS = \[([\s\S]*?)\]/)?.[1] ?? ''));
@@ -299,7 +265,6 @@ function main() {
   const appMissing = all.filter((l) => !(apple(l) in appJsonLocales));
   if (appMissing.length) gaps.push({ surface: 'app.json locales', missing: appMissing });
 
-  // 7. 门禁名单与术语表
   const rules = read('scripts/shared/glossary-rules.mjs');
   const ellipsisBlock = rules.match(/ELLIPSIS_LOCALES[^=]*=\s*new Set\(\[[^\]]*\]\)/)?.[0] ?? '';
   const ellipsisMissing = all.filter((l) => !ellipsisBlock.includes(`'${l}'`));
@@ -308,7 +273,6 @@ function main() {
   const glossaryMissing = all.filter((l) => !glossary.locales.includes(l));
   if (glossaryMissing.length) gaps.push({ surface: 'i18n/glossary.json locales', missing: glossaryMissing });
 
-  // baseline：确属有意缺席的
   const baseline = has('scripts/locale-wiring-baseline.json')
     ? readJson('scripts/locale-wiring-baseline.json').exempt ?? []
     : [];

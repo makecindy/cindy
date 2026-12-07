@@ -33,7 +33,6 @@ vi.mock('../BotGroupSettingsDrawer', () => ({
     return open ? <div data-testid="bot-group-settings-drawer" /> : null;
   },
 }));
-// The common outer task layout registers the sidebar for companion routes too.
 vi.mock('../../cc-agent/useRegisterCCAgentSidebar', () => ({
   useRegisterCCAgentSidebar: mocks.registerTaskSidebar,
 }));
@@ -154,7 +153,6 @@ it('does not seed a new owner from the inherited router entry', () => {
   expect(history.current.lastBotId).toBeUndefined();
 });
 
-// 首次进入伙伴／群聊对话时不得挂载重型设置抽屉；仅当 URL 打开对应抽屉参数时按需挂载。
 it('loads drawers only on first open and lets each render the closed dialog', async () => {
   const history = { current: { lastMatchedKey: 'bots', paths: {} } as MainViewHistory };
   mount(history, '/bots/one/session/chat');

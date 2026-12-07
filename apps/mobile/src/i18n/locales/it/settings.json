@@ -73,6 +73,8 @@
       "saveFailed": "Impossibile salvare l'impostazione dello sfondo.",
       "static": "Statico",
       "dynamic": "Dinamico",
+      "visibilityLabel": "Visibilità dello sfondo",
+      "blurLabel": "Sfocatura dello sfondo",
       "motionLabel": "Schermo",
       "options": {
         "none": "Nessuno",
@@ -237,7 +239,12 @@
     "actionReplyPlaceholder": "Messaggio",
     "actionNotDelivered": "Questo non è arrivato al tuo computer. Apri Cindy per rispondere.",
     "actionReplyNotDelivered": "La tua risposta non è stata inviata. Apri Cindy per inviarla di nuovo: {{text}}",
-    "actionRequestEnded": "Questa richiesta ha già ricevuto una risposta o è scaduta."
+    "actionRequestEnded": "Questa richiesta ha già ricevuto una risposta o è scaduta.",
+    "liveActivity": "Attività in tempo reale",
+    "liveActivityHint": "Mostra le attività in corso sulla schermata di blocco e nella Dynamic Island. Questa opzione è indipendente dalle notifiche: disattivarne una non influisce sull’altra.",
+    "liveActivitySystemOff": "Le attività in tempo reale di {{appName}} sono disattivate nelle impostazioni di iOS. Attivale lì per vedere le attività.",
+    "liveActivityOpenSystem": "Apri impostazioni",
+    "liveActivitySaveFailed": "Modifica applicata per ora, ma non è stato possibile salvarla."
   },
   "about": {
     "sectionTitle": "Informazioni su questo telefono",
@@ -650,5 +657,14 @@
     "realtimeTierCustomHint": "Scegli un modello vocale in tempo reale compatibile tra Cindy AI e BYOK",
     "realtimeTierOptionWithPrice": "{{model}} · Circa {{price}} / min",
     "realtimeCustomModelTitle": "Modello vocale in tempo reale personalizzato"
+  },
+  "connection": {
+    "title": "Connessione"
+  },
+  "aboutCindy": {
+    "title": "Informazioni su {{appName}}"
+  },
+  "sharing": {
+    "title": "Condivisione e carte regalo"
   }
 }
