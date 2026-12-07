@@ -50,16 +50,17 @@ function compareRevisions(a: PreferenceRevision, b: PreferenceRevision): number 
 }
 
 /**
- * 本窗口的新选择必须严格晚于已知的一切（含已采纳的远端选择）：同毫秒且窗口
- * id 排序可能不利时把时钟向前拨 1ms，保证比较结果确定。
+ * 本窗口的新选择必须严格晚于已知的一切（含已采纳的远端选择）：同毫秒并列时
+ * 跨窗口用时钟 +1 消除窗口 id 排序的偶然性；同窗口时钟回拨时复用上一个
+ * 时间戳、靠递增计数保持单调（否则其他已记录旧 revision 的窗口会拒绝其后
+ * 的全部信号，分叉无法愈合）（#14774 Codex follow-up）。
  */
 function nextLocalRevision(): PreferenceRevision {
   revCounter += 1;
   const now = Date.now();
-  const bump = latestChoice !== null
-    && latestChoice.w !== WINDOW_ID
-    && latestChoice.t >= now;
-  return { t: bump ? latestChoice!.t + 1 : now, w: WINDOW_ID, c: revCounter };
+  const behind = latestChoice !== null && latestChoice.t >= now;
+  const bump = behind && latestChoice!.w !== WINDOW_ID;
+  return { t: behind ? latestChoice!.t + (bump ? 1 : 0) : now, w: WINDOW_ID, c: revCounter };
 }
 
 /** 迟到信号判定：无版本的信号只在本地没有任何选择记录时才可采纳。 */
@@ -106,6 +107,15 @@ function adoptExternalPreferenceWrite(): void {
 }
 
 /**
+ * 本窗口的失败写入回退快照：只有真的持有失败写入选择时才回发。晚开的渲染
+ * 进程收不到历史广播（BroadcastChannel 不回放），靠它对齐仍在用的旧窗口。
+ */
+function buildMemorySnapshotReply(): { type: 'memory'; value: boolean; revision: PreferenceRevision } | null {
+  if (canPersistPreference || memoryPreference === null || latestChoice === null) return null;
+  return { type: 'memory', value: memoryPreference, revision: latestChoice };
+}
+
+/**
  * 处理一条外部持久化信号（BroadcastChannel 消息）。迟到/回放的旧信号直接忽略，
  * 不清本窗口的失败写入回退、不触发同步——否则 A 窗口排队的旧 `persisted` 会
  * 清掉 B 更新的本地选择，而 A 可能已采纳 B 的 memory 广播，双窗口从此分叉
@@ -121,8 +131,14 @@ function handleExternalSignal(data: unknown): void {
     return;
   }
   if (typeof data !== 'object' || data === null) return;
-  const revision = parseRevision((data as { revision?: unknown }).revision);
   const type = (data as { type?: unknown }).type;
+  if (type === 'snapshot-request') {
+    // 请求本身不是选择，不走 revision 门禁；持有失败写入回退时立即回发。
+    const reply = buildMemorySnapshotReply();
+    if (reply !== null) preferenceChannel?.postMessage(reply);
+    return;
+  }
+  const revision = parseRevision((data as { revision?: unknown }).revision);
   if (type === 'persisted') {
     if (!shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
@@ -186,6 +202,13 @@ if (typeof window !== 'undefined') {
       preferenceChannel.addEventListener('message', (event: MessageEvent) => {
         handleExternalSignal(event.data);
       });
+      // 晚开的窗口收不到历史广播：开通道即请求在场渲染进程的失败写入快照，
+      // 回发走同一 revision 门禁（更旧的快照自动被拒）。
+      try {
+        preferenceChannel.postMessage({ type: 'snapshot-request' });
+      } catch {
+        // 握手失败时退回 storage 初值，不影响本窗口工作。
+      }
     }
   } catch {
     // Storage events remain available if the channel cannot be opened.
@@ -198,6 +221,11 @@ if (typeof window !== 'undefined') {
 /** Test-only: jsdom 没有 BroadcastChannel，用它把信号送进生产处理入口。 */
 export function __receiveExternalPreferenceSignalForTests(data: unknown): void {
   handleExternalSignal(data);
+}
+
+/** Test-only: 暴露快照回发内容，验证请求-应答握手构造的信号。 */
+export function __snapshotReplyForTests(): { type: 'memory'; value: boolean; revision: PreferenceRevision } | null {
+  return buildMemorySnapshotReply();
 }
 
 /** Task and plugin-engine usage chips share one local collapse preference (#14690). */

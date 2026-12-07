@@ -2,23 +2,33 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
+// #14774 / unit: 跨窗口偏好同步协议（同值写、失败写入回退、revision 门禁、
+// 快照握手）。FakeChannel 让 hook 的模块级 BroadcastChannel 在 jsdom 里真实
+// 运行；所有实例共享一个注册表以模拟同进程内多渲染互通。
+const fakeChannels: InstanceType<typeof FakeChannel>[] = [];
+
+class FakeChannel {
+  listeners: Array<(event: MessageEvent) => void> = [];
+  constructor(public name: string) { fakeChannels.push(this); }
+  addEventListener(_type: string, listener: (event: MessageEvent) => void) { this.listeners.push(listener); }
+  postMessage(data: unknown) {
+    for (const channel of fakeChannels) {
+      if (channel !== this && channel.name === this.name) {
+        channel.listeners.forEach((listener) => listener({ data } as MessageEvent));
+      }
+    }
+  }
+}
+
+function resetFakeChannels(): void {
+  fakeChannels.length = 0;
+}
+
 // #14774 / unit: a same-value preference write succeeds even when quota prevents
 // allocating a revision. Verify both the outgoing announcement and a receiver
 // adopting shared storage after its own failed write, including while unmounted.
 it('announces and adopts a persisted preference when revision storage is full', async () => {
-  const channels: FakeChannel[] = [];
-  class FakeChannel {
-    listeners: Array<(event: MessageEvent) => void> = [];
-    constructor(public name: string) { channels.push(this); }
-    addEventListener(_type: string, listener: (event: MessageEvent) => void) { this.listeners.push(listener); }
-    postMessage(data: unknown) {
-      for (const channel of channels) {
-        if (channel !== this && channel.name === this.name) {
-          channel.listeners.forEach((listener) => listener({ data } as MessageEvent));
-        }
-      }
-    }
-  }
+  resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
   const { useUsageChipCollapsed, __resetUsageChipCollapsedForTests } = await import('./useUsageChipCollapsed');
   __resetUsageChipCollapsedForTests();
@@ -36,23 +46,96 @@ it('announces and adopts a persisted preference when revision storage is full', 
   });
   act(() => view.result.current.setCollapsed(false));
   expect(view.result.current.collapsed).toBe(false);
+  // 失败写入的 memory 广播携带可比较 revision（#14774 Codex follow-up）。
   expect(received).toHaveBeenCalledWith(expect.objectContaining({
-    data: { type: 'memory', value: false },
+    data: expect.objectContaining({ type: 'memory', value: false, revision: expect.anything() }),
   }));
   view.unmount();
-  // Another renderer reports its in-memory choice while this chip is absent.
+  // Another renderer reports its in-memory choice while this chip is absent;
+  // the signal now carries a revision newer than this window's failed write.
   localStorage.setItem('usageChip.collapsed', 'true');
-  act(() => receiver.postMessage({ type: 'memory', value: false }));
+  act(() => receiver.postMessage({ type: 'memory', value: false, revision: { t: Date.now() + 10, w: 'peer1', c: 1 } }));
   const remounted = renderHook(() => useUsageChipCollapsed());
   expect(remounted.result.current.collapsed).toBe(false);
   // A later persisted value supersedes the fallback and restores storage writes.
   localStorage.setItem('usageChip.collapsed', 'true');
-  act(() => receiver.postMessage('persisted'));
+  act(() => receiver.postMessage({ type: 'persisted', revision: { t: Date.now() + 20, w: 'peer1', c: 2 } }));
   expect(remounted.result.current.collapsed).toBe(true);
   act(() => remounted.result.current.setCollapsed(true));
   expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
-  expect(received).toHaveBeenCalledWith(expect.objectContaining({ data: 'persisted' }));
+  expect(received).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ type: 'persisted', revision: expect.anything() }),
+  }));
   writes.mockRestore();
   remounted.unmount();
   vi.unstubAllGlobals();
+});
+
+// #14774 Codex follow-up（"Replay failed-write state to newly opened renderers"）
+// / unit：失败写入回退只存在本窗口内存，BroadcastChannel 不回放历史消息——
+// 晚开的渲染进程只能读到共享存储（仍写着展开），与旧窗口分叉直到下次切换。
+// 通道打开即广播 snapshot-request，持有回退的进程回发带 revision 的 memory，
+// 晚开进程经同一门禁采纳。最小失败输入 = 不握手时初始化器读到存储的展开态。
+it('replays a failed-write choice to renderers that open later', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  // 先重置模块再导入：模块级通道必须在本测试的注册表里创建，否则收不到
+  // 晚开进程的 snapshot-request。
+  vi.resetModules();
+  const mod1 = await import('./useUsageChipCollapsed');
+  mod1.__resetUsageChipCollapsedForTests();
+  localStorage.setItem('usageChip.collapsed', 'false'); // 共享存储仍是展开
+  const view1 = renderHook(() => mod1.useUsageChipCollapsed());
+  const originalSetItem = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === 'usageChip.collapsed.rev' || (key === 'usageChip.collapsed' && value === 'true')) {
+      throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+    }
+    return originalSetItem.call(this, key, value);
+  });
+  act(() => view1.result.current.setCollapsed(true)); // 写入失败：本进程持有收起回退
+  spy.mockRestore();
+  expect(view1.result.current.collapsed).toBe(true);
+  expect(mod1.__snapshotReplyForTests()).not.toBeNull();
+
+  // 全新模块实例 = 晚开的渲染进程：其通道打开即请求快照，mod1 回发带 revision
+  // 的 memory，mod2 经同一门禁采纳 —— 尽管 storage 仍写着展开。
+  vi.resetModules();
+  const mod2 = await import('./useUsageChipCollapsed');
+  const view2 = renderHook(() => mod2.useUsageChipCollapsed());
+  expect(view2.result.current.collapsed).toBe(true);
+  view2.unmount();
+  view1.unmount();
+  vi.unstubAllGlobals();
+});
+
+// #14774 Codex follow-up（"Keep local revisions monotonic across clock
+// corrections"）/ unit：OS 时钟回拨后，本地 revision 若取到更小的时间戳，
+// 已记录旧 revision 的其他窗口会同时拒绝 channel 消息与 REV 事件并忽略值
+// 事件，分叉无法愈合。最小失败输入 = 回拨后再次选择（旧行为写出更小 t 转红）。
+it('keeps local revisions monotonic when the OS clock moves backward', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  vi.resetModules();
+  const { useUsageChipCollapsed, __resetUsageChipCollapsedForTests } = await import('./useUsageChipCollapsed');
+  __resetUsageChipCollapsedForTests();
+  localStorage.setItem('usageChip.collapsed', 'true');
+  const view = renderHook(() => useUsageChipCollapsed());
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(5000);
+    act(() => view.result.current.setCollapsed(false));
+    const first = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    vi.setSystemTime(4000); // OS 时钟回拨
+    act(() => view.result.current.setCollapsed(true));
+    const second = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    // 回拨后的本地 revision 不得小于先前已发出的（其他窗口以此拒绝旧信号）；
+    // 同窗口回拨复用时间戳、靠递增计数保持单调。
+    expect(Number(second[0])).toBeGreaterThanOrEqual(Number(first[0]));
+    expect(Number(second[2])).toBeGreaterThan(Number(first[2]));
+  } finally {
+    vi.useRealTimers();
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
 });
