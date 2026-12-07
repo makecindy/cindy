@@ -160,7 +160,8 @@ export function createHostIpcRoute(deps) {
       }
       return {
         ...handlerFailure(error, signal),
-        ...(isReplyCurrent ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+        ...(isReplyCurrent || checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+        checkReply,
       };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');

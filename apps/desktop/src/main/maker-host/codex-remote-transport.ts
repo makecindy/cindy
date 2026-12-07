@@ -176,6 +176,11 @@ function readDaemonSocket(raw: string): string | undefined {
   return typeof socket === 'string' && socket.length > 0 ? socket : undefined;
 }
 
+const DAEMON_SOCKET_MISSING = 'No such file or directory (os error 2)';
+const DAEMON_SOCKET_PERMISSION = 'Permission denied (os error 13)';
+export const DAEMON_PREPARE_DISPATCHED = 'CINDY_CODEX_BOOTSTRAP_DISPATCHED\n';
+export const DAEMON_PREPARE_ALREADY_READY = 'CINDY_CODEX_ALREADY_READY\n';
+
 /** Capability probe for the managed installation. It never starts the daemon. */
 export async function probeSshCodexDaemon(
   remoteHost: Pick<RemoteHost, 'exec'>,
@@ -184,7 +189,7 @@ export async function probeSshCodexDaemon(
 ): Promise<string> {
   const run = (args: string[]) => {
     assertCurrent();
-    return remoteHost.exec(codexCommand(REMOTE_INSTALL_ROOT, args, false), {
+    return remoteHost.exec(`LC_ALL=C ${codexCommand(REMOTE_INSTALL_ROOT, args, false)}`, {
       timeoutMs: 5_000, maxOutputBytes: 16 * 1024, label: 'codex-daemon-readiness',
     });
   };
@@ -207,6 +212,14 @@ export async function probeSshCodexDaemon(
     } catch { /* Invalid status output from the remote binary. */ }
     throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon returned an incompatible status');
   }
+  if (requireDefiniteStop) {
+    if (version.stderr.includes(DAEMON_SOCKET_PERMISSION)) {
+      throw createIpcError('SSH_EXEC_FAILED', 'Permission denied reading the SSH Codex daemon socket');
+    }
+    if (!version.stderr.includes(DAEMON_SOCKET_MISSING)) {
+      throw createIpcError('SSH_EXEC_FAILED', 'Could not verify the remote Codex daemon status');
+    }
+  }
   throw createIpcError('REMOTE_CODEX_DAEMON_UNAVAILABLE', 'The SSH Codex daemon is not ready');
 }
 
@@ -218,19 +231,88 @@ export function startSshCodexDaemonIfStopped(remote: Pick<RemoteHost, 'exec'>) {
 INSTALL_ROOT="${REMOTE_INSTALL_ROOT}"
 LOCK="$INSTALL_ROOT/.codex-daemon-prepare"
 umask 077
-mkdir "$LOCK" 2>/dev/null || exit 73
-trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
-V="$(${command(['--version'])} 2>/dev/null)" || exit 76
+mkdir -p "$LOCK" 2>/dev/null && [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || exit 73
+[ ! -L "$LOCK/guard" ] && { [ -f "$LOCK/guard" ] || [ ! -e "$LOCK/guard" ]; } || exit 73
+exec 9>>"$LOCK/guard" || exit 73
+PLATFORM="$(uname -s 9>&-)" || exit 73
+case "$PLATFORM" in
+  Linux)
+    command -v flock >/dev/null 2>&1 || exit 78
+    flock -n 9 || exit 73
+    ;;
+  Darwin)
+    command -v lockf >/dev/null 2>&1 || exit 78
+    lockf -s -t 0 9 || exit 73
+    ;;
+  *) exit 78 ;;
+esac
+
+process_start() {
+  if [ "$PLATFORM" = Linux ]; then
+    # /proc field 22 is measured from boot, independently of wall clock edits.
+    # Strip through the final parenthesis because the process name can contain spaces.
+    IFS= read -r STAT < "/proc/$1/stat" || return 1
+    IFS= read -r BOOT_ID < /proc/sys/kernel/random/boot_id || return 1
+    set -- ${'$'}{STAT##*) }
+    [[ "${'$'}{20:-}" =~ ^[0-9]+$ ]] && [ -n "$BOOT_ID" ] || return 1
+    printf '%s:%s' "$BOOT_ID" "${'$'}{20}"
+  else
+    LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart=
+  fi
+}
+
+# Keep one stable lock inode. Before exec the kernel serializes contenders;
+# during bootstrap the published PID/start record is the reservation.
+if [ -e "$LOCK/owner" ] || [ -L "$LOCK/owner" ]; then
+  [ -f "$LOCK/owner" ] && [ ! -L "$LOCK/owner" ] || exit 73
+  { IFS= read -r OWNER_PID && IFS= read -r OWNER_START; } < "$LOCK/owner" || exit 73
+  case "$OWNER_PID" in ''|0|*[!0-9]*) exit 73 ;; esac
+  [ -n "$OWNER_START" ] || exit 73
+  if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)" && [ -n "$CURRENT_START" ]; then
+    [ "$CURRENT_START" != "$OWNER_START" ] || exit 73
+  else
+    DIAGNOSTIC="$(LC_ALL=C kill -0 "$OWNER_PID" 2>&1)" && exit 73
+    case "$DIAGNOSTIC" in *'No such process'*) ;; *) exit 73 ;; esac
+  fi
+  rm -f "$LOCK/owner" || exit 73
+fi
+
+V="$(${command(['--version'])} 9>&- 2>/dev/null)" || exit 76
 [ "${'$'}{V##* }" = ${shellQuote(PINNED_CODEX_RELEASE_VERSION)} ] || exit 76
-${command(['app-server', 'daemon', 'version'])} >/dev/null 2>&1
+STATUS="$(LC_ALL=C ${command(['app-server', 'daemon', 'version'])} 9>&- 2>&1)"
 case $? in
-  0) exit 0 ;;
+  0) printf '%s' ${shellQuote(DAEMON_PREPARE_ALREADY_READY)}; exit 0 ;;
   1) ;;
   *) exit 74 ;;
 esac
-# An unresponsive socket is ambiguous. Never deliberately restart a running daemon.
-[ ! -S "$INSTALL_ROOT/codex-home/app-server-control/app-server-control.sock" ] || exit 74
-${command(['app-server', 'daemon', 'bootstrap', '--remote-control'])} || exit 75
+case "$STATUS" in
+  *${shellQuote(DAEMON_SOCKET_PERMISSION)}*) exit 77 ;;
+  *${shellQuote(DAEMON_SOCKET_MISSING)}*) ;;
+  *) exit 74 ;;
+esac
+
+# The CLI must report ENOENT and the control path must be inspectable.
+HOME_DIR="$INSTALL_ROOT/codex-home"
+CONTROL_DIR="$HOME_DIR/app-server-control"
+[ -d "$HOME_DIR" ] || exit 74
+[ -x "$HOME_DIR" ] || exit 77
+if [ -e "$CONTROL_DIR" ] || [ -L "$CONTROL_DIR" ]; then
+  [ -d "$CONTROL_DIR" ] || exit 74
+  [ -x "$CONTROL_DIR" ] || exit 77
+fi
+SOCKET="$CONTROL_DIR/app-server-control.sock"
+[ ! -e "$SOCKET" ] && [ ! -L "$SOCKET" ] || exit 74
+
+START="$(process_start "$$" 9>&- 2>/dev/null)" && [ -n "$START" ] || exit 73
+# A fixed staging name is safe under the kernel lock. A killed pre-exec
+# process cannot leave a half-written owner record. File mutations inherit
+# the guard until they finish, even if the parent shell dies first.
+rm -f "$LOCK/owner.next" || exit 73
+printf '%s\\n%s\\n' "$$" "$START" > "$LOCK/owner.next" || exit 73
+mv -f "$LOCK/owner.next" "$LOCK/owner" || exit 73
+printf '%s' ${shellQuote(DAEMON_PREPARE_DISPATCHED)}
+# Preserve the PID across exec and keep the guard FD out of the daemon.
+exec ${command(['app-server', 'daemon', 'bootstrap', '--remote-control'])} 9>&-
 `,
     timeoutMs: 30_000, maxOutputBytes: 128 * 1024, label: 'codex-daemon-prepare',
   });
