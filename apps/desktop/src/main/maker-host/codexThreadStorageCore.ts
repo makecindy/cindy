@@ -1,4 +1,3 @@
-/** Canonical thread storage and the agent hooks, shared by Desktop and Node Host. */
 import path from 'node:path';
 import type { activeOwnerScopeKey } from '../appSessionState.js';
 import type { CodexThreadLocations } from './codex-thread-locations.js';

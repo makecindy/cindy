@@ -18,7 +18,6 @@ const absolutePath = bounded(32768);
 const name = bounded(200);
 const catalogScope = choice('market', 'team');
 const published = { name: bounded(128), version: optional({ type: 'string', maxLength: 128 }), catalogScope: optional(catalogScope) } as const;
-// Native market browsing ignores unknown scopes and uses the default catalog.
 const browsePublished = { name: text, version: optional(text), catalogScope: optional(json) } as const;
 const entity = { absolutePath, skillId: optional(bounded(512)) } as const;
 const fileEntry = object({ name: text, kind: choice('file', 'dir') });
@@ -59,9 +58,6 @@ const installResult = result({ name: optional(text), version: optional(text), ab
   replacedBackupPath: optional(text), errorCode: optional(text), message: optional(text), description: optional(text) });
 const installDestination = { installPath: optional(absolutePath), force: optional(boolean), destinationGrantToken: optional(bounded(64)) };
 const usage = object({ name, mdPath: optional(absolutePath) });
-// Desktop sends the raw renderer shape: a slug may be a string or an object with catalogScope.
-// Its market service normalizes the list and chunks upstream calls (100 each), so the wire has no
-// per-array cap; the Host request body limit bounds how many refs one call can carry.
 const syncRef = { type: 'oneOf', variants: [
   object({ slug: bounded(128), catalogScope: optional(catalogScope) }),
   bounded(128),
@@ -83,15 +79,12 @@ const publishFields = {
   tags: optional(slugs), changelog: optional(shortText),
 };
 
-/** Native windows use the generic route. The browser shim does not expose these channels. */
 export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:cancel-install', access: 'write', params: [object({ name })], result: result({}) },
   { ...write, channel: 'skillhub:cancel-publish', params: [], result: result({}) },
   { ...read, channel: 'skillhub:compare-published', params: [object({ ...entity, includeDiff: optional(boolean) })],
     result: object({ status: choice('same', 'different', 'not-owner', 'unavailable'), reason: optional(choice('service')),
       version: optional(text), pending: optional(boolean), localChanges: optional(text), changes: optional(array(fileChange)) }) },
-  // Both commands mutate the Hub and keep a receipt when the answer is lost, so a
-  // dropped reply is an unknown outcome rather than a connection failure.
   { ...write, channel: 'skillhub:delete-published', awaitsAcceptedWork: true,
     params: [object(publishedWrite)], result: cloudWriteResult },
   { ...read, channel: 'skillhub:get-folder-hash', params: [object({ absolutePath })],
@@ -116,8 +109,6 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:info', params: [object({ name: text, catalogScope: browsePublished.catalogScope })],
     result: marketResult({ info: optional(marketSkill), deleted: optional(boolean) }) },
   { ...read, channel: 'skillhub:install', access: 'write',
-    // The download budget covers queueing and all three attempts. Leave a
-    // further minute for Hub metadata, staging and the local transaction.
     timeoutMs: HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS + 60_000, awaitsAcceptedWork: true, params: [object({
     ...installDestination, ...browsePublished, name, skipBackup: optional(boolean),
   })], result: installResult },

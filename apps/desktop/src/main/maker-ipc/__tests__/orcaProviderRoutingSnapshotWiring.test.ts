@@ -33,7 +33,6 @@ describe('Orca provider routing snapshot wiring', () => {
     expect(wiring).toContain('getCatalog: getActiveCatalog');
     expect(routingSource).toContain('waitForDiscovery: true');
     expect(registerSource).toContain('getProviderRoutingContext: async (agent, remoteHostId, agentDeviceId) => agentDeviceId && !remoteHostId');
-    // lead 的 Agent 在另一台电脑运行时按那台的目录；其余与原来一致。
     expect(registerSource).toContain("deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code')");
     expect(registerSource).toContain('sshCodexWorkerRoutingContext(await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders))');
   });
@@ -52,7 +51,6 @@ describe('Orca provider routing snapshot wiring', () => {
     expect(lazyResume).toContain('...(dbRow.providerId ? { providerId: dbRow.providerId } : {})');
   });
 
-  // 位置(agent_device_id)与执行配置一起在同一次解析里校验，失败时不留 worktree。
   it('validates explicit execution config and agent location before allocating a handoff worktree', () => {
     const start = registerSource.indexOf('async function sendToSessionInternal(params: {');
     const end = registerSource.indexOf('const newTitle =', start);
@@ -97,7 +95,6 @@ describe('Orca provider routing snapshot wiring', () => {
     for (const agent of ['pi', 'codex'] as const) {
       expect(routing.availability[agent].some((provider) => provider.id === 'anthropic' || provider.id === account.id)).toBe(false);
     }
-    // 远端任务不能用 Claude 订阅(它只在本机 Claude Code 的登录里),SSH worker 不选它。
     expect(routing.availability['claude-code'].find((provider) => provider.id === 'anthropic')?.localOnlyForSsh).toBe(true);
   });
 
@@ -168,8 +165,6 @@ describe('Orca provider routing snapshot wiring', () => {
 });
 
 describe('localAvailableModels (#6970)', () => {
-  // Automation model discovery previously discarded pricing/effort data before it
-  // reached tools. Same-id routes must retain their own rates; no credentials cross.
   it.each(['claude-code', 'codex', 'pi'] as const)('preserves source-specific prices and known/unknown efforts for %s automation discovery', async (agent) => {
     const base = BUNDLED_CATALOG.providers.find(p => p.id === 'xd')!;
     const seed = base.models.pi![0]!;
@@ -223,7 +218,6 @@ describe('localAvailableModels (#6970)', () => {
       (_agent, model) => (model === 'codex/gpt-6.1-sol' ? 'chatgpt' : null),
       'claude-code',
     );
-    // 提供商被关后只剩目录骨架的模型(providers 会是空)不能再暴露给 Lead。
     expect(models).toEqual([
       {
         id: 'codex/gpt-6.1-sol',

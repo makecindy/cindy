@@ -151,7 +151,6 @@ function ThreadRow({
   );
 }
 
-/** Quiet in-group 话题 index sheet on mobile (mirrors Desktop's ChatThreadListPanel). */
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
 
@@ -485,7 +484,6 @@ export function BotGroupThreadListSheet({
       scheduleAfterRateLimit();
       return;
     }
-    // Fixed coalescing deadline: keep an already-armed timer so continuous bursts cannot starve refreshes.
     if (liveRefreshTimerRef.current) return;
     liveRefreshTimerRef.current = setTimeout(() => {
       liveRefreshTimerRef.current = null;

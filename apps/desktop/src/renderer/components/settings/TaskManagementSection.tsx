@@ -78,8 +78,6 @@ export function TaskManagementSection() {
         setDaysText(String(result.days));
         setCustom(false);
       }
-      // The host broadcasts the committed rule change to this window too.
-      // Its onChanged handler reloads settings without scanning task counts.
     } catch {
       if (owner === generation.current) toast.error(t('taskManagement.saveFailed'));
     } finally {

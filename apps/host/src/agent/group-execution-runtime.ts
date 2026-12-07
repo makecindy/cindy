@@ -32,7 +32,6 @@ import { hostBlobStore } from '../media-store.js';
 
 type Runtime = HostGroupExecutionBindings['runtime'];
 
-/** Launch the same group-lane rows through the Host's model admission and durable Agent queue. */
 export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, ports: {
   input: {
     dispatchGroup(input: Parameters<Runtime['dispatch']>[0], current: () => void): ReturnType<Runtime['dispatch']>;
@@ -94,7 +93,6 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       return prepared.ok ? { ok: true, sessionId: prepared.sessionId, workingDir: prepared.meta.path, branch: prepared.meta.branch } : prepared;
     },
     git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000 })).stdout,
-    // G1 room management has no corresponding local-folder deletion on the Host.
     async trashItem() { throw new Error('CLOUD_GROUP_FOLDER_TRASH_UNAVAILABLE'); },
   });
   const readTask = async (id: string) => {
@@ -164,9 +162,9 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   return { local, runtime, decidePlan: ports.decidePlan, prepareAttachments: attachments.prepare,
     companion: {
       installConfirmed: ports.companionCanClaim,
-      isShadowed: () => false, // canRun combines installation confirmation and shadowing.
-      isDirectRoom: () => false, // existing canonical companion runtime owns 1:1 execution.
-      receivePrivateReport: async () => false, // personal AI reply mode is not enabled.
+      isShadowed: () => false,
+      isDirectRoom: () => false,
+      receivePrivateReport: async () => false,
       kickMirror: () => {},
     },
     projects: {

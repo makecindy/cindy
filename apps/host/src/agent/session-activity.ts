@@ -5,12 +5,6 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 
 const log = createLogger('localDb/sessions');
 
-/**
- * The task list's activity time, as the desktop's touchSessionActivityInDb (localDb/ipc/sessions.ts): the
- * same write (localDb/sessionActivityWrite.ts, only forward), skipped while ended writes are suppressed,
- * owned by the account that started it, and the same patch to the clients ({ lastActivityAt, updatedAt },
- * as broadcastSessionPatched sends it). A failure is logged and swallowed, as there.
- */
 export function createHostSessionActivity(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
   publish: (event: { type: 'session_changed'; sessionId: string; patch: Record<string, string> }) => void;

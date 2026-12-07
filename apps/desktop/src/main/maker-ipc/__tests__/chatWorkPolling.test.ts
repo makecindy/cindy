@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred, type WorkActor, type WorkAvailability } from '../chatWorkPolling.js';
 
-// Invariants of the public scheduler: only discovery batches, no cross-actor
-// promise barrier, stale read protection and one immediately shared gate.
 const deferred = <T>() => {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
@@ -70,9 +68,6 @@ it('accepts a healthy actor result while another claim and another busy scan rem
   expect(f.accept).toHaveBeenCalledWith({ actor: 'actor-1' });
 });
 
-// #10454: a busy actor takes only named work, so work whose notice was lost waited until it went idle.
-// One that asks for it is probed beside its scans at most every 30 s, reporting pending work instead of
-// claiming the oldest; other busy actors are not probed.
 it('probes a busy actor that asks for it at most every 30 s and reports pending work without a broad claim', async () => {
   const f = fixture(2);
   f.actors.forEach(actor => { actor.busy = true; });
@@ -151,7 +146,6 @@ it('bounds a broad claim wake and lets only one request through after a 429 cool
   await vi.advanceTimersByTimeAsync(1);
   expect(attempts).toHaveLength(5);
 
-  // Repeated wakes and ticks cannot send another claim while the account is testing recovery.
   f.poller.wake();
   await vi.advanceTimersByTimeAsync(3_000);
   expect(attempts).toHaveLength(5);

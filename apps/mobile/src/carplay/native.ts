@@ -39,8 +39,6 @@ export type NativeCarPlay = {
   addListener(event: 'connection', callback: (value: Connection) => void): { remove(): void };
   addListener(event: 'command', callback: (value: { scope: string; action: string }) => void): { remove(): void };
 };
-// Keep Expo's native runtime out of Android/Web module evaluation. Secure storage
-// imports this boundary during app bootstrap, including on platforms without CarPlay.
 export const native = Platform.OS === 'ios'
   ? (require('expo-modules-core') as typeof import('expo-modules-core'))
     .requireOptionalNativeModule<NativeCarPlay>('CindyCarPlay')

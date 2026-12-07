@@ -55,39 +55,21 @@ import type {
   SessionRemovalAdvanceOptions,
 } from '@/session/sessionRemovalNavigation';
 
-/** Suppress phantom swipe haptics if a retried RPC only settles long after the gesture. */
 const SWIPE_HAPTIC_FRESH_MS = 4_000;
 
-/**
- * 首页与设备详情共用的任务行写回 / 滑动 / 选项菜单 / 重命名。
- * 写序契约与原先首页 patchHomeSession 一致:字段级 LatestWriteGuard + 串行队列 +
- * 乐观 patch + 失败按字段回滚。守卫与队列是 app 级单例,跨页共享。
- */
-/**
- * animateListChange:列表页传入的过渡入口(listDisclosureTransition 的 run)。归档 / 置顶
- * 这类会让行移走或移位的乐观写入与失败回滚经它落地,行的移动与列表让位带动画;
- * 不传时直接写入。
- */
 export function useSessionListActions(options?: {
   animateListChange?: (apply: () => void) => void;
   preferredRpcDeviceId?: string;
   forkNavigation?: { scope: string; open(session: RemoteSession): void };
-  /** Whether an active automation is bound to the task (inbox Done then only marks it read). */
   hasActiveAutomation?: (session: RemoteSession) => boolean;
-  /** Enables offline queuing for inbox Complete / Snooze actions when the owning computer is offline. */
   inboxMode?: boolean;
-  /** Optional live getter when caller declares inbox mode after this hook. */
   isInboxMode?: () => boolean;
-  /** Signed-in user ID used to persist queued offline inbox intents per account. */
   userId?: string;
-  /** Returns true when the task's owning computer is currently known to be offline. */
   isDeviceOffline?: (deviceId: string) => boolean;
-  /** Snapshots dual-pane list order before removing/completing a task and returns a paired commit/cancel handle. */
   prepareSessionRemovalAdvance?: (
     session: RemoteSession,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
-  /** Called when explicit mark-read settles while unchanged so caller can drop local unread schedule badges without flicker. */
   onMarkedRead?: (sessionId: string, runIds: readonly string[]) => void;
 }) {
   const animateListChange = options?.animateListChange;
@@ -117,7 +99,6 @@ export function useSessionListActions(options?: {
     getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLink();
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
-  /** Where the options sheet was opened; undefined keeps the list mode's default. */
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
   const [renameSessionTarget, setRenameSessionTarget] = useState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
@@ -175,7 +156,6 @@ export function useSessionListActions(options?: {
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
-    // Snooze and archive timestamps are host-derived; mask, settle and roll them back with status.
     const localPatch = patch.status !== undefined
       ? {
           ...patch,
@@ -192,7 +172,6 @@ export function useSessionListActions(options?: {
         ? { ...patch, snoozedAt: patch.snoozedUntil === null ? null : new Date().toISOString() }
         : patch;
     const fields = Object.keys(localPatch);
-    // 预检只取代旧预检、观察 status；取消时不能作废此前仍在重试的元数据写。
     let write = prepare
       ? sessionMetaWriteGuard.begin(session.id, ['archive-preflight'], ['status'])
       : sessionMetaWriteGuard.begin(session.id, writeGuardFields(localPatch));
@@ -241,7 +220,6 @@ export function useSessionListActions(options?: {
           remoteSessionStore.requestReseed(shardId);
           return false;
         }
-        // 只有确认后才取代全部元数据写，并真正移除详情/清理消息。
         write = sessionMetaWriteGuard.begin(session.id, writeGuardFields(localPatch));
       }
       if (patch.status !== undefined || patch.pinnedAt !== undefined || patch.snoozedUntil !== undefined) await updateList(applyOptimistic);
@@ -261,8 +239,6 @@ export function useSessionListActions(options?: {
             ? { preSend: assertStillLatest, onRequestWritten: onDispatched }
             : { preSend: assertStillLatest },
         ).catch((error: unknown) => {
-          // patch-meta's missing database row is distinct from a hidden resource
-          // or an unconfirmed write. Only the row's own Host can settle its mirror.
           if (removing && rpcDeviceId === (session.canonicalDeviceId || shardId)
               && isMissingRemoteSessionRow(error)) {
             missingTargetError = error;
@@ -309,7 +285,6 @@ export function useSessionListActions(options?: {
             remoteSessionStore.requestReseed(shardId);
             return false;
           }
-          // 先释放本笔在途登记:upsertDeviceSession 会挡掉 status 在途、已被乐观移出的行。
           restoreSession(reseed);
         } else {
           const rollback = () => {
@@ -322,7 +297,6 @@ export function useSessionListActions(options?: {
             );
             remoteSessionStore.requestReseed(shardId);
           };
-          // 置顶失败回滚同样会让行移位。
           if (fields.includes('pinnedAt') && animateListChange) animateListChange(rollback);
           else rollback();
         }
@@ -404,7 +378,6 @@ export function useSessionListActions(options?: {
     return Boolean(devices && isDeviceOfflineRef.current?.(devices.rpcDeviceId));
   }, [preferredRpcDeviceId]);
 
-  // 归档预检提示 active 自动化后续会恢复原任务；沿用乐观归档事务，取消时恢复行。
   const runSwipeAction = useCallback((
     session: RemoteSession,
     action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
@@ -465,7 +438,6 @@ export function useSessionListActions(options?: {
       }
       return;
     }
-    // Inbox Done is one tap: it archives without the automation reminder (quiet runs re-archive).
     void patchSession(
       session,
       swipeActionPatch(action),
@@ -481,7 +453,6 @@ export function useSessionListActions(options?: {
         return isLatest() && confirmArchiveWithSchedules(t, names);
       } : undefined,
       () => {
-        // Reset freshness after any confirmation dialog so user reading time does not suppress feedback.
         haptic.resetFreshness();
         options.onApplied?.();
       },
@@ -674,8 +645,6 @@ export function useSessionListActions(options?: {
       return;
     }
     if (action === 'rename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake' || action === 'aiRename') {
-      // Android Compose BottomSheet、iOS Expo BottomSheet、系统 Alert 都不能在 Sheet
-      // dismiss 过程中再 present,否则会被吞掉或压在后面。归档可能弹自动化确认,同样延后。
       pendingSheetActionRef.current = () => applySessionSheetAction(session, action);
       return;
     }
@@ -717,8 +686,6 @@ export function useSessionListActions(options?: {
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
     const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     const owner = device && !isSharedTaskPeer(device.rpcDeviceId) && captureMobileRemoteControlScope(device.rpcDeviceId);
-    // Reopening another menu, revisiting a device or losing the account grant
-    // supersedes native callbacks captured when this menu was first shown.
     const current = (): boolean => forkMenuScope.current === current && forkViewRef.current === forkView
       && !!owner && owner() && !getMobileAuthOwner().switching;
     forkMenuScope.current = owner && forkNavigationRef.current ? current : null;
@@ -736,7 +703,6 @@ export function useSessionListActions(options?: {
     const session = snoozeSessionTarget;
     if (!session) return;
     setSnoozeSessionTarget(null);
-    // Present any save error only after the native sheet has finished dismissing.
     pendingSnoozeActionRef.current = () => {
       if (isInboxModeRef.current() && isSessionHostOffline(session)) {
         void applyOfflineInboxAction(session, 'snooze', until);
@@ -790,7 +756,6 @@ export function useSessionListActions(options?: {
           onDispatched
             ? {
                 preSend: () => {
-                  // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
                   if (!isCurrent()) throw superseded;
                 },
                 onRequestWritten: () => {
@@ -799,7 +764,6 @@ export function useSessionListActions(options?: {
               }
             : {
                 preSend: () => {
-                  // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
                   if (!isCurrent()) throw superseded;
                 },
               },
@@ -812,12 +776,8 @@ export function useSessionListActions(options?: {
         if (!isCurrent()) throw superseded;
         throw err;
       }) : Promise.resolve();
-    // Clear attention last: its normal relay echo must not invalidate this gesture's schedule reads.
-    // A schedule lookup failure still permits the independent attention write, and remains reportable.
     const attentionRead = scheduleRead.catch(() => undefined)
       .then(() => maker.clearSessionAttention(session.id, 'explicit')).catch((err: unknown) => {
-        // Older Hosts lack this channel; schedule-read has already been attempted.
-        // Rethrow superseded so callers (haptics / inbox clear) see a cancelled receipt without alerting.
         if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
       });
     return Promise.all([scheduleRead, attentionRead]).then(
@@ -828,8 +788,6 @@ export function useSessionListActions(options?: {
             if (currentActivity === activityAtSwipe) {
               remoteSessionStore.clearSessionAttentionIfUnchanged?.(session.id, activityAtSwipe);
             }
-            // The normal `attention=false` relay echo often deletes liveActivity before the RPC
-            // resolves; still clear local schedule unread state as long as no newer run/activity started.
             if (markedRunIds?.length && (currentActivity === activityAtSwipe || currentActivity === null)) {
               onMarkedReadRef.current?.(session.id, markedRunIds);
             }
@@ -854,9 +812,6 @@ export function useSessionListActions(options?: {
     });
   }, [createSwipeHapticReceipt, executeMarkSessionRead]);
 
-  // Reading never settles a task: Done on a task that stays open records the handled time on its
-  // computer, which stamps its own clock. A host that predates the field reports none; reading
-  // still settles its tasks, so nothing is written there.
   const recordInboxHandled = useCallback(async (session: RemoteSession): Promise<boolean> => {
     if (session.inboxHandledAt === undefined) return true;
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
@@ -883,9 +838,6 @@ export function useSessionListActions(options?: {
     }
   }, [invoke, preferredRpcDeviceId, t]);
 
-  // Done settles this round without archiving a pinned task or recycling an automation's worktree.
-  // Committed rows disappear in place (never bouncing back to 0 like a canceled swipe); only
-  // failures or still-waiting rows close back.
   const completeSession = useCallback((session: RemoteSession) => {
     const closeRow = swipeRegistry.captureSessionRowClose(session.id);
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
@@ -898,8 +850,6 @@ export function useSessionListActions(options?: {
     const isWaitingForInteraction =
       remoteSessionStore.getSessionLiveActivity?.(session.id)?.phase === 'needs-interaction';
     const isSnoozed = taskSnoozeUntil(session) > Date.now();
-    // Mark-read alone does not clear `needs-interaction` or `snoozedUntil`, so a pinned /
-    // active-automation row in those states stays mounted and must close after settling.
     const staysInCurrentListOnRead = isWaitingForInteraction || isSnoozed;
     const beginInboxPreview = () => {
       if (staysInCurrentListOnRead) {
@@ -947,8 +897,6 @@ export function useSessionListActions(options?: {
         });
       return;
     }
-    // An Orca Lead's active Worker may sit outside the 200-row home window; check authoritatively
-    // before archiving so inbox Done cannot mis-archive a Lead with an active Worker automation.
     if (session.orcaRole === 'lead') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
       if (devices) {

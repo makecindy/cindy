@@ -17,8 +17,6 @@ const LEADING_WIDTH = SIZE * 2 + GAP * 3;
 const TRAILING_WIDTH = SIZE + GAP * 2;
 const TWO_ACTION_TRAILING_WIDTH = SIZE * 2 + GAP * 3;
 
-/** Android project headers share task/device-row scroll arbitration, not RNGH's
- * ReanimatedSwipeable (which does not expose a vertical failure threshold). */
 export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   projectKey, registry, onNewTask, onOpenTasks, onSearch, onSettings, children,
 }: {
@@ -73,13 +71,10 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   return <ClassicSwipeable ref={methods} testID={`home.projectSwipe.${projectKey}`}
     containerStyle={styles.surface} childrenContainerStyle={styles.surface}
     hitSlop={{ left: -spacing.xl, right: -edgeInset }} overshootLeft={false}
-    // Stretching the trailing pill animates width, which RN's native driver cannot run.
     useNativeAnimations={false}
     onSwipeableOpenStartDrag={() => registry.onRowOpen(rowKey, close)}
     onSwipeableClose={() => registry.onRowClose(rowKey)}
     onSwipeableWillOpen={direction => {
-      // Classic directions name the exposed panel, opposite RNGH3's movement.
-      // Read release position, never the maximum distance reached while dragging.
       const value = translation.current?.__getValue?.();
       if (direction === 'right' && typeof value === 'number' && -value >= fullSwipeThreshold) run(onNewTask);
     }}

@@ -1,13 +1,9 @@
-/** Discovery may be batched. Lease acquisition stays an independent operation per actor. */
-export interface WorkActor { id: string; busy: boolean; ready: boolean;
-  /** Probed while busy too: only a notice tells it of work in its other rooms. */
-  probeWhileBusy?: boolean }
+export interface WorkActor { id: string; busy: boolean; ready: boolean; probeWhileBusy?: boolean }
 export interface WorkAvailability { botId: string; pending: boolean; enabled: boolean }
 export interface WorkError { status?: number; retryAt?: number }
 
 const MAX_PARALLEL_ACTIONS = 4;
 const RATE_LIMIT_RECOVERY_MS = 15_000;
-/** Finds work whose notice never came well before the server ends it unclaimed (about 2 min in field reports). */
 const BUSY_PROBE_MS = 30_000;
 
 export class WorkRequestDeferred extends Error {
@@ -18,11 +14,8 @@ export function chatWorkBackoffMs(failures: number): number {
   return Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
 }
 
-/** Account/endpoint-wide admission. Observed restrictions take effect immediately. */
 export function createWorkRequestGate(errorInfo: (error: unknown) => WorkError) {
   let until = 0, holds = 0, rateLimitUntil = 0;
-  // A refresh is an in-flight auth barrier, not a failed request. Keep a finite
-  // wake deadline while held; the regular tick resumes promptly after release.
   const deadline = () => holds ? Math.max(until, Date.now() + 60_000) : until;
   return {
     get until() { return deadline(); },
@@ -57,7 +50,6 @@ export function createChatWorkPolling<E>(deps: {
   probe(ids: string[]): Promise<WorkAvailability[]>;
   claim(id: string): Promise<E | null>;
   scan(id: string): Promise<void>;
-  /** The server holds work for a busy actor that its scan may not know of. */
   unnoticed(id: string): void;
   accept(execution: E): void;
   empty(id: string): void;
@@ -65,9 +57,7 @@ export function createChatWorkPolling<E>(deps: {
   failed(error: unknown, phase: 'probe' | 'claim' | 'scan'): void;
 }) {
   const states = new Map<string, State>();
-  // A read-only probe does not reserve an actor: a new wake may claim immediately.
   const probing = new Set<string>();
-  // Claim and busy scan are mutually exclusive for one actor, never across actors.
   const acting = new Set<string>();
   let probes = 0, closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,7 +111,7 @@ export function createChatWorkPolling<E>(deps: {
         if (!current()) return;
         if (execution) {
           value.misses = 0; value.next = 0;
-          deps.accept(execution); // independent response; no sibling barrier
+          deps.accept(execution);
         } else idle(actor.id, revision, false);
       }
       if (current()) { value.actionFailures = 0; value.actionAfter = 0; }
@@ -140,7 +130,6 @@ export function createChatWorkPolling<E>(deps: {
         const value = state(item.botId);
         if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
         if (actor.busy) {
-          // Only named executions are taken while busy, so this never starts a second turn in a conversation.
           value.probeFailures = 0; value.probeAfter = 0;
           if (item.enabled && item.pending) deps.unnoticed(actor.id);
           continue;
@@ -150,7 +139,6 @@ export function createChatWorkPolling<E>(deps: {
         if (!item.enabled) { value.next = Date.now() + 2_000; deps.disabled(actor.id); }
         else if (!item.pending) idle(actor.id, value.revision, true);
         else if (Date.now() >= value.actionAfter) {
-          // A confirmed actor stays ready while the account's action budget is full.
           value.available = true;
           value.next = 0;
           act(actor);
@@ -158,8 +146,6 @@ export function createChatWorkPolling<E>(deps: {
       }
     })().catch(error => {
       if (!current()) return;
-      // A missing read-only endpoint has no ambiguous mutations. Legacy claims
-      // can proceed after the adapter disables probing.
       if (!deps.canProbe()) return;
       for (const id of ids) if (state(id).revision === revisions.get(id) && !acting.has(id)) failed(id, error, 'probe');
     }).finally(() => { probes--; ids.forEach(id => probing.delete(id)); schedule(); });
@@ -172,7 +158,6 @@ export function createChatWorkPolling<E>(deps: {
     for (const actor of deps.actors()) {
       const value = state(actor.id);
       if (!actor.ready) continue;
-      // Read-only, so it runs beside the actor's own scan.
       if (actor.busy && actor.probeWhileBusy && deps.canProbe() && !probing.has(actor.id)
         && Date.now() >= Math.max(value.probeAfter, value.probedAt + BUSY_PROBE_MS)) candidates.push(actor.id);
       if (acting.has(actor.id)) continue;
@@ -189,7 +174,6 @@ export function createChatWorkPolling<E>(deps: {
   }
   return {
     tick: () => pump(),
-    /** A work hint bypasses idle delay, but never request failure/auth backoff. */
     wake(ids?: string[]) {
       for (const id of ids ?? deps.actors().map(actor => actor.id)) {
         const value = state(id);
@@ -199,7 +183,6 @@ export function createChatWorkPolling<E>(deps: {
       }
       schedule(Date.now() + 250);
     },
-    /** Registry/connection changes invalidate stale probes without inventing work. */
     reset() {
       for (const value of states.values()) {
         value.revision++; value.misses = 0; value.available = false;

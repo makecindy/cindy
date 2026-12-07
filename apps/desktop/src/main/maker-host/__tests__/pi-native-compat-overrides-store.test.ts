@@ -19,8 +19,6 @@ afterAll(() => {
   for (const dir of fixtureDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 beforeEach(() => {
-  // Each case needs its own lock path: a killed child can leave an advisory
-  // record that Windows cannot reclaim within the next case's wait budget.
   root.path = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-compat-'));
   fixtureDirs.push(root.path);
   file = path.join(root.path, 'pi-native-compat-overrides.json');
@@ -81,9 +79,6 @@ describe('learned cache compatibility', () => {
   });
   it('allows precise reset by removing an entry and observes file replacement', async () => {
     await record('a', 'model', fix, a);
-    // Writers replace this file by rename, often within one filesystem mtime
-    // tick. Pin both mtimes and match the size so the replacement differs only
-    // by file identity.
     const tick = new Date(Math.floor(Date.now() / 1000) * 1000);
     fs.utimesSync(file, tick, tick);
     expect(read('a', 'model', a)).toEqual(fix);
@@ -102,9 +97,6 @@ describe('learned cache compatibility', () => {
 });
 
 
-// Real child processes execute the production bridge wrapper. A controlled
-// rename barrier holds one writer after its disk read, reproducing lost updates
-// without relying on scheduler timing; the other writer must observe the lock.
 function cacheProcess(id: string, options: {
   pause?: boolean; failWrite?: boolean; failRelease?: 'once' | 'held'; releaseOnContention?: string;
 } = {}) {
@@ -255,9 +247,6 @@ describe('native and Desktop cache writers share one lock', () => {
       if (second) {
         await other;
         await second.event('lock-contended');
-        // Let persistence settle before the parent processes the barrier. The
-        // contender releases it directly on EEXIST: a busy parent must not keep
-        // the first writer locked past the native persistence retry budget.
         await second.event('persistence-idle');
       } else await vi.waitFor(() => expect(attempted).toBe(true));
       spy.mockRestore();
@@ -279,15 +268,9 @@ describe('native and Desktop cache writers share one lock', () => {
         expect(status.held).toBe(true);
         native.send('start');
         expect((await native.event('success')).events).toEqual(['done']);
-        // Actual Desktop writer queues behind this same lock, as does native.
         expect(fs.existsSync(file)).toBe(false);
       });
       expect(await record('desktop', 'other', fix, b)).toBe(true);
-      // Native retries the lock for 1s, then keeps the learning in memory for
-      // the next user message. This lock was held until the parent observed
-      // success, which a loaded runner can delay past that budget, so let the
-      // bounded attempt settle and start the next message: either path must
-      // merge with Desktop's record rather than replace it.
       await native.event('persistence-idle');
       native.send('next');
       expect((await native.event('next')).sent).toEqual([{ model: 'waiting' }]);
@@ -326,8 +309,6 @@ describe('native and Desktop cache writers share one lock', () => {
       if (credential === 'malformed') fs.writeFileSync(marker, '{bad-json');
       if (credential === 'oversized') fs.writeFileSync(marker, JSON.stringify({ gateFile: path.basename(gate!), nonce: held.nonce, padding: 'x'.repeat(4096) }));
       if (credential === 'directory') { fs.rmSync(marker); fs.mkdirSync(marker); }
-      // The Desktop process remains alive, and its own production release
-      // function, rather than this fixture, minted the original credential.
       await native.event('ready'); native.send('start');
       const first = await native.event('success');
       expect(first.events).toEqual(['done']); expect(first.calls).toBe(2);
@@ -361,8 +342,6 @@ describe('native and Desktop cache writers share one lock', () => {
       if (failRelease === 'held') {
         await native.event('persistence-idle');
         expect(fs.existsSync(file + '.lock')).toBe(true);
-        // The successful learning is already durable, so there is no memory
-        // write to incidentally clean up this owner's abandoned lock.
         native.send('next');
         const next = await native.event('next');
         expect(next.events).toEqual(['done']); expect(next.calls).toBe(3);
@@ -385,7 +364,6 @@ describe('native and Desktop cache writers share one lock', () => {
       const result = await native.event('success');
       expect(result.events).toEqual(['done']); expect(result.calls).toBe(2);
       if (failure === 'corrupt') expect(fs.readFileSync(file, 'utf8')).toBe('{bad-json');
-      // Wait until the bounded lock attempt ends before allowing persistence.
       if (failure === 'busy') await native.event('persistence-idle');
       fs.rmSync(file + '.lock', { force: true });
       if (failure === 'corrupt') fs.rmSync(file);

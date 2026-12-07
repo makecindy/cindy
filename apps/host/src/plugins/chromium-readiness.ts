@@ -37,15 +37,12 @@ const versionMismatch: HostChromiumReadiness = {
 };
 
 export function resolveHostChromiumExecutable(packaged: boolean, bundled: string | null): string | null {
-  // Only the administrator's root-owned AppArmor policy can grant userns to a
-  // path. Changing this preference does not move that permission to another executable.
   const configured = process.platform === 'linux' ? process.env.CINDY_HOST_CHROMIUM_EXECUTABLE?.trim() : undefined;
   return packaged ? (bundled ? configured || bundled : null) : chromium.executablePath();
 }
 
 async function matchesRelease(executable: string, { inventory, entry }: NonNullable<ChromiumProbeOptions['release']>) {
   try {
-    // The release builder always writes POSIX separators in the inventory.
     const expected = JSON.parse(await readFile(inventory, 'utf8'))[entry.replaceAll('\\', '/')];
     if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return false;
     if (!(await stat(executable)).isFile()) return false;
@@ -72,8 +69,6 @@ async function appArmorRestrictsUserns() {
   return (await readFile('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8')).trim() === '1';
 }
 
-/** One probe per Host process. The same executable and OS sandbox are used
- * for package delivery and plugin pages. No plugin code runs in the probe. */
 export function createHostChromiumProbe(options: ChromiumProbeOptions, deps: ChromiumProbeDeps = {}) {
   let result: Promise<HostChromiumReadiness> | undefined;
   const launch = deps.launch ?? (opts => chromium.launch(opts));

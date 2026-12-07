@@ -1,11 +1,3 @@
-/**
- * reconcileMineRegistry.ts — one-time repair for local registry ownership.
- *
- * This path reconciles ownership metadata from the server. It intentionally
- * does not update an existing install's version: version is coupled to the
- * local folder contents and folderHash, so silently copying server latestVersion
- * would hide the "another device published a newer version" state.
- */
 import { computeFolderHash } from './folderHash';
 import { createLogger } from '../logger';
 import { registryService } from './registry';
@@ -44,7 +36,7 @@ export async function reconcileMineRegistry(
       check?.();
       if (existing) {
         const needsAuthorId = existing.authorId !== item.authorId && item.authorId !== '';
-        const needsOrigin = !existing.origin; // Only fill missing origin; don't turn installed into published.
+        const needsOrigin = !existing.origin;
         if (!needsAuthorId && !needsOrigin) continue;
         await registryService.updateInstall(item.name, item.absolutePath, {
           ...(needsAuthorId ? { authorId: item.authorId } : {}),
@@ -55,10 +47,6 @@ export async function reconcileMineRegistry(
         continue;
       }
 
-      // Completely missing record: legacy hand-written published skill. Use
-      // server latestVersion to create the initial registry baseline. When
-      // server folderHash is available, keep it as the baseline so a stale or
-      // locally edited folder does not get silently marked clean.
       if (!item.version) continue;
       const folderHash = item.folderHash
         ?? (await computeFolderHash(item.absolutePath).catch(() => null))

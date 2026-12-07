@@ -12,7 +12,6 @@ export function isImagePath(filePath: string): boolean {
   return IMAGE_EXTS.has(extname(filePath));
 }
 
-/** ImageLightbox 能直接渲染的文件类型；SVG 保持文本编辑语义，但可单独预览。 */
 export function isLightboxImagePath(filePath: string): boolean {
   return LIGHTBOX_IMAGE_EXTS.has(extname(filePath));
 }

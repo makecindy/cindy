@@ -6,7 +6,6 @@ import { isShortQuotaWindow } from "@cindy/maker-shared/quota-pool-math";
 import type { MobileModelPricingMap } from "@/device-link/mobileMakerTransport";
 import { isMobileSourceRouteProviderId } from "./sourceRouteProviders";
 
-/** Desktop priceTierOf: standard USD output price; discounts do not change the tier. */
 export function mobileCostMarks(
   provider: ProviderView | undefined,
   model: string,
@@ -24,7 +23,6 @@ export function mobileCostMarks(
 }
 export type QuotaSource = "codex" | "claude" | "xai";
 export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
-  // Synthetic source-route picker entries (`sroute:*`) never own a per-provider account or quota endpoint.
   if (isMobileSourceRouteProviderId(p.id)) return null;
   if (
     !p.connected ||
@@ -34,8 +32,6 @@ export function mobileQuotaSource(p: ProviderView): QuotaSource | null {
     (p.access && p.access.kind !== "subscription")
   )
     return null;
-  // Providers Cindy creates for subscription accounts (`openai-sub-*` / `anthropic-sub-*`) copy
-  // the built-in entry without its id or a native marker; `subscriptionPool` identifies them.
   if (p.id === "openai" || p.auth.native === "codex" || p.subscriptionPool === "openai") return "codex";
   if (p.auth.native === "claude" || p.subscriptionPool === "anthropic") return "claude";
   if (p.auth.native === "xai") return "xai";
@@ -46,19 +42,12 @@ const WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
 export interface MobileWeeklyQuota {
   remaining: number;
   resetsAt: number | null;
-  /** Known window length for capping the countdown; null when resetsAt may not be weekly (xAI). */
   windowMinutes: number | null;
-  /** Present only when a live shorter window (e.g. 5h) throttles below the weekly remaining %. */
   cycleRemaining?: number;
-  /** The weekly window's own reset while `resetsAt` counts down the shorter window. */
   cycleResetsAt?: number | null;
   shortThrottled?: boolean;
 }
 
-/**
- * What the "use freely" check reads: the cycle's remaining and its own reset, never the 5h
- * window a throttled reading shows.
- */
 export function mobileCycleQuota(
   quota: Pick<MobileWeeklyQuota, "remaining" | "resetsAt" | "cycleRemaining" | "cycleResetsAt" | "shortThrottled">,
 ): { remaining: number; resetsAt: number | null } {
@@ -122,7 +111,6 @@ export function mobileWeeklyQuota(
       return null;
     used = data.creditUsagePercent;
     resets = data.resetsAt;
-    // resetsAt may fall back to a non-weekly period end.
     windowMinutes = null;
   }
   if (typeof used !== "number" || !Number.isFinite(used)) return null;
@@ -156,12 +144,6 @@ export function mobileWeeklyQuota(
     windowMinutes,
   };
 }
-/**
- * Match Desktop compactQuotaCountdown: one unit, rounded up; expired stays unknown.
- * A known windowMinutes caps the countdown: right after a reset, server rounding or
- * clock skew can put resetsAt slightly past now + window, and rounding up would read
- * "8d" for a 7-day window.
- */
 export type QuotaTimeUnit = 'day' | 'hour' | 'minute' | 'second';
 export function quotaCountdown(reset: number, now: number, unitLabel: (unit: QuotaTimeUnit) => string = unit => ({day:'d',hour:'h',minute:'m',second:'s'})[unit], windowMinutes?: number | null): string | null {
   if (!Number.isFinite(reset) || reset <= 0) return null;
@@ -186,7 +168,6 @@ const CANONICAL_BRAND_BY_LOWER: Readonly<Record<string, (typeof GENERATED_SUBSCR
 };
 const GENERATED_EMAIL_NAME_PATTERN = /^(openai|anthropic|claude|xai|grok)\s*·\s*\S+@\S+(?:\s*\((?:[2-9]|[1-9]\d+)\))?$/i;
 
-/** Collapse an auto-generated `"Brand · stale@email"` provider name back to its clean brand prefix (#15663). */
 export function subscriptionProviderContainerName(
   provider: Pick<ProviderView, 'id' | 'name' | 'customName' | 'openAiAccount' | 'subscriptionAccount'>,
 ): string {
@@ -200,7 +181,6 @@ export function subscriptionProviderContainerName(
   return trimmed;
 }
 
-/** The host's connection name and public identity, never the controller's account. */
 export function mobileProviderAccountTitle(provider: ProviderView, accountIdentity?: string): string {
   const name = provider.name || provider.id;
   const identity = accountIdentity ?? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim());

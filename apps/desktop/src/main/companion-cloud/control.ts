@@ -17,7 +17,6 @@ export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { ke
   return { keep: keepBotId, from: [...new Set(fromBotIds as string[])].filter(id => id !== keepBotId) };
 }
 
-/** Invalid busy options use the existing default: return BUSY. */
 export function companionSwitchOptions(value: unknown): CompanionSwitchOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as { whenBusy?: unknown; allowMissingProfile?: unknown };
@@ -26,7 +25,6 @@ export function companionSwitchOptions(value: unknown): CompanionSwitchOptions |
   return whenBusy || allowMissingProfile ? { ...(whenBusy ? { whenBusy } : {}), ...(allowMissingProfile ? { allowMissingProfile } : {}) } : undefined;
 }
 
-/** Shared wire validation and result vocabulary. Node and Desktop supply their own transport admission. */
 export function registerCompanionCloudControl(registry: Registry, ports: {
   caps(): CompanionCloudCaps;
   control(): CompanionCloudControl | null | undefined;

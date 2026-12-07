@@ -1,12 +1,3 @@
-/*
- * 测试价值（客户端渲染能力边界与接管摘要 cindy-ui 降级）
- * - 生产入口与可观察结果：outboundRichAnswer（renderCapabilitiesForSurface / projectOutboundImText /
- *   stripPendingRichAnswerOpening）与 generateTakeoverSummary（/ctr 接管回显最后一条助手消息）。
- * - 依据：Cindy 原生端保留原始 cindy-ui，外部 IM 统一降级；SQLite 持久化保留原始 cindy-ui，
- *   因此接管摘要出口也必须经同一能力边界降级，不得把 JSON 原文发到 Telegram/飞书/Discord。
- * - 覆盖缺口：既有用例没有针对 outboundRichAnswer 能力边界或 sessionSummary 的 cindy-ui 回归测试。
- * - 最小失败输入：含 cindy-ui 围栏的持久化 assistant 行及流式半截围栏；tier：unit（纯内存，mock DB 查询）。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

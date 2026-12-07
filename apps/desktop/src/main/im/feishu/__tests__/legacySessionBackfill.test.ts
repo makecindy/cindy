@@ -1,11 +1,3 @@
-/**
- * 个人飞书 bot 的启动补写只能动个人 bot 的行。官方飞书 / Lark 机器人(hook)的任务
- * 同样写 source='feishu', 但没有 feishuBotAppId; 补写曾按 source 一刀切, 每次启动把
- * 用户在飞书里选进项目的官方任务挪回「对话」分组(PR #8947 review)。
- * 真 SQLite: 过滤条件写在 UPDATE ... WHERE 里, 只有真库能答出到底改了哪些行。
- * 表结构由 `getTableConfig(sessions)` 从生产 schema 现推, 不手抄。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -57,9 +49,7 @@ describe('backfillPersonalFeishuSessions', () => {
       }) as typeof sessions.$inferInsert;
     await db.insert(sessions).values([
       row('personal', '飞书 · 567890', 'cli_personal_bot', managedDir),
-      // 用 /project 切进项目的个人会话: 'project' 是用户的选择, 不是旧默认值。
       row('personal-in-project', '[飞书·DM] 123456', 'cli_personal_bot', '/code/my-project'),
-      // 尾段只与托管目录差一个字符(ID 里的下划线在 LIKE 里是通配符): 仍是用户选的项目。
       row('personal-lookalike', '[飞书·DM] 222222', 'cli_personal_bot', '/code/im-working-dir/cliXpersonal_bot'),
       row('official', '飞书 · 周报整理', null, '/code/my-project'),
     ]);

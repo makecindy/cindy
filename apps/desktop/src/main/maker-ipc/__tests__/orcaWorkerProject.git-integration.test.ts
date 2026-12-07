@@ -16,15 +16,6 @@ vi.mock('../../localDb/ipc/recentWorkdirs', () => ({}));
 vi.mock('../../git-context/sessionDirResolver', () => ({}));
 vi.mock('../../worktree/WorktreeManager', () => ({}));
 
-// N07/N09 + CI #12846: preserve the original real-Git HEAD matrix through the
-// production probe AND gitExec (including its 5s budget). The old unit fixture
-// replaced gitExec with unbounded execFileSync; a timed-out HEAD case continued
-// calling the alias case's shared spy. Separate tier/lifecycle prevents that
-// contamination without deleting the real-Git semantics or extending timeouts.
-// Minimal input: empty repo -> first commit (probe via a subproject alias) ->
-// detached HEAD. Retain real Git root discovery from the old subproject fixture.
-// No credentials or network; all generated files stay in one temporary fixture. Unit porcelain
-// cases cannot establish what Git actually emits, so retain this integration.
 const exec = promisify(execFile);
 let root: string;
 let directory: string;
@@ -35,8 +26,6 @@ beforeAll(async () => {
   await mkdir(directory);
 });
 afterAll(async () => {
-  // Vitest timing out does not cancel an async test. Drain its bounded Git work
-  // before removing the fixture, even when the case has already been reported.
   await running?.catch(() => {});
   if (root) await rm(root, { recursive: true, force: true });
 });

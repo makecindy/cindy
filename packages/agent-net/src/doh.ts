@@ -1,9 +1,3 @@
-/**
- * 透明代理 Fake-IP（`198.18.0.0/15`，RFC 2544）判定与直连 IP 的 DoH 解析工具。
- * 无 Node 专用依赖，供 Desktop（Node）与 Mobile（React Native）共用：
- * 仅在系统 DNS 返回 Fake-IP 时改走直连 IP 的 DoH 取回真实 IPv4，普通网络与自建局域网域名不受影响。
- */
-
 const DOH_TIMEOUT_MS = 2_000;
 const SYSTEM_LOOKUP_TIMEOUT_MS = 3_000;
 const MAX_DOH_BODY_BYTES = 16 * 1024;
@@ -18,7 +12,6 @@ const FETCH_DOH_ENDPOINTS: ReadonlyArray<{ url: (host: string) => string; header
 
 const inFlightFetchDoh = new Map<string, Promise<string | null>>();
 
-/** 严格校验十进制点分 IPv4 字面量（拒绝前导零与越界段）。 */
 export function isIpv4Literal(address: string): boolean {
   const parts = address.split('.');
   if (parts.length !== 4) return false;
@@ -36,7 +29,6 @@ export function isIpv4Literal(address: string): boolean {
   return true;
 }
 
-/** 透明代理常用的 Fake-IP 段（RFC 2544：`198.18.0.0/15`）。 */
 export function isFakeIp(address: string): boolean {
   if (!isIpv4Literal(address)) return false;
   const first = address.indexOf('.');
@@ -46,7 +38,6 @@ export function isFakeIp(address: string): boolean {
   return octet === 18 || octet === 19;
 }
 
-/** 拆分 `host:port` 或 `[ipv6]:port`。 */
 export function splitHostPort(server: string): [string, number] {
   if (server.startsWith('[')) {
     const close = server.indexOf(']:');
@@ -58,7 +49,6 @@ export function splitHostPort(server: string): [string, number] {
   return [server.slice(0, index), Number(server.slice(index + 1))];
 }
 
-/** 从 DoH JSON 响应（AliDNS / Cloudflare 兼容格式）中取出第一个非 Fake-IP 的 IPv4 A 记录。 */
 export function parseDohIpv4(body: string): string | null {
   let parsed: { Status?: unknown; Answer?: unknown };
   try { parsed = JSON.parse(body); } catch { return null; }
@@ -76,7 +66,6 @@ export interface FetchDohOptions {
   timeoutMs?: number;
 }
 
-/** 经直连 IP 的 DoH（AliDNS 223.5.5.5 与 Cloudflare 1.1.1.1 竞速）解析真实 IPv4。 */
 export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = {}): Promise<string | null> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchFn !== 'function') return Promise.resolve(null);
@@ -89,7 +78,7 @@ export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = 
       if (settled) return;
       settled = true;
       for (const controller of controllers) {
-        try { controller.abort(); } catch { /* ignore */ }
+        try { controller.abort(); } catch { }
       }
       resolve(value);
     };
@@ -97,7 +86,7 @@ export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = 
       const controller = new AbortController();
       controllers.push(controller);
       const timer = setTimeout(() => {
-        try { controller.abort(); } catch { /* ignore */ }
+        try { controller.abort(); } catch { }
       }, timeoutMs);
       (timer as { unref?: () => void }).unref?.();
       void (async () => {
@@ -137,22 +126,13 @@ function resolveFetchDohDeduplicated(host: string, options: FetchDohOptions): Pr
 }
 
 export interface ResolveUdpServerPortableOptions {
-  /** 系统 DNS 解析（原生 `getaddrinfo` / `InetAddress`），返回首条 IPv4 或 null。 */
   systemLookup: (host: string) => Promise<string | null>;
-  /** 检测到 Fake-IP 时的真实解析实现（默认直连 IP DoH）。 */
   resolveReal?: (host: string) => Promise<string | null>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   dohTimeoutMs?: number;
 }
 
-/**
- * 跨平台 STUN / 中转 UDP 服务器地址解析（移动端与 NativeTransport 共享逻辑）：
- * - 已是 IPv4/IPv6 字面量直接原样返回；
- * - 系统 DNS 返回正常地址（含局域网自建域名）直接返回，不走外部 DoH；
- * - 仅当系统 DNS 返回 Fake-IP（`198.18.0.0/15`）时，再经直连 IP 的 DoH 取回真实 IPv4；
- * - 系统解析失败或超时时返回原 `host:port`，交由底层原生引擎兜底重试。
- */
 export async function resolveUdpServerPortable(
   server: string,
   options: ResolveUdpServerPortableOptions,

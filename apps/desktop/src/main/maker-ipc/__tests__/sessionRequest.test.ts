@@ -32,8 +32,6 @@ describe('session IPC request parsing', () => {
     });
   });
 
-  // model-groups/sessionStart.ts: the mode token is handed over only inside main. A renderer or another device
-  // passing one could settle someone else's pick on its own task. Minimal input: an IPC body carrying the field.
   it('drops a model group token supplied by the caller', () => {
     const opts = readCreateSessionOpts({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/workspace', modelGroupStart: 'tok' });
     expect('modelGroupStart' in opts).toBe(false);
@@ -128,8 +126,6 @@ describe('session IPC request parsing', () => {
   });
 
   it('rejects path-traversal ids for project sessions with an explicit workingDir (codex review)', () => {
-    // 项目会话此前直接用 body.id 未校验;device-link 传 `../../..` 会经下游 path.join
-    // 逃出 runtimeDir(如 Pi perm-<id>.json)覆盖任意文件。边界统一按安全单段值拒绝。
     for (const id of ['../../../../tmp/x', '..', 'a/b', 'a\\b', '.', 'foo/../bar']) {
       expect(() =>
         readCreateSessionOpts({
@@ -183,9 +179,6 @@ describe('session IPC request parsing', () => {
     expect(allocateDialogueWorkspace).not.toHaveBeenCalled();
   });
 
-  // Plugin ACP engines (docs/plans/acp-plugin-bridge.md): a task names its harness. It runs here,
-  // on another computer of the same account, or on a direct provider share; never in an SSH
-  // workspace or on an invalid peer target.
   it.each([
     { name: 'without a harness id', body: {}, error: 'providerId acp-plugin' },
     { name: 'with a catalog provider', body: { providerId: 'anthropic' }, error: 'providerId acp-plugin' },
@@ -237,7 +230,6 @@ describe('session IPC request parsing', () => {
     expect(withCustomHook.vendorOptions?.onStderrLine).toBe(customHook);
   });
 
-  // 回归测试：本机建任务传入 ~/ 路径时按注入 homeDir 展开，SSH 任务保留原始 ~ 交给远端解析。
   it('expands leading tilde workingDir for local sessions and preserves it for SSH sessions', () => {
     const localOpts = readCreateSessionOpts(
       {
