@@ -134,7 +134,9 @@ export function ResidentExecutorPanel({
               disabled={loading}
               onClick={() => void loadLog()}
             >
-              <RefreshCw size={12} strokeWidth={2} className={cn(loading && 'animate-spin')} />
+              <span className={cn('inline-flex', loading && 'animate-spin motion-reduce:animate-none')}>
+                <RefreshCw size={12} strokeWidth={2} />
+              </span>
               {t('scheduler.resident.logRefresh')}
             </Button>
           </div>

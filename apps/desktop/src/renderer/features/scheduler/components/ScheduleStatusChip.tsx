@@ -85,7 +85,7 @@ export function ResidentStateChip({
         <span
           className={cn(
             'inline-block h-1.5 w-1.5 rounded-full bg-[var(--msg-assistant-text)]',
-            state !== 'restarting' && 'animate-pulse',
+            state !== 'restarting' && 'animate-pulse motion-reduce:animate-none',
           )}
           aria-hidden
         />
