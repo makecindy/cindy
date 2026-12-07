@@ -8,7 +8,7 @@ import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import { gatewayDefaultRouteDecision } from './provider-route.js';
 import { resolveModelContextProviderId, resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
 import { readModelContextLimit } from './model-context-limit-store.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
+import { clampManagedOllamaContextWindow, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 
 /** Shared settings identity for startup, refresh and history protection of implicit routes. */
@@ -222,7 +222,14 @@ export function resolveConfiguredContextWindow(
     ? Math.round(sessionBudget) : null;
   const clampedByCatalog = requested !== null && declaredMax !== null
     ? Math.min(requested, declaredMax) : requested;
-  const budget = tighterBudget(clampedByCatalog, modelLimit);
+  // Ollama's advertised model capacity can be much larger than its active num_ctx.
+  // Task budgets and model-level overrides must stay within the working window actually
+  // used by requests, even while the catalog row is not yet marked verified.
+  const budget = clampManagedOllamaContextWindow(
+    source ?? '',
+    tighterBudget(clampedByCatalog, modelLimit),
+    rows.length === 1 ? rows[0]!.contextWindow : null,
+  );
   const verified = resolveVerifiedContextWindow(catalog, agent, source, modelId, budget);
   if (verified !== null) return verified;
   // A saved budget configures the native runtime even if catalog capacity is
