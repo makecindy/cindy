@@ -18,7 +18,7 @@ import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import {
-  hasRemoteActiveSessionActivity,
+  hasRemoteSessionActivityToReconcile,
   reconcileRemoteSessionActivityWithHostPhase,
   removeRemoteSessionActivityEntry,
   snapshotRemoteSessionActivityPushSeqs,
@@ -546,7 +546,7 @@ async function probeMissingSessionStatuses(
  * 根本不发这次请求。
  */
 async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
-  if (!hasRemoteActiveSessionActivity(deviceId)) return;
+  if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
   // 请求在飞期间若又收到新的活动推送,这份相位快照就过期了(被控端先拍快照、控制端
   // 后收到新一轮)—— 先记下每条会话当前的推送序号,回来时逐条比对。
   const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
@@ -570,19 +570,35 @@ async function reconcileRemoteSessionActivity(deviceId: string): Promise<void> {
     : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
       ? (rows as { sessions: unknown[] }).sessions
       : [];
-  const hostActivity = new Map<string, RemoteHostActivityPhase>();
+  // 完整 v2 信封(active-sessions-v2)才断言「这是完整的运行时列表」—— 缺席即被控端那边
+  // 已经没有这个运行时了(回合结束 / 会话关闭 / 主机重启),按终态收敛。老被控端回的是
+  // 数组,缺席保持原义:不能当终态,否则会把正在跑的任务误熄(评审 P2)。
+  const completeSnapshot = !Array.isArray(rows)
+    && rows !== null
+    && typeof rows === 'object'
+    && (rows as { format?: unknown }).format === 'active-sessions-v2'
+    && Array.isArray((rows as { sessions?: unknown }).sessions);
+  const hostActivity = new Map<string, RemoteHostActivityPhase | undefined>();
+  let phasedRows = 0;
   for (const row of sessions) {
     if (!row || typeof row !== 'object') continue;
     const item = row as Record<string, unknown>;
     if (typeof item.sessionId !== 'string' || !item.sessionId) continue;
-    if (typeof item.activityPhase !== 'string') continue;
+    if (typeof item.activityPhase !== 'string') {
+      // 在列表里但没有相位字段 → 这个被控端报不了相位,没有相位证据,不动这条会话。
+      hostActivity.set(item.sessionId, undefined);
+      continue;
+    }
+    phasedRows += 1;
     hostActivity.set(item.sessionId, {
       phase: item.activityPhase,
       attention: item.activityAttention === true,
     });
   }
-  if (hostActivity.size === 0) return;
-  reconcileRemoteSessionActivityWithHostPhase(deviceId, hostActivity, pushSeqsAtRequest);
+  // 完整快照里一行相位都没有 → 这个被控端报不了相位,缺席不能当终态(宁可多转一会儿)。
+  const absentMeansInactive = completeSnapshot && (hostActivity.size === 0 || phasedRows > 0);
+  if (hostActivity.size === 0 && !absentMeansInactive) return;
+  reconcileRemoteSessionActivityWithHostPhase(deviceId, hostActivity, pushSeqsAtRequest, absentMeansInactive);
 }
 
 async function runRefreshRemoteDeviceSessions(

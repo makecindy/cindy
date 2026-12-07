@@ -208,20 +208,22 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
   /**
    * 测试价值
-   * - 生产入口与可观察结果：被控端的活跃列表里没有这条会话时镜像条目保留（不能因为
-   *   「没提到」就当成「没在跑」）。
-   * - 规则依据：缺席不等于终态——只有被控端明确报了非活跃相位才收敛。
-   * - 现有覆盖缺口：没有覆盖「被控端没提到这条会话」这条边界。
+   * - 生产入口与可观察结果：老被控端回的是数组(不是 v2 完整信封)、活跃列表里没有这条会话
+   *   时镜像条目保留(不能因为「没提到」就当成「没在跑」)。
+   * - 规则依据：缺席不等于终态——只有被控端**明确**报了非活跃相位，或给了完整的 v2 快照，
+   *   才收敛;老被控端的数组保持原义(宁可多转一会儿，也不误熄正在跑的任务)。
+   * - 现有覆盖缺口：没有覆盖「老被控端回数组、这条会话缺席」这条边界。
    * - 最小失败输入：活跃列表里没有 remote-task，对账后条目被删。
    * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
    * - 实测耗时：见 PR 描述。
    */
-  it('被控端没提到这条会话时保留镜像条目', async () => {
+  it('老被控端回数组、没提到这条会话时保留镜像条目', async () => {
     invoke.mockImplementation((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
       if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
       if (channel === 'maker:list-active') {
-        return Promise.resolve({ format: 'active-sessions-v2', sessions: [hostActiveRow('other-task', 'running')] });
+        // 老被控端:回数组,没有 v2 信封,缺席保持原义。
+        return Promise.resolve([hostActiveRow('other-task', 'running')]);
       }
       return Promise.resolve([]);
     });
@@ -239,6 +241,44 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
   /**
    * 测试价值
+   * - 生产入口与可观察结果：被控端回了**完整 v2 信封**、里面没有这条会话(会话已关闭 /
+   *   主机重启后运行时不在了)时，对账后镜像里残留的运行中条目被删掉，侧栏行回到「时间」。
+   * - 规则依据：v2 信封(active-sessions-v2)的约定 ——「只有选择加入的控制端才能把缺席的
+   *   运行时当成空闲」(host register.ts 的注释)，手机端 setActiveSessionSnapshots 就是
+   *   这么用的:完整快照里缺席 = 那边已经没有这个运行时了。#16374 报的正是「收尾帧丢了之后
+   *   镜像永远转圈」，而收尾帧丢失时被控端那边往往已经把会话关掉了。
+   * - 现有覆盖缺口：上一条只覆盖「老被控端回数组、缺席保持原义」，没有覆盖「完整快照里
+   *   缺席 = 已经不在跑」这一支。
+   * - 最小失败输入：镜像 running，被控端回 { format:'active-sessions-v2', sessions: [] }，
+   *   对账后条目仍在（行一直转圈，收敛不了）。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('完整快照里没有这条会话时删掉残留的运行中条目', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        // 完整 v2 信封,但被控端那边已经没有这个运行时了。
+        return Promise.resolve({ format: 'active-sessions-v2', sessions: [] });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(remoteRowRightStatus('remote-task')).toBe('time');
+  });
+
+  /**
+   * 测试价值
    * - 生产入口与可观察结果：未读终态（完成绿点 / 出错红点）不是「在跑」，对账不碰它，
    *   行上的绿点 / 红点还在。
    * - 规则依据：镜像的保留语义——running / needs-interaction 是活跃态，completed / error
@@ -249,6 +289,25 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
    * - 实测耗时：见 PR 描述。
    */
   it('未读终态不受对账影响', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        // 另有一条活跃条目把对账拉起来(镜像里没有活跃条目时那次相位读根本不发);
+        // 被控端说 remote-task 是未读完成 → 那条未读终态留着,不被当成「不在跑」抹掉。
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('other-task', 'running'), hostActiveRow('remote-task', 'completed', true)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'other-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
     applyRemoteSessionActivity(DEVICE, {
       sessionId: 'remote-task',
       phase: 'completed',
@@ -357,6 +416,47 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(activity?.phase).toBe('completed');
     expect(activity?.attention).toBe(true);
     expect(remoteRowRightStatus('remote-task')).toBe('done');
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：相位读把残留的运行中补成未读终态(绿点)之后，下一拍被控端说
+   *   已读时，这条补出来的未读终态被清掉 —— 不再挂在行上当绿点。
+   * - 规则依据：评审 P2 —— 补出来的条目没有收尾帧可等(收尾帧正是丢的那一帧)，清掉它只能
+   *   靠下一次相位读；而镜像里没有活跃条目时那次读根本不发，绿点会一直挂着。
+   * - 现有覆盖缺口：没有覆盖「补出来的未读终态被清掉」这条回收路径。
+   * - 最小失败输入：补出未读终态后被控端改报 attention=false，对账后条目仍在(绿点不清)。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('补出来的未读终态在下一拍被清掉(被控端说已读)', async () => {
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        // 第一拍:未读完成(丢的就是这一帧);第二拍:被控端那边已读。
+        return Promise.resolve({
+          format: 'active-sessions-v2',
+          sessions: [hostActiveRow('remote-task', 'completed', phaseReads === 1)],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('completed');
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.attention).toBe(true);
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
   });
 
   /**

@@ -24,6 +24,12 @@ export interface RemoteSessionActivity {
   attention: boolean;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  /**
+   * 这条未读终态是被控端的相位快照**补出来**的(不是收到的推送)。
+   * 补出来的条目要继续对账:被控端那边已读之后,这个绿点 / 红点得被清掉 ——
+   * 而清掉它要靠下一次相位读,没有活跃条目时那次读根本不会发(评审 P2)。
+   */
+  recovered?: boolean;
 }
 
 export function isRemoteSessionActivityActive(
@@ -134,6 +140,7 @@ function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boole
     a.workingPhase === b.workingPhase &&
     a.interactionKind === b.interactionKind &&
     a.completionNotification === b.completionNotification &&
+    a.recovered === b.recovered &&
     a.attention === b.attention
   );
 }
@@ -339,16 +346,19 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
 }
 
 /**
- * 该设备镜像里是否还有标着「在跑 / 等你」的条目(对账前先看有没有必要拉相位)。
+ * 该设备镜像里是否还有**需要跟被控端对账**的条目(对账前先看有没有必要拉相位)。
  *
- * 只有活跃态会挂在远端行上转圈;completed/error 的条目是未读终态,行上点的是绿点/红点,
- * 不归这条对账管。
+ * 活跃态(running / needs-interaction)要收敛:被控端说不在跑就删。
+ * 补出来的未读终态(recovered)也要收敛:它是被控端相位快照补的,被控端那边已读之后
+ * 这个绿点 / 红点得被清掉 —— 而清它要靠下一次相位读,没有活跃条目时那次读根本不发。
+ * 推送收到的未读终态不在这里:它的清理由被控端那条 attention=false 的收尾包负责。
  */
-export function hasRemoteActiveSessionActivity(deviceId: string): boolean {
+export function hasRemoteSessionActivityToReconcile(deviceId: string): boolean {
   const activities = activityByDevice.get(deviceId);
   if (!activities) return false;
   for (const activity of activities.values()) {
     if (activity.phase === 'running' || activity.phase === 'needs-interaction') return true;
+    if (activity.recovered) return true;
   }
   return false;
 }
@@ -376,17 +386,40 @@ export interface RemoteHostActivityPhase {
  *
  * `pushSeqsAtRequest` 是请求发出前抓的推送序号快照:响应回来时这条会话又来过推送,
  * 说明这份相位快照已经过期(被控端先拍快照、控制端后收到新一轮),不能拿它收敛。
+ *
+ * `hostActivityBySessionId` 的取值:有相位 → 用它;**在列表里但没有相位**(老被控端)
+ * → 没有相位证据,不动镜像;不在列表里 → 缺席,是否算终态看 `absentMeansInactive`。
+ *
+ * `absentMeansInactive`:被控端回的是**完整的 v2 快照**时,缺席 = 那边已经没有这个
+ * 运行时了(回合结束 / 会话关闭 / 主机重启),按终态收敛 —— 这正是 v2 信封的约定
+ * (`active-sessions-v2` 明确「只有选择加入的控制端才能把缺席的运行时当成空闲」,
+ * 手机端 `setActiveSessionSnapshots` 就是这么用的)。老被控端回的是数组,缺席保持原义
+ * (不能当终态),否则会把正在跑的任务误熄。
  */
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
-  hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase>,
+  hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase | undefined>,
   pushSeqsAtRequest?: ReadonlyMap<string, number>,
+  absentMeansInactive = false,
 ): void {
   const activities = activityByDevice.get(deviceId);
   if (!activities) return;
   const currentSeqs = activityPushSeqByDevice.get(deviceId);
   for (const [sessionId, activity] of [...activities]) {
     const host = hostActivityBySessionId.get(sessionId);
+    if (host === undefined && !hostActivityBySessionId.has(sessionId)) {
+      // 缺席:被控端的完整快照里没有这条会话。
+      if (!absentMeansInactive) continue;
+      // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
+      if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
+      // 只清「还在转圈」的残留,以及我们自己补出来的未读终态;
+      // 推送收到的未读终态留着 —— 那是被控端真发过的完成信号。
+      if (activity.phase === 'running' || activity.phase === 'needs-interaction' || activity.recovered) {
+        removeRemoteSessionActivityEntry(sessionId, deviceId);
+      }
+      continue;
+    }
+    // 在列表里但没有相位字段 → 这个被控端报不了相位,没有相位证据,不动镜像。
     if (!host) continue;
     // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
     if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
@@ -400,10 +433,12 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     }
     if (host.attention && (host.phase === 'completed' || host.phase === 'error')) {
       // 丢掉的正是「未读终态」那一帧:补一条未读终态(绿点 / 红点),别把未读信号一起抹掉。
+      // 标上 recovered:被控端那边已读之后,这条要能被下一次对账清掉(评审 P2)。
       writeRemoteSessionActivityEntry(sessionId, deviceId, {
         ...activity,
         phase: host.phase,
         attention: true,
+        recovered: true,
         compactDetail: '',
         workingPhase: undefined,
         interactionKind: undefined,
