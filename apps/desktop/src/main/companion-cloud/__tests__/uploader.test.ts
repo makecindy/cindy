@@ -1,3 +1,4 @@
+import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
 import { describe, expect, it, vi } from 'vitest';
 import { resolveCompanionSkillFiles } from '../skillFiles.js';
 import { canonicalJson, COMPANION_VALUE_MAX_BYTES, createCompanionUploader, valueHash as canonicalHash, type CompanionPreferenceValue } from '../uploader.js';
@@ -280,7 +281,7 @@ describe('skill files', () => {
 
 describe('companion store', () => {
   /** Preferences and the companion store of one actor, with the store's change cursor and private bucket. */
-  function storeSetup(options: { off?: boolean; noBucket?: boolean } = {}) {
+  function storeSetup(options: { off?: boolean; noBucket?: boolean; beforeWrite?: () => void } = {}) {
     const prefs = new Map<string, { key: string; value: unknown; revision: number }>();
     const entries = new Map<string, { key: string; revision: number; seq: number; hash: string; size: number; deleted: boolean; value?: unknown; blob?: Buffer }>();
     const bucket = new Map<string, Buffer>();
@@ -298,6 +299,7 @@ describe('companion store', () => {
       const body = data as Record<string, any>;
       if (route === '/preferences') {
         if (method === 'GET') return [...prefs.values()];
+        options.beforeWrite?.();
         const current = prefs.get(body.key)?.revision ?? 0;
         if (current !== body.expectedRevision) throw rejection(409, 'REVISION_CONFLICT', { revision: current });
         prefs.set(body.key, { key: body.key, value: body.value, revision: current + 1 });
@@ -314,6 +316,7 @@ describe('companion store', () => {
         return entry ? { ...entry, blob: entry.blob ? true : undefined } : { key: query.get('key'), revision: 0, deleted: true };
       }
       if (route === '/companion-store/entry') {
+        options.beforeWrite?.();
         const json = canonicalJson(body.value);
         return put(body.key, body.expectedRevision, { value: body.value, hash: canonicalHash(body.value), size: json.length });
       }
@@ -345,6 +348,47 @@ describe('companion store', () => {
     const posts = () => calls.filter(call => call.method === 'POST').map(call => `${call.route} ${(call.data as { key?: string }).key ?? ''}`);
     return { api, store, uploader, state, prefs, entries, transfer, log, posts, setValues: (next: CompanionPreferenceValue[]) => { values = next; } };
   }
+
+  // #16234: a former home's late write can precede the check or race the CAS.
+  // Use the uploader and both revisioned transports, including the next sync after a conflict.
+  it.each(['preference', 'store'] as const)('preserves a late customization in %s', async destination => {
+    const config = botProjectMemoryReview({ botId: 'bot', displayName: 'Mia', title: '{{name}} · Review memory',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const key = `companion.automation.v1:${config.id}`;
+    const value = (prompt: string) => ({ config: { ...config, prompt }, paused: false });
+    const size = destination === 'store' ? COMPANION_VALUE_MAX_BYTES + 1 : 1;
+    const local = value('a'.repeat(size));
+    const late = value('b'.repeat(size));
+    let change: (() => void) | undefined;
+    const t = storeSetup({ beforeWrite: () => change?.() });
+    t.prefs.set(key, { key, value: value(config.prompt), revision: 1 });
+    t.state.update('bot', 'actor', state => {
+      state.restoreBlockedKeys = [key];
+      state.automationRestoreIssues = { [key]: 'retired-review' };
+      state.prefs[key] = { local: true, revision: 1, hash: canonicalHash(local) };
+    });
+    t.setValues([{ key, value: local, customReview: true }]);
+    change = () => {
+      change = undefined;
+      if (destination === 'preference') t.prefs.set(key, { key, revision: 2, value: late });
+      else {
+        const wrapped = { companionStore: 1, prefRevision: 1, value: late };
+        t.entries.set(key, { key, seq: 1, revision: 1, deleted: false, value: wrapped,
+          hash: canonicalHash(wrapped), size: canonicalJson(wrapped).length });
+      }
+    };
+    await expect(t.uploader.syncBot('bot', 'actor')).rejects.toThrow('REVISION_CONFLICT');
+    const writes = t.posts().length;
+    await t.uploader.syncBot('bot', 'actor');
+    expect(t.posts()).toHaveLength(writes);
+    expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(late);
+    expect(t.state.bot('bot')?.restoreBlockedKeys).toContain(key);
+    // A retry may promote only after the authoritative source is retired again.
+    t.prefs.set(key, { key, revision: 3, value: value(config.prompt) });
+    expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
+    expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(local);
+    expect(t.state.bot('bot')?.restoreBlockedKeys ?? []).not.toContain(key);
+  });
 
   it('keeps a memory too large for the preferences in the store, and a restore reads it back', async () => {
     const t = storeSetup();

@@ -8,7 +8,7 @@ import { LEGACY_REVIEW_CONFIG_ID, isUntouchedBundledMemoryReview } from '../make
 import type { LocalBotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from './types.js';
-import { STORE_KEY_MAX_LENGTH, readCompanionRestoreValue, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
+import { STORE_KEY_MAX_LENGTH, readCompanionRestoreSnapshot, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
 
 export const COMPANION_PROFILE_KEY = 'companion.profile.v1';
 export const COMPANION_MEMORY_PREFIX = 'companion.memory.v1:';
@@ -234,27 +234,14 @@ export function createCompanionUploader(deps: {
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
     const reviewKey = COMPANION_AUTOMATION_PREFIX + LEGACY_REVIEW_CONFIG_ID;
     const customReview = blocked.has(reviewKey) ? localValues.find(row => row.key === reviewKey && row.customReview) : undefined;
-    if (customReview) {
-      const reason = entry?.automationRestoreIssues?.[reviewKey];
-      let retired = reason === 'retired-review';
-      if (reason === 'configuration') {
-        // Older receipts used the same reason for retirement and invalid definitions.
-        // Only the actual retired source authorizes replacing one of those records.
-        const cloud = await readCompanionRestoreValue(deps.api, deps.store, actorId, reviewKey);
-        const config = (cloud?.value as { config?: { id: string } } | null)?.config;
-        retired = !!config && isUntouchedBundledMemoryReview(config, null, { botId });
-      }
-      if (retired) {
-        blocked.delete(reviewKey);
-        if (entry?.prefs[reviewKey]?.local || entry?.stored?.[reviewKey]?.local) deps.state.update(botId, actorId, state => {
-          // Old ownership hashes may even match the new local edit. Reseed from
-          // the server so an interrupted upload cannot skip it or send a deletion.
-          delete state.prefs[reviewKey];
-          delete state.stored?.[reviewKey];
-          state.prefsSeeded = false;
-          state.storeSeeded = false;
-        });
-      }
+    const reason = entry?.automationRestoreIssues?.[reviewKey];
+    const reviewSource = customReview && (reason === 'retired-review' || reason === 'configuration')
+      ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey) : undefined;
+    const sourceConfig = (reviewSource?.source?.value as { config?: { id: string } } | null)?.config;
+    const alreadyUploaded = customReview && reviewSource?.source
+      && valueHash(reviewSource.source.value) === valueHash(customReview.value);
+    if (alreadyUploaded || (sourceConfig && isUntouchedBundledMemoryReview(sourceConfig, null, { botId }))) {
+      blocked.delete(reviewKey);
     }
     const read = localValues.filter(value => !blocked.has(value.key));
     const unread = read.filter(entry => entry.unread).map(entry => entry.key);
@@ -311,6 +298,40 @@ export function createCompanionUploader(deps: {
       if (!inPreferences && !inStore) {
         deps.log?.warn('Companion value too large to upload; skipped', { actorId, keyKind: key.split(':')[0], bytes: Buffer.byteLength(json) });
         skipped += 1;
+        continue;
+      }
+      if (key === reviewKey && reviewSource) {
+        // A later revision from the former home is not permission to replace it.
+        // Leave both the ownership ledger and the block intact on a failed CAS.
+        // Validation, seeding and sibling uploads may have awaited other writers.
+        // Each backend has its own CAS; the service has no cross-backend transaction.
+        const live = await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key);
+        if (live.prefRevision !== reviewSource.prefRevision || live.storeRevision !== reviewSource.storeRevision) continue;
+        let saved = live.source;
+        if (!alreadyUploaded) {
+          if (writes >= budget) break;
+          if (inPreferences) {
+            await write(actorId, key, value, json, reviewSource.prefRevision);
+          } else {
+            await store!.write(actorId, key, value, reviewSource.storeRevision, reviewSource.prefRevision);
+          }
+          writes++;
+          saved = (await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key)).source;
+        }
+        if (saved && valueHash(saved.value) === hash) {
+          deps.state.update(botId, actorId, state => {
+            if (saved.fromStore) {
+              state.stored = { ...state.stored, [key]: { local: true, revision: saved.revision,
+                prefRevision: saved.prefRevision, hash: storedValueHash(value, saved.prefRevision ?? 0) } };
+              delete state.prefs[key];
+            } else {
+              state.prefs[key] = { local: true, revision: saved.revision, hash };
+              delete state.stored?.[key];
+            }
+            state.restoreBlockedKeys = state.restoreBlockedKeys?.filter(blockedKey => blockedKey !== key);
+            delete state.automationRestoreIssues?.[key];
+          });
+        }
         continue;
       }
       // Preferences stay complete for every value they can hold: older versions read only them.
@@ -386,17 +407,6 @@ export function createCompanionUploader(deps: {
         revision = resolved;
       }
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: storeHash, revision, local: true, ...(storeValue !== null ? { prefRevision } : {}) } }; });
-    }
-    if (customReview && !blocked.has(reviewKey)) {
-      const saved = deps.state.bot(botId);
-      const pref = saved?.prefs[reviewKey];
-      const stored = saved?.stored?.[reviewKey];
-      const uploaded = pref?.local && pref.hash === valueHash(customReview.value)
-        || stored?.local && stored.hash === storedValueHash(customReview.value, stored.prefRevision ?? 0);
-      if (uploaded) deps.state.update(botId, actorId, state => {
-        state.restoreBlockedKeys = state.restoreBlockedKeys?.filter(key => key !== reviewKey);
-        delete state.automationRestoreIssues?.[reviewKey];
-      });
     }
     // A reader limited to the preferences would also miss a later store value another computer
     // wrote (it wins over this computer's preference row on restore): not complete for it either.
