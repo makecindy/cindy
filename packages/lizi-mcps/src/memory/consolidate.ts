@@ -1,13 +1,3 @@
-/**
- * memory/consolidate.ts — memory_consolidate tool
- *
- * 把多个分片合并成一个新分片 (写新条目 + 删源 + 重建索引, 原子化)。
- * LLM 收到 size warning ('shard-size-exceeded' / 'index-size-exceeded') 后调,
- * 或者 review 工具发现可合并条目主动调。
- *
- * 防呆: 不允许把 target 写到正要被删的 source (会自删) — store 层已处理。
- */
-
 import { z } from 'zod';
 import { MemoryError, type MakerMemoryStore } from '@cindy/maker-core';
 
@@ -46,14 +36,9 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
       const result = await withStore(deps, async (_store, ctx) => {
         const wanted = scope as MemoryScopeName | undefined;
         const targetFile = target.name;
-        // 结果放哪一份: 指定的优先; 目标已存在就跟着它; 否则按新条目的规则。
-        // 两份里都有同名目标又没指明 scope 时, findStoreHolding 报「要指明 scope」: 原样返回给调用方,
-        // 不替它挑一份去覆盖。
         const existing = wanted ? null : await findStoreHolding(ctx, targetFile, undefined, target.type);
         const dest = existing ?? await storeForNew(ctx, wanted, target.type);
         const other = await ctx.open(dest.scope === 'user' ? 'project' : 'user', { createIfMissing: false });
-        // 源文件在结果那一份里的走原子合并; 只在另一份里的, 记录读取时的 updatedAt,
-        // 合并成功后按版本校验从那一份删掉 (另一任务并发改过时保留新版, 不误删)。
         const readIfPresent = async (store: MakerMemoryStore, filename: string) => {
           try {
             return await store.read(filename);
@@ -101,7 +86,6 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
             throw e;
           }
         }
-        // 合并进另一个项目时回执不带 scope (理由见 memory_write)。
         if (ctx.scopes.user && !(project && dest.scope === 'project')) writtenScope = dest.scope;
         return {
           ...merged,

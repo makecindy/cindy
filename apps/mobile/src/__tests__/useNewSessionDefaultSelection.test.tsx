@@ -158,7 +158,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(settleRuntime).toHaveBeenCalledTimes(1);
     expect(container.querySelector('span')?.getAttribute('data-model')).toBe('claude-opus-4');
 
-    // Separate engines arrive with new outer object references; active agent's runtime is identical.
     await act(async () => {
       root.render(createElement(Probe, {
         hostDraftDefaults: { deviceId: 'pc-a', byAgent: { 'claude-code': { ...claudeRuntime }, codex: codexRuntime } },
@@ -174,7 +173,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(confirmFullAccessChange).toHaveBeenCalledTimes(1);
     expect(settleRuntime).toHaveBeenCalledTimes(1);
 
-    // When the active agent's own runtime changes, recomputation still runs.
     await act(async () => {
       root.render(createElement(Probe, {
         hostDraftDefaults: {
@@ -202,7 +200,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(confirmFullAccessChange).toHaveBeenCalledTimes(1);
     expect(settleRuntime).toHaveBeenCalledTimes(0);
 
-    // While the first Alert confirmation is still pending, other engines arrive in batches.
     await act(async () => {
       root.render(createElement(Probe, {
         hostDraftDefaults: { deviceId: 'pc-a', byAgent: { 'claude-code': { ...claudeRuntime }, codex: codexRuntime } },
@@ -244,7 +241,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     });
     expect(confirmFullAccessChange).toHaveBeenCalledTimes(1);
 
-    // The active agent's own default changes while the first confirmation is pending.
     await act(async () => {
       root.render(createElement(Probe, {
         hostDraftDefaults: {
@@ -256,7 +252,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     });
     expect(confirmFullAccessChange).toHaveBeenCalledTimes(2);
 
-    // Resolving the stale first confirmation must be ignored.
     await act(async () => {
       firstConfirmation.resolve(true);
       await firstConfirmation.promise;
@@ -264,7 +259,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(settleRuntime).toHaveBeenCalledTimes(0);
     expect(container.querySelector('span')?.getAttribute('data-model')).not.toBe('claude-opus-4');
 
-    // Resolving the replacement confirmation settles the updated model.
     await act(async () => {
       secondConfirmation.resolve(true);
       await secondConfirmation.promise;
@@ -340,7 +334,6 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     });
     expect(confirmFullAccessChange).toHaveBeenCalledTimes(1);
 
-    // Switch to pc-b before pc-a confirmation resolves.
     await act(async () => {
       root.render(createElement(Probe, {
         selectedDeviceId: 'pc-b',

@@ -1,5 +1,3 @@
-/** Device terminal window: window chrome, appearance and this window's own SSH session only. */
-
 import { contextBridge, ipcRenderer } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
@@ -39,7 +37,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     scope: string,
     msg: string,
   ): void => ipcRenderer.send('renderer:log', level, scope, msg),
-  // Links printed in the terminal; main only opens http(s).
   openExternal: (url: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('shell:open-external', url),
   appearanceSettings: {
@@ -69,11 +66,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('theme:apply-vibrancy', { familyId, isDark });
     },
   },
-  // macOS 原生全屏时红绿灯会隐藏；标题栏据此撤销左侧让位。
   onFullscreenChange: (cb: (isFullscreen: boolean) => void): (() => void) =>
     onPayload('fullscreen-change', cb),
   getFullscreenState: (): Promise<boolean> => ipcRenderer.invoke('get-fullscreen-state'),
-  // 独立 renderer 的 localStorage 是空的；没有这条线索时首启亮色门会把暗色主题锁成浅色。
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   deviceTerminal: {

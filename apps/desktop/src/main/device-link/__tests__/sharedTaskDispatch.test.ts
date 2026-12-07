@@ -49,7 +49,6 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), payload)).toThrow();
   });
   it('never inherits the full-device allowlist or wildcard subscriptions', () => {
-    // #8010: shared-task permission does not grant the owner's complete model catalog.
     expect(() => assertSharedTaskInvoke(capture(), {
       channel: 'maker:model-catalog:read', args: [{ op: 'locations' }],
     })).toThrow('PERMISSION_DENIED');
@@ -61,8 +60,6 @@ describe('sharedTask dispatch scope', () => {
     }
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics: ['session:task'] }] })).not.toThrow();
   });
-  // 2026-11-27: a shared page task reuses the verified task membership.
-  // Unit dispatch regression: the same active grant cannot select plugin resources or another task.
   it('admits a shared primary page and its own wire transport only', () => {
     const channel = 'maker:mcp-apps:v1';
     const open = { op: 'open-session', openId: 'attempt', context: {} };
@@ -89,13 +86,6 @@ describe('sharedTask dispatch scope', () => {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['other'] })).toThrow();
     }
   });
-  // Regression: expanding a shared work group sent its display-only artifact paths
-  // through the input-reference gate and failed with PERMISSION_DENIED. Existing
-  // scope tests used bare session IDs, never Host-projected work summaries.
-  // Entry/result: real HistoryViewController + assertSharedTaskInvoke must expose
-  // the detail rows and admit expansion intent. Minimal input: one command artifact.
-  // Tier: unit; all history and authorization data remain in memory.
-  // Standalone run: Vitest 3.07s; pnpm command 6.91s on Windows.
   it.each(['expand', 'locate'] as const)('reads shared work details containing file artifacts through %s', async (mode) => {
     const rows: HistoryMessageSource[] = [
       { id: '1', clientId: 'c1', role: 'tool_use', toolUseId: 'command',
@@ -159,8 +149,6 @@ describe('sharedTask dispatch scope', () => {
     };
     setSharedTaskInteractionReader((requestId) => interactions[requestId]);
     for (const confirmed of [true, false]) {
-      // The generic Agent reader never contains host-owned issue or file-grant confirmations.
-      // Neither a host-only id nor a forged generic id may accept/replay them.
       for (const kind of ['issue_confirm', 'ghost_grant_confirm'] as const) {
         for (const requestId of ['issue-1', 'ghost-grant-1', 'permission-1']) {
           for (const phase of ['invoke', 'result'] as const) {
@@ -214,8 +202,6 @@ describe('sharedTask dispatch scope', () => {
     }
   });
   it('keeps host-owned consent cards away from guests even under a generic tool name', () => {
-    // Provider credential sharing reuses tool names such as Bash; plugin install and
-    // media download use their own names. The host-owned marker decides, not the name.
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName: 'Bash', hostOwnedConfirmation: true }));
     const args = ['credential-1', { kind: 'permission', behavior: 'allow' }];
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
@@ -345,7 +331,6 @@ describe('sharedTask dispatch scope', () => {
     expect(subscribe(['session:other', 'fs-watch:/host/task'], ['fs-watch:/host/task'])).toThrow('PERMISSION_DENIED');
     expect(subscribe(['fs-watch:/host/task'], ['fs-watch:/host/task'], { ...capture(), authorize: (operation) => operation !== 'file.read' }))
       .toThrow('PERMISSION_DENIED');
-    // Results and unsubscribes carry no file data, so they only re-check access.
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics: ['fs-watch:/host/task'] }] }, undefined, 'result')).not.toThrow();
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:unsubscribe', args: [{ topics: ['fs-watch:/host/task'] }] })).not.toThrow();
   });
@@ -355,8 +340,6 @@ describe('sharedTask dispatch scope', () => {
     expect(captureSharedTaskPush('my-phone', 'maker:provider:changed', {})?.()).toBe(true);
   });
 
-  // Security regression: shared-task guest must never forge answeredBy or inject invalid skippedKeys.
-  // Entry: assertSharedTaskInvoke on maker:resolve-interaction; tier: unit.
   it('rejects client-forged answeredBy and malformed skippedKeys on ask_user_question resolve', () => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'ask_user_question' }));
     expect(() => assertSharedTaskInvoke(capture(), {
@@ -373,10 +356,6 @@ describe('sharedTask dispatch scope', () => {
     })).toThrow('PERMISSION_DENIED');
   });
 
-  // Basis: Shared-task guests must never receive remote-confirmable host file-grant pushes containing owner file paths or previews, while redacted desktop-only mcp_setup waiting notices remain aligned with GET_PENDING_INTERACTIONS.
-  // Coverage gap: captureSharedTaskPush tests did not distinguish remoteConfirmSupported ghost_grant_confirm pushes from redacted mcp_setup waiting notices.
-  // Minimal failing input: captureSharedTaskPush(guestPeer, 'maker:interaction-request', { sessionId: 'task', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1' } }).
-  // Tier: unit
   it('suppresses remote-capable ghost_grant_confirm live pushes while keeping redacted mcp_setup notices aligned', () => {
     const guest = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
     setSharedTaskDispatchHost({
@@ -393,7 +372,6 @@ describe('sharedTask dispatch scope', () => {
         },
       }),
     ).toBeNull();
-    // Even after mobile compaction strips remoteConfirmSupported, real ghost-grant-* pushes stay blocked.
     expect(
       captureSharedTaskPush(guest, 'maker:interaction-request', {
         sessionId: 'task',

@@ -64,7 +64,6 @@ it.each([false, true])(
     expect(list.textContent).toContain('message.learning.memoryScopeUser');
     expect(list.textContent).toContain('Repo Rule');
     expect(list.textContent).toContain('message.learning.memoryScopeProject');
-    // Only the toggle button exists; expanded items are non-navigable plain text on mobile.
     expect(host.querySelectorAll('button')).toHaveLength(1);
 
     await act(async () => root.render(<MemoryReadsFooter reads={undefined} />));

@@ -1,8 +1,3 @@
-/**
- * PiAgent 与 Cindy 记忆里的压缩摘要 (digest) —— mock pi 进程 + mock makerMemory。
- * 验证: 压缩结束不再写 digest; 旧版本存下的 digest 仍可清空。
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -112,8 +107,6 @@ describe('PiAgent compaction digests', () => {
     captured.onEvent!({ type: 'compaction_end', reason, result: { summary, estimatedTokensAfter: 32000 } });
   }
 
-  // 2026-11 起 Pi 的压缩摘要不再存进 Cindy 记忆 (docs/product-rules/cindy-memory.md §5):
-  // 那是对话内容的一份看不见、删不掉的副本, 删除任务后仍留在记忆里。
   it('does not store the compaction summary in memory, even with Cindy memory on', async () => {
     const handle = await start(true);
     fireCompaction('用户在本轮讨论了发布流程与回滚方案。');
@@ -123,7 +116,6 @@ describe('PiAgent compaction digests', () => {
   });
 
   it('an engine-level memory switch does not turn off a teammate whose own switch decided', async () => {
-    // A V2 teammate works in its project (no `bot:` scope); its memory follows its own setting.
     const agent = new PiAgent(buildDeps(true));
     await agent.setMemory(false);
     const ordinary = await agent.startSession({ sessionId: 'plain', workingDir: cwd, model: 'm' });
@@ -137,7 +129,6 @@ describe('PiAgent compaction digests', () => {
     await teammate.close();
   });
 
-  // 旧版本存下的摘要仍可经这个窄入口清掉, 不碰用户的四类记忆。
   it('resetMemory removes only Pi digests through the narrow manager API', async () => {
     const agent = new PiAgent(buildDeps(true));
     await expect(agent.resetMemory()).resolves.toEqual({ removedEntries: 2 });

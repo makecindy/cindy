@@ -47,10 +47,6 @@ it('renders two footer rows after content and opens only the existing settings p
   await act(async () => root.unmount());
   host.remove();
 });
-// 普通任务的保存回执(docs/product-rules/cindy-memory.md §4): 只有记忆一行。回执只带「写的是哪一份」
-// (关于你 / 项目), 不带路径; 本机任务点开设置里的「查看记忆」—— 写的是项目那份就带上这个任务的
-// 工作目录让 main 选中它的项目, 否则落在「关于你」。记忆在别的电脑上的任务只显示文字。
-// 伙伴的行为由上一条用例锁住。
 it.each([
   ['task', 'project', '/settings?tab=personalization&openPanel=memory&memoryTask=%2Frepo%2Fapps'],
   ['task', 'user', '/settings?tab=personalization&openPanel=memory'],
@@ -82,8 +78,6 @@ it.each([
   await act(async () => root.unmount());
   host.remove();
 });
-// 伙伴的项目与普通项目一样读写「关于你」(docs/product-rules/cindy-memory.md §9): 伙伴对话里写进
-// 「关于你」的回执点开到「关于你」, 而不是伙伴设置里没有这条记忆的那一页; 写进伙伴自己项目记忆的不变。
 it.each([
   ['user', '/settings?tab=personalization&openPanel=memory'],
   ['project', '/bots/b/session/s?settings=1&settingsPage=memory'],
@@ -104,7 +98,6 @@ it.each([
   await act(async () => root.unmount());
   host.remove();
 });
-// 消息列表也会渲染在没有路由的地方(预览、导出): 回执退化成一行文字, 不能让整条消息崩掉。
 it('renders a receipt as plain text where there is no router to navigate with', async () => {
   const host = document.createElement('div');
   const root = createRoot(host);

@@ -1,12 +1,3 @@
-/**
- * Fail-closed guard for shared-task guest turns that cannot enforce per-turn owner
- * confirmation (`turnPermissionPolicy` unsupported, or `bypassPermissions` cannot
- * temporarily downgrade to `auto`).
- *
- * When active for a `(session, turnGeneration)` pair, `cindy_memory` MCP calls for
- * that session are refused at the MCP boundary instead of running unconfirmed.
- */
-
 import {
   isTerminalAgentErrorEvent,
   type AgentEvent,

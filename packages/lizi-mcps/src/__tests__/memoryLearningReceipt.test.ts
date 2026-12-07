@@ -10,7 +10,6 @@ it('captures ownership before storage, emits only successful write and consolida
     write = vi.fn(async () => ({ ok: true, filename: 'feedback_test.md' }));
   const context = { sessionId: 'origin', memoryScopeKey: 'bot:test', workingDir: '/unused' };
   const beginWrite = vi.fn(() => receipt);
-  // read: 工具先查文件在哪一份记忆里, 再决定写到哪; 这里目标与来源都当作已存在。
   const store = { write, consolidate: write, read: async () => ({}), resolveFilename: async () => 'feedback_test.md' };
   const deps = {
     beginWrite,
@@ -19,7 +18,6 @@ it('captures ownership before storage, emits only successful write and consolida
     getManager: () => ({
       isEnabled: () => true,
       getStore: async () => store,
-      // 伙伴作用域只有它自己那一份记忆。
       memoryScopesFor: (scopeKey: string) => ({ user: null, project: scopeKey }),
     }),
   } as unknown as MemoryMcpDeps;
@@ -53,8 +51,6 @@ it('captures ownership before storage, emits only successful write and consolida
   expect(receipt).not.toHaveBeenCalled();
 });
 
-// 整理别的项目的记忆同样出回执 (cindy-memory.md §8)。回执里的 `project` 指当前任务的项目,
-// 所以写进另一个项目时不带 scope (点开到记忆页, 而不是没有这条记忆的那一页); 并进「关于你」照常带。
 it('emits a receipt for a write to another project, without claiming it is the task\'s own project', async () => {
   const receipt = vi.fn();
   const beginWrite = vi.fn(() => receipt);
@@ -142,19 +138,13 @@ it('captures read receipt ownership before storage, emits for full and unchanged
   const registry = new MemoryToolRegistry();
   registerMemoryReadTool(registry, deps);
 
-  // Full read of user memory
   expect((await registry.call('memory_read', { filename: 'user_pref.md' })).isError).not.toBe(true);
   expect(beginRead).toHaveBeenCalledWith(context);
   expect(beginRead.mock.invocationCallOrder[0]).toBeLessThan(userStore.read.mock.invocationCallOrder[0]);
-  // Second read hits same-session unchanged cache and still reports read receipt
   expect((await registry.call('memory_read', { filename: 'user_pref.md' })).isError).not.toBe(true);
-  // Project memory read
   expect((await registry.call('memory_read', { filename: 'project_rule.md' })).isError).not.toBe(true);
-  // Cross-project read omits scope so receipt never points at current task's project
   expect((await registry.call('memory_read', { filename: 'project_rule.md', scope: 'project', project: '/other' })).isError).not.toBe(true);
-  // Internal digest read emits no receipt
   expect((await registry.call('memory_read', { filename: 'digest_old.md' })).isError).not.toBe(true);
-  // Failed read emits no receipt
   expect((await registry.call('memory_read', { filename: 'missing.md' })).isError).toBe(true);
 
   expect(onRead.mock.calls.map(([sent]) => sent)).toEqual([

@@ -2,20 +2,13 @@
 import AVFoundation
 import Foundation
 
-/// Full-duplex watchOS realtime audio engine:
-/// - Captures 16 kHz mono PCM16 from the Watch microphone (or paired AirPods HFP),
-///   runs `CindyWatchAudioChunker` (VAD, pre-roll, 1400ms hangover, DTX, barge-in),
-///   and emits framed binary packets for `WCSession.sendMessageData`.
-/// - Decodes incoming downlink binary frames through `CindyWatchPlaybackJitterBuffer`
-///   and schedules continuous PCM playback on `AVAudioPlayerNode` with `playedMs`
-///   tracking and immediate barge-in cancellation.
 final class WatchVoiceAudioEngine {
   var onUplinkFrame: ((Data) -> Void)?
   var onVadSpeech: ((Bool, Double) -> Void)?
   var onBargeIn: (() -> Void)?
   var onPlaybackProgress: ((String, UInt32, String, Int, Double, Bool) -> Void)?
   var onAudioError: ((CindyWatchVoiceErrorCode) -> Void)?
-  var onAudioInterruption: ((Bool, Bool) -> Void)? // (began, shouldResume)
+  var onAudioInterruption: ((Bool, Bool) -> Void)?
   var onRouteChanged: ((CindyWatchAudioRoute) -> Void)?
 
   private let queue = DispatchQueue(label: "app.cindy.watch.voice.audio")

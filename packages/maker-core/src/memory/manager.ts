@@ -1,26 +1,3 @@
-/**
- * MakerMemoryManager — Maker Memory 顶层单例 + 状态机 + per-workdir Store 实例池。
- *
- * 职责:
- *  - 维护全局 enabled 状态 (mode='maker' 时 true), 跟 native auto-memory 强制互斥
- *    (enable 时遍历 agents 调 setMemory(false))
- *  - per-workdir Store 实例池: 第一次 getStore(workdir) 时 lazy 创建 storage dir + open
- *    SQLite db, 同 workdir 复用同一 store + db 实例 (避免 db 多 open 句柄)
- *  - Manager.dispose() 时关闭所有 db, 跟 BaseAgent.dispose() 同生命周期
- *  - review 通过 host 注入的某个 agent.oneShot 跑 (默认 claude haiku, 最便宜)
- *
- * 跟 Maker 的关系:
- *  Maker 持有 makerMemory 字段 (可选), host 通过 MakerDeps.makerMemory 注入。
- *  agent 端 (claude-code/index.ts, codex/index.ts) 在 startSession 拼 prompt 时
- *  通过 deps.runtimeConfig.makerMemoryEnabled 判断是否注入 memory 段;
- *  通过 host 传入的 makerMemory.getStore(workdir).getIndex() 拿当前索引内容拼。
- *
- * 不管:
- *  - sqliteFactory / userDataPath 的具体值 (host 在 desktop 一侧处理 better-sqlite3 +
- *    app.getPath('userData'))
- *  - settings 持久化 (renderer localStorage 模式)
- */
-
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
 import type Database from 'better-sqlite3';
@@ -46,104 +23,38 @@ import { NotSupportedError } from '../types/capabilities.js';
 import type { AgentKind } from '../types/common.js';
 import type { Logger } from '../interfaces/logger.js';
 
-/** 工厂函数: 给一个绝对文件路径, 返回 better-sqlite3 Database 实例。host 注入。 */
 export type SqliteFactory = (filePath: string) => Database.Database;
 
-/** review 一次性调用预算: 一段 ≤200 词的建议, 给足 60s(LLM 冷启 + 长 dump)。 */
 const REVIEW_ONE_SHOT_OPTS = { maxTokens: 800, timeoutMs: 60_000 } as const;
 export interface MakerMemoryManagerDeps {
-  /** Maker memory 文件根目录, host 注入 (e.g. <electron userData>/maker-memory) */
   basePath: string;
-  /**
-   * 动态解析当前 owner 作用域的存储根（desktop: 按 getActiveAppSession().dataOwnerId 现取）。
-   * 返回 null = owner 作用域不可用（signed-out / 认证未就绪 / 边界切换中），此时 manager
-   * 必须 fail-closed（抛 memory:not-ready），绝不降级写临时目录。
-   * 缺席 = 退化为静态 basePath（测试 / 无 owner 概念宿主）。
-   *
-   * 修复 #2341：构造时冻结 basePath 会让冷启动竞态把根锁死在
-   * %TEMP%\cindy-no-session\<pid>\ 且不再重解析 —— 每次访问都重新解析根，
-   * 配合 ownerScopeKey 在作用域变化时清池换根。
-   */
   resolveBasePath?: () => string | null;
-  /**
-   * 当前 owner 作用域的不透明键（desktop: activeOwnerScopeKey 的脱敏形态，
-   * 含 mode + 脱敏 owner + generation）。每次 commit（登录/登出/切账号，generation+1）
-   * 都会变化：manager 检测到变化时先关闭全部旧 store db 再重建到新根，杜绝旧句柄
-   * 与新 owner 数据混用。缺席 = 不做作用域追踪（静态 basePath 宿主）。
-   */
   ownerScopeKey?: () => string;
-  /**
-   * owner 作用域变化（首次解析 / 换根）后重新读取 enabled 初值的回调
-   * （desktop: 按新 owner 根读 memory-settings.json）。修复冷启动竞态里
-   * initialEnabled 在 owner 未就绪时冻结为全局默认、owner 就绪后不重绑定的
-   * 问题（#2388 review Codex 4th P1）。缺席 = 不重绑定（静态宿主）。
-   */
   reloadEnabled?: () => boolean;
-  /**
-   * Optional host-owned physical storage resolver. Ordinary scopes keep the
-   * historical `<owner>/maker-memory/<scope>` path; Desktop uses this only for
-   * Bot scopes so their durable records live inside the Bot Home.
-   */
   resolveStorageDir?: (scopeKey: string, ownerRoot: string) => string | null;
-  /**
-   * Scopes whose lifecycle is independent from the global Maker Memory toggle.
-   * They remain available when Maker Memory is disabled and are excluded from
-   * the global active-workdir projection/reset directory.
-   */
   isIndependentScope?: (scopeKey: string) => boolean;
-  /**
-   * 不属于任何项目的任务目录 (desktop: 一次性对话目录)。这类作用域只用账号级记忆:
-   * 目录用完即弃, 记在它名下的内容以后的任务都读不到。缺席 = 没有这类目录。
-   */
   isProjectlessScope?: (scopeKey: string) => boolean;
-  /** SQLite open 工厂, host 注入 (better-sqlite3 是 native module, 不能在 maker-core require) */
   sqliteFactory: SqliteFactory;
-  /** Agent 引用 — 强联动 setMemory(false) 关原生时用 */
   agents: Partial<Record<AgentKind, BaseAgent>>;
-  /** 跑 memory_review 时用哪个 agent 的 oneShot. 默认 'claude-code' (haiku 最便宜) */
   reviewAgent?: AgentKind;
-  /**
-   * review 派发前的停用轴守卫(host 注入,desktop = isAgentOneShotRouteDisabled)。
-   * memory_review 的 oneShot 是一次新的付费调用:该 agent 的默认 one-shot 路由被
-   * 用户停用时不派发,抛错让 MCP 工具面把原因回给调用方(PR #744 review 第十六轮)。
-   * 缺席 = 不裁决(未接入停用设置的宿主)。
-   */
   isOneShotRouteDisabled?: (agent: AgentKind) => Promise<boolean>;
-  /**
-   * memory_review 的一次性文本调用(host 注入)。返回 null / 空串 = 链上没产出,
-   * manager 不再回退 reviewAgent 的默认 oneShot 路由(那是本账号无权模型的死路),
-   * 直接以可读原因 fail-closed。
-   *
-   * desktop 注入的实现走共享辅助模型链: review agent 的默认模型(claude-haiku-4-5)
-   * 在部分供应商网关上不在账号可用清单内(403 user_model_access_denied), 硬编码
-   * 默认路由会让 memory_review 对这些账号 100% 失败(2026-10-14 实测)。
-   */
   reviewOneShot?: (
     prompt: string,
     opts: { maxTokens: number; timeoutMs: number },
   ) => Promise<string | null>;
-  /** Meter the legacy agent route without changing auxiliary-chain fallback semantics. */
   reviewAgentOneShot?: (agent: AgentKind, prompt: string, opts: OneShotOptions) => Promise<string>;
   logger: Logger;
-  /** 配置覆盖 */
   config?: Partial<MemoryConfig>;
-  /**
-   * 启动时初值. 来自 settings (host 透传 runtimeConfig.makerMemoryEnabled).
-   * 默认 false — host 必须明确开启，避免未接入设置系统的宿主意外改变行为。
-   */
   initialEnabled?: boolean;
 }
 
 export interface MakerMemoryState {
   enabled: boolean;
-  /** 已 lazy create 的 workdir 列表 (调试 / UI 列表用) */
   activeWorkdirs: string[];
 }
 
 export interface SetEnabledResult {
-  /** 'next-session': 已经在跑的 session 不会被影响; 改完下次 startSession 才生效 */
   effective: 'next-session';
-  /** enabled=true 时, 联动调过的 agent kind 列表 (各自 setMemory(false) 的结果) */
   affectedAgents?: Array<{ kind: AgentKind; effective: 'immediate' | 'next-session' | 'unsupported' }>;
 }
 
@@ -151,23 +62,15 @@ interface PooledEntry {
   store: MakerMemoryStore;
   db: Database.Database;
   independent: boolean;
-  /** 入池时的池世代 — resetAll 后 +1, getStore 命中旧世代时惰性关闭重建 */
   generation: number;
 }
 
 const MEMORY_SUBDIR = 'maker-memory';
-/** 账号级记忆的落盘目录 (与 maker-memory 同级, 见 storage.ts USER_MEMORY_SCOPE_KEY)。 */
 const USER_MEMORY_SUBDIR = 'user-memory';
-/** 旧子目录记忆并入仓库根后留在来源目录的回执: 不重复并入, 来源文件保留备查。 */
 const SUBSCOPE_MERGE_RECEIPT = '.cindy-memory-merged-v1.json';
 const FTS_DB_FILENAME = 'fts.db';
-/**
- * Written in a host-resolved store once the shards of its historical `<owner>/maker-memory/<scope>`
- * folder were copied in; a host that moves them itself writes it too, so they are copied once.
- */
 export const MEMORY_STORAGE_MIGRATION_RECEIPT = '.cindy-memory-migration-v1.json';
 const STORAGE_MIGRATION_RECEIPT = MEMORY_STORAGE_MIGRATION_RECEIPT;
-// This shape is only a candidate: sanitized project paths can match it too.
 const LEGACY_BOT_MEMORY_DIR = /^bot-.{0,24}-[a-f0-9]{16}$/;
 
 async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
@@ -176,14 +79,10 @@ async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
   try {
     const meta: unknown = JSON.parse(await fsSync.promises.readFile(path.join(dir, 'meta.json'), 'utf8'));
     const scope = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
-    // Validate both identity and its mapping to this directory. A matching
-    // project scope must be cleared even if its directory looks like a Bot's.
     if (typeof scope === 'string' && scope && memoryScopeDirName(scope) === name) {
       return parseBotMemoryScopeKey(scope) !== null;
     }
   } catch {
-    // Missing/damaged metadata cannot prove either ownership. Preserve the
-    // ambiguous data, but never report a successful global clear.
   }
   throw new MemoryError('not-ready', `cannot determine memory scope for ${name}; reset incomplete, data preserved`);
 }
@@ -191,14 +90,10 @@ async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
 function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void {
   fsSync.mkdirSync(targetDir, { recursive: true });
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
-    // Only curated memory shard files are durable source data. MEMORY.md,
-    // meta.json, fts.db and migration receipts are derived/host state and must
-    // be rebuilt in the destination. Never follow a legacy symlink.
     if (!entry.isFile() || !parseFilename(entry.name)) continue;
     const source = path.join(sourceDir, entry.name);
     if (fsSync.lstatSync(source).isSymbolicLink()) continue;
     const target = path.join(targetDir, entry.name);
-    // Exclusive: an existing file (or a link planted there) is never written through.
     try {
       fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
     } catch (error) {
@@ -207,7 +102,6 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
   }
 }
 
-/** fts.db and its journals are derived: a link in their place is removed, never opened through. */
 function removeLinkedDatabaseFilesSync(dbPath: string): void {
   for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
     try {
@@ -218,13 +112,8 @@ function removeLinkedDatabaseFilesSync(dbPath: string): void {
   }
 }
 
-/** 同名不同内容的旧分片最多尝试的后缀个数; 用尽就让这次并入失败而不是丢分片。 */
 const MAX_LEGACY_NAME_ATTEMPTS = 10_000;
 
-/**
- * 把来源目录的分片并入目标目录, 返回并入条数。同名同内容跳过 (重复执行不产生副本);
- * 同名不同内容换成 `<slug>-2`、`-3`… 并入, 两边的记忆都保留 (之后可在记忆页或用 memory_consolidate 合并)。
- */
 function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
   let merged = 0;
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
@@ -249,14 +138,11 @@ function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
         break;
       }
     }
-    // 名字用尽时不能悄悄跳过: 调用方随后会给这个来源写回执, 没拷走的分片就再也读不到。
-    // 抛出后来源不留回执, 下次启动重试 (已拷走的同内容分片会被跳过, 不产生副本)。
     if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
   }
   return merged;
 }
 
-/** 检查旧作用域目录下是否存在至少一条可迁移分片 (排除索引/元数据/符号链接)。 */
 function hasLegacyShardsSync(dir: string): boolean {
   try {
     for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
@@ -265,12 +151,10 @@ function hasLegacyShardsSync(dir: string): boolean {
       return true;
     }
   } catch {
-    /* unreadable or vanished */
   }
   return false;
 }
 
-/** 一个还没被并入别处的旧作用域目录记录的路径; 已并入、读不出或不是路径时返回 null。 */
 async function readUnmergedScopePath(dir: string): Promise<string | null> {
   try {
     if (fsSync.existsSync(path.join(dir, SUBSCOPE_MERGE_RECEIPT))) return null;
@@ -282,14 +166,8 @@ async function readUnmergedScopePath(dir: string): Promise<string | null> {
   }
 }
 
-/** 拼进 system prompt 时两份索引各自的标题; 括号里是 memory 工具的 scope 取值。 */
-/** 账号级索引的标题行; 快照以它开头才算账号级索引 (见 context.ts)。 */
 export const USER_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — user (scope "user": applies in every project)`;
 const PROJECT_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — project (scope "project": this repository or folder)`;
-/**
- * 账号级索引不写进提示词时放在它位置上的一句说明 (见 getPromptIndex 的 withholdUser)。
- * 只说事实: 这里不列、要用时怎么查、别人发起的查询要等账号所有者确认。
- */
 const WITHHELD_USER_INDEX = [
   USER_INDEX_HEADING,
   '',
@@ -298,7 +176,6 @@ const WITHHELD_USER_INDEX = [
 ].join('\n');
 
 export class MakerMemoryManager {
-  /** Discover a project-local store without opening SQLite or creating any files. */
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
     if (!path.isAbsolute(scopeKey)) return undefined;
@@ -310,38 +187,11 @@ export class MakerMemoryManager {
   private enabled: boolean;
   private readonly stores = new Map<string, PooledEntry>();
   private readonly logger: Logger;
-  /**
-   * 最近一次校验通过的 owner 作用域 key（deps.ownerScopeKey 的快照）。
-   * 变化时清池换根；null = 尚未校验过。仅用于相等性比较，日志已由 host
-   * 注入的 ownerScopeKey 保证脱敏（不落明文 owner id）。
-   */
   private activeScopeKey: string | null = null;
-  /**
-   * 池世代 (review #2388 Greptile 16th): resetAll 清空全部 workdir 后 +1,
-   * 池内所有旧世代 store 惰性失效 — getStore 命中旧世代时 close + 重建。
-   * 不立即关闭任何 store: 已返回给调用方的实例 (可能正在使用) 不被误伤。
-   */
   private poolGeneration = 0;
-  /**
-   * resetAll 进行中**计数** (review #2388 Greptile 17th: 布尔标志在多并发
-   * resetAll 下会提前解除屏障): >0 期间并发 getStore 与 store 操作一律
-   * 拒绝 (not-ready)。用途:
-   *  - 删除目录时池中 db 若仍打开 (better-sqlite3 占用 fts.db) 会 EBUSY —
-   *    resetAll 开头 closeAllStores 清池, 期间拒绝新入池, 删除无占用;
-   *  - 在途 store 操作在下一复核点 (assertStoreOperable) 抛 not-ready 中止,
-   *    不再访问已被 closeAllStores 关闭的 db 句柄。
-   */
   private resetInFlight = 0;
-  /**
-   * init 进行中的 db (review #2388 Codex 26th P1): db 打开后、store.init 完成
-   * 入池前不在 this.stores 里 — resetAll 只关池内 store, Windows 上 fs.rm 会
-   * 碰到这个未跟踪的 open fts.db → 跳过该 workdir 且报成功。closeAllStores
-   * 同时关闭该集合, 保证 reset 扫描前无任何 open 句柄。
-   */
   private readonly openingStores = new Map<Database.Database, boolean>();
-  /** 已扫过旧子目录记忆的作用域 (`<ownerRoot>\n<scopeKey>`), 见 mergeLegacySubScopes。 */
   private readonly mergedSubScopes = new Set<string>();
-  /** 已在 listScopes() 里做过一次旧子目录全量归并的账号目录, 避免重复触发 git 探测。 */
   private readonly mergedAllSubScopesRoots = new Set<string>();
 
   constructor(private readonly deps: MakerMemoryManagerDeps) {
@@ -354,41 +204,14 @@ export class MakerMemoryManager {
     });
   }
 
-  /**
-   * 当前生效的存储根: 优先动态 resolveBasePath (可为 null = owner 未就绪),
-   * 缺席时退化为静态 basePath。
-   *
-   * 注意不能用 `deps.resolveBasePath?.() ?? deps.basePath` —— resolveBasePath
-   * 返回 null 是「owner 不可用」的显式信号, `??` 会把 null 误当成未提供而
-   * 回退到静态 basePath, 让 fail-closed 守卫失效 (#2341)。
-   */
   private get resolvedBasePath(): string | null {
     return this.deps.resolveBasePath ? this.deps.resolveBasePath() : this.deps.basePath;
   }
 
-  /**
-   * owner 作用域守卫 (每次 getStore / resetDigests / resetAll 前调用):
-   *  1. ownerScopeKey 变化 → 关闭旧 store 池全部 db, 重解析根 (修复 #2341 的
-   *     「启动期根冻结后不再重解析」);
-   *  2. resolveBasePath 返回 null → 抛 memory:not-ready, 绝不创建/写入临时目录
-   *     (修复「write 返回成功但数据落 %TEMP% 一次性目录」的静默丢失)。
-   *
-   * 抛出的 MemoryError 会被 MCP 层 classifyMemoryError 翻译成
-   * MAKER_MEMORY_NOT_READY, 与「空库返回 ok+[]」可区分。
-   */
-  /**
-   * 纯 scope 同步 (不抛): 首次锚定 / ownerScopeKey 变化时关闭旧 store 池、
-   * 换根并重绑定 enabled。供 ensureOwnerScope (fail-closed 前) 与 isEnabled()
-   * (纯查询, 不能抛) 共用 — review #2388 Codex 11th P1: rebindEnabled 此前
-   * 只在 ensureOwnerScope 里跑, 先读 isEnabled() 的路径 (withStore 短路、
-   * session/remote option backfills) 会停留在旧 owner 的 flag 上。
-   */
   private syncOwnerScope(): void {
     if (!this.deps.ownerScopeKey) return;
     const key = this.deps.ownerScopeKey();
     if (this.activeScopeKey === null) {
-      // 首次解析 — 构造期 owner 可能尚未就绪 (initialEnabled 是全局默认),
-      // 这里锚定 scope 的同时按当前 owner 重绑定 enabled。
       this.activeScopeKey = key;
       this.rebindEnabled();
     } else if (key !== this.activeScopeKey) {
@@ -403,11 +226,7 @@ export class MakerMemoryManager {
   }
 
   private ensureOwnerScope(): void {
-    // scope 同步 + fail-closed: 缺 owner 直接拒绝 (不建临时库), scope 变化则换根。
     this.syncOwnerScope();
-    // 注意 disabled 检查**不**放在这里: resetAll/resetDigests 等清理路径也走
-    // ensureOwnerScope, 用户关闭 memory 后仍需能清空已有记忆 — 重置入口按
-    // 「不论 makerEnabled 值都能清」语义工作 (review #2388 Codex 10th P2)。
     if (this.resolvedBasePath === null) {
       this.logger.warn('maker memory owner scope unavailable — refusing ephemeral fallback', {
         scopeKey: this.activeScopeKey,
@@ -419,17 +238,10 @@ export class MakerMemoryManager {
     }
   }
 
-  /**
-   * 当前 owner 作用域键的公开只读快照 — 供 MCP 工具层 (withStore) 在拿到
-   * store 后、对 store 发起 await 操作前捕获 / 操作后复核 (review #2388
-   * Codex 4th P1: getStore 返回的裸 store 在 manager 守卫之外被调用方使用)。
-   * 返回 null = 未注入 ownerScopeKey (静态宿主)。
-   */
   currentOwnerScopeKey(): string | null {
     return this.deps.ownerScopeKey?.() ?? null;
   }
 
-  /** owner 作用域变化时按新 owner 设置重绑定 enabled (host 注入 reloadEnabled)。 */
   private rebindEnabled(): void {
     if (!this.deps.reloadEnabled) return;
     const next = this.deps.reloadEnabled();
@@ -439,15 +251,6 @@ export class MakerMemoryManager {
     }
   }
 
-  /**
-   * store 操作复核点 (注入 store 的 scopeCheck, 每次公开操作/写盘前调用):
-   * 1. resetAll 进行中 → 抛 not-ready (review #2388 Greptile 17th): 在途操作
-   *    在下一复核点中止, 不再访问已被 closeAllStores 关闭的 db 句柄;
-   * 2. store 创建后 resetAll 已完整执行 → 其 db 已被 closeAllStores 关闭
-   *    (review #2388 Greptile 20th P1): 调用方持有的旧世代 store 任何操作
-   *    都不得访问已关句柄, fail-closed 抛 not-ready 而非裸 database is closed;
-   * 3. owner scope 变化 → 抛 not-ready (assertScopeUnchanged)。
-   */
   private assertStoreOperable(
     scopeAtEntry: string | null,
     generationAtCreation: number,
@@ -468,7 +271,6 @@ export class MakerMemoryManager {
     this.assertScopeUnchanged(scopeAtEntry);
   }
 
-  /** 关闭池内全部 db (作用域切换 / dispose / resetAll 共用)。幂等。 */
   private closeAllStores(): void {
     for (const [workdir, { db }] of this.stores) {
       try {
@@ -478,8 +280,6 @@ export class MakerMemoryManager {
       }
     }
     this.stores.clear();
-    // 关闭 init 进行中的 db (review #2388 Codex 26th P1): 未入池的 open 句柄
-    // 在 Windows 上会阻塞 resetAll 的 fs.rm — reset 扫描前必须全部关掉。
     for (const db of this.openingStores.keys()) {
       try {
         db.close();
@@ -490,7 +290,6 @@ export class MakerMemoryManager {
     this.openingStores.clear();
   }
 
-  /** Global Maker Memory reset must not close or invalidate Bot-owned stores. */
   private closeResettableStores(): void {
     for (const [scopeKey, entry] of this.stores) {
       if (entry.independent) continue;
@@ -512,14 +311,6 @@ export class MakerMemoryManager {
     }
   }
 
-  /**
-   * 跨 await 作用域复核 — owner 竞态守卫的第二道闸 (review #2388 P1):
-   * 异步操作 (getStore 的 store.init、resetAll/resetDigests 的 fs 操作) 期间
-   * owner 可能已提交/切换。用 ownerScopeKey() 的**实时值**与入口捕获的
-   * scopeAtEntry 比较 (不能依赖 activeScopeKey —— 它只在 ensureOwnerScope
-   * 被再次调用时才刷新), 不一致立即中止 fail-closed, 绝不把旧 owner 的结果
-   * 提交到新 owner 的池/文件系统。
-   */
   private assertScopeUnchanged(scopeAtEntry: string | null): void {
     if (!this.deps.ownerScopeKey) return;
     if (this.deps.ownerScopeKey() !== scopeAtEntry) {
@@ -530,18 +321,9 @@ export class MakerMemoryManager {
     }
   }
 
-  /**
-   * Bootstrap-time agents 注入 — 解决"manager 需要 agents, agents 需要 manager"
-   * 的鸡生蛋时序: manager 先建 (agents 传 {}) → agents 创建时拿 manager 引用 →
-   * setAgents() 把 agents 挂回 manager。后续 enable() 才能遍历到。
-   *
-   * 仅在 host 装配阶段调一次, 不应该在运行期改。
-   */
   setAgents(agents: Partial<Record<AgentKind, BaseAgent>>): void {
     this.deps.agents = agents;
   }
-
-  // ── 状态查询 / 切换 ─────────────────────────────────────────────────────
 
   getState(): MakerMemoryState {
     return {
@@ -552,32 +334,14 @@ export class MakerMemoryManager {
     };
   }
 
-  /** No scope queries the global switch; host-owned independent scopes opt out. */
   isEnabled(scopeKey?: string): boolean {
-    // 读取前同步 scope (review #2388 Codex 11th P1): rebindEnabled 只在
-    // ensureOwnerScope/syncOwnerScope 里跑, 先读 isEnabled() 的路径 (withStore
-    // 短路、session/remote option backfills) 会停留在旧 owner 的 flag —
-    // owner A false→B true 时不得继续短路, B false→A true 时不得漏暴露。
-    // 纯查询语义, 不抛 (owner 缺失由 getStore fail-closed)。
     this.syncOwnerScope();
     return this.enabled || (scopeKey !== undefined && this.deps.isIndependentScope?.(scopeKey) === true);
   }
 
-  /**
-   * 启用 maker memory:
-   *  1. 标记 enabled = true
-   *  2. 遍历所有 agent 调 setMemory(false) 强制关原生 (capabilities 不支持的跳过, 不抛)
-   *  3. 后续 startSession 自动注入 memory MCP + system prompt
-   *
-   * 已经在跑的 session 不会 hot-reload, 改完下次 startSession 生效。
-   */
   async enable(opts?: { skipAgentSync?: boolean }): Promise<SetEnabledResult> {
     this.enabled = true;
     if (opts?.skipAgentSync) {
-      // 状态先行、原生联动延迟:host 的「延迟生效」路径(Codex 会话在 turn 内)
-      // 需要 enabled 立刻翻转(新 session 的 memory 注入按新值走),但 native
-      // setMemory 的 live-host RPC 热更新不能打进正在跑的 turn —— 由 host 在
-      // 会话空闲后自行调 syncNativeAgentsOff() 补齐。
       this.logger.info('maker memory enabled (agent sync deferred by caller)');
       return { effective: 'next-session' };
     }
@@ -586,13 +350,6 @@ export class MakerMemoryManager {
     return { effective: 'next-session', affectedAgents: affected };
   }
 
-  /**
-   * enable 的原生联动步骤:把各 agent 的原生 memory 关掉(setMemory(false),
-   * maker memory 接管)。CodexAgent.setMemory 会立即 RPC 热更新所有 live host,
-   * 因此单独暴露 —— enable({skipAgentSync:true}) 的调用方在会话空闲后再补这一步。
-   * kinds 可选:只同步指定 agent(Claude 的 setMemory 是纯内存覆盖、不碰
-   * shared host,调用方可以立即同步 Claude、只把 Codex 延迟到空闲后)。
-   */
   async syncNativeAgentsOff(
     kinds?: AgentKind[],
   ): Promise<NonNullable<SetEnabledResult['affectedAgents']>> {
@@ -613,39 +370,12 @@ export class MakerMemoryManager {
     return affected;
   }
 
-  /**
-   * 关闭 maker memory:
-   *  1. 标记 enabled = false
-   *  2. 不主动恢复各 agent 的原生 memory (用户独立控制) — 避免覆盖用户后续手动 toggle
-   *  3. 已 open 的 store / db 不立即 close (留给 dispose), 因为可能 mode 短期内又切回来
-   *
-   * 后续 startSession 不会注入 memory MCP, 但 active session 仍带着 memory MCP
-   * 直到自然结束。
-   */
   async disable(): Promise<SetEnabledResult> {
     this.enabled = false;
     this.logger.info('maker memory disabled (native memory unchanged)');
     return { effective: 'next-session' };
   }
 
-  // ── Store 实例池 ─────────────────────────────────────────────────────────
-
-  /**
-   * 拿到某 workdir 的 Store. 第一次访问时 lazy 创建:
-   *  - mkdir <basePath>/<sanitized-workdir>/
-   *  - open SQLite db: <basePath>/<sanitized-workdir>/fts.db
-   *  - 调 store.init() (创建 FTS 表 + sanity check)
-   *
-   * 同 workdir 复用同一 store + db 实例。失败 (db open 失败 / mkdir 失败) 抛错。
-   *
-   * key 语义: 本地会话传 workdir 绝对路径; SSH remote 会话传
-   * buildMemoryScopeKey 产出的 `ssh:<hostId>:<path>` 复合键 (调用方负责,
-   * manager 不自己判远端) — 见 storage.ts buildMemoryScopeKey。
-   *
-   * opts.skipDisabledCheck: 清理路径 (resetWorkdir) 用 — 用户关闭 maker memory
-   * 后仍需能清空已有记忆, 重置入口按「不论 makerEnabled 值都能清」语义工作
-   * (review #2388 Codex 10th P2)。
-   */
   async getStore(
     absWorkdir: string,
     opts?: { skipDisabledCheck?: boolean; createIfMissing?: true },
@@ -666,12 +396,7 @@ export class MakerMemoryManager {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
     const createIfMissing = opts?.createIfMissing !== false;
-    // owner 作用域守卫: 缺 owner 直接拒绝 (不建临时库), scope 变化则换根。
     this.ensureOwnerScope();
-    // 打开 store 路径的 disabled 检查 (review #2388 Codex 5th P1): 调用方
-    // 可能已持过期 isEnabled()=true 快照 (withStore / session opts) 通过检查,
-    // 换根后 enabled=false 不得继续打开新 owner store; 仅 host 提供
-    // reloadEnabled 时判定 (静态宿主无 rebind 语义, disabled 由 isEnabled 拦)。
     const independentScope = this.deps.isIndependentScope?.(absWorkdir) === true;
     if (
       !opts?.skipDisabledCheck
@@ -684,35 +409,23 @@ export class MakerMemoryManager {
         'maker memory disabled for current owner scope; refusing to open store',
       );
     }
-    // resetAll 进行中 (review #2388 Greptile 16th/17th): 删除期间入池会导致目录
-    // 被删后残留失效条目 / EBUSY — 并发 getStore 一律拒绝, 调用方重试。
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset in progress; retry shortly');
     }
     const cached = this.stores.get(absWorkdir);
     if (cached) {
-      // 旧世代 (resetAll 后) 的缓存条目惰性失效: close + 移除, 走重建;
-      // 不立即关闭已返回给调用方的实例 (review #2388 Greptile 16th)。
       if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
       try {
         cached.db.close();
       } catch {
-        /* swallow */
       }
       this.stores.delete(absWorkdir);
     }
 
-    // 异步初始化期间的竞态锚点 (review #2388 P1): 整个流程用入口捕获的 scope +
-    // root, 不再跨 await re-read 动态根; 完成后复核 scope 未变才提交入池。
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
-    // 池世代锚点 (review #2388 Codex 20th P1): init 等待期间并发 resetAll 可能
-    // 开始**并完成** (resetInFlight 已回 0) — 用 generation 对比识别「重置前
-    // 打开、closeAllStores 从未见过的 stale store」。
     const generationAtEntry = this.poolGeneration;
     const rootAtEntry = this.resolvedBasePath!;
 
-    // 目录名派生见 memoryScopeDirName:本地键 = sanitizeWorkdir 原规则 (不迁移),
-    // 远端 ssh: 键 = 碰撞安全的 hash 形态 (review R4 P2)。
     const userScope = isUserMemoryScopeKey(absWorkdir);
     const sanitized = userScope ? USER_MEMORY_SUBDIR : memoryScopeDirName(absWorkdir);
     const legacyStorageDir = userScope
@@ -724,13 +437,7 @@ export class MakerMemoryManager {
     const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
-    // mkdir 在 storage.init() 里也会做, 但 db open 时父目录必须存在 — 提前 mkdir
     const fs = await import('node:fs');
-    // await import 窗口后、mkdir/SQLite 打开前复核 (review #2388 Codex 22nd P2):
-    // rootAtEntry 捕获后边界可能发生 — 不得用旧 root 创建目录/打开 fts.db。
-    // 同时复核 reset 屏障 (review #2388 Codex 24th P1): resetAll 可能在本调用
-    // 挂起于 import 时开始 — resetInFlight 在先前检查之后变正, scope-only 检查
-    // 会放行 mkdir/open, Windows 上阻塞并发 fs.rm / POSIX 返回被删目录的 store。
     this.assertScopeUnchanged(scopeAtEntry);
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset started; retry shortly');
@@ -745,13 +452,11 @@ export class MakerMemoryManager {
       && fs.existsSync(legacyStorageDir)
       && !fs.existsSync(path.join(storageDir, STORAGE_MIGRATION_RECEIPT));
 
-    // 旧记忆并入探测: 只读扫描待迁移来源, 尚未建目录。
     let legacyMergePlan: { sources: string[]; onceKey: string; mergedInto: string } | null = null;
     if (!independentScope && !absWorkdir.startsWith(SSH_SCOPE_KEY_PREFIX)) {
       legacyMergePlan = userScope
         ? await this.findProjectlessLegacySources(rootAtEntry)
         : await this.findLegacySubScopeSources(absWorkdir, rootAtEntry, storageDir);
-      // 探测里有 git / fs await: 与上方同一组屏障复核后才落盘或返回。
       this.assertScopeUnchanged(scopeAtEntry);
       if (this.resetInFlight > 0) {
         throw new MemoryError('not-ready', 'memory reset started; retry shortly');
@@ -761,8 +466,6 @@ export class MakerMemoryManager {
       }
     }
 
-    // 懒创建 (createIfMissing=false): 只读路径 (启动拼索引 / list / read / search / delete /
-    // review) 面对从未写过记忆的作用域直接返回 null, 不建空目录、不建 fts.db / meta.json。
     if (!createIfMissing && !storageDirExists && !needsCustomMigration) {
       const hasLegacyShards = legacyMergePlan !== null
         && legacyMergePlan.sources.some((dir) => hasLegacyShardsSync(dir));
@@ -774,11 +477,6 @@ export class MakerMemoryManager {
       }
     }
 
-    /*
-     * Custom stores (currently Bot Home memory) migrate only durable shard
-     * files and retain the old directory for rollback. Derived indexes/SQLite
-     * state are rebuilt by store.init(), and existing Home files always win.
-     */
     if (needsCustomMigration) {
       try {
         fs.mkdirSync(storageDir, { recursive: true });
@@ -800,15 +498,12 @@ export class MakerMemoryManager {
     fs.mkdirSync(storageDir, { recursive: true });
     removeLinkedDatabaseFilesSync(dbPath);
 
-    // 旧记忆并入落盘: 仓库子目录名下的并入仓库根, 一次性对话目录名下的并入账号级。
     if (legacyMergePlan) {
       this.mergeScopeDirsSync(legacyMergePlan.sources, storageDir, legacyMergePlan.mergedInto);
       this.mergedSubScopes.add(legacyMergePlan.onceKey);
     }
 
     const db = this.deps.sqliteFactory(dbPath);
-    // 注册 in-flight 打开的 db (review #2388 Codex 26th P1): init 完成前不在
-    // this.stores, resetAll 需能关闭它避免 Windows fs.rm EBUSY 跳过该 workdir。
     this.openingStores.set(db, independentScope);
     const store = new MakerMemoryStore({
       storageDir,
@@ -816,15 +511,9 @@ export class MakerMemoryManager {
       nativeFileEdits: this.getProjectMemoryDirectory(absWorkdir) !== undefined,
       db,
       logger: this.logger.child(`memory:${sanitized}`),
-      // 伙伴等独立作用域不设索引硬上限: 它们有自己的整理流程 (伙伴项目的记忆整理自动化) 和导入入口,
-      // 硬上限会让一次导入中途被拒。
       ...(independentScope
         ? { config: { ...(this.deps.config ?? {}), hardIndexBytes: 0 } }
         : this.deps.config ? { config: this.deps.config } : {}),
-      // store 级 mutation 前置守卫 (review #2388 Codex 5th P1): 裸 store 在
-      // manager 守卫之外被调用方使用 (withStore fn / agent prompt 注入路径),
-      // 后置复核无法撤销已发生的写操作 —— 锚定 store 创建时 scope, 每次
-      // write/delete/consolidate 前复核, scope 已变即抛 not-ready。
       ...(this.deps.ownerScopeKey
         ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
         : {}),
@@ -832,24 +521,18 @@ export class MakerMemoryManager {
     try {
       await store.init();
     } catch (e) {
-      // init 内 (storage.init 写 meta.json 前守卫 / fts 初始化) 可能已因 scope
-      // 变化抛 not-ready — 关闭刚开的 db 防止句柄泄漏, 再重新抛出。
       try {
         db.close();
       } catch {
-        /* swallow */
       }
       this.openingStores.delete(db);
       throw e;
     }
     this.openingStores.delete(db);
-    // 跨 await 复核: 期间 owner 已切换 → 丢弃刚建的旧 owner store, fail-closed,
-    // 绝不入池。用实时 ownerScopeKey() 比较 (不依赖 activeScopeKey 被刷新)。
     if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
       try {
         db.close();
       } catch {
-        /* swallow */
       }
       this.logger.warn('getStore aborted: owner scope changed during async init', {
         scopeAtEntry,
@@ -860,51 +543,38 @@ export class MakerMemoryManager {
         'owner scope changed during store init; retry against current scope',
       );
     }
-    // 跨 await 复核: init 等待期间并发 resetAll 已开始 (review #2388 Greptile
-    // 18th P1) — 目标目录将被删除, 不得把指向它的 store 入池 (Windows 上 open
-    // 的 fts.db 还会阻塞目录删除 / 返回指向已删目录的实例)。
     if (!independentScope && this.resetInFlight > 0) {
       try {
         db.close();
       } catch {
-        /* swallow */
       }
       throw new MemoryError(
         'not-ready',
         'memory reset started during store init; retry against current state',
       );
     }
-    // 跨 await 复核: init 等待期间 resetAll 已**完成** (review #2388 Codex 20th
-    // P1) — resetInFlight 已回 0, 用 generation 对比识别: 本 store 是重置前
-    // 打开的旧世代 (closeAllStores 从未关闭其 db, Windows 上阻塞目录删除 /
-    // POSIX 返回指向已删目录的实例), 不得入池。
     if (!independentScope && this.poolGeneration !== generationAtEntry) {
       try {
         db.close();
       } catch {
-        /* swallow */
       }
       throw new MemoryError(
         'not-ready',
         'memory reset completed during store init; retry against current state',
       );
     }
-    // 并发去重: 同 workdir 的并发 getStore 可能已把 store 提交入池, 复用池内实例。
-    // 仅复用同世代的 (resetAll 后旧世代条目先关闭, 由本调用重建覆盖)。
     const existing = this.stores.get(absWorkdir);
     if (existing) {
       if (existing.independent || existing.generation === this.poolGeneration) {
         try {
           db.close();
         } catch {
-          /* swallow */
         }
         return existing.store;
       }
       try {
         existing.db.close();
       } catch {
-        /* swallow */
       }
     }
     this.stores.set(absWorkdir, {
@@ -917,21 +587,8 @@ export class MakerMemoryManager {
     return store;
   }
 
-  // ── 账号级记忆与项目记忆 ─────────────────────────────────────────────────
-
-  /**
-   * 一次任务能读写哪几份记忆。工具层和提示词注入都从这里取, 不各自判断:
-   *  - 普通项目任务: 账号级 + 项目两份;
-   *  - 不属于任何项目的目录 (一次性对话): 只有账号级;
-   *  - 伙伴的项目 (记忆放在项目文件夹里的独立作用域): 与普通项目一样是账号级 + 项目两份
-   *    (2026-11-19 裁决: 伙伴就是一个项目)。它自己那份跟伙伴自己的记忆开关, 账号级那份跟
-   *    Cindy 记忆总开关 —— 总开关关着时只剩它自己那一份;
-   *  - 旧式伙伴记忆 (`bot:` 键, 未升级为项目的伙伴): 只有它自己那一份, 不读账号级。
-   */
   memoryScopesFor(scopeKey: string): { user: string | null; project: string | null } {
     if (isUserMemoryScopeKey(scopeKey)) return { user: USER_MEMORY_SCOPE_KEY, project: null };
-    // 旧式伙伴的键按键形识别, 不只靠宿主注入的独立作用域判定: 没接这个端口的宿主里,
-    // 它的 user 类记忆也绝不能落进账号级。
     if (parseBotMemoryScopeKey(scopeKey) !== null) return { user: null, project: scopeKey };
     if (this.deps.isIndependentScope?.(scopeKey) === true) {
       this.syncOwnerScope();
@@ -943,26 +600,16 @@ export class MakerMemoryManager {
     return { user: USER_MEMORY_SCOPE_KEY, project: scopeKey };
   }
 
-  /**
-   * 任务启动时拼进 system prompt 的记忆索引快照: 账号级在前 (变动少, 对 prompt
-   * cache 前缀更友好), 项目在后。只有一份时不加作用域标题以外的内容。
-   */
   async getPromptIndex(scopeKey: string, options: { withholdUser?: boolean } = {}): Promise<string> {
     const scopes = this.memoryScopesFor(scopeKey);
-    // 项目记忆放在项目文件夹里的 (伙伴的项目): 那一份由模型按需用文件工具读, 索引不进提示词
-    // (cindy-bots-runtime.md「项目文件优先」); 提示词里只有账号级那一份。
     const projectInFolder = scopes.project !== null && this.getProjectMemoryDirectory(scopes.project) !== undefined;
     if (!scopes.user) {
       if (projectInFolder) return '';
       const store = await this.getStore(scopeKey, { createIfMissing: false });
       return store ? store.getIndex() : renderMemoryIndex([]);
     }
-    // 两份索引分两次打开 store, 每次打开都只按「当时」的账号校验自己; 中间账号若切换,
-    // 会拼出旧账号的账号级记忆加新账号的项目记忆。入口先绑定账号, 返回前复核。
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
-    // withholdUser: 对话里别人也能说话的任务 (群聊等) 不把账号级索引写进提示词 —— 索引里是
-    // 每条记忆的标题和摘要, 写进去就等于交给了对话里的每个人。记忆本身仍可用工具读写。
     const userStore = options.withholdUser === true
       ? null
       : await this.getStore(scopes.user, { createIfMissing: false });
@@ -985,13 +632,6 @@ export class MakerMemoryManager {
     return `${user.trimEnd()}\n\n${project}`;
   }
 
-  /**
-   * 列出当前账号下有内容的 Cindy 记忆作用域, 给「查看记忆」界面用: 账号级恒在首位
-   * (空的也列, 界面要能看到这一份存在), 之后是至少有一条记忆的项目。伙伴的记忆、
-   * 已并入别处的旧目录、一次性对话目录、只有 digest 的目录不列。不打开 store; 唯一的
-   * 写入是把一次性对话目录名下的旧记忆并入账号级 (与首次打开账号级记忆时做的是同一件事),
-   * 这样列表里的条数和点进去看到的一致。
-   */
   async listScopes(): Promise<Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }>> {
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
@@ -1026,7 +666,6 @@ export class MakerMemoryManager {
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
     } catch {
-      /* 还没有任何项目记忆 */
     }
     if (this.resetInFlight === 0 && !this.mergedAllSubScopesRoots.has(root) && entries.length > 0) {
       const mergedAny = await this.mergeLegacyRepoSubScopesForList(root, memoryRoot, entries, scopeAtEntry);
@@ -1051,7 +690,6 @@ export class MakerMemoryManager {
       }
       if (typeof absPath !== 'string' || !absPath || parseBotMemoryScopeKey(absPath) !== null) continue;
       if (memoryScopeDirName(absPath) !== entry || this.deps.isProjectlessScope?.(absPath) === true) continue;
-      // 记忆放在自己项目文件夹里的作用域 (伙伴的项目) 不是 Cindy 记忆; 这里留下的只是搬走前的旧副本。
       if (this.deps.isIndependentScope?.(absPath) === true) continue;
       const count = await countCurated(dir);
       if (count > 0) scopes.push({ scopeKey: absPath, kind: 'project', count });
@@ -1060,15 +698,6 @@ export class MakerMemoryManager {
     return scopes;
   }
 
-  /**
-   * 扫描应并入仓库根的旧子目录记忆 (只读, 不建目标目录)。
-   *
-   * 项目记忆原先按 cwd 隔离, 同一仓库的子目录各有一个目录; 现在归到仓库根
-   * (scope-resolver.ts), 不并入的话用户升级后那些记忆再也不会被读到。只并入
-   * **今天解析到本仓库**的目录: 嵌套的独立仓库不动; 已经不存在的目录按它最近一层
-   * 还在的上级目录判断。
-   * 每个作用域每个进程只扫一次。
-   */
   private async findLegacySubScopeSources(
     scopeKey: string,
     ownerRoot: string,
@@ -1085,7 +714,6 @@ export class MakerMemoryManager {
     } catch {
       return null;
     }
-    // 主工作树根恒有 `.git` (目录, 或 separate-git-dir / worktree 的指针文件)。
     const isRepositoryRoot = fsSync.existsSync(path.join(scopeKey, '.git'));
     const sources: string[] = [];
     for (const entry of entries) {
@@ -1093,12 +721,7 @@ export class MakerMemoryManager {
       if (dir === storageDir) continue;
       const absPath = await readUnmergedScopePath(dir);
       if (absPath === null || !fold(absPath).startsWith(prefix)) continue;
-      // 独立作用域 (伙伴的项目) 有自己的记忆, 不并进外层仓库。
       if (this.deps.isIndependentScope?.(absPath) === true) continue;
-      // 目录已经不在 (只在某个已删除的 worktree 里存在过的子目录): 用最近一层还在的
-      // 上级目录来判断它属于哪个仓库, 否则这些记忆再也没有任务会读到。只对 Git 仓库
-      // 这样做: 普通文件夹按目录各存一份, 删掉的子文件夹不该并进上级 (否则在主目录
-      // 开过任务的人, 所有已删除项目的记忆都会涌进主目录那一份)。
       let probe = absPath;
       if (isRepositoryRoot) {
         while (probe.length > scopeKey.length && !fsSync.existsSync(probe)) probe = path.dirname(probe);
@@ -1109,9 +732,6 @@ export class MakerMemoryManager {
     return { sources, onceKey, mergedInto: scopeKey };
   }
 
-  /**
-   * 扫描应并入账号级记忆的旧一次性对话目录 (只读, 不建目标目录)。
-   */
   private async findProjectlessLegacySources(
     ownerRoot: string,
   ): Promise<{ sources: string[]; onceKey: string; mergedInto: string } | null> {
@@ -1134,10 +754,6 @@ export class MakerMemoryManager {
     return { sources, onceKey, mergedInto: USER_MEMORY_SCOPE_KEY };
   }
 
-  /**
-   * 首次打开记忆页（listScopes）时，轻量把旧仓库子目录记忆归并到对应的 Git 仓库根，
-   * 避免升级用户在打开该仓库的任务之前看到零散子目录条目。每个账号每个进程只扫一次。
-   */
   private async mergeLegacyRepoSubScopesForList(
     ownerRoot: string,
     memoryRoot: string,
@@ -1166,7 +782,6 @@ export class MakerMemoryManager {
       }
       const resolved = await resolveMemoryScopeKey(probe).catch(() => absPath);
       if (fold(resolved) === fold(absPath)) continue;
-      // 仅对真实 Git 仓库根执行子目录归并，普通文件夹或独立伙伴作用域绝不并入上级。
       if (!fsSync.existsSync(path.join(resolved, '.git'))) continue;
       if (this.deps.isProjectlessScope?.(resolved) === true || this.deps.isIndependentScope?.(resolved) === true) continue;
       if (this.stores.has(resolved) || this.mergedSubScopes.has(`${ownerRoot}\n${resolved}`)) continue;
@@ -1201,7 +816,6 @@ export class MakerMemoryManager {
     return mergedAny;
   }
 
-  /** 逐个来源并入并留回执; 全是同步调用, 调用方在此之前已复核账号边界。 */
   private mergeScopeDirsSync(sources: readonly string[], storageDir: string, mergedInto: string): void {
     for (const dir of sources) {
       try {
@@ -1220,43 +834,25 @@ export class MakerMemoryManager {
     }
   }
 
-  /** 当前是否已 open 过某 workdir 的 store (manager.getState 也能看, 这里给热路径用) */
   hasStore(absWorkdir: string): boolean {
     return this.stores.has(absWorkdir);
   }
 
-  // ── 重置 ─────────────────────────────────────────────────────────────────
-
-  /** 清空某 workdir 全部 memory (UI 调) — 清理路径, 绕过 disabled 检查 */
   async resetWorkdir(absWorkdir: string): Promise<{ removedCount: number }> {
     const store = await this.getStore(absWorkdir, { skipDisabledCheck: true, createIfMissing: false });
     if (!store) return { removedCount: 0 };
     return store.resetAll();
   }
 
-  /**
-   * 仅清空 Pi 压缩产生的 digest，绝不触碰用户维护的四类 curated memory。
-   *
-   * 已打开的 store 经 facade 删除以同步 FTS；未打开目录直接删 digest 文件，遗留的
-   * FTS 行会在下次打开时被 sanityCheck 的计数差异触发重建。digest 本来就不进入
-   * MEMORY.md，因此无需改写用户索引。
-   */
   async resetDigests(): Promise<{ removedCount: number }> {
     this.ensureOwnerScope();
-    // 竞态锚点 (review #2388 P1): 捕获 scope + root, 跨 await 不再 re-read 动态根;
-    // 每次 fs 写操作前复核, owner 已切换则中止, 绝不扫/删新 owner 的目录。
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
     let total = 0;
     const activeDirs = new Set<string>();
-    // 入口快照池 — owner 切换时 closeAllStores 会 clear Map, for-of 直遍历会提前
-    // 结束; 用快照保证循环体仍按原 owner 的 store 逐项复核+处理 (review #2388)。
     const storeSnapshot = [...this.stores.entries()];
     for (const [workdir, { store }] of storeSnapshot) {
       if (this.deps.isIndependentScope?.(workdir)) continue;
-      // 迭代前复核 (review #2388 第三轮 P1): resetType 自身 await (list/delete),
-      // 期间 owner 切换会使本循环持有的 store 被 closeAllStores 关闭 —— 必须先
-      // 复核再操作, 不得在切换后继续用已失效的 store。
       this.assertScopeUnchanged(scopeAtEntry);
       activeDirs.add(memoryScopeDirName(workdir));
       total += (await store.resetType('digest')).removedCount;
@@ -1268,8 +864,6 @@ export class MakerMemoryManager {
     try {
       entries = await fs.readdir(memoryRoot);
     } catch {
-      // 异常早退路径也复核 (review #2388 Greptile 24th P1): readdir await 期间
-      // owner 切换 → 不得把部分完成的跨边界重置报为成功, 抛 not-ready 让调用方重试。
       this.assertScopeUnchanged(scopeAtEntry);
       return { removedCount: total };
     }
@@ -1302,9 +896,6 @@ export class MakerMemoryManager {
         }
       }
     }
-    // 删除后复核 (review #2388 Greptile 5th): 目标 root 在入口已固定为操作开始时
-    // owner (不会误删新 owner), 但删除期间 owner 若已切换, 结果不可信 ——
-    // fail-closed 抛 not-ready, 调用方不得按「成功清空」对待。
     if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
       this.logger.warn('resetDigests crossed owner boundary; aborting as not-ready', {
         scopeAtEntry,
@@ -1317,25 +908,16 @@ export class MakerMemoryManager {
     return { removedCount: total };
   }
 
-  /** 清空所有 workdir 全部 memory. 慎用. */
   async resetAll(): Promise<{ removedCount: number }> {
     this.ensureOwnerScope();
-    // 竞态锚点 (review #2388 P1): 捕获 scope + root, 跨 await 不再 re-read 动态根;
-    // 每次目录删除前复核, owner 已切换则中止, 绝不递归删新 owner 的 maker-memory。
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
-    // 置位并发拒绝计数 (review #2388 Greptile 17th): 并发 resetAll 各自 +1,
-    // 较早结束的 -1 后仍 >0, 不会提前解除屏障。
     this.resetInFlight += 1;
     try {
-      // 只关闭全局 Maker Memory store。Bot-owned independent stores live in
-      // Bot Home and are outside this reset's product boundary.
       this.closeResettableStores();
       const memoryRoot = path.join(this.resolvedBasePath!, MEMORY_SUBDIR);
       let total = 0;
-      // 还没 open 的 workdir 文件也要清: 扫 basePath/maker-memory 下所有目录
       const fs = await import('node:fs/promises');
       this.assertScopeUnchanged(scopeAtEntry);
-      // 账号级记忆同属 Cindy 记忆, 「清空全部」一并清掉 (与 maker-memory 同级的目录)。
       const userDir = path.join(path.dirname(memoryRoot), USER_MEMORY_SUBDIR);
       try {
         if ((await fs.stat(userDir)).isDirectory()) {
@@ -1355,11 +937,6 @@ export class MakerMemoryManager {
       try {
         entries = await fs.readdir(memoryRoot);
       } catch {
-        // 空根/ENOENT 分支 (review #2388 Codex 21st P1): 也视为一次完成的 reset
-        // 尝试 — 必须 bump generation, 否则 init 中暂停的 getStore 恢复后通过
-        // generation 检查, 在用户可见的 reset 完成后写入新 memory。
-        // 先复核 scope (review #2388 Greptile 23rd P1): readdir await 期间边界
-        // 可能发生 — 不得把跨边界的 reset 误判为成功。
         this.assertScopeUnchanged(scopeAtEntry);
         return { removedCount: total };
       }
@@ -1381,9 +958,6 @@ export class MakerMemoryManager {
           });
         }
       }
-      // 删除后复核 (review #2388 Greptile 5th): 目标 root 在入口已固定为操作开始时
-      // owner (不会误删新 owner), 但删除期间 owner 若已切换, 结果不可信 ——
-      // fail-closed 抛 not-ready, 调用方不得按「成功清空」对待。
       if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
         this.logger.warn('resetAll crossed owner boundary; aborting as not-ready', {
           scopeAtEntry,
@@ -1395,28 +969,13 @@ export class MakerMemoryManager {
       }
       return { removedCount: total };
     } finally {
-      // closeResettableStores invalidates its handles even if ambiguous
-      // ownership aborts the reset. Retained callers must reopen their store.
       this.poolGeneration += 1;
       this.resetInFlight -= 1;
     }
   }
 
-  // ── Review (LLM 自审) ────────────────────────────────────────────────────
-
-  /**
-   * 让 LLM 审查当前 workdir 的所有 memory, 找出矛盾/过期/可合并条目。
-   * 返回 LLM 的建议文本 (LLM 自己决定是否 follow up consolidate/delete tool 调用)。
-   *
-   * 不在 manager 内自动执行 delete/consolidate — 让 LLM 在 turn 内决定 + 走标准
-   * write/delete tool, 保留可观测性。manager 只是 "起一次审查 LLM 调用" 的入口。
-   */
   async runReview(absWorkdir: string): Promise<{ suggestions: string }> {
-    // 竞态锚点 (review #2388 Codex 9th P1): 读记录与发 oneShot 之间有 await
-    // (isOneShotRouteDisabled / agent 派发), 边界窗口内不得把旧 owner 的
-    // memory dump 发给 review LLM — 构造/发送 prompt 前复核 scope。
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
-    // 审查这次任务能读写的每一份记忆 (账号级 + 项目), 与工具层看到的范围一致。
     const scopes = this.memoryScopesFor(absWorkdir);
     const records: Array<MemoryRecord & { scope: 'user' | 'project' }> = [];
     for (const [scope, key] of [['user', scopes.user], ['project', scopes.project]] as const) {
@@ -1434,10 +993,8 @@ export class MakerMemoryManager {
         `runReview: one-shot route for '${reviewAgentKind}' is disabled in settings`,
       );
     }
-    // 发送前复核: 边界已切换则丢弃旧 owner 的 records, fail-closed。
     this.assertScopeUnchanged(scopeAtEntry);
 
-    // Cap dump size so large memory stores (including a single 56 KB note) cannot overflow context.
     const REVIEW_DUMP_MAX_CHARS = 48_000;
     const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
     const sorted = [...records].sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt));
@@ -1470,22 +1027,14 @@ export class MakerMemoryManager {
       summary,
     ].join('\n');
 
-    // host 注入的自定义一次性调用优先(共享辅助模型链); agent 查找推迟到这里: 注入链
-    // 缺席时未注册 review agent 才该把 review 硬拦死。
     const injectedChain = this.deps.reviewOneShot !== undefined;
     const custom = injectedChain
       ? await this.deps.reviewOneShot!(prompt, REVIEW_ONE_SHOT_OPTS)
       : null;
-    // 辅助链的 await 可能横跨账号边界(链因此中止并返回 null)。此时旧 owner 的
-    // dump 一条都不能再发: 回落默认路由会读新账号凭据, 而末尾复核只能挡住返回,
-    // 撤不回已发出的 prompt。任一分支出发前必须重新复核, fail-closed 抛出。
     this.assertScopeUnchanged(scopeAtEntry);
     if (custom && custom.trim().length > 0) {
       return { suggestions: custom };
     }
-    // 宿主注入了链 = 用户显式指定了本次审查的路由。链上没产出时再回退 review agent
-    // 默认路由, 只会落到硬编码的 claude-haiku-4-5, 对没有 Anthropic 权限的账号必然
-    // 403, 用户看到的是与真实原因无关的死路(2026-10-14 实测)。改成一句可读原因。
     if (injectedChain) {
       throw new Error(
         'runReview: auxiliary model chain produced no text; configure an available auxiliary model in Settings',
@@ -1498,21 +1047,15 @@ export class MakerMemoryManager {
     const suggestions = this.deps.reviewAgentOneShot
       ? await this.deps.reviewAgentOneShot(reviewAgentKind, prompt, REVIEW_ONE_SHOT_OPTS)
       : await agent.oneShot(prompt, REVIEW_ONE_SHOT_OPTS);
-    // oneShot await 后、返回前复核 (review #2388 Codex 21st P1): 边界在 LLM
-    // 调用期间发生则建议文本基于旧 owner 数据 — 不得向当前 session 报 ok。
     this.assertScopeUnchanged(scopeAtEntry);
     return { suggestions };
   }
 
-  /** 直接给 store 一个 write 入口. mcp-server 层会拿这个 (而不是先 getStore 再 write) */
   async write(absWorkdir: string, opts: WriteOptions) {
     const store = await this.getStore(absWorkdir);
     return store.write(opts);
   }
 
-  // ── 生命周期 ────────────────────────────────────────────────────────────
-
-  /** Maker.shutdown 调 (跟 agent.dispose 同时机). 关闭所有 db, 清池. 幂等. */
   dispose(): void {
     this.closeAllStores();
     this.logger.info('MakerMemoryManager disposed');

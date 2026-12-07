@@ -19,14 +19,11 @@ async function archive(files: Record<string, string>, prefix = '') {
 
 const manifest = { formatVersion: 1, type: 'theme', themes: ['themes/light.json'] };
 
-// Unit: exercise the file bytes, not filename heuristics. A generic importer
-// must preserve old plugin dispatch and reject future formats before installing.
 describe('Cindy file identification', () => {
   it.each(['', 'wrapped/'])('delegates legacy ghost.json packages unchanged (%s)', async (prefix) => {
     const file = await archive({
       'ghost.json': '{"schemaVersion":3,"id":"legacy"}',
       'main.js': '// original plugin bytes',
-      // This name was not reserved in old plugins and must not break them.
       'cindy.json': '{"formatVersion":999,"type":"future"}',
     }, prefix);
     const before = await fs.readFile(file);

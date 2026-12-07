@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** 设置 › 个性化 › 记忆的「查看记忆」子页与普通任务的保存回执（docs/product-rules/cindy-memory.md §4）。 */
 export default {
   name: 'memory-entries',
   entry: './memory-entries-fixture.tsx',

@@ -129,7 +129,6 @@ describe('BotMemorySettings', () => {
   });
 
   it('opens the full memory once and steps back to the list', async () => {
-    // Each host reply is a new object; loading it must not retrigger another read.
     api.read.mockImplementation(async () => ({ ...detail }));
     const { backRef } = renderMemory();
     await openDetail();
@@ -201,7 +200,6 @@ describe('BotMemorySettings', () => {
     expect(mocks.confirm).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: 'bots.memory.unsavedTitle' }),
     );
-    // Choosing to discard lets the user leave without writing anything.
     await act(async () => {
       expect(await leaveRef.current?.()).toBe(true);
     });
@@ -334,19 +332,9 @@ describe('BotMemorySettings', () => {
   });
 });
 
-/**
- * 测试价值(Cindy 记忆「查看记忆」页, docs/product-rules/cindy-memory.md §4)
- * - 生产入口与可观察结果: 真实的 MemoryEntriesPanel + 共用的 MemoryEntriesView;
- *   断言发给主机的范围键、版本, 以及页面显示。
- * - 规则依据: 回执点开落在写入任务的项目; 读改删带当前范围键; 项目不在列表里时落在「关于你」。
- * - 现有覆盖缺口: 上面的用例只经伙伴的数据来源(botId), 不经范围选择。
- * - 最小失败输入: 回执带来的任务位置; 一个还没有记忆的项目。
- * - tier: unit(jsdom, 与本文件共用替身; 列表 / 详情 / 编辑本身由上面的用例覆盖, 这里不重复)。
- */
 describe('MemoryEntriesPanel (Cindy memory)', () => {
   const TASK: MakerMemoryTaskLocation = { workingDir: '/repo/packages/app' };
   const entries = {
-    // 任务的项目解析到 /repo 时指向它; 解析不到(还没有记忆)为 null。
     scopes: vi.fn(async (task?: MakerMemoryTaskLocation) => ({
       scopes: [
         { scopeKey: 'user:account', kind: 'user' as const, count: 0 },
@@ -392,7 +380,6 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
       description: 'settings.memory.entries.deleteConfirm:{"title":"说结论前核实"}',
     }));
-    // 条数变了: 回到列表并重新读取范围; 任务位置只在第一次带。
     await waitFor(() => expect(entries.scopes).toHaveBeenCalledTimes(2));
     expect(entries.scopes).toHaveBeenLastCalledWith(undefined);
   });
@@ -419,16 +406,6 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
   });
 });
 
-/**
- * 测试价值(共用列表 MemoryEntriesView 切换范围, Greptile 评审)
- * - 生产入口与可观察结果: 渲染 MemoryEntriesView, 把 source.key 换成另一份记忆; 断言新结果到达之前
- *   旧范围的条目不再显示 (也就点不到), 到达后显示新范围的条目。
- * - 规则依据: 列表只显示属于当前范围的条目; 旧条目可点会拿旧文件名去读新范围 (没有同名文件就突然退回
- *   列表, 有同名文件则打开另一条内容)。
- * - 现有覆盖缺口: 上面的用例都不切换范围。
- * - 最小失败输入: 范围 A 已加载, 换成范围 B 而 B 的列表还没回来。
- * - tier: unit(jsdom)。
- */
 describe('MemoryEntriesView switching to another memory', () => {
   const entry = (filename: string, title: string): BotMemorySummary => ({
     filename, type: 'feedback', title, preview: '', updatedAt: '2026-09-17T05:01:04.387Z',

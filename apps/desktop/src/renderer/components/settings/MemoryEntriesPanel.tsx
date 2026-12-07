@@ -1,11 +1,3 @@
-/**
- * MemoryEntriesPanel — 设置 › 个性化 › 记忆 里的「查看记忆」子页（Cindy 记忆，普通任务用的那一套）。
- *
- * Cindy 记忆分范围存放：「关于你」一份（账号级，每个项目都生效），每个项目一份。这里先选范围，
- * 再用与伙伴记忆页相同的列表 / 详情 / 编辑（`MemoryEntriesView`）查看、搜索、修改、删除。
- * 总开关关闭时已存的记忆仍可查看和删除。运行中的任务在启动时冻结了记忆目录，这里的改动
- * 不通知它们。
- */
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -26,7 +18,6 @@ import type {
 
 const api = () => window.electronAPI.maker.memoryEntries;
 
-/** 项目范围的第二行文字：路径；SSH 项目前面带主机。 */
 const scopeLocation = (scope: MakerMemoryScopeSummary) =>
   scope.host ? `${scope.host} · ${scope.path ?? ''}` : (scope.path ?? '');
 
@@ -37,14 +28,8 @@ export function MemoryEntriesPanel({
   backRef,
   leaveRef,
 }: {
-  /**
-   * 从回执点开时：读写记忆的那个任务在哪里。打开时先选中它的项目那一份；
-   * 没有、或那个项目还没有记忆时落在第一项「关于你」。
-   */
   initialTask?: MakerMemoryTaskLocation | null;
-  /** 从读回执点开具体条目时：打开对应范围后直接进入该分片详情，不存在则回落列表。 */
   initialEntry?: string | null;
-  /** 返回键：先在页内回退，已在列表时回到「个性化」。 */
   onBack: () => void;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -57,7 +42,6 @@ export function MemoryEntriesPanel({
   const [initialFilename, setInitialFilename] = useState<string | null>(null);
   const selectedRef = useRef(scopeKey);
   selectedRef.current = scopeKey;
-  // 只在第一次读取范围时带上任务位置与条目名：之后的刷新不必再解析。
   const taskRef = useRef(initialTask ?? null);
   const entryRef = useRef(initialEntry ?? null);
 
@@ -69,14 +53,12 @@ export function MemoryEntriesPanel({
       taskRef.current = null;
       entryRef.current = null;
       setScopes((previous) => {
-        // 删掉项目里最后一条记忆后，主机不再列出该项目；这里把它留着（0 条），页面不跳走。
         const kept = previous?.find((scope) => scope.scopeKey === selectedRef.current);
         return kept && !next.some((scope) => scope.scopeKey === kept.scopeKey)
           ? [...next, { ...kept, count: 0 }]
           : next;
       });
       if (requestedEntry && !selectedRef.current) {
-        // 只有命中的范围与回执目标一致时才直达条目详情（项目范围解析不到而回落到「关于你」时不硬打开）。
         const targetMatched = requestedTask ? Boolean(taskScopeKey) : Boolean(next[0]);
         if (targetMatched) setInitialFilename(requestedEntry);
       }
@@ -106,7 +88,6 @@ export function MemoryEntriesPanel({
               try {
                 return await api().list(scopeKey, query);
               } catch (error) {
-                // 这个范围已经没有记忆（刚删完）：按空列表显示。
                 if (extractIpcError(error)?.code === 'NOT_FOUND') return [];
                 throw error;
               }

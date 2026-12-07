@@ -1,11 +1,3 @@
-/**
- * Host-side memory write (`agent_meta.botLearning`) and memory read (`agent_meta.memoryReads`)
- * receipt tracker and durable message patcher.
- *
- * Mirrors Desktop's `botLearningFeedback.ts` while routing durable writes and broadcasts
- * through the Host's `createHostEventPersistence` queue (`history`).
- */
-
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import type { MemoryMcpDeps } from '@cindy/mcps';
 import {

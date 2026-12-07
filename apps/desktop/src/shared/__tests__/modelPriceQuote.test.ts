@@ -22,9 +22,6 @@ function model(
 
 describe('gatewayPricingCatalog', () => {
   it('rejects the whole catalog when the Gateway declares mixed currencies', () => {
-    // 混币目录已被 resolveGatewayAccountCurrency 判定不可信(账本随之回退构建币种)。
-    // 若这里继续产出混币 catalog，非账本币种的那部分模型金额会被账本写入守卫选择性
-    // 丢弃，形成"按模型漏记账"——比整份没有报价更难发现。
     expect(
       gatewayPricingCatalog(
         [model('a', { currency: 'CNY' }), model('b', { currency: 'USD' }), model('c')],
@@ -34,8 +31,6 @@ describe('gatewayPricingCatalog', () => {
   });
 
   it('lets a single declared currency cover the models that omit it', () => {
-    // 同一账号的目录币种是统一的:省略 currency 的条目跟随同目录已声明的币种，
-    // 而不是各自回落账本币种(那会产出跨币种目录)。
     const catalog = gatewayPricingCatalog(
       [model('a', { currency: 'USD' }), model('b')],
       'CNY',
@@ -45,15 +40,12 @@ describe('gatewayPricingCatalog', () => {
       'USD',
       'USD',
     ]);
-    // 目录声明了币种,不是猜的 —— 下游金额仍按精确账单记。
     expect(
       Object.values(catalog.xd ?? {}).every((quote) => quote.currencyInferred === undefined),
     ).toBe(true);
   });
 
   it('falls back to the ledger currency and marks it inferred when no model declares one', () => {
-    // 服务端漏发 currency 时只能回落账本币种,但必须留下"这是猜的"的痕迹:报价数值来自
-    // 服务端、币种由本地推断,猜错就是把一个口径的数字盖上另一个口径的戳。
     const catalog = gatewayPricingCatalog([model('a'), model('b')], 'USD');
     expect(Object.values(catalog.xd ?? {}).map((quote) => quote.currency)).toEqual([
       'USD',
@@ -65,8 +57,6 @@ describe('gatewayPricingCatalog', () => {
   });
 
   it('never guesses the currency by build region', () => {
-    // 回归护栏:此前整份目录没声明 currency 时按构建区域猜 CNY,把 USD 口径的报价数值
-    // 盖上 CNY 戳,产生 6.7 倍量级的错账。回落值只能来自调用方给的账本币种。
     const catalog = gatewayPricingCatalog([model('a')], 'USD');
     expect(catalog.xd?.a?.currency).toBe('USD');
   });
@@ -141,9 +131,6 @@ describe('registryPricingCatalog', () => {
     expect(gateway.xd['openai/gpt-5.6-luna'].cacheCreatePerMtok).toBeUndefined();
   });
 
-  // Regression (2026-11-12): turns recorded as claude-fable-5-2 found no reference price in the bundled
-  // registry, so their subscription value could not be estimated. The tariff is dated from the vendor's
-  // launch day and must stay unknown before it instead of borrowing a later price.
   it('prices Fable 5.2 turns from its launch day, including the Fast tariff', () => {
     const quote = (at: string) => providerReferencePriceQuote(
       'anthropic', 'claude-fable-5-2', BUNDLED_CATALOG.modelRegistry!, { agent: 'claude-code', at, officialOnly: true },
@@ -298,8 +285,6 @@ describe('registryPricingCatalog', () => {
   });
 });
 
-// Unit: real Desktop quotes must carry PDF Batch caches and retain unknown legacy
-// cache prices without borrowing standard. The prior snapshot had neither behavior.
 it('quotes explicit Anthropic Batch caches and preserves the standard tariff', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const batch = providerReferencePriceQuote('anthropic', 'claude-opus-5-5', registry, {

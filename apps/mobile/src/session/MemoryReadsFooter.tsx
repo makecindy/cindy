@@ -7,11 +7,6 @@ import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, iconSize, iconStroke, typeScale, lineHeight, spacing } from '@/theme';
 import type { ThemeColors } from '@/theme';
 
-/**
- * Quiet collapsible receipt under a reply whose turn called `memory_read`.
- * Memory entries live on the computer that ran the task and have no detail page on the phone,
- * so tapping only expands/collapses the plain-text list of read memory titles.
- */
 export function MemoryReadsFooter({ reads }: { reads: unknown }) {
   const { t } = useTranslation();
   const { colors } = useTheme();

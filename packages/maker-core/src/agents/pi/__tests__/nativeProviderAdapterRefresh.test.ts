@@ -23,7 +23,6 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
   const pi = {
     on(name: string, handler: (event: unknown, ctx: unknown) => void) { handlers.set(name, handler); },
     registerProvider(provider: RegisteredProvider) {
-      // Pi's native object registration dereferences auth even for host-authenticated proxies.
       void provider.auth.oauth;
       void provider.auth.apiKey;
       actions.push(`register:${provider.id}`);
@@ -79,9 +78,6 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
 }
 
 describe('Cindy native provider refresh bridge', () => {
-  // #15133, unit: production prepared provider and alias stream -> native event
-  // hook. Existing refresh tests do not cover parser-boundary field errors.
-  // Minimum failure: done.arguments absent for an active function-call slot.
   it.each([false, true])('validates Responses arguments in the native stream (alias=%s)', async alias => {
     const model = { provider: 'fixture', id: 'old', api: 'openai-responses', baseUrl: 'http://127.0.0.1:9/v1' };
     let requestOptions: any;
@@ -99,9 +95,8 @@ describe('Cindy native provider refresh bridge', () => {
     const observed = vi.fn();
     const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(model, {});
     const events = await prepared.provider.streamSimple(model, { messages: [] }, { onProviderStreamEvent: observed });
-    for await (const _event of events as AsyncIterable<unknown>) { /* Drain the native adapter. */ }
+    for await (const _event of events as AsyncIterable<unknown>) { }
     const event = { type: 'response.function_call_arguments.done', output_index: 0 };
-    // Pi ignores unmatched slots. Keep that native behavior and custom tools.
     await requestOptions.onProviderStreamEvent(event, model);
     await requestOptions.onProviderStreamEvent({ type: 'response.output_item.added', output_index: 0,
       item: { type: 'custom_tool_call' } }, model);
@@ -124,8 +119,6 @@ describe('Cindy native provider refresh bridge', () => {
     expect(observed).toHaveBeenCalledTimes(8);
   });
 
-  // Unit: original prepared transport -> private completion receipt. The cache refresh
-  // tests don't cover direct key recovery; mere text with no completed Responses status failed open.
   it('attests the native Responses request credential and only a real completed generation', async () => {
     const official = 'https://api.openai.com/v1/responses';
     const model = { provider: 'fixture', id: 'wire', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1' };
@@ -237,9 +230,6 @@ describe('Cindy native provider refresh bridge', () => {
     await h.handlers.get('session_start')!({}, h.ctx);
     expect(h.providers.size).toBe(0);
   });
-  // Review 4333949156 / sharing §12, unit: existing native-stream coverage only
-  // used guest=true. An owner-hosted BYOM provider must also query its real source
-  // before the SDK, including after refresh; revoked/failed checks cannot stream.
   it.each([undefined, 'native'] as const)('checks owner native streams with adapter=%s at startup and after refresh', async adapterProvider => {
     const aliases = nativeProviderAdapterAliases([{ id: 'runtime', sourceProviderId: 'catalog-provider',
       name: 'BYOM', adapterProvider, models: [{ id: 'old' }],
@@ -267,9 +257,6 @@ describe('Cindy native provider refresh bridge', () => {
     await expect(request()).rejects.toThrow('disconnected');
     expect(stream).toHaveBeenCalledTimes(1);
   });
-  // Unit, sharing §12: Pi API-key transports bypass the HTTP proxy. The existing
-  // refresh tests never opened a native stream. Execute the generated adapter:
-  // only A is listed; revocation/failure must stop before the native SDK opens.
   it('filters inherited models and authorizes each guest native stream before calling the SDK', async () => {
     let allowed = true;
     const fetchGrant = vi.fn(async () => ({ ok: true, json: async () => ({ allowed }) }));
@@ -331,9 +318,6 @@ describe('Cindy native provider refresh bridge', () => {
     expect(h.handlers.size).toBe(1);
   });
 
-  // #6454: existing refresh coverage only used API-key aliases. Execute the generated
-  // production extension (unit tier) with the minimal missing-keyEnv input, then
-  // transition both ways without losing the refreshed model or key resolver.
   it('registers proxy-authenticated providers at startup and after changing auth routes', async () => {
     const proxy = { id: 'minimax-oauth', name: 'MiniMax', provider: 'minimax-cn' };
     const keyed = { id: 'minimax-key', name: 'MiniMax key', provider: 'minimax-cn', keyEnv: 'CINDY_PI_KEY_NEXT' };
@@ -437,7 +421,7 @@ describe('Cindy native provider refresh bridge', () => {
       return title === 'cindy:provider-refresh'
         ? JSON.stringify({ nonce: 'abcdefghijklmnop', operation: 'inspect' }) : undefined;
     } } });
-    expect(applied).toHaveLength(1); // Inspection never refreshes providers or credentials.
+    expect(applied).toHaveLength(1);
     expect(calls.at(-1)?.payload).toMatchObject({ ok: true, runtimeSettings: { version: '1.0.0' } });
   });
 });

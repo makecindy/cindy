@@ -4,8 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { estimateWorkspace } from '../workspace';
 
-// Real Git (registered worktrees) is covered in workspace.git-integration.test.ts; here every
-// root is a plain directory, so the repository probe answers "not a git repository".
 vi.mock('../../worktree/gitExec', async (original) => {
   const actual = await original<typeof import('../../worktree/gitExec')>();
   return {
@@ -49,7 +47,6 @@ it('stops an oversized directory before statting its entries', async () => {
     );
     lstat.mockClear();
     await expect(estimateWorkspace(root, () => {}, 10)).rejects.toThrow('MIGRATION_TOO_MANY_FILES');
-    // Only the repository probe ran; none of the 300 files were statted.
     expect(lstat.mock.calls.filter(([file]) => !String(file).endsWith('.git'))).toEqual([]);
   } finally {
     lstat.mockRestore();
@@ -97,7 +94,6 @@ it('stops at the file cap even when every entry type is unknown', async () => {
     );
     lstat.mockClear();
     await expect(estimateWorkspace(root, () => {}, 10)).rejects.toThrow('MIGRATION_TOO_MANY_FILES');
-    // Classifying the 11th file is the last per-file work; the other 289 are never statted.
     expect(lstat.mock.calls.length).toBeLessThanOrEqual(11);
   } finally {
     lstat.mockRestore();

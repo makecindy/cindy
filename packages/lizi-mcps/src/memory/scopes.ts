@@ -1,11 +1,3 @@
-/**
- * memory/scopes.ts — memory_scopes tool
- *
- * 列出当前账号下有记忆的范围: 「关于你」一份, 加每个有记忆的项目。整理记忆时用它拿到别的
- * 项目的 `project` 值, 再传给 memory_list / memory_read / memory_write / memory_delete /
- * memory_consolidate。只返回位置和条数, 不含任何记忆内容。
- */
-
 import { withStore } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';

@@ -76,7 +76,6 @@ function collectAcpWritePaths(value: Record<string, unknown>, input: Record<stri
   return [...out];
 }
 
-/** Only native file tools identify writes reliably; shell output cannot prove a path. */
 function nativeWritePaths(
   event: AgentEvent,
   value: Record<string, unknown>,
@@ -89,13 +88,10 @@ function nativeWritePaths(
       if (!change || typeof change !== 'object') return [];
       const { path, kind } = change as { path?: unknown; kind?: { type?: unknown; move_path?: unknown } };
       if (typeof path !== 'string' || !path.trim() || (kind?.type !== 'add' && kind?.type !== 'update')) return [];
-      // An update may move the file: only its final destination was written.
       const target = kind.type === 'update' && typeof kind.move_path === 'string' ? kind.move_path : path;
       return target.trim() ? [target] : [];
     });
   }
-  // Plugin-provided ACP engines intentionally leave AgentEvent.source unset (session.ts:575);
-  // identify them via session.agentKind === 'acp' or ACP-specific tool metadata when source is unset.
   if (agentKind === 'acp' || (event.source === undefined && (typeof value.acpKind === 'string' || typeof value.mcpToolName === 'string'))) {
     return collectAcpWritePaths(value, input);
   }
@@ -116,17 +112,13 @@ interface Turn {
   publish(reply: string, receipts: BotLearningReceipt[]): void;
   publishReads?: (reply: string, reads: MemoryReadReceipt[]) => void;
 }
-/** Capture the write's owner before awaiting storage. Late completions retain this object. */
 export function createBotLearningTracker() {
   const current = new Map<string, Turn>();
-  // V2 teammates may save memory with native file tools; their receipts are read back from disk.
   const nativeReceipts = new Map<string, NativeReceiptReader>();
   const latestIdentity = new Map<string, string>();
   return {
     async prepareProjectTeammate(sessionId: string, createReader?: () => Promise<NativeReceiptReader>) {
       if (!createReader) { nativeReceipts.delete(sessionId); return; }
-      // Queueing input performs observational resource preflights while the current turn
-      // is busy. Keep its pre-write baseline, and avoid another scan in that case.
       if (current.has(sessionId)) return;
       const reader = await createReader();
       if (!current.has(sessionId)) nativeReceipts.set(sessionId, reader);
@@ -173,7 +165,6 @@ export function createBotLearningTracker() {
         const pending = turn.pendingWrites.get(value.toolUseId);
         if (!pending || pending.source !== sourceKey) return;
         turn.pendingWrites.delete(value.toolUseId);
-        // Unknown/omitted results are not proof that a file tool succeeded.
         if (value.isError === false && !value.outputOmitted)
           for (const file of pending.paths) turn.writtenPaths.add(file);
       }
@@ -203,12 +194,10 @@ export function createBotLearningTracker() {
       if (reply && turn.memoryReads.length) turn.publishReads?.(reply, turn.memoryReads);
       const readNative = turn.readNative;
       if (readNative) void readNative([...turn.writtenPaths]).then(receipts => {
-        // An overlapping next turn makes attribution ambiguous; never attach its files to
-        // the previous bubble. Dedicated-tool late receipts retain their existing behavior.
         if (latestIdentity.get(sessionId) !== identity || !reply || !receipts.length) return;
         turn.receipts = mergeBotLearningReceipts(turn.receipts, receipts);
         turn.publish(reply, turn.receipts);
-      }).catch(() => { /* Read failure cannot manufacture a successful save. */ });
+      }).catch(() => { });
     },
   };
 }

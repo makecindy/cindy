@@ -1,10 +1,3 @@
-/**
- * DEV-only 滚动帧率测量(临时,profiling 结束后删)。
- * 固定速度(px/帧)驱动列表滚动,模拟真实 fling 的匀速位移;用 requestAnimationFrame 时间戳测
- * 「JS 线程帧间隔」:若某帧的挂载/协调把 JS 线程占住 >16.7ms,下一次 rAF 就被推迟 —— 帧间隔即
- * JS 线程真实帧时。跳过前若干 warmup 帧(首帧跳到起点会一次挂载一批,不代表稳态)。
- * 输出 avg / p50 / p95 / p99 / max + jank 帧计数,给三嫌疑(重 mount / 大树 / WebView)定序。
- */
 export interface FrameStats {
   label: string;
   frames: number;
@@ -14,9 +7,9 @@ export interface FrameStats {
   p95: number;
   p99: number;
   maxMs: number;
-  jank32: number; // 帧间隔 > 32ms(掉 ≥1 帧 @60fps)
-  jank50: number; // 帧间隔 > 50ms(明显卡顿)
-  fps: number; // 有效 fps = frames / duration
+  jank32: number;
+  jank50: number;
+  fps: number;
 }
 
 function pct(sorted: number[], p: number): number {
@@ -43,12 +36,6 @@ function summarize(label: string, intervals: number[], durationMs: number): Fram
   };
 }
 
-/**
- * 从 fromY 以固定速度(pxPerFrame,向 toY 方向)滚动,每帧推进一小段并记录帧间隔。
- * scrollTo 用 animated:false(自己控制匀速推进,精确测 JS 帧时)。
- * warmup:跳过前 N 帧(首帧跳到 fromY 会一次挂载一批,不算稳态)。
- * 返回取消函数；调用后停止滚动，也不发布未完成的测量。
- */
 export function runScrollSweep(opts: {
   label: string;
   fromY: number;
@@ -83,7 +70,6 @@ export function runScrollSweep(opts: {
     const dt = ts - lastTs;
     lastTs = ts;
     frameIdx += 1;
-    // 跳过 warmup 帧后才开始记录(并记稳态起点时间)。
     if (frameIdx > warmup) {
       if (measureStartTs === 0) measureStartTs = ts - dt;
       intervals.push(dt);

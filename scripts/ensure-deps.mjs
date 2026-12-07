@@ -1,34 +1,4 @@
 #!/usr/bin/env node
-/**
- * ensure-deps — 启动/构建/发布前的依赖守护
- *
- * 四道检查（任一失败都会自动修复）：
- *   1. Lockfile 同步性 — 比对 pnpm-lock.yaml 与 node_modules/.modules.yaml 的 mtime
- *   2. 关键依赖完整性 — 确认 workspace / native / binary 依赖的 package.json 存在
- *   3. Electron binary 完整性 — 确认 electron postinstall 已完整解出 dist binary
- *   4. native ABI 隔离 — root 保持 Node ABI，Electron cache 单独准备 native binding
- *
- * `--electron-binary` 只跑第 3 道，由根 postinstall 调用，让任何 `pnpm install` 结束时
- * Electron 都是完整的。
- *
- * 关于 hoisted 模式：项目 pnpm-workspace.yaml 指定 nodeLinker: hoisted，绝大多数依赖被平铺到根
- * node_modules，但原生二进制包（electron、protobufjs 等）必须留
- * 在子包 node_modules 下。如果这些子包目录只剩 postinstall 产物（例如
- * apps/desktop/node_modules/electron 只剩 dist/ 而缺 package.json），pnpm install
- * 甚至 --force 都会认为目录存在而跳过——必须先物理删除再重装，才能让 pnpm 重建。
- *
- * 关于 Electron binary 完整性：`node_modules/electron/package.json` 存在不代表
- * Electron 安装完整。已观察到 Node 24.16.0 + extract-zip@2.0.1 / yauzl@2.10.0
- * 解 Electron 41 win32 zip 时在 Windows 上静默半解压：electron postinstall 没
- * 报错，pnpm 也认为成功，但 node_modules/electron/dist 里缺 electron.exe。因
- * 此这里必须按 Electron install.js 语义同时校验 dist/version、path.txt 和实际
- * 平台 binary，不能只看 package.json。
- *
- * 关于 native ABI：root better-sqlite3 必须保持纯 Node/Vitest 可加载；Electron
- * 需要单独 ABI。这里把 Electron 产物保留到 node_modules/.xdt-electron-native；
- * 若 electron-rebuild 临时回写 root，脚本会立即恢复 root Node ABI，避免
- * 启动/构建守护脚本和 Node 测试互相踩 ABI。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,9 +12,6 @@ const log = (msg) => console.log(`\x1b[36m[ensure-deps]\x1b[0m ${msg}`);
 const warn = (msg) => console.log(`\x1b[33m[ensure-deps]\x1b[0m ${msg}`);
 const err = (msg) => console.error(`\x1b[31m[ensure-deps]\x1b[0m ${msg}`);
 
-// 关键依赖清单 —— 损坏会直接让 dev/release 挂掉
-// checkPath 是相对仓库根目录的 package.json 位置
-// pnpm 的 hoisted 模式下，这些核心包都 hoist 到根 node_modules（包括 electron）
 const CRITICAL_DEPS = [
   {
     name: '@cindy/device-link-protocol',
@@ -59,11 +26,6 @@ const CRITICAL_DEPS = [
 ];
 
 const WORKSPACE_CRITICAL_DEPS = CRITICAL_DEPS.slice(0, 2);
-// 子包下的残缺目录 —— 这些本不该存在于子包 node_modules（pnpm 10 会 hoist 到根），
-// 但某些 postinstall 残留（例如 electron postinstall 解压的 dist/）可能会让这些路径
-// 看起来"存在"。Node.js 的 require 解析会卡在残缺目录（有路径但没 package.json）
-// 无法 fallback 到根，导致 electron-forge 这类硬依赖子包路径的工具直接崩溃。
-// 策略：若目录存在但没 package.json，物理铲除，让 Node.js 正常 fallback 到根 hoisted 版本。
 const STALE_SUBPKG_DIRS = [
   'apps/desktop/node_modules/electron',
 ];
@@ -96,9 +58,6 @@ export function findElectronBinaryIssue(root = ROOT, platform = process.platform
   const packageJson = path.join(electronDir, 'package.json');
   if (!fs.existsSync(packageJson)) return null;
 
-  // package.json 只证明 npm package 解出来了，不证明 Electron postinstall 解
-  // dist 成功。Windows + Node 24.16.0 上见过 postinstall 静默半解压，最后
-  // 留下有 package.json / path.txt 但缺 electron.exe 的坏安装。
   const expectedRelPath = getElectronPlatformBinaryRelPath(platform);
   const expectedVersion = readElectronPackageVersion(electronDir);
   const pathTxt = path.join(electronDir, 'path.txt');
@@ -216,7 +175,6 @@ function findBrokenDeps(deps = CRITICAL_DEPS) {
   for (const { name, checkPath } of deps) {
     const abs = path.join(ROOT, checkPath);
     if (!fs.existsSync(abs)) {
-      // 推断模块根目录（package.json 的上级）用于 remediate 时精准清理
       const moduleDir = path.dirname(abs);
       broken.push({ name, checkPath, moduleDir });
     }
@@ -224,7 +182,6 @@ function findBrokenDeps(deps = CRITICAL_DEPS) {
   return broken;
 }
 
-// Simulator entrypoints are diagnostics/startup, never an implicit dependency repair.
 export function checkWorkspaceDependencies(root = ROOT) {
   const missing = WORKSPACE_CRITICAL_DEPS.filter(({ checkPath }) =>
     !fs.existsSync(path.join(root, checkPath))).map(({ name }) => name);
@@ -260,8 +217,6 @@ function runInstall(args = ['install']) {
   if (result.error || result.status !== 0) {
     if (result.error) err(result.error.message);
     err(`${invocation.displayCommand} 失败`);
-    // frozen-lockfile 模式下，改了依赖声明（package.json）却没更新 lock 会让 install
-    // 直接失败。给出针对性指引，避免把 frozen 失败误当成环境 / 网络问题。
     if (isFrozenLockfileEnabled()) {
       warn('提示：pnpm-workspace.yaml 已启用 frozenLockfile。若你刚改过依赖（package.json），lock 不会自动更新。');
       warn('      请改用 pnpm add <pkg> / pnpm remove <pkg>，或先 pnpm install --no-frozen-lockfile 再重试。');
@@ -281,8 +236,6 @@ function createElectronInstallEnv() {
 }
 
 export function resolvePnpmInstallInvocation(args, env = process.env, exists = fs.existsSync, options = {}) {
-  // npm_execpath 只保证是路径：JS 入口能交给 node，原生二进制发行版必须直接执行，
-  // Windows 命令包装通过 cmd.exe/ComSpec 解析 PATH/PATHEXT——判定统一收敛在 resolvePnpmInvocation。
   const invocation = resolvePnpmInvocation(args, {
     npmExecPath: usablePnpmExecPath(env.npm_execpath, exists),
     execPath: options.execPath,
@@ -357,11 +310,6 @@ downloadArtifact({
   return zipPath;
 }
 
-/**
- * Windows 自带的 tar.exe(bsdtar，能解 zip、认盘符路径)。不能按 PATH 找：在 Git Bash 里装依赖时，
- * PATH 上先命中的是 Git 自带的 GNU tar，它把 `C:\...` 里的冒号当成「远程主机:路径」，
- * 报 `Cannot connect to C: resolve failed`，也解不了 zip。系统目录里没有时才退回 PATH。
- */
 export function resolveSystemTarCommand(platform = process.platform, env = process.env, exists = fs.existsSync) {
   if (platform !== 'win32') return 'tar';
   const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || 'C:\\Windows';
@@ -446,17 +394,12 @@ function ensureElectronBinaryComplete(root = ROOT) {
   }
 }
 
-// CI 用 stub dist 代替真实 Electron；显式跳过下载时也不应在安装阶段补下载。
 export function electronBinaryCheckSkipReason(env = process.env) {
   if (env.ELECTRON_OVERRIDE_DIST_PATH) return 'ELECTRON_OVERRIDE_DIST_PATH';
   if (env.ELECTRON_SKIP_BINARY_DOWNLOAD) return 'ELECTRON_SKIP_BINARY_DOWNLOAD';
   return null;
 }
 
-// 由根 postinstall 调用。pnpm 的 side-effects cache 一旦记下「electron 构建完成但没有产物」
-// （例如某次安装设置了 ELECTRON_SKIP_BINARY_DOWNLOAD），之后同机每个新 worktree 都会跳过
-// Electron 自己的 postinstall，留下缺 dist 的安装。这里在每次 install 末尾按 install.js
-// 语义复核一次，缺失就补装，不依赖 store 缓存是否干净。
 function ensureElectronBinaryAfterInstall() {
   const skipReason = electronBinaryCheckSkipReason();
   if (skipReason) {
@@ -466,7 +409,6 @@ function ensureElectronBinaryAfterInstall() {
   ensureElectronBinaryComplete();
 }
 
-// 检测 pnpm 11 的 frozenLockfile 配置，仅用于安装失败后的修复指引。
 function isFrozenLockfileEnabled() {
   const override = process.env.pnpm_config_frozen_lockfile;
   if (override !== undefined) return override === 'true';
@@ -498,8 +440,6 @@ function nukeAllNodeModules() {
   }
 }
 
-// 前置清理：残缺的子包目录（只有 postinstall 残留，没 package.json）
-// 这些目录会让 Node.js require 解析卡死——必须在 install 前物理铲除
 function cleanStaleSubpkgDirs() {
   let cleaned = 0;
   for (const rel of STALE_SUBPKG_DIRS) {
@@ -515,7 +455,6 @@ function cleanStaleSubpkgDirs() {
   return cleaned;
 }
 
-// Electron 专用 native cache：root node_modules 保持 Node ABI, Electron ABI 产物独立存放。
 const ELECTRON_NATIVE_MODULE = 'better-sqlite3';
 const ELECTRON_NATIVE_MARKER = '.xdt-native-marker.json';
 
@@ -644,7 +583,6 @@ function prepareElectronNativeCache(cacheDir, moduleVersion) {
 
   const targetDir = path.join(cacheNodeModules, ELECTRON_NATIVE_MODULE);
   fs.cpSync(sourceDir, targetDir, { recursive: true, dereference: true });
-  // 源包可能带着 Node ABI 产物，复制到 cache 后必须删掉再按 Electron 目标重编。
   fs.rmSync(path.join(targetDir, 'build'), { recursive: true, force: true });
 }
 
@@ -763,7 +701,6 @@ function ensureElectronNativeBinding(electronVersion, electronArch) {
 
   fs.writeFileSync(getElectronNativeMarkerPath(cacheDir), `${JSON.stringify(expectedMarker, null, 2)}\n`);
   log(`Electron native cache 已生成：${path.relative(ROOT, bindingPath)}`);
-  // electron-rebuild 在 hoisted workspace 下可能仍回写 root 包；生成 cache 后立刻恢复 Node ABI 不变量。
   ensureRootNodeNativeBinding();
 }
 
@@ -779,18 +716,14 @@ function main() {
 
   cleanStaleSubpkgDirs();
 
-  // 优先级：完整性损坏 > lockfile 不同步
-  // 完整性失败意味着即使 lockfile 看起来同步，实际安装也是坏的——必须干预才能让 pnpm 重建
   const broken = findBrokenDeps();
   if (broken.length > 0) {
     warn(`关键依赖损坏：${broken.map((b) => b.name).join(', ')}`);
 
-    // 阶段 1：删损坏目录 + pnpm install
     removeBrokenDirs(broken);
     runInstall(['install']);
     let still = findBrokenDeps();
 
-    // 阶段 2：pnpm install --force
     if (still.length > 0) {
       warn(`阶段 1 后仍有 ${still.length} 个损坏，升级到 --force`);
       removeBrokenDirs(still);
@@ -798,7 +731,6 @@ function main() {
       still = findBrokenDeps();
     }
 
-    // 阶段 3：核弹清理 + pnpm install
     if (still.length > 0) {
       warn(`阶段 2 后仍有 ${still.length} 个损坏，执行核弹清理重装`);
       nukeAllNodeModules();
@@ -819,7 +751,6 @@ function main() {
   if (lockIssue) {
     log(lockIssue);
     runInstall(['install']);
-    // install 后 Electron native cache 可能跟依赖版本不一致，继续走 cache 检查
   }
 
   ensureElectronBinaryComplete();

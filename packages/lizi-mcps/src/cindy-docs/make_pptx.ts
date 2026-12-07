@@ -1,11 +1,3 @@
-/**
- * cindy-docs/make_pptx.ts —— 结构化幻灯片 → PowerPoint(.pptx)。
- *
- * 版式走 pptxgenjs 母版(封面 / 分节 / 内容 / 对比 / 指标 / 大图),色板走 themes.ts。
- * 模型只选命名主题和结构化版式,不喂色号、不喂自由坐标、不捆图片字体。页脚页码
- * 登记在母版上,由 PowerPoint 自己递增。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -40,7 +32,6 @@ import {
 import { DOCS_THEMES, resolveDocsTheme, type DocsThemeName } from './themes.js';
 import type { DocsMcpSessionCtx, WriteDocsOutputFn } from './types.js';
 
-/** 主题色板对外可见,让测试断言真实取值而不是硬编码色号(实现漂移能被测出来)。 */
 export const PPTX_THEMES = DOCS_THEMES;
 
 export {
@@ -49,10 +40,6 @@ export {
   PPTX_LAYOUT_NAMES,
 } from './pptxMasters.js';
 
-/**
- * pptxgenjs 按扩展名决定内嵌资源的 content-type,不认的格式会生成一个 PowerPoint
- * 打不开的坏包。支持面在这里登记一次,工具描述与运行期校验共用。
- */
 export const PPTX_SUPPORTED_IMAGE_EXT: ReadonlySet<string> = new Set([
   '.png',
   '.jpg',
@@ -60,13 +47,8 @@ export const PPTX_SUPPORTED_IMAGE_EXT: ReadonlySet<string> = new Set([
   '.gif',
 ]);
 
-/**
- * 图片会被 base64 编码并写进 zip；原始字节的单文件与整份 deck 上限同时约束
- * main 进程峰值。总量按「每次使用」累计，重复引用同一张大图也不能绕过。
- */
 export const PPTX_MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 export const PPTX_MAX_TOTAL_IMAGE_BYTES = 32 * 1024 * 1024;
-/** Keep decode work bounded before handing bytes to pptxgenjs. */
 export const PPTX_MAX_IMAGE_PIXELS = 12_000_000;
 export const PPTX_MAX_SLIDES = 100;
 export const PPTX_MAX_BULLETS_PER_SLIDE = 20;
@@ -82,7 +64,6 @@ export function isSupportedPptxImage(filePath: string): boolean {
 
 export type PptxImageMime = 'image/png' | 'image/jpeg' | 'image/gif';
 
-/** 按真实字节识别并做结构校验，不能相信模型给的扩展名。 */
 export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
   if (
     bytes.length >= 45 &&
@@ -142,7 +123,7 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
       if (block === 0x3b) return sawImage && offset === bytes.length ? 'image/gif' : null;
       if (block === 0x21) {
         if (offset >= bytes.length) return null;
-        offset += 1; // extension label
+        offset += 1;
         if (!skipSubBlocks()) return null;
         continue;
       }
@@ -154,7 +135,7 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
       if (imageWidth === 0 || imageHeight === 0) return null;
       if ((imagePacked & 0x80) !== 0) offset += 3 * 2 ** ((imagePacked & 0x07) + 1);
       if (offset >= bytes.length) return null;
-      offset += 1; // LZW minimum code size
+      offset += 1;
       if (!skipSubBlocks()) return null;
       sawImage = true;
     }
@@ -185,8 +166,6 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
         if (componentCount === 0 || segmentLength !== 6 + componentCount * 2) return null;
         offset += segmentLength;
 
-        // Scan data may contain stuffed 0xFF bytes, restart markers, and
-        // another marker segment before the next SOS in progressive JPEGs.
         let scanBytes = 0;
         let scanEnded = false;
         while (offset < bytes.length) {
@@ -245,10 +224,6 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
   return null;
 }
 
-/** Decode the payload before handing it to pptxgenjs; signatures alone accept corrupt PNGs.
- * The encoded output is intentionally discarded: returning a raw RGBA buffer here would
- * let a compressed image expand to hundreds of MB in the Electron main process.
- */
 export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean> {
   try {
     const decoded = await getSharp()(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
@@ -265,14 +240,6 @@ function pptxImageDataUri(mime: PptxImageMime, bytes: Buffer): string {
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
-/**
- * pptxgenjs 4.0.1 写出的包有两处不符合 OOXML schema(gitbrent/PptxGenJS#1449),
- * OOXML 校验报错,PowerPoint 打开时可能提示修复:
- *  - 每页登记一条 slideMasterN 的 Override,包里却只有 slideMaster1;
- *  - presentation.xml 把 notesMasterIdLst 写在 sldIdLst 之后。CT_Presentation 是
- *    xsd:sequence,它必须紧跟 sldMasterIdLst;PowerPoint 自己保存的文件也是这个顺序。
- * 只删不存在部件的 Override、只挪这一个元素,其余部件的内容不变。
- */
 export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
   const zip = await JSZip.loadAsync(buffer);
   const contentTypesFile = zip.file('[Content_Types].xml');
@@ -306,11 +273,6 @@ export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
 
 type PptxGenConstructor = new () => pptxgen;
 
-/**
- * pptxgenjs 是 CommonJS 包：Vitest / 打包后 ESM 会直接给构造器，tsx 按源码
- * 运行时可能给一层或两层 default wrapper。只写 default import 会让
- * 单测通过、真实工具运行却在 `new` 处失败。这里做有界的 CJS/ESM 归一。
- */
 export function resolvePptxGenConstructor(moduleValue: unknown): PptxGenConstructor {
   let candidate = moduleValue;
   for (let depth = 0; depth < 4; depth += 1) {
@@ -531,8 +493,6 @@ export function registerMakePptxTool(
         const abs = prepared.abs;
         const palette = resolveDocsTheme(theme as DocsThemeName);
 
-        // 图片先全部过边界闸和字节上限、再转成内存 data URI。后续 pptxgenjs 不再
-        // 按路径二次读取，既封住 stat/read 的竞态，也让 main 的图片峰值有硬上界。
         const imageDataByIndex = new Map<number, string>();
         const loadedImages = new Map<string, { bytes: number; data: string }>();
         let totalImageBytes = 0;
@@ -540,8 +500,6 @@ export function registerMakePptxTool(
           if (!slide.imagePath) continue;
           const imagePrepared = await prepareInputPath(root, slide.imagePath, sessionCtx, 'make_pptx');
           const imageAbs = imagePrepared.abs;
-          // pptxgenjs 只按扩展名决定内嵌的 content-type,喂个 .webp 进去会生成一个
-          // PowerPoint 打不开的坏包 —— 那正是「看着成功、其实交了坏文件」,必须先拦。
           if (!isSupportedPptxImage(imageAbs)) {
             return errorPayload(
               'UNSUPPORTED_IMAGE',
@@ -587,10 +545,6 @@ export function registerMakePptxTool(
 
         const PptxGen = resolvePptxGenConstructor(pptxgenModule);
         const pptx = new PptxGen();
-        // **不是 LAYOUT_16x9**:那个在 pptxgenjs 里是 10" × 5.625",而 pptxMasters 的
-        // 几何常量按 13.333" × 7.5" 写(现代 PowerPoint 的宽屏默认)。两边对不上的
-        // 后果不是「小一点」——页脚与页码定位在 y=7.02,整个落在页面外,**从来没
-        // 显示过**;正文框也伸出页底,长内容会被裁掉。LAYOUT_WIDE 才是 13.33 × 7.5。
         pptx.layout = 'LAYOUT_WIDE';
         if (title) pptx.title = title;
         pptx.author = 'Cindy';
@@ -606,8 +560,6 @@ export function registerMakePptxTool(
           const layout: PptxLayoutName = slide.layout ?? DEFAULT_PPTX_LAYOUT;
           usedLayouts.push(layout);
           const page = pptx.addSlide({ masterName: PPTX_LAYOUT_IDS[layout] });
-          // 幻灯片自己再刷一次底色:母版底色在 slideLayout 里,测试和解压器读 slide XML
-          // 时也能直接看到主题色,两边不一致就说明登记错了。
           page.background = { color: palette.background };
 
           const imageData = imageDataByIndex.get(index);
@@ -622,8 +574,6 @@ export function registerMakePptxTool(
             y: slots.title.y,
             w: slots.title.w,
             h: slots.title.h,
-            // 标题框高度属于版式契约，不能让长标题静默裁切。交给 PowerPoint
-            // 在固定框内缩小字号，既保留完整文本，也不开放模型自由改坐标/框高。
             fit: 'shrink',
             fontSize: slots.title.fontSize,
             bold: true,
@@ -836,8 +786,6 @@ export function registerMakePptxTool(
                     w: slots.body.w,
                     h: hasBody ? bulletBlockH : slots.body.h,
                     fit: 'shrink',
-                    // 要点少就放大字号占住版面(见 bodyFontSize)。正文一律顶着标题排 ——
-                    // 试过垂直居中,目检下来标题与正文之间裂开一条空白,更糟。
                     fontSize: hasBody
                       ? slots.body.fontSize
                       : bodyFontSize(
@@ -845,7 +793,6 @@ export function registerMakePptxTool(
                           slide.bullets?.length ?? 0,
                         ),
                     color: palette.body,
-                    // 行距放到 1.5:1.3 在实机目检里几行要点糊成一坨,读起来很挤。
                     lineSpacingMultiple: 1.5,
                     valign: 'top',
                     margin: 0,

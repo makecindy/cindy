@@ -34,12 +34,7 @@ type View =
   { kind: 'list' } | { kind: 'detail'; filename: string } | { kind: 'edit'; filename: string };
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-/**
- * 一份记忆从哪里读、往哪里写:某个伙伴的记忆,或 Cindy 记忆的某个范围。
- * 列表 / 详情 / 编辑只认这四个调用,不关心记忆在哪台电脑、属于谁。
- */
 export interface MemoryEntriesSource {
-  /** 记忆属于哪里(伙伴 id / 记忆范围);变了就重新读取。 */
   key: string;
   list(query?: string): Promise<BotMemorySummary[]>;
   read(filename: string): Promise<BotMemoryDetail>;
@@ -52,11 +47,8 @@ export interface MemoryEntriesSource {
   delete(input: { filename: string; expectedUpdatedAt: string }): Promise<void>;
 }
 
-/** 提到「谁在用、谁会改这份记忆」的两句话;其余文案两个页面相同。 */
 export interface MemoryEntriesTexts {
-  /** 删除确认里的说明。 */
   deleteDescription(title: string): string;
-  /** 打开之后这条记忆被改过时的提示。 */
   changed: string;
 }
 
@@ -68,14 +60,12 @@ const normalizeTitle = (title: string) => title.replace(/\s+/g, ' ').trim();
 const bodyTooLong = (body: string) =>
   new TextEncoder().encode(body.trim()).length > BOT_MEMORY_BODY_MAX_BYTES;
 
-/** 调用时取最新的 source;effect 只在 `source.key` 变化时重跑。 */
 function useSourceRef(source: MemoryEntriesSource) {
   const ref = useRef(source);
   ref.current = source;
   return ref;
 }
 
-/** 记忆页的日期写法:当天写「今天」,其余写月日;`stamp` 再带上时分。 */
 function useDateLabels() {
   const { t, i18n } = useTranslation();
   return useMemo(() => {
@@ -100,10 +90,6 @@ function useDateLabels() {
   }, [i18n?.language, t]);
 }
 
-/**
- * 「查看记忆」页:列表(分组 / 搜索)→ 详情 → 编辑。伙伴设置的记忆页与 Cindy 记忆页共用。
- * 返回与离开由上层的返回键驱动:`backRef` 先在页内回退,`leaveRef` 保证离开前落盘。
- */
 export function MemoryEntriesView({
   source,
   texts,
@@ -116,13 +102,9 @@ export function MemoryEntriesView({
 }: {
   source: MemoryEntriesSource;
   texts: MemoryEntriesTexts;
-  /** 记忆已关闭:列表仍可看、可删,只是变淡。 */
   dimmed?: boolean;
-  /** 初次挂载时直达指定条目详情; 文件不存在时自动回落到列表。 */
   initialFilename?: string | null;
-  /** 只在列表上方出现的内容(开关、范围选择等)。 */
   listHeader?: ReactNode;
-  /** 一条记忆删除之后(条数变了)。 */
   onDeleted?: () => void;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -137,7 +119,6 @@ export function MemoryEntriesView({
   deletedRef.current = onDeleted;
 
   const openDetail = useCallback((filename: string) => setView({ kind: 'detail', filename }), []);
-  // Stable: the detail view reloads whenever these identities change.
   const showList = useCallback(() => setView({ kind: 'list' }), []);
 
   useEffect(() => {
@@ -215,8 +196,6 @@ function MemoryList({
   const sourceRef = useSourceRef(source);
   const { day } = useDateLabels();
   const [query, setQuery] = useState('');
-  // 结果带着它属于哪一份记忆: 切换范围后, 新结果到达前旧范围的条目既不显示也不能点
-  // (点了会拿旧文件名去读新范围: 没有同名文件就突然退回列表, 有同名文件则打开另一条内容)。
   const [loaded, setLoaded] = useState<{
     key: string;
     entries: BotMemorySummary[] | null;
@@ -506,8 +485,6 @@ function MemoryEditor({
   const [state, setState] = useState<SaveState>('idle');
   const [latest, setLatest] = useState<BotMemoryDetail | null>(null);
   const saved = useRef(initial);
-  // `draft` is what saving may send; `shown` also holds uncommitted IME text,
-  // which joins the draft only once composition ends.
   const draft = useRef({ title: initial.title, body: initial.body });
   const shown = useRef(draft.current);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -519,7 +496,6 @@ function MemoryEditor({
   const titleMissing = !title.trim();
   const bodyMissing = !body.trim();
   const invalid = titleMissing || bodyMissing || bodyTooLong(body);
-  // 与主进程保存时的规范化一致,避免只差空白的标题永远算作未保存。
   const isDirty = () =>
     normalizeTitle(draft.current.title) !== saved.current.title ||
     draft.current.body.trim() !== saved.current.body;
@@ -539,7 +515,6 @@ function MemoryEditor({
     const run = (async () => {
       setState('saving');
       try {
-        // Edits made while a save is in flight must also reach disk before leaving.
         while (isDirty()) {
           if (!isValid()) {
             setState('idle');
@@ -580,7 +555,6 @@ function MemoryEditor({
     }
   }, [source.key, onSaved]);
 
-  // 离开编辑:能保存就保存;保存不了(冲突、超限、写入失败)时由用户决定放弃还是留下。
   const settle = useCallback(async (): Promise<boolean> => {
     if (await save()) return true;
     return confirm({
@@ -619,7 +593,6 @@ function MemoryEditor({
     },
   };
 
-  // 冲突时最新内容可能没读到;两个选择都先确保拿到它,读不到就留在原处。
   const resolveLatest = async () => {
     const next =
       latest ??
@@ -646,7 +619,6 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
-    // 用户看过最新内容后仍选择自己的版本:以最新版本为比对基准重新保存。
     saved.current = next;
     setLatest(null);
     await save();

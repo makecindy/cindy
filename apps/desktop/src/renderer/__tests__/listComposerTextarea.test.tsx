@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ListComposerTextarea 包装的键盘契约(codex P2 回归):
- * - Alt+Enter 一律作为换行消费,绝不下沉到消费方"Enter=发送"(消费方多只排除 shiftKey)。
- * - 列表接续受 maxLength 约束(受控 value setter 绕过原生 maxlength,超长则不接续)。
- * jsdom 无布局,只验键盘 → 文本 / onKeyDown 派发。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +33,7 @@ describe('ListComposerTextarea 键盘契约', () => {
   it('Shift+Enter 在非列表行:放行给消费方(维持原发送/换行语义)', () => {
     const { el, onKeyDown } = setup({ value: 'hello', caret: 5 });
     fireEvent.keyDown(el, { key: 'Enter', shiftKey: true });
-    expect(el.value).toBe('hello'); // 包装未改文本
+    expect(el.value).toBe('hello');
     expect(onKeyDown).toHaveBeenCalledTimes(1);
   });
 
@@ -51,7 +45,6 @@ describe('ListComposerTextarea 键盘契约', () => {
   });
 
   it('列表接续会超过 maxLength:跳过接续、放行默认(不撑过共享上限)', () => {
-    // "1. 12345"(8) + "\n2. "(4) = 12 > 10 → 跳过,文本不变,下沉消费方
     const { el, onKeyDown } = setup({ value: '1. 12345', caret: 8, maxLength: 10 });
     fireEvent.keyDown(el, { key: 'Enter', shiftKey: true });
     expect(el.value).toBe('1. 12345');
@@ -61,7 +54,7 @@ describe('ListComposerTextarea 键盘契约', () => {
   it('Alt+Enter 超过 maxLength:消费(不发送)但也不插换行', () => {
     const { el, onKeyDown } = setup({ value: '0123456789', caret: 10, maxLength: 10 });
     fireEvent.keyDown(el, { key: 'Enter', altKey: true });
-    expect(el.value).toBe('0123456789'); // 满额不插
-    expect(onKeyDown).not.toHaveBeenCalled(); // 仍消费,不误发送
+    expect(el.value).toBe('0123456789');
+    expect(onKeyDown).not.toHaveBeenCalled();
   });
 });

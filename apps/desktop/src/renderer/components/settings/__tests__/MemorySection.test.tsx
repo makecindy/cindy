@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 记忆设置区 (docs/product-rules/cindy-memory.md §6): Cindy 记忆开着时它统一管理所有 harness 的
- * 记忆, Claude Code / Codex 的原生记忆两行不显示; 关掉 Cindy 记忆后两行才出现, 再打开又收起。
- * 新文件: MemorySection 此前没有测试。
- */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

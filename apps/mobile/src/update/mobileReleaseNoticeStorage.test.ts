@@ -43,14 +43,12 @@ describe('mobileReleaseNoticeStorage', () => {
     await expect(writePreviewedNoticeVersion('0.1.160')).resolves.toBe(true);
     expect(storage.map.get(PREVIEWED_MOBILE_NOTICE_KEY)).toBe('0.1.160');
 
-    // Older or equal version must not overwrite a newer previewed version
     storage.setItem.mockClear();
     await expect(writePreviewedNoticeVersion('0.1.159')).resolves.toBe(true);
     await expect(writePreviewedNoticeVersion('0.1.160')).resolves.toBe(true);
     expect(storage.setItem).not.toHaveBeenCalled();
     await expect(readPreviewedNoticeVersion()).resolves.toEqual({ ok: true, version: '0.1.160' });
 
-    // Newer version advances cleanly
     await expect(writePreviewedNoticeVersion('0.1.161')).resolves.toBe(true);
     expect(storage.map.get(PREVIEWED_MOBILE_NOTICE_KEY)).toBe('0.1.161');
   });
@@ -65,12 +63,10 @@ describe('mobileReleaseNoticeStorage', () => {
       return storage.map.get(key) ?? null;
     });
 
-    // Launch newer (0.1.161) and older (0.1.160) concurrently
     const pNewer = writePreviewedNoticeVersion('0.1.161');
     const pOlder = writePreviewedNoticeVersion('0.1.160');
 
     try {
-      // Wait for first write to start reading; second write must remain queued behind it
       await vi.waitFor(() => expect(storage.getItem).toHaveBeenCalledTimes(1));
       await Promise.resolve();
       expect(storage.getItem).toHaveBeenCalledTimes(1);

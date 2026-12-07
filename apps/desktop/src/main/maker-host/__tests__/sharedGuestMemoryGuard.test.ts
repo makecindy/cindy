@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：withBlockedSharedGuestMemory / assertSharedGuestMemoryAllowed /
- *   isSharedGuestMemoryBlocked（共享任务访客轮次在引擎不支持逐轮权限策略或无法从 Full access
- *   降级时的 fail-closed 兜底守卫）。
- * - Bug／规则依据：docs/product-rules/cindy-memory.md §7 — 访客轮次绝不能绕过所有者确认
- *   读写 cindy_memory；无法挂载逐轮确认策略时必须在 MCP 层直接拒绝并在轮次结束/关闭后自动释放。
- * - 最小失败输入：不支持 turnPermissionPolicy 的模拟会话发出访客轮次 → 期间拒绝记忆访问 →
- *   终态事件 / 状态关闭 / 进入下一轮后立即恢复放行；未 accepted 或抛错不残留拦截。
- * - tier：unit（纯内存，无 I/O，耗时 < 20ms）。
- */
-
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent, Session, SessionStatus } from '@cindy/maker-core';
 

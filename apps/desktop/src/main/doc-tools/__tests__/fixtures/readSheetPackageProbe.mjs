@@ -6,7 +6,6 @@ import { copyRuntimeDependencyTrees } from '../../../../../forge-runtime-deps.ts
 import { prunePackagedRuntime } from '../../../../../forge-prune-runtime.ts';
 import { READ_SHEET_RUNTIME_PACKAGES } from '../../../../../../../packages/lizi-mcps/src/cindy-docs/readSheetRuntimeDeps.ts';
 
-// Run the real synchronous packaging helpers outside Vitest's RPC worker.
 const [desktopRoot, temp] = process.argv.slice(2);
 const workspaceRequire = createRequire(import.meta.url);
 
@@ -18,7 +17,6 @@ function packageDirectory(name, fromDirs) {
     try {
       return path.dirname(workspaceRequire.resolve(`${name}/package`, options));
     } catch {
-      // Some packages export their manifest as ./package instead of ./package.json.
     }
     let entry;
     try {

@@ -1,4 +1,3 @@
-/** Isolated test adapter: a shared group's settings drawer, seen as its owner, an admin or a member. */
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -8,16 +7,12 @@ import { refreshBotGroups } from '../../../src/renderer/features/bots/botGroupSt
 
 interface Data {
   role: 'owner' | 'admin' | 'member';
-  /** You created the group and nobody else joined yet. */
   alone?: boolean;
   archived?: boolean;
   activeRemoval?: boolean;
   dissolved?: boolean;
-  /** No 群介绍 yet. */
   noAbout?: boolean;
-  /** Teammates of yours that are not in the group yet, offered by 邀请伙伴. */
   spare?: number;
-  /** A server with the group's own Cindy (bot-group-chat.md §9): on, or switched off. */
   assistant?: 'on' | 'off';
   computers?: boolean;
   unregisteredFolder?: boolean;
@@ -86,13 +81,10 @@ void mountPage({
   render: () => <OpenSettings />,
 });
 
-/** The drawer is route-owned: open it the way the header button does. */
 function OpenSettings() {
   const location = useLocation();
   const [backgroundClicks, setBackgroundClicks] = useState(0);
   const [, setSearchParams] = useSearchParams();
-  // The drawer reads the shared group list, which the sidebar normally loads. Open it once:
-  // setSearchParams changes with every page the drawer opens.
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current) return;

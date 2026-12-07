@@ -27,7 +27,6 @@ describe('settings read catalog independent coverage anchors', () => {
     const represented = new Set([...Object.values(SETTINGS_READ_CATALOG).map(field => field.tab), ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.tab)]);
     expect([...represented].sort()).toEqual([...TAB_IDS].sort());
     const actualSections = [...text('renderer/components/settings/SettingsView.tsx').matchAll(/<([A-Z][A-Za-z]*(?:Section|Cell|Card|Panel))\b/g)].map(match => match[1]);
-    // Pages wrap their content in the shared settings-rows layout primitives; they hold no setting.
     const layoutPrimitives = ['SettingsSection', 'SettingsCard'];
     for (const primitive of layoutPrimitives) expect(text('renderer/components/ui/settings-rows.tsx'), primitive).toMatch(new RegExp(`export function ${primitive}\\b`));
     const classified = new Set([...Object.values(SETTINGS_READ_CATALOG).flatMap(field => [field.control, ...field.controlAncestors]), ...Object.values(SETTINGS_READ_COLLECTION_CATALOG).map(item => item.control),
@@ -83,8 +82,6 @@ describe('settings read catalog independent coverage anchors', () => {
     expectIds(['desktop.agentIslandSoundSettings.enabled', ...SETTINGS_READ_ISLAND_EVENTS.map(event => `desktop.agentIslandSoundSettings.sounds.${event}`)]);
     expect(SETTINGS_READ_FIELD_IDS.filter(id => id.startsWith('desktop.'))).toHaveLength(25);
   });
-  // The cloud snapshot publishes a frozen subset of these interfaces: every published field must
-  // still exist here, while a new local option can ship without a cloud field.
   it('keeps every published field of the core native interfaces backed by the interface', () => {
     const interfaces = [
       ['collaboration', 'main/maker-host/collaboration-settings-store.ts', 'CollaborationSettings'],
@@ -102,7 +99,6 @@ describe('settings read catalog independent coverage anchors', () => {
       expect(published.length, name).toBeGreaterThan(0);
       for (const id of published) expect(keys, id).toContain(id.slice(prefix.length + 1));
     }
-    // Retired Smart Contacts keeps only its frozen snapshot fields.
     expectIds(['contacts.enabled', 'contacts.deviceSyncEnabled']);
     const voice = text('shared/voiceInputData.ts').match(/export interface VoiceInputSettings \{([\s\S]*?)\n\}/)![1]!;
     const voiceKeys = [...voice.matchAll(/^ {2}([A-Za-z]+)(?:\?)?:/gm)].map(match => match[1]!);
@@ -117,8 +113,6 @@ describe('settings read catalog independent coverage anchors', () => {
         expect(SETTINGS_READ_EXTERNAL_CATALOG.some(item => item.id === 'voice.conversation')).toBe(true);
         expect(SETTINGS_READ_FIELD_IDS).not.toContain(`voice.${key}`);
       }
-      // Any other voice setting needs no cloud field, as for the core interfaces: the frozen
-      // snapshot publishes a subset, and the coverage test checks each published field is produced.
     }
   });
   it('anchors ASR sources, builtin tools and plugin capabilities in their actual registries', () => {
@@ -126,7 +120,6 @@ describe('settings read catalog independent coverage anchors', () => {
     expect(SETTINGS_READ_ASR_PROVIDERS).toEqual([...asr.matchAll(/^ {2}'([^']+)': \{/gm)].map(match => match[1]));
     const tools = text('main/maker-host/plugins/builtin-plugins.ts');
     expect(SETTINGS_READ_BUILTIN_TOOL_IDS).toEqual([...tools.matchAll(/\{ id: '([^']+)',\s+name:/g)].map(match => match[1]));
-    // Old snapshot enum values stay wire-compatible; active overrides only migrate oneshot.
     expect(SETTINGS_READ_CAPABILITIES).toEqual(['image.generate', 'image.edit', 'video.generate', 'video.edit', 'text.oneshot', 'embed.text']);
     expect(text('main/cindy-brain/pluginTaskPrefsStore.ts')).toContain('migrateLegacyOneshotPins');
     for (const kind of BROWSER_BACKEND_KINDS) {

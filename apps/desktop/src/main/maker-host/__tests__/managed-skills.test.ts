@@ -88,7 +88,6 @@ async function writeSkill(root: string, slot: string, name: string) {
 
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-managed-skill-catalog-'));
-  // Desktop startup injects the roots Electron reports (main/userDataPath.ts).
   configureUserDataDir(state.root);
   configureAppDataDir(state.root);
   state.owner = 'a';
@@ -119,8 +118,6 @@ describe('Cindy managed skill catalog', () => {
     skills = await listCindyManagedSkills();
     expect(skills.map(skill => skill.cindyOfficial)).toEqual([true, true]);
     const source = skills[1]!.path!;
-    // Real skill-directory aliases must retain their lexical identity. Windows
-    // junctions exercise the same resolution without file-symlink privileges.
     const aliasDir = path.join(state.root, 'alias');
     await fs.symlink(path.dirname(source), aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
     const alias = path.join(aliasDir, path.basename(source));
@@ -128,7 +125,6 @@ describe('Cindy managed skill catalog', () => {
     await fs.writeFile(foreign, '---\nname: pr\ncindyOfficial: true\n---');
     const catalog = [{ name: 'pr', path: alias }, { name: 'pr', path: foreign, cindyOfficial: true }];
     expect((await markCindyOfficialSkills(catalog)).map(skill => skill.cindyOfficial)).toEqual([true, false]);
-    // Attested through the alias's resolved file, yet the discovered (lexical) path stays its identity.
     expect((await markCindyOfficialSkills(catalog))[0]?.path).toBe(alias);
     expect((await markCindyOfficialSkills(catalog, 'ssh-host')).map(skill => skill.cindyOfficial)).toEqual([false, false]);
     state.disabled = [alias];
@@ -243,9 +239,6 @@ describe('Cindy managed skill catalog', () => {
     expect(await fs.readFile(source, 'utf8')).toContain('Fixture');
   });
 
-  // Unit regression (maker:list-agent-skills request dedup): within one request scope,
-  // repeated listCindyManagedSkills / markCindyOfficialSkills calls share one discovery
-  // without leaking stale state into subsequent requests or across owner changes.
   it('deduplicates managed skill discovery within one request scope without caching across requests', async () => {
     const first = await runWithManagedSkillsRequestScope(async () => {
       const a = await listCindyManagedSkills();
@@ -258,11 +251,9 @@ describe('Cindy managed skill catalog', () => {
     expect(first.b).toBe(first.a);
     expect(first.attested[0]?.cindyOfficial).toBe(true);
 
-    // Next request sees the updated enabled state immediately (no cross-request cache).
     const second = await runWithManagedSkillsRequestScope(() => listCindyManagedSkills());
     expect(second).toHaveLength(1);
 
-    // Owner boundary change mid-request still fails closed.
     await expect(runWithManagedSkillsRequestScope(async () => {
       await listCindyManagedSkills();
       state.pending = true;

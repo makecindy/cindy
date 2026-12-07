@@ -6,7 +6,6 @@ import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspace
 
 interface Settings {
   directory: string | null;
-  /** Retained on reset: existing tasks still live in previously selected locations. */
   previousDirectories: string[];
 }
 
@@ -46,7 +45,6 @@ export function dialogueWorkspaceRoots(): string[] {
   return [...new Set([ownerScopedUserDataPath('dialogues'), ...previousDirectories, ...(directory ? [directory] : [])])];
 }
 
-/** Only Main's native folder picker calls this; no arbitrary Renderer path input. */
 export async function writeDialogueWorkspaceDirectory(directory: string | null): Promise<void> {
   if (directory !== null && !validDirectory(directory)) throw new Error('Invalid dialogue directory');
   await store.updateAtomic(({ value }) => ({
@@ -59,10 +57,6 @@ export async function writeDialogueWorkspaceDirectory(directory: string | null):
   }));
 }
 
-/**
- * 一次性对话的目录不属于任何项目: 目录用完即弃, 记在它名下的内容以后的任务都读不到,
- * 所以这类任务只用账号级记忆。判定用对话目录的全部根 (当前的、用户换过的旧的)。
- */
 export function isDialogueWorkdir(scopeKey: string): boolean {
   if (!path.isAbsolute(scopeKey)) return false;
   const target = path.normalize(scopeKey);

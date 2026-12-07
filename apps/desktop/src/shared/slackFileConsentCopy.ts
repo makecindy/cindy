@@ -1,4 +1,3 @@
-/** Only the host supplies the verified channel name. The destination IDs stay in the send request. */
 export function slackFileConsentDescription(
   t: (key: string) => string,
   team: string,

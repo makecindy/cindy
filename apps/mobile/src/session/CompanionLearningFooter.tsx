@@ -6,26 +6,17 @@ import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, iconSize, iconStroke, typeScale, lineHeight, spacing } from '@/theme';
 import type { ThemeColors } from '@/theme';
 
-/**
- * Save receipt under the reply that wrote memory (or, for a companion, a Skill).
- *
- * In a companion chat the rows open the companion's settings pages (`onOpenSettings`). An ordinary
- * task's memory lives on the computer that ran it and has no page on the phone, so there the
- * receipt is a plain line: nothing to tap, and never a way into companion settings.
- */
 export function CompanionLearningFooter({
   receipts,
   onOpenSettings,
 }: {
   receipts: unknown;
-  /** Absent for ordinary tasks: the rows are not interactive. */
   onOpenSettings?: (page: 'memory' | 'capabilities') => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const all = botLearningRows(receipts);
-  // Ordinary tasks only ever save memory; a Skill row belongs to a companion.
   const rows = onOpenSettings ? all : all.filter((row) => row.kind === 'memory');
   if (!rows.length) return null;
   return (
@@ -63,7 +54,6 @@ export function CompanionLearningFooter({
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     row: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, maxWidth: '86%' },
-    // Not a touch target: no 44pt minimum, just breathing room under the reply.
     staticRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: spacing.xs, maxWidth: '86%' },
     staticText: {
       color: colors.textTertiary,

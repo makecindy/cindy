@@ -14,11 +14,6 @@ const TOGGLE_CLASS =
 const ITEM_CLASS =
   'flex min-h-6 max-w-full items-center gap-1.5 text-left text-12 text-[var(--text-tertiary)]';
 
-/**
- * Quiet collapsible receipt under a reply whose turn called `memory_read`.
- * Collapsed by default ("Read N memories"); expanding lists the shard titles and scope labels,
- * and clicking an item on this computer jumps directly to that entry in the saved memories page.
- */
 export function MemoryReadsFooter({
   reads,
   surface = 'task',
@@ -27,9 +22,7 @@ export function MemoryReadsFooter({
 }: {
   reads: unknown;
   surface?: LearningFooterSurface;
-  /** Ordinary tasks: where the task runs, so a project receipt opens that project's memory. */
   task?: MakerMemoryTaskLocation;
-  /** Use tighter top spacing when mounted right beneath a save receipt footer. */
   compactTop?: boolean;
 }) {
   const { t } = useTranslation();

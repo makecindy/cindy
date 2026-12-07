@@ -1,14 +1,3 @@
-/*
- * 测试价值：
- * - 生产入口与可观察结果：makerMemoryEntriesIpcBindings（记忆页 5 个 Host IPC 通道通过
- *   createHostIpcRoute 校验参数与结果字段、账号边界与 profile hold）以及 createHostMemoryReceipts
- *   （Host 侧 cindy_memory 写入/读取回执落盘至 agent_meta.botLearning / agent_meta.memoryReads，
- *   并在共享会话中剥离账号级/跨项目标题）。
- * - 规则依据：docs/product-rules/cindy-memory.md §4 & Host 阶段 4 契约 — 客户端模式下记忆页由
- *   Host 统一提供（不进设备互联、遵守 profile hold 与账号校验），Host 任务与桌面任务一致发出读写回执。
- * - tier：unit（真实临时目录 + 真实迁移 SQLite + createHostIpcRoute，无外部网络）。
- */
-
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -182,7 +171,6 @@ test('maker-memory-entries Host IPC serves scopes, list, read, update, delete an
   const updated = (updateRes.body as { result: { title: string; updatedAt: string } }).result;
   assert.equal(updated.title, 'Concise replies v2');
 
-  // Profile hold blocks both reads and writes before touching storage.
   f.setHeld(true);
   assert.equal((await f.invoke('maker:memory-entries:scopes')).status, 409);
   assert.equal((await f.invoke('maker:memory-entries:list', USER_MEMORY_SCOPE_KEY)).status, 409);
@@ -205,7 +193,6 @@ test('maker-memory-entries Host IPC serves scopes, list, read, update, delete an
   assert.deepEqual((afterList.body as { result: unknown[] }).result, []);
   assert.equal(f.outcomes.includes('result_mismatch'), false);
 
-  // Account switch rejects stale owner stamps (OWNER stamp sent after Host moved to OTHER).
   const staleOwnerStamp = getActiveDataOwnerPushStamp();
   f.switchOwner(OTHER);
   const scopesEntry = HOST_IPC_FAMILIES['maker-memory-entries'].find((e) => e.channel === 'maker:memory-entries:scopes')!;
@@ -252,7 +239,6 @@ test('createHostMemoryReceipts persists botLearning and memoryReads and strips u
     getTurnGeneration: () => 1,
   }) as unknown as Session;
 
-  // Private task: keeps both save receipt and user+project read receipts.
   const privateSession = makeSession('task-private');
   receipts.observeTurn(privateSession, 1, history);
   const doneWrite = receipts.beginWrite({ agentKind: 'claude-code', sessionId: 'task-private', workingDir: '/repo' });
@@ -268,7 +254,6 @@ test('createHostMemoryReceipts persists botLearning and memoryReads and strips u
   assert.equal(meta1.botLearning?.length, 1);
   assert.deepEqual(meta1.memoryReads?.map((r) => r.key), ['user_style.md', 'project_build.md']);
 
-  // Shared task: strips user and cross-project titles before persistence, keeps project title only.
   const sharedSession = makeSession('task-shared');
   receipts.observeTurn(sharedSession, 1, history);
   const doneSharedRead = receipts.beginRead({ agentKind: 'claude-code', sessionId: 'task-shared', workingDir: '/repo' });

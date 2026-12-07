@@ -34,15 +34,6 @@ import type {
   SessionQueueSteerResult,
 } from './sessionQueueControl.js';
 
-/**
- * `maker:session:handoff` 的被控端业务体：同账号另一台电脑上的任务，把一条消息发给
- * 本机的普通任务（可显式创建）。投递复用本机 send_to_session 的同一条通路（恢复、繁忙排队、落库）。
- *
- * - 不带 action 只投递既有任务；action=create 创建普通任务，不建立 Worker 或回传编排。
- * - 来源只用于归属展示，不是权限判据：发送方任务 id 加上**服务端认证的控制端设备 id**
- *   前缀（`deviceId::sessionId`，接收方可原样用它回信）；标题来自对端，按不可信文本清洗。
- * - 恢复不在运行的目标任务时按它落库的权限档启动，另一台电脑的来信不提权。
- */
 const MAX_MESSAGE_CHARS = 200_000;
 
 function initialTaskActionReceiptRejection(error: unknown) {
@@ -54,7 +45,6 @@ function initialTaskActionReceiptRejection(error: unknown) {
 }
 
 export interface SessionHandoffSendParams {
-  /** Host-only: runs synchronously immediately before the forced queue admission. */
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
@@ -80,10 +70,6 @@ export type SessionHandoffSendResult =
     } & Partial<Omit<RemoteSessionCreated, 'agentKind'>>)
   | { ok: false; errorCode: string; message: string };
 
-/**
- * The task moved to (or is moving to) another computer. A sender that understands it sends again to
- * `movedTo`; an older one shows the message, which names the new address too.
- */
 export type SessionHandoffMovedRejection = {
   ok: false;
   errorCode: 'TASK_MOVED' | 'TASK_MOVING';
@@ -181,9 +167,7 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
   isSelfDeviceId?(deviceId: string): boolean;
-  /** set-runtime 接受 modelGroup=null（退出智能路由托管）。 */
   supportsModelGroupDetach?: boolean;
-  /** 任务窗口档位（与上下文圆环浮层同一条链路）。缺省 = 不支持，不申报 sessionControlContextWindow。 */
   getSessionContextWindow?(params: { targetSessionId: string }): Promise<SessionContextWindowResult | SessionHandoffHostFailure>;
   setSessionContextWindow?(params: {
     targetSessionId: string;
@@ -215,7 +199,6 @@ const sessionControlRuntimePatchSchema = z.object({
   harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
-  // null = 退出智能路由托管（2026-12-06，发送方先看 sessionControlModelGroupDetach）。
   modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
   providerId: z.string().min(1).max(256).nullable().optional(),
   effort: z.enum(EFFORT_VALUES).nullable().optional(),
@@ -237,7 +220,6 @@ function boundedString(value: unknown, name: string, max: number): string {
 
 function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const sender = requireObject(raw, 'sender');
-  // 任务 id 是不透明字符串（IM 任务的 id 可以很长）；只拒绝会伪造设备前缀或说明结构的写法。
   const plugin = sender.kind === 'plugin';
   const senderPluginId = plugin ? boundedString(sender.pluginId, 'sender.pluginId', 512) : undefined;
   const senderSessionId = plugin ? undefined : boundedString(sender.sessionId, 'sender.sessionId', 512);
@@ -277,7 +259,6 @@ const hostDiagnosticsLogsOptionsSchema = z.object({
 
 export function createSessionHandoffHandler(deps: {
   send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult>;
-  /** Host-only, after authenticating an existing task's inbound message. */
   sendTaskReturn?(params: SessionHandoffSendParams, assertAccess: () => void): Promise<SessionHandoffSendResult>;
   create?: ReturnType<typeof createRemoteSessionOpener>;
   supportsPluginEngineCreate?: boolean;
@@ -289,11 +270,8 @@ export function createSessionHandoffHandler(deps: {
   hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
   captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
   validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void, explainSourceControlDisabled?: boolean): Promise<boolean>;
-  /** A task here that moved to another computer: where it continues now. Null for any other task. */
   movedTask?(sessionId: string): SessionHandoffMovedRejection | null;
 }, sharedClaimed?: Map<string, number>) {
-  // Claim before the first await. The sender receipt expires after one hour; retain
-  // claims longer so transport replay cannot enqueue a second copy in that lifetime.
   const claimed = sharedClaimed ?? new Map<string, number>();
   return async (
     controllerDeviceId: string,
@@ -307,11 +285,9 @@ export function createSessionHandoffHandler(deps: {
     if (creation && (!deps.create || !z.uuid().safeParse(targetSessionId).success))
       return { ok: false, errorCode: 'INVALID_ARGS', message: 'Remote creation requires a new UUID and a supported host.' };
     const operation = creation ? creationOperation(creation) : undefined;
-    // 目标必须是本机任务；带设备前缀的 id 属于别的电脑，不代为转发。
     if (targetSessionId.includes('::'))
       throwIpcError('INVALID_PARAMS', 'Handoff cannot forward to another device');
     const body = boundedString(request.message, 'message', MAX_MESSAGE_CHARS);
-    // Same-account host transport, never an Agent tool argument. Old peers have no receipt.
     const requestSource = readForwardedRequestSource(request.requestSource);
     if (request.requestSource !== undefined && (!requestSource || !matchesForwardedRequest(requestSource, body)))
       throwIpcError('INVALID_PARAMS', 'Request source does not match the forwarded body');
@@ -328,7 +304,6 @@ export function createSessionHandoffHandler(deps: {
     if (!creation) {
       const moved = deps.movedTask?.(targetSessionId);
       if (moved) {
-        // Same control check as a delivery: only an authorized computer learns the new address.
         deps.captureAccess?.(controllerDeviceId);
         return moved;
       }
@@ -354,8 +329,6 @@ export function createSessionHandoffHandler(deps: {
     };
     taskActionDeliveryGuard.onSettled = async () => {
       assertAccess?.();
-      // Once the sender forgets the receipt, a replay fails validation even after
-      // removing our claim. Failed release keeps the original expiry as fallback.
       if (await deps.validate!(controllerDeviceId, { receiptId, ...actor,
         targetSessionId, message: body, release: true, ...(operation ? { operation } : {}) }, assertAccess)) releaseLocalClaim();
     };
@@ -427,7 +400,6 @@ export function createSessionHandoffHandler(deps: {
         result = await deps.sendTaskReturn(sendParams, () => assertAccess?.());
       } catch (error) {
         if (!(error instanceof PluginFollowUpLookupError)) throw error;
-        // Only this read attempt is known unsent. Leave the sender's receipt intact for revalidation.
         releaseLocalClaim();
         return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Could not check the existing delivery. The same receipt can be checked again.' };
       }
@@ -435,7 +407,6 @@ export function createSessionHandoffHandler(deps: {
       result = await deps.send(sendParams);
     }
     if (!result.ok) {
-      // An uncertain existing-task delivery may still need its receipt at queue dispatch.
       if (created || result.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
       return { ok: false, errorCode: created ? 'CREATED_NOT_DELIVERED' : result.errorCode,
         message: created ? `Task ${targetSessionId} was created; inspect its queue/history before sending again. ${result.message}` : result.message };
@@ -454,10 +425,6 @@ export function createSessionHandoffHandler(deps: {
   };
 }
 
-/**
- * 同账号跨电脑任务运行控制与队列管理（sessionControlVersion: 1）。
- * 目标任务 ID 必须位于顶层 `request.sessionId`，由 dispatch 层的隐藏伙伴边界统一拦截。
- */
 async function handleRemoteSessionControlAction(
   deps: Pick<Parameters<typeof createSessionHandoffHandler>[0], 'sessionControl' | 'captureAccess' | 'validate' | 'movedTask'>,
   claimed: Map<string, number>,
@@ -478,8 +445,6 @@ async function handleRemoteSessionControlAction(
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
   }
-  // Reads still describe the copy left here; anything that would act on the task goes to where it
-  // continues now (the sender follows `movedTo` for a steer).
   if (!isReadOnly) {
     const moved = deps.movedTask?.(targetSessionId);
     if (moved) return moved;
@@ -676,7 +641,6 @@ async function handleRemoteSessionControlAction(
     }
   }
 
-  // action === 'steer' | 'queue-update': carry user/agent text and require a sender-verified receipt.
   const body = boundedString(request.message, 'message', MAX_MESSAGE_CHARS);
   const queuedMessageId = action === 'queue-update' ? boundedString(request.queuedMessageId, 'queuedMessageId', 256) : undefined;
   const requestSource = readForwardedRequestSource(request.requestSource);
@@ -749,12 +713,10 @@ async function handleRemoteSessionControlAction(
       if (mapped) return mapped;
       throw error;
     } finally {
-      // Same-turn steer never lingers in the queue; release the receipt once settled.
       await taskActionDeliveryGuard.onSettled?.().catch(() => undefined);
     }
   }
 
-  // action === 'queue-update'
   const remotePluginCaller: SessionControlRemotePluginCaller | undefined = parsed.plugin
     ? {
         source: {
@@ -788,14 +750,6 @@ async function handleRemoteSessionControlAction(
   return result;
 }
 
-/**
- * 不经 preload 暴露。只有已认证的同账号 device-link 隧道能派发；共享任务对端不可用。
- * 隐藏伙伴任务的可见性检查由 dispatch 在可见性查询就绪后执行，未就绪时这里直接拒绝。
- */
-/**
- * plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05).
- * silentDelivery: this host honors `request.silent === true` (turn-level silence + quiet auto-archive for remote silent creates).
- */
 export const SESSION_HANDOFF_CAPABILITY = {
   taskActionVersion: 1,
   plainRequestBody: 1,
@@ -819,8 +773,6 @@ export function registerSessionHandoffHandlers(
     const request = requireObject(value, 'request');
     if (request.action === 'task-action-capability') return {
       ...SESSION_HANDOFF_CAPABILITY,
-      // ordinaryCreateBaseRef: `create.baseRef` is understood (2026-11-28). The opener is shared, so
-      // every host that can create accepts it; senders must not send the key without this bit.
       ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
       ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
@@ -828,7 +780,6 @@ export function registerSessionHandoffHandlers(
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
       ...(deps.sessionControl ? { sessionControlVersion: 1, sessionControlModelGroup: 1 } : {}),
-      // 2026-12-06：任务窗口档位 get/set-context-window。旧端不认识这两个动作，发送方先看这一位。
       ...(deps.sessionControl?.getSessionContextWindow && deps.sessionControl.setSessionContextWindow
         ? { sessionControlContextWindow: 1 } : {}),
       ...(deps.sessionControl?.supportsModelGroupDetach ? { sessionControlModelGroupDetach: 1 } : {}),

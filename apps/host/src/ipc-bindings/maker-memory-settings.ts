@@ -34,7 +34,6 @@ export const MAKER_MEMORY_SETTINGS_RESULT_FIELDS = {
 } as const;
 
 export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMemorySettingsDeps): Record<string, HostIpcBinding> {
-  // Serialize runtime projection with the next mutation. Waiting here touches no profile files.
   let previous = Promise.resolve();
 
   function capture(ctx: HostIpcHandlerContext) {
@@ -50,7 +49,6 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
   const read = (ctx: HostIpcHandlerContext) => {
     ctx.signal.throwIfAborted();
     const { ownerRoot, ownerId } = capture(ctx);
-    // `makerSaved` is an in-process decision detail; the wire contract carries only the values.
     const { makerSaved: _makerSaved, ...settings } = requireHostMemorySettings(ownerRoot, ownerId);
     return settings;
   };
@@ -91,7 +89,6 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
     },
     'maker:memory:get-settings-state': (_args, ctx) => read(ctx),
     'maker:memory:preserve-legacy-maker-disabled': async ([value, expectedOwner], ctx) => {
-      // The window may have collected the marker before receiving an account switch.
       if (expectedOwner !== ctx.owner.dataOwnerId) throwIpcError('OWNER_CHANGED', 'Legacy memory setting belongs to another account');
       const { result } = await write(ctx, { kind: 'migrate', legacyValue: value as boolean | null });
       return memoryValues(result);

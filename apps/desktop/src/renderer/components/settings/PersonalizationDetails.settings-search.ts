@@ -1,7 +1,6 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 import { getComposerModifierShortcutLabel } from '@/voice-input/composerShortcut';
 
-/** Search metadata for cards rendered inside the long settings pages. */
 export const personalizationDetailsSettings = defineSettings({
   composerSendShortcutLabel: {
     id: 'settings.composer.sendShortcut.label',
@@ -70,7 +69,6 @@ export const personalizationDetailsSettings = defineSettings({
     descriptionKey: 'settings.memory.maker.description',
     aliases: ['maker memory', '记忆'],
   },
-  // 「查看记忆」子页（Cindy 记忆）：入口是 Cindy 行上的按钮，搜索定位到记忆分区。
   memoryEntriesTitle: {
     id: 'settings.memory.entries.title',
     fallbackTargetId: 'settings-search-target-personalization-memory',

@@ -5,7 +5,6 @@ import {
 } from '@/session/credentialSwitchOutcome';
 
 describe('credential switch outcome pushes', () => {
-  // Unit. The live mobile dispatcher should retain a confirmed flag and drop malformed data.
   it('delivers only typed outcomes with the owning device and session', () => {
     const received: unknown[] = [];
     const off = subscribeCredentialSwitchOutcome((outcome) => received.push(outcome));

@@ -32,12 +32,6 @@ export interface SharedGlobalSkillLinksResult {
   changed: boolean;
   actions: LinkAction[];
   warnings: string[];
-  /**
-   * Subset of `warnings` that describe stable user-owned state rather than a failed
-   * attempt: the cross-agent sync opt-out and user paths we deliberately never
-   * overwrite. Retrying cannot clear them, so callers may cache past them and report
-   * them once instead of on every run.
-   */
   persistentWarnings: string[];
 }
 
@@ -46,12 +40,7 @@ export const SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE =
 
 interface PrepareOptions {
   homeDir?: string;
-  /** Optional owner-bound caller guard for Ghost-managed fanout. */
   assertOwnerStable?: () => void;
-  /**
-   * 跨 Agent 链接的显式 opt-in 判定（#2930）。缺省时读
-   * shared-global-skills-settings（默认关）；注入用于单测确定性控制。
-   */
   isCrossAgentSyncEnabled?: () => boolean;
 }
 
@@ -62,7 +51,6 @@ export interface SharedProjectSkillLinksResult {
   changed: boolean;
   actions: LinkAction[];
   warnings: string[];
-  /** Full diagnostics remain in warnings; log only new conflicts and every I/O failure. */
   warningsToReport: string[];
   persistentWarnings: string[];
 }
@@ -101,8 +89,6 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-// Keep read-only path helpers importable outside Electron. Actual mutations
-// resolve the Main-owned lease only when they execute.
 async function withLinkMutation<T>(names: string[], operation: () => Promise<T>): Promise<T | undefined> {
   const { withSkillMutation } = await import('../skillhub/sharedMutationLease');
   return withSkillMutation(names, operation);
@@ -181,7 +167,6 @@ async function realPathOrNull(value: string, cache?: RealPathCache): Promise<str
   const pending = fsp.realpath(value).then(
     (resolved) => normalizeForCompare(resolved),
     () => {
-      // Never retain negative lookups across potential link creations in the same run.
       if (cache.get(key) === pending) cache.delete(key);
       return null;
     },
@@ -224,7 +209,6 @@ async function hasSkillFile(dirPath: string, warnings: string[]): Promise<boolea
       if ((await fsp.stat(path.join(dirPath, name))).isFile()) return true;
     } catch (error) {
       reportScanFailure(error, warnings, 'could not inspect Skill source file');
-      // continue
     }
   }
   return false;
@@ -285,7 +269,6 @@ export function sharedGlobalSkillsPaths(homeDir = os.homedir()) {
   };
 }
 
-/** Project skills keep their single source of truth under either supported discovery root. */
 export function sharedProjectSkillsPaths(workingDir: string) {
   const resolvedWorkingDir = path.resolve(workingDir);
   return {
@@ -295,7 +278,6 @@ export function sharedProjectSkillsPaths(workingDir: string) {
   };
 }
 
-/** Returns the project root for a Skill below a `.agents`/`.claude` discovery root. */
 export function projectWorkingDirFromSkillPath(skillPath: string): string | null {
   const normalized = path.resolve(skillPath).replace(/\\/g, '/');
   const match = /(?:^|\/)\.(?:agents|claude)\/skills(?=\/|$)/i.exec(normalized);
@@ -327,8 +309,6 @@ async function listSkillEntries(
     .filter((ent) => !ent.name.startsWith('.') && !/\.bak\.\d+$/.test(ent.name))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  // Direct Skills win over nested Skills with the same leaf name, matching the
-  // `/` panel's priority; collect them before walking namespaces.
   type TopOutcome =
     | { kind: 'skill'; entry: SkillEntry }
     | { kind: 'namespace'; path: string }
@@ -341,15 +321,11 @@ async function listSkillEntries(
     async (ent): Promise<TopOutcome> => {
       if (!ent.isDirectory() && !ent.isSymbolicLink()) return { kind: 'ignore' };
       const skillPath = path.join(rootPath, ent.name);
-      // Dirent can report a Windows junction as a directory; lstat keeps the
-      // no-recursive-symlink guarantee consistent across platforms.
       const isSymlink = ent.isSymbolicLink() || (await isSymlinkDirectoryAsync(skillPath, warnings));
       if (await hasSkillFile(skillPath, warnings)) {
         const entry = await readSkillEntry(root, skillPath, isSymlink, warnings, realPathCache);
         return entry ? { kind: 'skill', entry } : { kind: 'ignore' };
       }
-      // Direct symlinked Skills remain supported; a symlinked namespace is not walked,
-      // but still watched so adding SKILL.md inside its target invalidates the cache.
       if (isSymlink) {
         return { kind: 'watch-only', path: skillPath };
       }
@@ -374,7 +350,6 @@ async function listSkillEntries(
     }
   }
 
-  // At most one namespace/author level: <root>/<namespace>/<skill>.
   const namespaceListings = await mapWithConcurrency(
     namespaces,
     SKILL_SCAN_CONCURRENCY,
@@ -405,8 +380,6 @@ async function listSkillEntries(
   const nestedCandidates: Array<{ nestedPath: string; name: string; isDir: boolean; isSym: boolean }> = [];
   for (const listing of namespaceListings) {
     for (const item of listing) {
-      // Watch every candidate nested directory (including empty dirs awaiting SKILL.md)
-      // so creating or removing SKILL.md inside <root>/<namespace>/<skill>/ invalidates cache.
       watchedSubdirs?.push(item.nestedPath);
       if (seenNames.has(item.name)) continue;
       nestedCandidates.push(item);
@@ -451,8 +424,6 @@ function matchesManagedSkillTargetShape(
   for (let index = 0; index + 2 < segments.length; index += 1) {
     const isDiscoveryRoot = discoveryRoots.some((root) => equalsName(segments[index], root));
     if (!isDiscoveryRoot || !equalsName(segments[index + 1], 'skills')) continue;
-    // Only the shapes this module projects: flat `<skills>/<leaf>` and one
-    // namespace level `<skills>/<namespace>/<leaf>`. Deeper paths are not ours.
     const levelsBelowSkills = segments.length - (index + 2);
     if (levelsBelowSkills === 1 || levelsBelowSkills === 2) return true;
   }
@@ -490,7 +461,6 @@ async function cleanupBrokenManagedLinks(
     SKILL_SCAN_CONCURRENCY,
     async (ent): Promise<InspectedBrokenLink> => {
       const linkPath = path.join(rootPath, ent.name);
-      // Fast path: healthy symlinks (the common case) resolve cleanly and need no readlink/lstat.
       if (await realPathOrNull(linkPath, realPathCache)) return null;
 
       let identity: string;
@@ -551,8 +521,6 @@ async function cleanupBrokenManagedLinks(
         );
       }
     } catch {
-      // Replaced entries and inaccessible paths are not proof of a broken link.
-      // They are not proof of a complete scan either: allow the next call to retry.
       warnings.push('could not verify or remove Skill projection during cleanup');
     }
   }
@@ -627,8 +595,6 @@ async function linkEntriesIntoRoot(
   let changed = false;
   const targetRootCompare = (await realPathOrNull(targetRoot, realPathCache)) ?? normalizeForCompare(targetRoot);
 
-  // Reading existing links/conflicts needs no write authority or on-disk lease;
-  // pre-inspect in bounded parallel and serialize only actual link mutations.
   const preInspected = await mapWithConcurrency(
     entries,
     SKILL_SCAN_CONCURRENCY,
@@ -664,7 +630,6 @@ async function linkEntriesIntoRoot(
       continue;
     }
 
-    // Missing targets are inspected again inside the lease before any mutation.
     const result = item.existing ?? await withLinkMutation([entry.name, path.basename(entry.realPath)], async () => {
       if (sourceIdentity(entry.path) !== entry.identity) {
         return { status: 'error' as const, changed: false, reason: 'Skill source changed before projection' };
@@ -689,7 +654,6 @@ async function linkEntriesIntoRoot(
     if (result.status === 'conflict' || result.status === 'error') {
       const warning = `cannot link skill ${entry.name} from ${entry.path} to ${targetPath}: ${result.reason ?? result.status}`;
       warnings.push(warning);
-      // A conflict is a user-owned path we never overwrite; only I/O errors are retryable.
       if (result.status === 'conflict') persistentWarnings.push(warning);
     }
   }
@@ -697,22 +661,12 @@ async function linkEntriesIntoRoot(
   return { actions, changed, warnings, persistentWarnings };
 }
 
-/**
- * #9282：是否允许主动创建/写入 `~/.claude` 下的 Skill 投影。
- *
- * 显式 opt-in（`crossAgentSyncEnabled`，#2930）、本地已存在 `~/.claude`，或本进程
- * 已在拉起 Claude（`markClaudeSessionObserved`，首次会话不等 CLI 自己建目录）时才
- * 创建目录与链接；三者皆无时不创建（多引擎隔离的最小权限）。这里只决定「要不要
- * 主动建」——存量目录与链接一律不删。
- */
 let claudeSessionObserved = false;
 
-/** Cindy 即将/已经拉起 Claude Code CLI：视为用户在用 Claude，打开投影门。 */
 export function markClaudeSessionObserved(): void {
   claudeSessionObserved = true;
 }
 
-/** 仅测试用：回到「未观察到 Claude 会话」的初始门状态。 */
 export function resetClaudeSessionObservedForTest(): void {
   claudeSessionObserved = false;
 }
@@ -724,35 +678,18 @@ export async function shouldProjectToClaudeSkills(
   const homeDir = opts.homeDir ?? os.homedir();
   if (await pathExists(path.join(homeDir, '.claude'))) return true;
   if (opts.isCrossAgentSyncEnabled) return opts.isCrossAgentSyncEnabled();
-  // 延迟 import：本模块是纯 Node（无 electron 静态依赖），settings store 引
-  // electron 的 app.getPath，静态引入会拖坏单测环境。
   const { readSharedGlobalSkillsSettings } = await import('./shared-global-skills-settings.js');
   return readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
 }
 
-/**
- * Makes global skills usable from Claude Code, Codex, and Pi without moving user data.
- *
- * Rules:
- * - ~/.agents/skills is the shared index that Cindy Codex and Pi scan.
- * - Existing ~/.claude/skills and ~/.codex/skills entries are linked into ~/.agents/skills.
- * - ~/.agents/skills and ~/.codex/skills entries are linked into ~/.claude/skills
- *   only when Claude projection is allowed (#9282: opt-in or ~/.claude already exists).
- * - Existing non-symlink paths are never overwritten.
- */
 export async function prepareSharedGlobalSkillLinks(
   opts: PrepareOptions = {},
 ): Promise<SharedGlobalSkillLinksResult> {
   opts.assertOwnerStable?.();
   const paths = sharedGlobalSkillsPaths(opts.homeDir);
-  // #2930：跨 Agent 的「拉入」默认关闭，必须显式 opt-in（Claude→shared、
-  // Codex→Claude、Codex→shared）。Cindy 自有索引向 Claude 的投影（shared→Claude）
-  // 曾为 Ghost skill 的 .claude 兼容链接无条件保留（#3031）；#9282 起与
-  // shouldProjectToClaudeSkills 挂钩（Ghost 已收敛到私有投影，见 skillSlot.ts）。
   const crossAgentSyncEnabled = opts.isCrossAgentSyncEnabled
     ? opts.isCrossAgentSyncEnabled()
-    : // 延迟 import：本模块是纯 Node（无 electron 静态依赖），settings store 引
-      // electron 的 app.getPath，静态引入会拖坏单测环境。
+    :
       (await import('./shared-global-skills-settings.js'))
         .readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
   const claudeProjectionEnabled = crossAgentSyncEnabled
@@ -808,8 +745,6 @@ export async function prepareSharedGlobalSkillLinks(
     warnings.push(...claudeCleanup.warnings);
   }
 
-  // 其它 Agent 根里、且不是「指向受管根」投影的用户技能，才是跨 Agent 拉入的对象。
-  // Sequential across roots so peak filesystem concurrency stays strictly within 4 lanes (§8.7).
   const rawClaudeEntries = await listSkillEntries('claude', paths.claudeSkillsDir, warnings, realPathCache);
   const rawCodexEntries = await listSkillEntries('codex', paths.codexSkillsDir, warnings, realPathCache);
   const claudeEntries = rawClaudeEntries
@@ -854,7 +789,6 @@ export async function prepareSharedGlobalSkillLinks(
     persistentWarnings.push(...codexToShared.persistentWarnings);
     changed = changed || codexToShared.changed;
   } else if (claudeEntries.length > 0 || codexEntries.length > 0) {
-    // 未 opt-in 且存在可同步的用户技能时才提示；纯 Ghost 对账不打扰。
     warnings.push(SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE);
     persistentWarnings.push(SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE);
   }
@@ -884,14 +818,8 @@ export async function prepareSharedGlobalSkillLinks(
   };
 }
 
-/**
- * Returns a bigint stat stamp, `'missing'` for ENOENT/ENOTDIR, or `null` on a transient
- * read failure (which callers must treat as uncacheable rather than empty).
- */
 async function statStamp(dirPath: string): Promise<string | null> {
   try {
-    // Follow symlinks so symlinked roots and external symlinked skill targets
-    // reflect target edits, retargets, or deletions in the fingerprint.
     const stat = await fsp.stat(dirPath, { bigint: true });
     return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch (error) {
@@ -907,16 +835,6 @@ type RootTreeFingerprint =
       Array<[string, string] | [string, string, Array<[string, string]>]>,
     ];
 
-/**
- * Samples the exact discovery surface of a skills root without resolving symlinks via
- * `realpath`: root stat + entry names, top-level candidate dir/symlink stamps, and for
- * non-symlink namespaces (directories without a direct `SKILL.md`/`skill.md`), every
- * nested candidate dir/symlink stamp (including empty dirs awaiting `SKILL.md`).
- *
- * Runs within 4 concurrent filesystem lanes and caps total watched directories via
- * `budget`. Returns `null` on transient read failures or budget overflow so callers
- * never cache an incomplete view.
- */
 async function skillRootTreeFingerprint(
   rootPath: string,
   budget: { remaining: number },
@@ -982,7 +900,6 @@ async function skillRootTreeFingerprint(
       }
       if (isDirectSkill) return [ent.name, childStamp];
 
-      // Dirent can report a Windows junction as a directory; never walk a symlinked namespace.
       try {
         if ((await fsp.lstat(childPath)).isSymbolicLink()) return [ent.name, childStamp];
       } catch (error) {
@@ -1000,7 +917,6 @@ async function skillRootTreeFingerprint(
       if (nestedCandidates.length > budget.remaining) return null;
       budget.remaining -= nestedCandidates.length;
 
-      // Stay sequential inside this outer worker lane so peak concurrency never exceeds 4.
       const nestedStamps: Array<[string, string]> = [];
       for (const nested of nestedCandidates) {
         const nestedStamp = await statStamp(path.join(childPath, nested.name));
@@ -1019,14 +935,6 @@ async function skillRootTreeFingerprint(
   ];
 }
 
-/**
- * Inputs of `prepareSharedGlobalSkillLinks` for completion caches: the opt-in setting,
- * whether Claude projection is currently allowed (setting / observed Claude session /
- * existing `~/.claude`), plus each global root's tree fingerprint (root stat, entry names,
- * top-level candidate dirs/symlinks, and nested candidate dirs under namespaces).
- * A cached run must not hide a settings toggle, a first Claude launch, a new/removed skill,
- * or a nested skill added inside an existing namespace.
- */
 export async function sharedGlobalSkillLinksFingerprint(
   opts: Pick<PrepareOptions, 'homeDir' | 'isCrossAgentSyncEnabled'> = {},
 ): Promise<string> {
@@ -1047,7 +955,6 @@ export async function sharedGlobalSkillLinksFingerprint(
     crossAgentSyncEnabled === true ||
     claudeDirExists;
 
-  // Evaluate roots sequentially so peak filesystem concurrency stays strictly <= 4 (§8.7).
   const budget = { remaining: MAX_WATCHED_SUBDIRS };
   const rootFingerprints: RootTreeFingerprint[] = [];
   for (const dir of [paths.sharedSkillsDir, paths.claudeSkillsDir, paths.codexSkillsDir]) {
@@ -1101,7 +1008,6 @@ function isCacheableLinkResult(result: {
   warnings: readonly string[];
   persistentWarnings: readonly string[];
 }): boolean {
-  // Never cache a mutating run (avoids post-scan TOCTOU poisoning; the next settled read caches).
   if (result.changed) return false;
   if (result.warnings.length !== result.persistentWarnings.length) return false;
   return result.actions.every((action) => (
@@ -1121,26 +1027,8 @@ interface CachedProjectSkillLinksEntry {
   persistentWarnings: string[];
 }
 
-/**
- * Bounded completion cache for `prepareSharedProjectSkillLinks` validated on every hit
- * against root stat + entry names + watched skill/namespace subdirs (or global fingerprint
- * when workingDir === homedir). Never caches mutating runs, retryable errors, or incomplete scans.
- */
 const projectSkillLinksCache = new Map<string, CachedProjectSkillLinksEntry>();
 
-/**
- * Makes project skills visible to both engines without copying or rewriting them.
- *
- * Rules:
- * - Codex discovers `<workingDir>/.agents/skills` and Claude Code discovers
- *   `<workingDir>/.claude/skills`.
- * - A real skill directory on either side is exposed to the other side with a link.
- * - Existing non-managed paths are never overwritten; conflicts are reported as warnings.
- * - Empty projects are left untouched, so merely opening a project does not create folders.
- * - The home directory is not a project: it is the global scope, so it goes through the
- *   gated global projection instead (#9282 — a Codex/Pi user without Claude must not
- *   get a `~/.claude` directory from merely opening a task in their home directory).
- */
 async function prepareProjectSkillLinks(
   opts: PrepareProjectOptions,
 ): Promise<{
@@ -1164,8 +1052,6 @@ async function prepareProjectSkillLinks(
     };
   }
 
-  // Fast path: projects with neither `.agents/skills` nor `.claude/skills` need zero scanning.
-  // Transient read errors (`null`) report a non-persistent warning so the run is never cached.
   const warnings: string[] = [];
   const [sharedStamp, claudeStamp] = await Promise.all([
     statStamp(paths.sharedSkillsDir),
@@ -1199,8 +1085,6 @@ async function prepareProjectSkillLinks(
     normalizeForCompare(paths.claudeSkillsDir),
   ]));
   let changed = false;
-  // Windows junctions use absolute targets. After a checkout moves, repair only broken links
-  // whose target still has the exact opposite discovery-root + skill-name shape we create.
   if (sharedPresent) {
     const sharedCleanup = await cleanupBrokenManagedLinks(
       paths.sharedSkillsDir,
@@ -1225,7 +1109,6 @@ async function prepareProjectSkillLinks(
   }
 
   const watchedSubdirs: string[] = [];
-  // Sequential across roots so peak filesystem concurrency stays strictly <= 4 (§8.7).
   const rawClaudeEntries = claudePresent
     ? await listSkillEntries('claude', paths.claudeSkillsDir, warnings, realPathCache, watchedSubdirs)
     : [];
@@ -1278,9 +1161,6 @@ async function prepareProjectSkillLinks(
   };
 }
 
-// Diagnostic history only: never suppress mutation failures.
-// Each fresh scan replaces the previous conflict set, so resolved/reappearing
-// conflicts are reported again. Bound history across projects and large skill sets.
 const projectConflictWarnings = new Map<string, Set<string>>();
 export async function prepareSharedProjectSkillLinks(
   opts: PrepareProjectOptions,
@@ -1296,7 +1176,6 @@ export async function prepareSharedProjectSkillLinks(
         ? await sharedGlobalSkillLinksFingerprint({ homeDir: paths.workingDir })
         : await computeProjectSkillLinksFingerprint(paths, cached.watchedSubdirs);
       if (currentFp !== null && currentFp === cached.fingerprint) {
-        // Refresh LRU position.
         projectSkillLinksCache.delete(key);
         projectSkillLinksCache.set(key, cached);
         return {
@@ -1333,7 +1212,6 @@ export async function prepareSharedProjectSkillLinks(
     const postRootFp = isHomeDir
       ? await sharedGlobalSkillLinksFingerprint({ homeDir: paths.workingDir })
       : await computeProjectRootsFingerprint(paths);
-    // Only cache when root state did not drift while scanning (prevents post-scan TOCTOU poisoning).
     if (postRootFp !== null && postRootFp === preFp) {
       const subStamps = isHomeDir
         ? []
@@ -1375,33 +1253,11 @@ export interface ProjectSkillLinksPrepHandoffToken {
 }
 
 interface DirCodexReloadState {
-  /** Incremented each time `prepareSharedProjectSkillLinks` reports `changed: true`. */
   dirtyVersion: number;
-  /** Highest `dirtyVersion` that has completed `forceReload: true`. */
   reloadedVersion: number;
-  /** Shared in-flight `forceReload: true` so concurrent startups wait instead of racing. */
   inFlight: { targetVersion: number; promise: Promise<void> } | null;
 }
 
-/**
- * Coordinates `prepareSharedProjectSkillLinks` between `prepareStartOptions`
- * and `onBeforeStart`:
- *
- * 1. Hands off a short-lived skip-scan token per `(agentKind, workingDir)` when
- *    no slow async preparation ran after `prepareSharedProjectSkillLinks`, so
- *    `onBeforeStart` avoids repeating the directory stat/scan that
- *    `prepareStartOptions` just completed.
- * 2. Tracks per-`workingDir` Codex `skills/list` reload state with a bounded,
- *    versioned shared barrier (`markCodexReloadNeeded` /
- *    `trackCodexSkillsReload` / `ensureCodexSkillsReloaded`), using a single
- *    dirty predicate: concurrent startups on the same `workingDir` cannot steal
- *    each other's `changed: true` flag or enter `startSession` before an
- *    in-flight `forceReload: true` finishes, Bot hydration reuses an in-flight
- *    or already-completed sibling refresh with `forceReload: false` when no
- *    newer link mutation arrived, Bot hydration refreshes are acknowledged
- *    without a duplicate reload in `onBeforeStart`, and idle entries from
- *    non-Codex directories stay bounded.
- */
 export function createProjectSkillLinksPrepHandoff(options?: {
   maxTrackedReloadDirs?: number;
 }) {
@@ -1411,8 +1267,6 @@ export function createProjectSkillLinksPrepHandoff(options?: {
   );
   const pendingScans = new Map<string, ProjectSkillLinksPrepHandoffToken[]>();
   const codexReloads = new Map<string, DirCodexReloadState>();
-  // After eviction an unknown directory may still need a refresh. Keep a bounded
-  // set of successful refreshes so frequently used directories stay on the fast path.
   let hasEvictedDirtyDirectory = false;
   const knownFresh = new Set<string>();
   const mayHaveEvictedReload = (key: string) => hasEvictedDirtyDirectory && !knownFresh.has(key);
@@ -1488,8 +1342,6 @@ export function createProjectSkillLinksPrepHandoff(options?: {
     })();
     if (!finished && !state.inFlight) {
       ownInFlight = run.then(() => undefined);
-      // Avoid an unhandled rejection on the shadow waiter promise when no sibling
-      // startup awaits `state.inFlight.promise`; direct callers still observe `run`.
       void ownInFlight.catch(() => undefined);
       state.inFlight = { targetVersion, promise: ownInFlight };
     }
@@ -1526,7 +1378,6 @@ export function createProjectSkillLinksPrepHandoff(options?: {
       const existing = codexReloads.get(dirKey);
       if (existing) {
         existing.dirtyVersion += 1;
-        // Refresh insertion order so recently touched directories are evicted last.
         codexReloads.delete(dirKey);
         codexReloads.set(dirKey, existing);
       } else {

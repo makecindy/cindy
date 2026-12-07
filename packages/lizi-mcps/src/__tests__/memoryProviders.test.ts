@@ -3,9 +3,6 @@ import { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 import { registerMemorySearchTool } from '../memory/search.js';
 import type { MemoryMcpDeps } from '../types.js';
 
-// Unit, production memory_search entry: existing coverage only exercises local
-// storage. A plugin result must be inline, attributed, bounded and optional;
-// rejection must leave the original Cindy response byte-for-byte unchanged.
 it('merges selected provider memories through memory_search and preserves local results on failure', async () => {
   const own = [{ filename: 'reference_local.md', title: 'Local', snippet: 'own', score: -1, type: 'reference' }];
   const search = vi.fn(async () => own);
@@ -13,7 +10,6 @@ it('merges selected provider memories through memory_search and preserves local 
   const searchProviders = vi.fn<NonNullable<MemoryMcpDeps['searchProviders']>>(async () => [{ id: 'remote', title: 'Provider', content: 'Full provider memory',
     sourcePlugin: { id: 'selected', name: 'Selected' } }]);
   const deps = { workdir: '/unused', getSessionContext: () => context, searchProviders,
-    // 这个会话只有一份记忆 (与伙伴 / 独立作用域同形): 本地命中带上它来自哪一份。
     getManager: () => ({
       isEnabled: () => true,
       memoryScopesFor: (scopeKey: string) => ({ user: null, project: scopeKey }),

@@ -24,9 +24,6 @@ function successfulWrite(tracker: ReturnType<typeof createBotLearningTracker>, s
   tracker.noteToolEvent(session, identity, { type: 'tool_result_full', source, data: { toolUseId: id, isError: false } });
 }
 describe('teammate learning receipt ownership', () => {
-  // PR #10294: native file tools bypassed memory.beginWrite. Real files + production tracker
-  // protect persisted created/updated feedback on the original bubble; read-only/invalid files
-  // must not invent saves. Unit, minimal input: one old shard and one new shard, no MCP.
   it('publishes confirmed native file changes on the original reply only', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'native-learning-'));
     try {
@@ -42,12 +39,9 @@ describe('teammate learning receipt ownership', () => {
       await writeFile(path.join(dir, 'user_new.md'), shard('jasmine'));
       successfulWrite(tracker, 's', 'i:1', 'pi', 'edit', { path: path.join(dir, 'user_tea.md') });
       successfulWrite(tracker, 's', 'i:1', 'claude-code', 'Write', { file_path: path.join('.cindy', 'memory', 'user_new.md') }, 'new');
-      // Another queued input rehydrates unchanged resources while this turn is still busy.
-      // It must neither scan nor replace the pre-write reader used for this reply.
       const queuedReader = vi.fn(() => createProjectMemoryReceipts(root));
       await tracker.prepareProjectTeammate('s', queuedReader);
       expect(queuedReader).not.toHaveBeenCalled();
-      // Even a direct later registration cannot change an already-observed turn's reader.
       tracker.markProjectTeammate('s', await createProjectMemoryReceipts(root));
       await writeFile(path.join(dir, 'user_partial.md'), '---\ntitle: unfinished');
       await writeFile(path.join(dir, 'README.md'), 'maintenance');
@@ -62,8 +56,6 @@ describe('teammate learning receipt ownership', () => {
       publish.mockClear();
       tracker.markProjectTeammate('s', read);
       tracker.observe('s', 'i:2', publish);
-      // Pi compaction writes an internal digest during an otherwise read-only turn.
-      // It is hidden by the memory settings, so it must not create a curated-save receipt.
       await writeFile(path.join(dir, 'digest_compaction.md'),
         '---\ntitle: Compaction\ndescription: Internal summary\ntype: digest\n---\nInternal only');
       tracker.seal('s', 'i:2', 'next');
@@ -72,8 +64,6 @@ describe('teammate learning receipt ownership', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  // #10318: independent readers share the project's directory. A read-only turn
-  // must not publish B's write. Real fs + production tracker, unit tier.
   it('does not attribute a shared-directory write to a read-only session', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'native-owners-'));
     try {
@@ -139,7 +129,6 @@ describe('teammate learning receipt ownership', () => {
       tracker.markProjectTeammate('s', read);
       tracker.observe('s', 'i:1', publish);
       await rename(from, to);
-      // Another task can recreate the old name after a move out; it is not our save.
       if (direction === 'out of') await writeFile(from, body + '\nAnother writer');
       successfulWrite(tracker, 's', 'i:1', 'codex', 'file_change', {
         changes: [{ path: from, kind: { type: 'update', move_path: to } }],
@@ -153,8 +142,6 @@ describe('teammate learning receipt ownership', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  // Same tool ID can exist across sessions/turns. A failed, child or unknown
-  // result cannot authorize a directory change produced by a different writer.
   it.each(['failed', 'unknown', 'omitted', 'unpaired', 'wrong-session', 'wrong-turn', 'background', 'child', 'read', 'shell', 'outside'])
   ('does not claim a real file change from %s tool evidence', async mode => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'native-unconfirmed-'));
@@ -255,8 +242,6 @@ describe('teammate learning receipt ownership', () => {
       tracker.markProjectTeammate('acp-v2', read);
       tracker.observe('acp-v2', 'i:1', publish);
 
-      // 1. Streaming ACP edit (plugin engines leave event.source unset; session.agentKind is 'acp'):
-      //    first tool_use has empty input, later acpInputPatch supplies acpLocations.
       const patchedFile = path.join(dir, 'user_tea.md');
       await writeFile(patchedFile, body);
       tracker.noteToolEvent('acp-v2', 'i:1', {
@@ -279,7 +264,6 @@ describe('teammate learning receipt ownership', () => {
         data: { toolUseId: 'acp-edit-1', isError: false },
       }, 'acp');
 
-      // 2. ACP read / execute must NOT attribute sibling memory files created elsewhere.
       const siblingFile = path.join(dir, 'user_other.md');
       await writeFile(siblingFile, body);
       tracker.noteToolEvent('acp-v2', 'i:1', {
@@ -291,7 +275,6 @@ describe('teammate learning receipt ownership', () => {
         data: { toolUseId: 'acp-read-1', isError: false },
       }, 'acp');
 
-      // 3. ACP move OUT of memory must NOT attribute a recreated file at the old source path.
       const movedOut = path.join(dir, 'user_moved.md');
       const outside = path.join(root, 'moved.md');
       await writeFile(movedOut, body);
@@ -304,7 +287,6 @@ describe('teammate learning receipt ownership', () => {
         data: { toolUseId: 'acp-move-1', isError: false },
       }, 'acp');
 
-      // 4. Device-hosted ACP cindy_exec Write also attributes the written memory file.
       const hostedFile = path.join(dir, 'user_hosted.md');
       await writeFile(hostedFile, '---\ntitle: Coffee\ndescription: Drink\ntype: user\n---\nespresso');
       tracker.noteToolEvent('acp-v2', 'i:1', {

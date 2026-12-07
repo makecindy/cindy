@@ -1,10 +1,3 @@
-/**
- * Production interfaces: the Node scheduler operations and scheduler tick with an isolated
- * profile, plus the shared script runner's real capability broker. The Agent's native boundary
- * is a fixture. No Electron, real account or vendor call is involved.
- * Regression: a basic one-shot schedule previously could not start through the Host composition.
- * Tier: acceptance (real migrated SQLite, local child, 1s tick).
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, on } from 'node:events';
@@ -105,7 +98,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const notifier = { notify: async (_schedule, run) => { notices.push(run); } };
       return {
         notifier,
-        // A script run must never enter the Agent runner or any of its ports.
         promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
@@ -139,8 +131,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await host.getScheduleStorage().get(schedule.id)).id, schedule.id);
   assert.equal((await host.getScheduleStorage().listRuns(schedule.id, 10)).length, 1);
   assert.equal(notices.length, 1, 'restart must not replay the completed manual run');
-  // Two engines use the same migrated SQLite database. The second starter must
-  // leave a periodic slot claimed by a fresh running owner alone.
   const sharedPeriodic = await host.getScheduleStorage().insert({ ...schedule,
     id: 'shared-periodic-running', manual: false, recurring: true, nextFireAt: undefined,
   });
@@ -155,15 +145,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
   await secondHost.resetScheduler();
   secondHost = null;
-  // An already-due, desktop-created one-shot exists when the Node Host starts.
   const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
     id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
 
-  // The real Node launcher waits for owner storage and a Maker. Only the native
-  // Agent underneath the runner is replaced, so the test runs in CI without an engine or account.
   const storage = new OwnerSessionStorage({ db: () => database });
   const sent = [];
   let nativeCompletionBarrier;
@@ -433,8 +420,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     },
     models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind,
       [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }]])) }];
-  // An unbound run has a different default on every harness. Bound runs below
-  // must use their task's existing model and source even when that default is available.
   for (const agent of ['claude-code', 'codex', 'pi']) {
     await applyHostNewMakerDraftPref({
       agent, modelId: 'chosen-model', providerId: 'chosen-source', active: true,
@@ -586,7 +571,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     publicUrl: process.env.HOOK_PUBLIC_URL ?? null }));`);
   const priorHostToken = process.env.CINDY_HOST_OWNER_TOKEN;
   const priorKeyring = process.env.GNOME_KEYRING_CONTROL;
-  // Real child-process regression: names alone do not identify URL credentials.
   const hookEnvFixture = {
     CINDY_HOST_OWNER_TOKEN: 'fixture-not-a-secret',
     GNOME_KEYRING_CONTROL: '/fixture/keyring/socket',
@@ -642,8 +626,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
-  // The cloud acceptance hit SQLite's NOT NULL constraint through the Host save
-  // handler. The older e2e supplied a prompt even though script mode can omit it.
   const { prompt: _scriptPrompt, ...scriptInput } = input;
   const scriptPlan = await invoke('create', {
     ...scriptInput, name: 'Host script plan', workspaceKind: 'project',
@@ -668,8 +650,6 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     workspaceKind: 'project', executionMode: 'script',
     scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: ['sessions.dispatch'] },
   }), { code: 'INVALID_PARAMS' });
-  // A timed-out Host script or hook must stop its child process as well as the
-  // shell. The grandchild would leave a marker after the parent has timed out.
   const treeScript = path.join(profile, 'spawn-grandchild.mjs');
   const startedMarker = path.join(profile, 'spawned-child');
   const lateMarker = path.join(profile, 'late-child-write');
@@ -718,8 +698,6 @@ setInterval(() => {}, 1000);
     .get(boundTargetSessionId, 'user', 'bound followup').n, 1);
   await invoke('delete', boundPlan.id);
 
-  // #13956 P3-2 (e2e): a bound scheduler send bypasses the ordinary queued
-  // send's existing rename recovery. Use the real Host route writer and Maker.
   const originalModels = providers[0].models['claude-code'];
   const boundModels = variants => {
     providers[0].models['claude-code'] = [
@@ -769,9 +747,6 @@ setInterval(() => {}, 1000);
   }
   assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
     'an unsupported bound model override must fail before a schedule is stored');
-  // Acceptance regression from the cloud: a saved Pi task and a persistent Pi
-  // plan were accepted, then failed at the timed fire because Host omitted the
-  // runner's Pi route transaction. Claude/Codex use the same production entry.
   for (const agentKind of ['pi', 'claude-code', 'codex']) {
     const targetId = `bound-${agentKind}-fixture`;
     const sentBefore = sent.length;
@@ -799,8 +774,6 @@ setInterval(() => {}, 1000);
     assert.ok(nativeStarts.some(start => start.sessionId === targetId && start.agentKind === agentKind
       && start.model === 'fixture-model'), `${agentKind}: native runtime kept the bound model`);
     if (agentKind === 'codex') {
-      // A real timed bound run with a single unpriced native receipt must show
-      // its own tokens. A priced-only test cannot catch a missing reply origin.
       const readReply = opened.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'assistant'");
       let reply;
       for (let remaining = 100; remaining > 0; remaining--) {
@@ -879,12 +852,9 @@ setInterval(() => {}, 1000);
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
   providerReads = 0;
-  // A desktop-only saved plan remains manageable without becoming runnable on Host.
   assert.equal((await invoke('pause', desktopOnly.id)).status, 'paused');
   assert.equal((await invoke('resume', desktopOnly.id)).status, 'active');
 
-  // No controller remains connected or invokes run-now. The ordinary engine clock
-  // must run the persisted schedule and publish the resulting task and run once.
   let run;
   for (let remaining = 150; remaining > 0; remaining -= 1) {
     [run] = await invoke('list-runs', timer.id, 10);
@@ -914,12 +884,9 @@ setInterval(() => {}, 1000);
   assert.equal(costRun.costMoney?.currency, 'USD');
   assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
-  // Production scheduler, Maker remote controller and hosted run state machine.
-  // Only transport delivery and the native model process are fixture ports.
   const localStartsBeforeRemote = nativeStarts.length;
   const remoteInput = { ...input, name: 'Remote Agent plan', agentDeviceId: remotePeer,
     model: 'fixture-model', providerId: 'remote-provider' };
-  // The Host starter must expose the same hosted recovery as Desktop. 600 kB crosses the transport's chunk boundary.
   async function assertRecoveredAttachment(sessionId, fill) {
     const { hostSessionId, tunnel } = hostedRuns.at(-1);
     const batch = hostedAttachmentPreservation(hostSessionId);
@@ -1002,9 +969,6 @@ setInterval(() => {}, 1000);
   console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
 
 
-  // Regression: a run-now task, owner model picker over the classic relay, then
-  // the Host queue and the hosted Agent handle. Only the native model process and
-  // the delivery of remote-Agent requests to the executor are fixture ports.
   const selectionPlan = await invoke('create', { ...remoteInput, name: 'Remote model selection', agentKind: 'codex', effort: 'low' });
   await invoke('run-now', selectionPlan.id);
   const [selectionRun] = await invoke('list-runs', selectionPlan.id, 1);
@@ -1075,8 +1039,6 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
-    // Settings for the pending model used to fail at the Host's catalog port.
-    // The Device Link settings endpoints must stage them without writing the old route.
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1098,7 +1060,6 @@ setInterval(() => {}, 1000);
     assert.deepEqual(readRoute(), switched);
     assert.deepEqual(readAxes(), { effort: 'high', fastMode: 1 });
 
-    // Editing the plan is separate from staging the existing task's next turn.
     await call('maker:schedule:update', selectionPlan.id, { effort: 'high' });
     const effortPlan = await call('maker:schedule:get', selectionPlan.id);
     assert.deepEqual([effortPlan.effort, effortPlan.fastMode], ['high', false]);
@@ -1115,8 +1076,6 @@ setInterval(() => {}, 1000);
     const [updatedRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
     assert.equal(updatedRun.status, 'success', JSON.stringify(updatedRun));
     assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-model', effort: 'high', fastMode: true });
-    // Acceptance regression: a joined catalog read can be stale even with
-    // noResultCache. Exercise a hot switch and a cold open independently of it.
     for (const [boundary, removed] of [
       ['live', 'model'], ['live', 'effort'], ['live', 'Fast at runtime'],
       ['cold', 'provider'], ['cold', 'Fast'], ['cold', 'Fast at runtime'], ['cold', null],
@@ -1219,8 +1178,6 @@ setInterval(() => {}, 1000);
       runtimeCase = withdrawnProvider = withdrawnAxis = undefined;
       await maker.closeSession(id);
     }
-    // A profile can still have the owner's saved selection under an automation override.
-    // Seed that pre-existing row and go through the same Device Link entry as the pending pick.
     const savedTask = updatedRun.sessionId;
     const savedBaseline = { ...before, agentKind: 'codex', scopeId: 'saved-owner-selection', effort: 'high', fastMode: true };
     opened.db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(JSON.stringify(savedBaseline), savedTask);
@@ -1299,7 +1256,6 @@ setInterval(() => {}, 1000);
   const mcp = tools.providers.find(provider => provider.name === 'cindy_scheduler')
     .toHostTools({ agentKind: 'claude-code', workingDir: profile, sessionId: run.sessionId });
   try {
-    // A local Agent on the cloud device also uses the target's notification default.
     const { notify: _notify, ...mcpInput } = input;
     const created = JSON.parse((await mcp.call('schedule_create', {
       ...mcpInput, name: 'Default Host Agent timer',
@@ -1307,8 +1263,6 @@ setInterval(() => {}, 1000);
     assert.equal(created.ok, true, JSON.stringify(created));
     assert.equal((await invoke('get', created.data.id)).notify.desktop, false);
     await invoke('delete', created.data.id);
-    // The Host Agent registration and argument parser must accept the same script
-    // without a prompt. The case above only covers Agent-mode notification defaults.
     const { notify: _scriptNotify, ...localScript } = scriptInput;
     const localScriptReceipt = JSON.parse((await mcp.call('schedule_create', {
       ...localScript, name: 'Local Agent script without a prompt', executionMode: 'script',
@@ -1337,8 +1291,6 @@ setInterval(() => {}, 1000);
     assert.equal(remoteCatalog.ok, true, JSON.stringify(remoteCatalog));
     assert.equal(remoteCatalog.data.claude_code[0].defaultProviderId, 'remote-provider');
     assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'PERMISSION_DENIED');
-    // The actual Host Agent tool must stabilize locally saved hooks before the
-    // ordinary timer can run them. Verify the result with a real subprocess.
     const mcpEngine = hostScheduler.mcp.getScheduler();
     const readClock = mcpEngine.clock.now;
     assert.equal(mcp.list().some(tool => tool.name === 'schedule_set_pre_run_hook'), false);
@@ -1376,8 +1328,6 @@ setInterval(() => {}, 1000);
 
   await hostScheduler.stop();
   await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
-  // A saved interrupted one-shot is only reclaimable through the user's Continue input.
-  // Keep its original user row (origin.runId) and active-turn marker, as a real restart does.
   opened.db.prepare("UPDATE schedules SET status = 'active', next_fire_at = NULL WHERE id = ?").run(timer.id);
   opened.db.prepare("UPDATE schedule_runs SET status = 'interrupted', error_msg = 'app restarted', finished_at = ? WHERE id = ?")
     .run(Date.now(), run.id);
@@ -1421,8 +1371,6 @@ setInterval(() => {}, 1000);
   assert.deepEqual(quietTask.get(quietRun.sessionId), { status: 'archived', archivedAt: null },
     'a silent Host round archives its otherwise unused task without stamping it as manually archived');
 
-  // The Host does not yet run bound plans. Exercise its production archive
-  // adapter against the real task row with the timestamp of a prior archive.
   await database.tx('sessions.setStatus', { sessionIds: [quietRun.sessionId], status: 'active' });
   const archiveSince = Date.now() + 1;
   const priorArchivedAt = quietRun.firedAt - 1_000;
@@ -1482,9 +1430,6 @@ setInterval(() => {}, 1000);
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?')
     .get('[Schedule] Availability hold timer').n, 0);
   await invoke('delete', availabilityOnce.id);
-  // A bound Once must defer without stamping activity or reporting failure
-  // when Desktop takes the profile during lock acquisition or Pi preparation,
-  // including a queued run whose coordinator is rebuilt on profile release.
   for (const boundary of ['send-lock', 'live-pi', 'queued-pi']) {
     const targetId = `bound-pi-hold-${boundary}`;
     await storage.create({ id: targetId, title: targetId, agentKind: 'pi',
@@ -1582,7 +1527,6 @@ setInterval(() => {}, 1000);
         hold = null;
         piSelectionBarrier = undefined;
         assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'the old deferred run is gone');
-        // Advance only the scheduler clock to its persisted retry time.
         const realNow = engine.clock.now;
         engine.clock.now = () => Math.max(scheduling.next_fire_at, realNow());
         try {
@@ -1621,10 +1565,6 @@ setInterval(() => {}, 1000);
       await stream.return();
     }
   }
-  // Test value (§3.2): B2's install and the real scheduler tick persist one
-  // turn in the buddy workspace. The base preserves the definition without
-  // running it. Lifecycle races must reject a dispatch already preparing.
-  // Tier: e2e, migrated SQLite, real loader, timer and queue, stub native engine.
   const buddyDir = teammateWorkspaceDir(ownerScopedUserDataPath(), buddyId);
   await fs.mkdir(buddyDir, { recursive: true });
   opened.db.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)')
@@ -1639,7 +1579,6 @@ setInterval(() => {}, 1000);
   const inheritedProject = { id: 'fixture-project-once', name: 'Imported companion automation',
     prompt: 'imported project automation', cronExpr: '0 9 * * *', timezone: 'UTC',
     recurring: false, intervalMs: 3_600_000, followTeammateModel: true, silentWhenIdle: true,
-    // Desktop's project form writes the full notification declaration by default.
     notify: { desktop: true, feishu: false, wecomGroup: false } };
   const restoreProject = config => applyProjectAutomations({
     botId: buddyId, rows: [{ id: config.id, value: { config, paused: false } }],
@@ -1657,8 +1596,6 @@ setInterval(() => {}, 1000);
   assert.equal((await invoke('get', project.id)).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
   const projectNow = projectEngine.clock.now;
-  // A returning main computer can have an active, previously supported local
-  // copy. A newer definition it cannot restore must never leave that copy due.
   assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
     new Map([[inheritedProject.id, 'agent-location']]));
   assert.equal((await invoke('get', project.id)).status, 'paused');
@@ -1700,8 +1637,6 @@ setInterval(() => {}, 1000);
       for (const type of terminalTypes) projectEngine.off(type, record);
     }
   }
-  // P3-1 and P3-d (e2e): prove the Host home guard reaches the engine's bounded
-  // backoff, keeps a Once slot pending and clears the streak on real dispatch.
   const projectSendsBefore = sent.length;
   buddyHomeUnconfirmed = true;
   const delays = [];

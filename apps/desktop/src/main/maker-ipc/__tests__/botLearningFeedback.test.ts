@@ -3,7 +3,6 @@ const h = vi.hoisted(() => ({
   owner: 'owner',
   meta: {} as Record<string, unknown>,
   visible: true,
-  /** The Session the reply belongs to: its source and, when linked to a teammate, the link role. */
   session: { source: 'bot', botRole: 'canonical' } as { source: string; botRole: string | null },
   patch: vi.fn(),
   broadcast: vi.fn(),
@@ -91,15 +90,6 @@ it('drops queued publication on account switch, source removal, and hidden repli
   expect(h.patch).not.toHaveBeenCalled();
   expect(h.broadcast).not.toHaveBeenCalled();
 });
-/**
- * 测试价值(普通任务的保存回执, docs/product-rules/cindy-memory.md §4)
- * - 生产入口与可观察结果: learningReceiptPublisher 是否把回执写进那条回复的 agent_meta 并广播。
- * - 规则依据: 回执原先只落在伙伴主对话 / 历史对话; 现在普通任务的回复也落, 子 Agent 消息、
- *   伙伴的群专线 / 渠道 / 话题 / 例行 / 委派 Session 仍不落。
- * - 现有覆盖缺口: 上面的用例不区分回复属于哪种 Session。
- * - 最小失败输入: 一条 source 不是 bot、没有伙伴关联的 Session 里的 assistant 回复。
- * - tier: unit(数据库与持久化队列为替身, 判定在被测函数内)。
- */
 it.each([
   ['an ordinary task reply', { source: 'desktop', botRole: null }, {}, true],
   ['an ordinary task reply from an IM channel', { source: 'feishu', botRole: null }, {}, true],
@@ -133,7 +123,6 @@ it('persists memoryReads separately from botLearning, deduplicates reads, and st
   const publishRead = memoryReadReceiptPublisher('session', { isSharedSession: () => false });
   tracker.observe('session', 'inst:1', publishWrite, publishRead);
 
-  // Same-turn read and write of the exact same shard stay cleanly separate in agent_meta.
   const onRead = tracker.captureRead('session');
   const onWrite = tracker.capture('session');
   onRead({ key: 'feedback_style.md', title: 'Style', scope: 'user' });
@@ -151,7 +140,6 @@ it('persists memoryReads separately from botLearning, deduplicates reads, and st
     { key: 'project_rule.md', title: 'Repo Rule', scope: 'project' },
   ]);
 
-  // Shared conversation strips account-level and cross-project reads at persist time.
   h.meta = {};
   h.patch.mockClear();
   h.broadcast.mockClear();
@@ -166,7 +154,6 @@ it('persists memoryReads separately from botLearning, deduplicates reads, and st
     memoryReads: [{ key: 'project_repo.md', title: 'Repo Rule', scope: 'project' }],
   });
 
-  // When a shared session only read user memory, nothing is persisted.
   h.meta = {};
   h.patch.mockClear();
   h.broadcast.mockClear();
@@ -186,7 +173,6 @@ it('arms receipt tracking on foreground running status so ACP HTTP MCP calls bef
     getTurnGeneration: () => 3,
   } as unknown as Parameters<typeof observeBotLearningEvent>[0];
 
-  // Codex manualCompact must NOT arm a new turn.
   observeBotLearningEvent(fakeSession, {
     type: 'status',
     source: 'codex',
@@ -197,8 +183,6 @@ it('arms receipt tracking on foreground running status so ACP HTTP MCP calls bef
   const droppedRead = botLearningTracker.captureRead(fakeSession.id);
   droppedRead({ key: 'ignored.md', title: 'Ignored', scope: 'user' });
 
-  // ACP foreground running status (AgentEvent.source is intentionally unset for plugin engines)
-  // arms the turn BEFORE any tool_use arrives on stdio.
   observeBotLearningEvent(fakeSession, {
     type: 'status',
     sessionInstanceId: 'acp-inst',

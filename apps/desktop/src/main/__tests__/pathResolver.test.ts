@@ -1,14 +1,3 @@
-/**
- * pathResolver.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for the markdown-monorepo-resolve smart path resolver.
- *
- * These tests build a small fixture directory tree under os.tmpdir and drive
- * the BFS / cache against real filesystem operations. We don't mock fs because
- * the whole point of this resolver is filesystem behavior — a mock would just
- * re-implement what we're trying to verify.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,9 +62,6 @@ describe('bfsFindBySuffix', () => {
     expect(matches).toEqual([real]);
   });
 
-  // 用户场景：Agent 在子文件夹 film/ 里渲染出 renders/out/clip.mp4，回复里写相对子文件夹的路径。
-  // 路径自己点名经过的被忽略目录(renders 下的 out)必须能进入；别处的 out 与首段就是被忽略
-  // 目录的查找仍按原规则跳过，避免打开整棵树里的构建产物。
   it.each([
     ['renders/out/clip.mp4', ['film/renders/out/clip.mp4']],
     ['out/clip.mp4', []],
@@ -100,10 +86,6 @@ describe('bfsFindBySuffix', () => {
   });
 
   it('respects maxDepth — files past the depth limit are not found', () => {
-    // workspace -> level1 -> level2 -> level3 -> deep.tsx
-    // Depth in the BFS counts directory descents from root. With maxDepth: 2,
-    // we descend root -> level1 (depth 1) -> level2 (depth 2), and stop
-    // entering deeper directories — so level3/deep.tsx is unreachable.
     write('level1/level2/level3/deep.tsx');
 
     const matchesDeep = bfsFindBySuffix(workspace, 'deep.tsx', { maxDepth: 2 });
@@ -272,30 +254,21 @@ describe('resolveWorkspacePath', () => {
     });
   });
 
-  // #8726: `/D:/x` 是盘符路径的 URI pathname 写法;剥离前在 Windows 上会拿
-  // `/D:/x` 直接 stat(被解析成当前盘下的非法 `\D:\x`)而静默返回 none,点击
-  // 链接弹「文件不可用」。盘符写法只对 Windows 工作区做归一(与 renderer
-  // normalizeWindowsDriveHref 同门控)——POSIX 工作区里 `/D:` 是合法路径名。
   it('resolves a URI-pathname Windows drive href (/D:/x)', async () => {
     const target = write('docs/app.tsx');
     if (process.platform === 'win32') {
-      // 真实盘符路径:`/` + `C:/.../docs/app.tsx` → 剥离后就是 absolute fast path。
       const driveHref = `/${target.replace(/\\/g, '/')}`;
       await expect(resolveWorkspacePath(driveHref, workspace)).resolves.toEqual({
         status: 'unique',
         candidates: [target.replace(/\\/g, '/')],
         kind: 'file',
       });
-      // 裸盘符 `/C:` 归一为盘根 `C:/`(目录链接尾斜杠剥落后的形态),stat 盘根命中目录。
       await expect(resolveWorkspacePath('/C:', workspace)).resolves.toEqual({
         status: 'unique',
         candidates: ['C:/'],
         kind: 'directory',
       });
     } else {
-      // POSIX 工作区门控关闭:`/D:*` 按 POSIX 绝对路径直接 stat,落空 none。
-      // 刻意写入 ws/D:/app.tsx:若剥离误开,`D:/app.tsx` 会经 direct-join
-      // 命中该文件返回 unique,none 断言因此能区分门控是否生效。
       write('D:/app.tsx');
       await expect(resolveWorkspacePath('/D:/app.tsx', workspace)).resolves.toEqual({
         status: 'none',
@@ -348,8 +321,6 @@ describe('resolveWorkspacePath', () => {
 });
 
 describe('resolveWorkspacePathCached', () => {
-  // #7303: renderer retries used to hit the same main-process negative cache.
-  // Exercise real batch-cache → file restoration → explicit refresh, no timers.
   it('refreshes a restored file immediately despite a batch-cached miss', async () => {
     const href = 'report.pdf';
     expect((await resolveWorkspacePathBatchCached([href], workspace))[href].status).toBe('none');
@@ -372,8 +343,6 @@ describe('resolveWorkspacePathCached', () => {
     expect(r1.status).toBe('unique');
     expect(r1.candidates).toEqual([target]);
 
-    // Delete the file — a fresh BFS would now return 'none', so a stable
-    // 'unique' on the second call proves the cache short-circuited fs.
     fs.rmSync(target);
     const r2 = await resolveWorkspacePathCached('src/App.tsx', workspace);
     expect(r2).toEqual(r1);
@@ -393,8 +362,6 @@ describe('resolveWorkspacePathCached', () => {
 });
 
 describe('bfsFindManyBySuffix (single-walk multi-href)', () => {
-  // Unit regression: a full answer in a wide directory used to wait for yield
-  // turns over unrelated entries. Small filesystem fixtures never hit that path.
   it('finishes all candidate buckets before yielding over unrelated entries', async () => {
     const entries = [
       'foo.ts',
@@ -459,8 +426,6 @@ describe('bfsFindManyBySuffix (single-walk multi-href)', () => {
     expect(found.get('src/App.tsx')).toEqual([real]);
   });
 
-  // 一个 href 点名的被忽略目录(renders 下的 out)只对它自己放行：同一批里的 clip.mp4 不能借道
-  // 匹配到那里的输出文件，否则单独解析是 none/unique 的路径会因为同批的其他引用变成错误的结果。
   it('keeps an ignored directory one href names closed to the other hrefs', async () => {
     write('film/renders/out/other.mp4');
     write('film/renders/out/clip.mp4');
@@ -593,7 +558,6 @@ describe('resolveWorkspacePathBatch', () => {
     });
   });
 
-  // #8726: 与单发用例同形的 URI pathname 盘符路径,验证批量入口共享同一归一化与门控。
   it('resolves a URI-pathname Windows drive href (/D:/x)', async () => {
     const target = write('docs/app.tsx');
     if (process.platform === 'win32') {
@@ -605,8 +569,6 @@ describe('resolveWorkspacePathBatch', () => {
         kind: 'file',
       });
     } else {
-      // POSIX 工作区门控关闭:`/D:/app.tsx` 按 POSIX 绝对路径直接 stat 落空
-      // none;ws/D:/app.tsx 刻意存在,剥离误开时 direct-join 会命中返回 unique。
       write('D:/app.tsx');
       const out = await resolveWorkspacePathBatch(['/D:/app.tsx'], workspace);
       expect(out['/D:/app.tsx']).toEqual({ status: 'none', candidates: [] });
@@ -642,28 +604,22 @@ describe('resolveWorkspacePathBatchCached', () => {
     const r1 = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
     expect(r1['src/App.tsx'].candidates).toEqual([target]);
 
-    // Delete the file; a fresh walk would now miss. A stable 'unique' proves
-    // the cache short-circuited the filesystem.
     fs.rmSync(target);
     const r2 = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
     expect(r2['src/App.tsx']).toEqual(r1['src/App.tsx']);
   });
 
-  // 回复可能先引用产物、文件后写出：调用方要求重查时，缓存里的 none 必须重新搜索；
-  // 已唯一命中的结论照常走缓存，不因重查放大目录遍历。
   it('re-walks cached negative answers only when asked to revalidate them', async () => {
     const first = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
     expect(first['src/App.tsx'].status).toBe('none');
     const app = write('apps/desktop/src/App.tsx');
 
-    // 不要求重查时仍走缓存；要求重查时重新搜索并写回缓存。
     expect(
       (await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace))['src/App.tsx'].status,
     ).toBe('none');
     const rechecked = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace, {}, true);
     expect(rechecked['src/App.tsx']).toEqual({ status: 'unique', candidates: [app], kind: 'file' });
 
-    // 唯一命中的结论即使要求重查也走缓存（删掉文件后结论不变说明没有重新遍历）。
     fs.rmSync(app);
     const kept = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace, {}, true);
     expect(kept['src/App.tsx'].candidates).toEqual([app]);
@@ -674,7 +630,6 @@ describe('resolveWorkspacePathBatchCached', () => {
     await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
 
     fs.rmSync(target);
-    // Single-point call should read the batch's cached entry, not re-walk.
     const single = await resolveWorkspacePathCached('src/App.tsx', workspace);
     expect(single.status).toBe('unique');
     expect(single.candidates).toEqual([target]);
@@ -682,8 +637,6 @@ describe('resolveWorkspacePathBatchCached', () => {
 });
 
 describe('leading ~ (home) expansion', () => {
-  // A home dir DISTINCT from the workspace, so a `~/...` hit can only come from
-  // tilde expansion — never from the workspace BFS coincidentally matching.
   let fakeHome: string;
 
   function writeHome(rel: string, body = ''): string {
@@ -709,8 +662,6 @@ describe('leading ~ (home) expansion', () => {
   });
 
   it('does NOT fall through to workspace BFS for a missing ~/path', async () => {
-    // Same suffix exists in the workspace, but `~/...` points at home — a BFS
-    // fallthrough would wrongly return the workspace file. Must be 'none'.
     write('Desktop/1.txt');
 
     const r = await resolveWorkspacePath('~/Desktop/1.txt', workspace, { homeDir: fakeHome });
@@ -724,8 +675,6 @@ describe('leading ~ (home) expansion', () => {
   });
 
   it('a bare ~ resolves as a directory hit (目录 chip 支持后的语义)', async () => {
-    // 目录 unique 支持前这里是 none("~ 不是文件");现在 resolver 如实回
-    // unique+directory,可点性由 chip 分类层把关(裸 ~ 不会被分类为 candidate)。
     const r = await resolveWorkspacePath('~', workspace, { homeDir: fakeHome });
     expect(r).toEqual({ status: 'unique', candidates: [fakeHome], kind: 'directory' });
   });
@@ -760,7 +709,7 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
   it('does not mark a lone suffix match unique when a later directory was not scanned', async () => {
     write('a/src/dup.ts');
     write('b/src/dup.ts');
-    const options = { maxDirs: 3 }; // root + a + a/src; b is beyond the budget
+    const options = { maxDirs: 3 };
 
     expect(await resolveWorkspacePath('src/dup.ts', workspace, options)).toEqual({
       status: 'none',
@@ -772,7 +721,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       status: 'none',
       candidates: [],
     });
-    // Even with one real match, maxCandidates: 1 ends the walk before uniqueness is proven.
     expect(await resolveWorkspacePath('src/dup.ts', workspace, { maxCandidates: 1 })).toEqual({
       status: 'none',
       candidates: [],
@@ -809,19 +757,16 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
     write('Library/PackageCache/src/App.tsx');
     write('nested/repo/.cindy-worktrees/peer/src/Hidden.tsx');
 
-    // Suffix BFS must never walk into sibling worktrees or Unity Library caches.
     expect(await resolveWorkspacePath('src/App.tsx', workspace)).toEqual({
       status: 'none',
       candidates: [],
     });
-    // Even if an href mentions `.cindy-worktrees`, BFS must not open it.
     expect(
       await resolveWorkspacePath('repo/.cindy-worktrees/peer/src/Hidden.tsx', workspace),
     ).toEqual({
       status: 'none',
       candidates: [],
     });
-    // Explicit direct relative path still resolves in O(1) via Path 2 stat.
     expect(
       await resolveWorkspacePath('.cindy-worktrees/peer-branch/src/App.tsx', workspace),
     ).toEqual({
@@ -854,7 +799,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
 
     const readdirSpy = vi.spyOn(fs.promises, 'readdir');
     try {
-      // maxDirs: 2 reads root + at most 1 child dir, stopping before all 4 subdirs.
       const limited = await bfsFindManyBySuffix(workspace, ['missing.ts'], { maxDirs: 2 });
       expect(limited.get('missing.ts')).toEqual([]);
       expect(readdirSpy).toHaveBeenCalledTimes(2);
@@ -862,7 +806,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       readdirSpy.mockRestore();
     }
 
-    // Sync helper also honors maxDirs.
     const syncSpy = vi.spyOn(fs, 'readdirSync');
     try {
       expect(bfsFindBySuffix(workspace, 'missing.ts', { maxDirs: 2 })).toEqual([]);
@@ -871,7 +814,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       syncSpy.mockRestore();
     }
 
-    // timeBudgetMs stops the walk once performance.now crosses deadline.
     let fakeNow = 1_000;
     const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
       const current = fakeNow;
@@ -918,12 +860,10 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
     }) as unknown as typeof fs.promises.readdir);
 
     try {
-      // Launch 4 walks on distinct workspaces simultaneously; only 2 may enter readdir at once.
       const crossWs = workspaces.map((dir) => bfsFindManyBySuffix(dir, ['a.ts']));
       expect(activeReads).toBe(2);
       expect(maxActiveReads).toBe(2);
 
-      // Drain all pending reads as slots hand off.
       while (pendingResolvers.length > 0) {
         const next = pendingResolvers.shift()!;
         next();
@@ -933,8 +873,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       await Promise.all(crossWs);
       expect(maxActiveReads).toBe(2);
 
-      // Same workspace: walk 1 starts immediately; walks 2 and 3 arrive while walk 1 is
-      // active and must coalesce into a single follow-up walk (2 total reads, not 3).
       rootWalkCount.clear();
       const ws0 = workspaces[0];
       const w1 = bfsFindManyBySuffix(ws0, ['a.ts']);
@@ -1014,12 +952,10 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
     write('dir-3/c.ts');
     write('dir-4/d.ts');
 
-    // First populate a valid `multiple` cache entry (using enough dir budget to find both).
     const multiFirst = await resolveWorkspacePathBatchCached(['dup.ts'], workspace);
     expect(multiFirst['dup.ts'].status).toBe('multiple');
     expect(multiFirst['dup.ts'].candidates.sort()).toEqual([dupA, dupB].sort());
 
-    // Trigger budgetExceeded via maxDirs: 2 so `workspace` enters oversized cooldown.
     const first = await resolveWorkspacePathBatchCached(
       ['direct.ts', 'nested/late.ts'],
       workspace,
@@ -1028,14 +964,11 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
     expect(first['direct.ts'].status).toBe('none');
     expect(first['nested/late.ts'].status).toBe('none');
 
-    // Create a direct-join file and a nested file that would require BFS.
     const directFile = write('direct.ts');
     const nestedFile = write('pkg/nested/late.ts');
 
     const readdirSpy = vi.spyOn(fs.promises, 'readdir');
     try {
-      // Window-focus revalidation during cooldown skips Path 3 BFS, yet still finds direct.ts via Path 2 stat
-      // and preserves existing `multiple` cache entries instead of downgrading them to `none`.
       const revalidated = await resolveWorkspacePathBatchCached(
         ['direct.ts', 'nested/late.ts', 'dup.ts'],
         workspace,
@@ -1051,7 +984,6 @@ describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', 
       expect(revalidated['dup.ts'].status).toBe('multiple');
       expect(readdirSpy).not.toHaveBeenCalled();
 
-      // Explicit user refresh bypasses the oversized cooldown and runs BFS.
       const refreshed = await resolveWorkspacePathCached('nested/late.ts', workspace, {
         refresh: true,
       });

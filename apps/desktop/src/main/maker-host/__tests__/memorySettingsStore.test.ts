@@ -21,8 +21,6 @@ describe('memory-settings-store', () => {
     const { configureUserDataDir } = await import('../../userDataPath.js');
     const { configureOwnerContext } = await import('../../ownerContext.js');
     configureUserDataDir(userDataDir);
-    // Signed-out profile: owner-scoped writes go to the configured fallback,
-    // while the settings file itself lives at the profile root.
     configureOwnerContext({
       read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
       fallbackBaseDir: () => userDataDir,
@@ -141,8 +139,6 @@ describe('memory-settings-store', () => {
     expect(fs.existsSync(path.join(userDataDir, 'memory-settings.json'))).toBe(false);
   });
 
-  // 旧版本有一个 Pi 开关 (`pi`), 管 Pi 压缩摘要要不要存进 Cindy 记忆。该功能已移除: 文件里留下的
-  // `pi` 读取时忽略, 不算「改过设置」(否则设置页会出现一个什么也恢复不了的「恢复默认」)。
   it('ignores the retired Pi switch left in the file by older versions', async () => {
     fs.writeFileSync(
       path.join(userDataDir, 'memory-settings.json'),

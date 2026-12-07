@@ -1,15 +1,3 @@
-/**
- * memory/read.ts — memory_read tool
- *
- * 读单条 memory 分片全文 (含 frontmatter + body). LLM 看到 MEMORY.md 索引后,
- * 想拿某个分片详细内容时调。
- *
- * 容错与去重:
- *  - 文件名支持无歧义 `_`/`-` 分隔符容错 (避免把 kebab-case 记成 snake_case 反复 NOT_FOUND);
- *  - 同会话内重复读取未变更的分片默认返回紧凑的 `{ unchanged: true }` 提示 (省上下文 token),
- *    若前文已被压缩需要重拉全文, 传 `force: true` 即可强制返回全文。
- */
-
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 

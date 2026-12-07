@@ -65,10 +65,6 @@ const chatChanged = (messages: Msg[], historyLoaded = true) => {
   for (const cb of mocks.chatListeners) cb();
 };
 
-// Rule (2026-11-06, PR card auto-archive): a merged PR's task is archived only after the user opened the
-// task and left, only when nothing could be lost, and not once the user cancelled it on the card
-// or wrote in the task after it became pending. Production entry: the task page's hook, left by
-// unmounting, with the card side driven through the same module the card uses.
 describe('useGhostCardTaskArchive', () => {
   let n = 0;
   let session: Session;
@@ -88,7 +84,6 @@ describe('useGhostCardTaskArchive', () => {
     };
   });
 
-  /** Open the task page, optionally let the card arm, run `during`, then leave. */
   const visit = async ({ autoArchive = true, card = true, during = () => {} }: { autoArchive?: boolean; card?: boolean; during?: () => void } = {}) => {
     const archive = vi.fn(async () => {});
     const hook = renderHook(() => useGhostCardTaskArchive({ session, archive, remoteWritesBlocked: false, autoArchive }));
@@ -113,8 +108,6 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
-  // #14888, unit: a human reply on the host after leaving blocks the current attempt.
-  // Reopening without a card must keep that cancellation only for a known merged cycle.
   it.each([
     [false, true],
     [true, true],
@@ -129,7 +122,7 @@ describe('useGhostCardTaskArchive', () => {
       session = { ...session, userSendAt: '2026-12-04T09:00:00Z' };
       mocks.chat.messages.push({ role: 'user', clientId: 'scheduler', automationOrigin: { kind: 'scheduler' } });
       if (human) mocks.humanRevision = 'after-human';
-      mocks.chat.messages = []; // The departed transcript can be evicted before the retry.
+      mocks.chat.messages = [];
       mocks.schedules = [];
       mocks.eligible = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
@@ -143,8 +136,6 @@ describe('useGhostCardTaskArchive', () => {
     }
   });
 
-  // #14888, unit: a PR added during archive preparation must defer the write
-  // and keep the original visit alive for the next merge check.
   it('rechecks after final validation finds an unmerged PR', async () => {
     vi.useFakeTimers();
     try {
@@ -177,7 +168,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
-  // Regression: refs/statuses can change while the asynchronous preflight is running.
   it('rechecks all PRs after the archive preflight', async () => {
     mocks.runSessionAction.mockImplementation(async (_id, _action, options) => {
       mocks.eligible = false;
@@ -223,10 +213,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
-  // Review of PR 9147, round 5 (convergence checkpoint). Invariant: the card's "archives when you leave" hint
-  // is shown exactly when leaving would archive the task (everything checked at leave time being clean). The
-  // earlier half-fix kept remote tasks out of the leave step only, so the hint promised an archive that never
-  // came. Every static configuration is checked on both sides of that promise.
   it.each([
     ['an ordinary local task', {}, {}, true],
     ['a task on another computer', { deviceLinkDeviceId: 'mac-2' }, {}, false],
@@ -255,8 +241,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.runSessionAction).not.toHaveBeenCalled();
   });
 
-  // Review (#9147): going from task A straight to task B reuses the view, so B is already rendered when A's
-  // cleanup runs; A must still be archived with A's own data.
   it('archives the task it left when the view switches straight to another task', async () => {
     const other = { id: `${session.id}-b`, title: 'B', status: 'active' } as Session;
     const archive = vi.fn(async () => {});
@@ -269,7 +253,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
   });
 
-  // #14888, unit: without a mounted card, continuing an already merged task must keep it active.
   it.each(['send', 'synced message'])('keeps an unarmed merged task after a human %s', async (input) => {
     const view = renderHook(() => useGhostCardTaskArchive({ session, archive: vi.fn(), remoteWritesBlocked: false, autoArchive: true }));
     if (input === 'send') cancelPendingGhostCardTaskAutoArchive(session.id);
@@ -278,7 +261,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.runSessionAction).not.toHaveBeenCalled();
   });
 
-  // Review (#9147): a message sent before the PR merged must not cancel a later auto-archive.
   it('only a message sent after auto-archive became pending cancels it', async () => {
     cancelPendingGhostCardTaskAutoArchive(session.id);
     await visit();
@@ -292,7 +274,6 @@ describe('useGhostCardTaskArchive', () => {
     expect(mocks.runSessionAction).toHaveBeenCalledTimes(1);
   });
 
-  // Review (#9147): with several eligible cards in one task, one card dropping out must not erase the others.
   it('stays pending while any card of the task is still eligible', async () => {
     const archive = vi.fn(async () => {});
     const hook = renderHook(() => useGhostCardTaskArchive({ session, archive, remoteWritesBlocked: false, autoArchive: true }));

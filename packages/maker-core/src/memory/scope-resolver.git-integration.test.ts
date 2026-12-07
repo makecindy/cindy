@@ -1,17 +1,3 @@
-/**
- * 项目记忆按仓库共用一份 — 真实 Git 组合矩阵。
- *
- *  - resolveMemoryScopeKey: 仓库里任何 cwd (子目录 / linked worktree / submodule)
- *    归到主工作树根 (#2379 起 worktree 根归主仓, 2026-11 起子目录也归仓库根);
- *  - MakerMemoryManager: 旧版本按 cwd 记下的子目录记忆, 在首次打开仓库根时并入
- *    (并入靠真实 git 判定「这个目录今天是否仍属于本仓库」, 没有可注入的探测口)。
- *
- * 属于 git-integration tier (`pnpm test:git-integration`), 不在默认 unit
- * tier 运行 (engineering-conventions §3.1: 每个用例都要建临时仓库 / linked
- * worktree / separate-git-dir clone, 反复 spawn git 子进程)。默认层的
- * fake probe 覆盖与唯一 smoke 见 scope-resolver.test.ts。
- */
-
 import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fs } from 'node:fs';
 import * as os from 'node:os';
@@ -67,15 +53,11 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     };
     return { tmpRoot, repoRoot, wt1, wt2, git, cleanup };
   }
 
-  // 同一仓库里从哪儿开任务都拿到同一份记忆: 主仓与 linked worktree、根与子目录、
-  // 只在 worktree 里存在的目录, 全部归到主工作树根。旧规则下子目录各有一份
-  // (`主仓根 + 相对子路径`), 这些输入曾分属四条用例; 现在结果相同, 合成一张表。
   it('仓库内任何 cwd (主仓 / linked worktree, 根 / 子目录) → 主工作树根', async () => {
     const f = await makeFixture();
     try {
@@ -100,12 +82,10 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
     try {
       const storage = path.join(f.tmpRoot, 'storage', '.git');
       const checkout = path.join(f.tmpRoot, 'separate-checkout');
-      // git 不会创建 --separate-git-dir 的父目录
       await fs.mkdir(path.dirname(storage), { recursive: true });
       f.git(['clone', '--separate-git-dir', storage, f.repoRoot, checkout], f.tmpRoot);
       const sub = path.join(checkout, 'apps', 'a');
       await fs.mkdir(sub, { recursive: true });
-      // 不能跟 `git worktree list` 走: 它会把 gitdir 的父目录 (storage/) 报成主工作树。
       expect(await resolveMemoryScopeKey(checkout)).toBe(checkout);
       expect(await resolveMemoryScopeKey(sub)).toBe(checkout);
     } finally {
@@ -124,10 +104,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       f.git(['worktree', 'add', '-b', 'wt3-branch', wt3], main);
       const sub = path.join(wt3, 'apps', 'a');
       await fs.mkdir(sub, { recursive: true });
-      // clone --separate-git-dir 不写 core.worktree, git 自身也无法反推真实
-      // checkout: `git worktree list` 把 gitdir 父目录报为主工作树 (连从真实
-      // checkout 里跑都一样)。resolver 跟随 git 的 canonical 答案, 该布局下
-      // 所有 linked worktree 共用这一份; 主 checkout 自己用它的 toplevel (上一条)。
       const canonical = path.dirname(storage);
       expect(await resolveMemoryScopeKey(wt3)).toBe(canonical);
       expect(await resolveMemoryScopeKey(sub)).toBe(canonical);
@@ -181,14 +157,12 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       git(['worktree', 'add', '-b', 'wt-branch', wt], repoRoot);
       git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init'], wt);
 
-      // submodule 的记忆跟外层项目走, 不再按 `主仓根/mod` 另存一份。
       expect(await resolveMemoryScopeKey(path.join(wt, 'mod'))).toBe(repoRoot);
       expect(await resolveMemoryScopeKey(path.join(repoRoot, 'mod'))).toBe(repoRoot);
     } finally {
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
   }, 20_000);
@@ -230,14 +204,12 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       git(['worktree', 'add', '-b', 'wt-nested', wt], repoRoot);
       git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive'], wt);
 
-      // 直接父仓库是另一层 submodule: 必须走到最外层, 不能停在 `.git` 元数据目录。
       expect(await resolveMemoryScopeKey(path.join(wt, 'mod', 'inner'))).toBe(repoRoot);
       expect(await resolveMemoryScopeKey(path.join(repoRoot, 'mod', 'inner'))).toBe(repoRoot);
     } finally {
       try {
         await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
   }, 15_000);
@@ -250,27 +222,16 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
       try {
         await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
       } catch {
-        /* Windows 上偶发 EBUSY — temp 目录交给 OS 清理 */
       }
     }
   });
 });
 
-/**
- * 旧子目录记忆并入仓库根 (docs/product-rules/cindy-memory.md §1「项目按仓库归并」)。
- *
- * 入口: `MakerMemoryManager.getStore(<仓库根>)` —— 升级后第一次打开某个仓库的记忆。
- * 保护的规则: 旧版本按 cwd 记在子目录名下的记忆, 升级后不能读不到 (存量数据迁移);
- * 并入不覆盖、不删除来源、不重复; 只并入今天仍解析到本仓库的目录。
- * 为什么在这个 tier: 「是否仍属于本仓库」由真实 git 判定, manager 没有可注入的探测口,
- * 非 git 目录下并入永远不会发生, 默认层测不到正向路径。
- */
 describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并入仓库根 (真实 Git)', () => {
   const noopLogger: Logger = {
     trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
     child: () => noopLogger,
   };
-  /** 并入回执的文件名是落盘格式: 改名会让已并入的目录在升级后被再并入一次。 */
   const RECEIPT = '.cindy-memory-merged-v1.json';
 
   let tmpRoot: string;
@@ -280,7 +241,6 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
   let nested: string;
   let managers: MakerMemoryManager[];
 
-  /** 一个 manager = 一次应用进程; 并入在每个进程里对每个仓库只扫一次。 */
   function launch(): MakerMemoryManager {
     const manager = new MakerMemoryManager({
       basePath: ownerRoot,
@@ -311,11 +271,8 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     await fs.mkdir(sub, { recursive: true });
     await fs.mkdir(nested, { recursive: true });
     execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
-    // 仓库里嵌着的另一个独立仓库 (不是 submodule): 它的记忆属于它自己。
     execFileSync('git', ['init'], { cwd: nested, stdio: 'ignore' });
 
-    // 升级前的落盘状态: 仓库根、子目录、嵌套仓库各按自己的 cwd 存了一份。
-    // 先写仓库根 (此时还没有子目录记忆可并), 再写另外两份。
     const before = launch();
     await (await before.getStore(repo)).write(note('note', 'root says A'));
     const subStore = await before.getStore(sub);
@@ -330,7 +287,6 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     try {
       await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 3 });
     } catch {
-      /* Windows 上 git 只读对象 / 刚关闭的 fts.db 偶发 EPERM — temp 目录交给 OS 清理 */
     }
   });
 
@@ -340,10 +296,8 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect((await store.list()).map((r) => r.filename)).toEqual([
       'project_note.md', 'project_note-2.md', 'project_only-sub.md',
     ]);
-    // 同名不同内容: 仓库根原有的不被覆盖, 子目录那条换名并入。
     expect((await store.read('project_note.md')).body.trim()).toBe('root says A');
     expect((await store.read('project_note-2.md')).body.trim()).toBe('sub says B');
-    // 并入的条目进了下一次任务要注入的索引, 不只是躺在目录里。
     expect(await store.getIndex()).toContain('[project_only-sub.md]');
 
     const source = legacyDir(sub);
@@ -357,15 +311,12 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
   it('再次打开不产生副本: 有回执时跳过来源; 回执丢失时靠同内容比对', async () => {
     const expected = ['project_note.md', 'project_note-2.md', 'project_only-sub.md'];
     expect(await filenames(launch())).toEqual(expected);
-    // 重启应用 (新进程): 回执让来源目录不再被扫。
     expect(await filenames(launch())).toEqual(expected);
-    // 回执没写成 (上次并入中断) 时会重扫来源: 已并入的同内容条目不得再多一份。
     await fs.rm(path.join(legacyDir(sub), RECEIPT));
     expect(await filenames(launch())).toEqual(expected);
   });
 
   it('子目录已不存在: 按最近一层还在的上级目录判断, 仍并入仓库根', async () => {
-    // 只在某个已删除的 worktree 里存在过的子目录: 不并入的话这些记忆再没有任务会读到。
     await fs.rm(sub, { recursive: true, force: true });
     expect(await filenames(launch())).toContain('project_only-sub.md');
   });
@@ -373,7 +324,6 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
   it('嵌套的独立仓库不并入: 它今天解析到的是自己, 不是外层仓库', async () => {
     expect(await filenames(launch())).not.toContain('project_nested-only.md');
     expect(existsSync(path.join(legacyDir(nested), RECEIPT))).toBe(false);
-    // 它自己的那份原样可读。
     expect(await (await launch().getStore(nested)).list()).toHaveLength(1);
   });
 

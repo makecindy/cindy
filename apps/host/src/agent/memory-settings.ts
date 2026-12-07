@@ -31,7 +31,6 @@ export interface MemorySettingsRuntime {
 }
 
 function migrationPending(ownerRoot: string, ownerId: string, saved: unknown): boolean {
-  // Local-only profiles never imported the old cloud renderer marker.
   return ownerId !== LOCAL_PROFILE_DATA_OWNER_ID && saved !== path.basename(ownerRoot);
 }
 
@@ -39,7 +38,6 @@ export interface HostMemorySettingsValues {
   maker: boolean;
   claudeCode: boolean;
   codex: boolean;
-  /** Retired wire field kept for cross-version Host IPC contract compatibility. */
   pi: boolean;
 }
 
@@ -47,18 +45,14 @@ function withWireDefaults(defaults: MemorySettings): HostMemorySettingsValues {
   return { maker: defaults.maker, claudeCode: defaults.claudeCode, codex: defaults.codex, pi: false };
 }
 
-/** A persisted `maker` is already authoritative: migration only fills it when absent. */
 function hasSavedMaker(raw: Record<string, unknown>): boolean {
   return Object.hasOwn(raw, 'maker');
 }
 
-/** The user-facing Maker value. An unresolved default stays off pending migration; an
- * explicit saved value (or a resolved migration) is read as saved. */
 function effectiveMaker(pending: boolean, makerSaved: boolean, saved: boolean): boolean {
   return (makerSaved || !pending) && saved;
 }
 
-/** Internal read: the public snapshot plus whether `maker` was explicitly persisted. */
 function inspectHostMemorySettings(ownerRoot: string, ownerId: string) {
   const snapshot = inspectMemorySettingsForHost(ownerRoot);
   if (snapshot.status !== 'ready') return null;
@@ -94,8 +88,6 @@ export function memoryValues({ maker, claudeCode, codex, pi }: MemorySettings): 
 }
 
 function assertResolvedMigration(change: Change, pending: boolean, makerSaved: boolean): void {
-  // Enabling an *unresolved* default could silently reopen with an unknown legacy preference;
-  // an explicit saved `maker` already supersedes that preference, so its enable is unambiguous.
   if (pending && (change.kind === 'reset' || (change.kind === 'maker' && change.enabled && !makerSaved))) {
     throwIpcError('PRECONDITION_FAILED', 'Complete legacy memory settings migration before enabling Maker Memory');
   }
@@ -123,7 +115,6 @@ export async function commitHostMemorySettings(input: {
     return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
   }
   if (change.kind === 'native' && change.agent === 'pi') {
-    // Pi native memory (compaction digest) is retired; keep the wire channel accepted without mutating state.
     return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
   }
   let priorMaker = before.maker;
@@ -141,7 +132,6 @@ export async function commitHostMemorySettings(input: {
       if (!pending) return {};
       return { set: {
         [LEGACY_MAKER_MIGRATION_KEY]: path.basename(ownerRoot),
-        // Explicit persisted intent already supersedes the old window preference.
         ...(!Object.hasOwn(raw, 'maker') && change.legacyValue !== null ? { maker: change.legacyValue } : {}),
       } };
     }
@@ -167,7 +157,6 @@ export async function commitHostMemorySettings(input: {
   let effective: 'immediate' | 'next-session' = 'next-session';
   let codexRestartDeferred = false;
 
-  // The durable choice is committed. Keep its reconciliation scoped to the same live runtime.
   const runtime = stillCurrent() ? getRuntime() : null;
   if (runtime) {
     const setAgent = async (agent: NativeAgent, enabled: boolean) => {
@@ -198,8 +187,6 @@ export async function commitHostMemorySettings(input: {
         await setAgent(change.agent, change.enabled && (change.agent === 'pi' || !maker));
       }
     } else if (change.kind === 'reset' || priorMaker !== maker) {
-      // The manager flag is memory-only. Teach new starts the committed choice
-      // even when a hold began while the settings lock was being released.
       if (maker) await runtime.manager.enable({ skipAgentSync: true });
       else await runtime.manager.disable();
       await setAgent('claude-code', !maker && claudeCode);

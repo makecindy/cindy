@@ -26,18 +26,11 @@ export function learningTurnIdentity(session: Session, generation = session.getT
   return `${session.instanceId}:${generation}`;
 }
 
-/**
- * Which replies may carry a save receipt:
- * - a teammate Session (`source='bot'`): only its main or history chat (`canonical` / `history`);
- *   group lanes, channels, topics, routines and delegated tasks show none;
- * - an ordinary task: any Session that is neither a teammate Session nor linked to a teammate.
- */
 function sessionShowsReceipts(source: string | null, botRole: string | null): boolean {
   if (botRole === null) return source !== 'bot';
   return source === 'bot' && (botRole === 'canonical' || botRole === 'history');
 }
 
-/** Frozen owner + reply ID, so delayed writes cannot migrate to a later bubble/account. */
 export function learningReceiptPublisher(sessionId: string) {
   const owner = activeOwnerScopeKey();
   return (replyId: string, receipts: BotLearningReceipt[]) => {
@@ -62,7 +55,6 @@ export function learningReceiptPublisher(sessionId: string) {
       } catch {
         return;
       }
-      // Sub-agent messages never carry one; the teammate-only markers do not occur in ordinary tasks.
       if (meta.parentUuid || meta.botPrivateReply || meta.botGroupLane) return;
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getDbClient() !== db)
         return;
@@ -76,13 +68,6 @@ export function learningReceiptPublisher(sessionId: string) {
   };
 }
 
-/**
- * Frozen owner + reply ID for memory read receipts (`agent_meta.memoryReads`).
- * Shares the same durable-write lane as `botLearning` so read and write patches on the same
- * assistant message never race. In conversations where others can speak (group chats or shared
- * tasks), account-level (`user`) and cross-project memory titles are stripped before persistence
- * so they never travel over the wire to guests.
- */
 export function memoryReadReceiptPublisher(
   sessionId: string,
   opts?: { isSharedSession?: (id: string) => boolean },
@@ -140,16 +125,12 @@ export function observeBotLearningTurn(session: Session, generation?: number) {
   );
 }
 
-/** Feed only the local foreground incarnation; child/background events cannot claim saves. */
 export function observeBotLearningEvent(session: Session, event: AgentEvent) {
   if (session.remoteHostId || event.turnScope === 'background' || event.agentMeta?.parentUuid
     || (event.sessionInstanceId !== undefined && event.sessionInstanceId !== session.instanceId)
     || (event.sessionTurnGeneration !== undefined && event.sessionTurnGeneration !== session.getTurnGeneration())) return;
   if (event.type === 'status') {
     const data = event.data as { isRunning?: unknown; manualCompact?: unknown } | null | undefined;
-    // Arm the turn tracker as soon as the foreground turn starts running (matching Host
-    // turn-executor), so out-of-band HTTP MCP calls from external ACP plugin engines
-    // arriving before/without a stdio tool_use event never drop save or read receipts.
     if (data?.isRunning === true && !(event.source === 'codex' && data.manualCompact === true)) {
       observeBotLearningTurn(session, event.sessionTurnGeneration);
     }

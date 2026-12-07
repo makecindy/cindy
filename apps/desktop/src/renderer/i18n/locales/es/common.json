@@ -268,9 +268,12 @@
     "retry": "No se pudo cargar. Reintentar",
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
-    "menuItem": "Continuar en otra computadora…",
     "otherComputers": "Continuar en otra computadora",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Mover cuando termine este turno",
+      "description": "La tarea podrá moverse a {{name}} cuando termine este turno. Puedes esperar o detenerla ahora."
+    },
     "dialog": {
       "title": "Continuar en otra computadora",
       "description": "La tarea se mueve a esa computadora con su conversación y los archivos del proyecto, y continúa allí. En esta computadora queda en solo lectura.",
@@ -3323,6 +3326,9 @@
         "databaseSectionTitle": "Base de datos",
         "overviewTitle": "Descripción general del almacenamiento local",
         "overviewDescription": "Tu base de datos y la caché multimedia permanecen en esta computadora. Cindy no elimina tu historial automáticamente.",
+        "locationsSectionTitle": "Ubicaciones de almacenamiento",
+        "locationsSectionHint": "Los cambios solo se aplican a los elementos nuevos",
+        "databaseThresholdStatus": "Base de datos al {{percent}} % del umbral de aviso ({{threshold}} G)",
         "mediaSectionHint": "Se gestionan por separado; revisa los elementos antes de borrarlos",
         "databaseUsage": "Usando {{size}}",
         "databaseWarningNote": "Escanea primero y luego elige qué limpiar. El escaneo no elimina archivos de inmediato.",
@@ -7429,7 +7435,8 @@
         "allowInboundAria": "Activar o desactivar el permiso de {{name}} para controlar este dispositivo",
         "peerControlOff": "El control remoto no está habilitado en ese dispositivo",
         "masterOffHint": "Primero activa el interruptor principal de arriba",
-        "controllingThisMac": "Conectado a Cindy"
+        "controllingThisMac": "Conectado a Cindy",
+        "identityUntrustedHint": "Este dispositivo falló la verificación de identidad de Agent-Net y las conexiones se bloquearon por seguridad. Vuelve a unirte a Agent-Net en Conexión remota en ese dispositivo; si sigue rechazado, elimínalo aquí primero y vuelve a intentarlo."
       },
       "toast": {
         "revoked": "Acceso revocado para este dispositivo",
@@ -7804,7 +7811,8 @@
           "offline": "Sin conexión"
         },
         "attention": {
-          "unresponsive": "Sin respuesta, reintentando"
+          "unresponsive": "Sin respuesta, reintentando",
+          "identityUntrusted": "Error de verificación de Agent-Net"
         },
         "relay": {
           "official": "Relé de Cindy"
@@ -8115,7 +8123,12 @@
           "agentNet": "Ofrece cifrado de extremo a extremo (E2EE) y conexiones directas LAN/P2P con menor latencia, además de topología en vivo, latencia y actividad reciente.",
           "deviceLink": "Envía todo el tráfico mediante el servidor de retransmisión sin cifrado de extremo a extremo. Útil para diagnóstico o dispositivos antiguos; sin vista de topología.",
           "interopNote": "Solo aplica a esta computadora. Si dos dispositivos usan protocolos distintos, negocian automáticamente uno compatible."
-        }
+        },
+        "refused": "Se rechazó la identidad de Agent-Net de este dispositivo y volvió a Device Link. Otros dispositivos que usan Agent-Net no podrán conectarse a él.",
+        "refusedNeedsApproval": "La identidad de Agent-Net de este dispositivo no coincide con el registro en la nube y volvió a Device Link. Intenta volver a unirte abajo, o elimina primero este dispositivo en Mis dispositivos desde otro dispositivo.",
+        "refusedRejoin": "Volver a unir a Agent-Net",
+        "refusedRejoining": "Volviendo a unir…",
+        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí."
       },
       "sshAccess": {
         "title": "Permitir que mis otros dispositivos se conecten a esta computadora por SSH",
@@ -9624,7 +9637,8 @@
         "composer": "Editor y modelo",
         "workspace": "Espacio de trabajo y paneles",
         "document": "Documentos y edición",
-        "browser": "Navegador integrado"
+        "browser": "Navegador integrado",
+        "companions": "Amigos"
       },
       "conflictBar": {
         "message": "«{{combo}}» ya está asignado a «{{name}}».",
@@ -9664,6 +9678,30 @@
           "label": "Atajo para enviar mensajes",
           "description": "Elige entre Enter y Mod+Enter para enviar mensajes en Ajustes generales"
         }
+      },
+      "cheatsheetButton": "Guía rápida",
+      "clearBinding": "Quitar atajo",
+      "customizedBadge": "Personalizado",
+      "recordingHint": "Esc cancelar · ⌫ quitar",
+      "recordingHintUnset": "Esc cancelar",
+      "recordingWaitKey": "Pulsa una tecla…",
+      "emptyFilterReset": "Limpiar filtros",
+      "captureSearch": {
+        "enable": "Filtrar pulsando un atajo",
+        "active": "Esperando atajo (Esc para salir)",
+        "placeholder": "Pulsa cualquier atajo para filtrar (Esc para salir)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} comandos sin asignar",
+        "collapse": "Ocultar comandos sin asignar",
+        "optionalTag": "Opcional"
+      },
+      "jumpNav": {
+        "aria": "Ir al grupo de atajos"
+      },
+      "resetAllConfirm": {
+        "heading": "¿Restablecer todos los atajos predeterminados?",
+        "message": "Se restaurarán {{count}} atajos personalizados a su combinación predeterminada."
       }
     },
     "ghosts": {
@@ -11413,11 +11451,17 @@
     "worktreeRecycle": {
       "title": "Limpieza de worktrees",
       "refresh": "Actualizar",
-      "empty": "No hay worktrees pendientes de limpieza",
       "loadFailed": "No se pudo cargar el estado de limpieza",
       "actionFailed": "No se pudo actualizar la limpieza. Actualiza e inténtalo de nuevo.",
       "retry": "Reintentar limpieza",
       "keep": "Conservar directorio",
+      "attentionTitle": "Elementos pendientes de reciclaje",
+      "attentionSummary": "{{count}} elemento(s) no se pudieron reciclar automáticamente. Reintenta todos o despliega para revisar.",
+      "attentionKeptSummary": "{{count}} directorio(s) conservado(s). Despliega para volver a intentar el reciclaje.",
+      "retryAll": "Reintentar todo",
+      "showDetails": "Ver detalles",
+      "hideDetails": "Ocultar detalles",
+      "openDirectory": "Abrir carpeta",
       "state": {
         "retrying": "Pendiente de limpieza",
         "waiting": "Esperando liberación",
@@ -11563,7 +11607,8 @@
       "lastRun": "Última ejecución {{time}}",
       "expired": "Expirada",
       "resumed": "Se reanudó “{{name}}”",
-      "paused": "Se pausó “{{name}}”"
+      "paused": "Se pausó “{{name}}”",
+      "manageInAutomations": "Abrir en Automatizaciones"
     },
     "menu": {
       "devicesStatus": "Devices & Status"
@@ -12624,6 +12669,7 @@
       "restart": "Reiniciar",
       "shellNotFound": "No se encontró el shell: {{detail}}",
       "spawnFailed": "No se pudo iniciar la terminal: {{detail}}",
+      "restoreFailed": "No se pudo recuperar la salida de la terminal.",
       "remoteUnavailableTitle": "No disponible para sesiones remotas",
       "remoteUnavailableDescription": "La terminal solo está disponible por ahora para sesiones que se ejecutan en este dispositivo."
     },
@@ -19781,7 +19827,9 @@
         "version-mismatch": "La versión del protocolo no coincide con la del servidor. Actualiza la aplicación e inténtalo de nuevo",
         "unstable": "Esta computadora pierde y restablece la conexión constantemente, por lo que las acciones remotas pueden seguir agotando el tiempo de espera. Revisa la red o reinicia Cindy e inténtalo de nuevo",
         "agent-net-relay-down": "Esta computadora no puede acceder al relé de Agent-Net y se está reconectando. Las acciones remotas fallan si la otra computadora no está conectada directamente"
-      }
+      },
+      "identityUntrusted": "Este dispositivo falló la verificación de identidad de Agent-Net y la sincronización está en pausa; vuelve a unirte a Agent-Net en ese dispositivo",
+      "openRemoteSettings": "Abrir ajustes"
     },
     "common": {
       "openFolderFailed": "No se pudo abrir la carpeta",
@@ -19976,7 +20024,8 @@
         "menuTrigger": "Alcance de la sesión",
         "selectedCount_one": "{{count}} dispositivo",
         "selectedCount_other": "{{count}} dispositivos",
-        "selectedCount_many": "{{count}} dispositivos"
+        "selectedCount_many": "{{count}} dispositivos",
+        "tasksIdentityUntrusted": "{{device}} falló la verificación de identidad de Agent-Net y se rechazó la conexión. Vuelve a unirte a Agent-Net en Conexión remota en ese dispositivo."
       },
       "pinned": "Fijado",
       "pinnedToggleExpand": "Expandir elementos fijados",
@@ -20395,7 +20444,6 @@
         "moveToProjectFailed": "No se pudo mover al proyecto",
         "moveToDialogueDone": "Se movió a Conversación",
         "moveToDialogueFailed": "No se pudo mover a Conversación",
-        "moveToProjectRunningBlocked": "Esta sesión está en ejecución. Muévela cuando termine.",
         "moveToProjectAttachedBlocked": "Esta sesión se está controlando de forma remota. Muévela cuando finalice el control.",
         "moveToProjectRemoteUnsupported": "Aún no se pueden mover sesiones remotas",
         "moveToProjectWorktreeBlocked": "El directorio de trabajo de esta tarea es un worktree, por lo que aún no se puede mover a otro proyecto",
@@ -21333,7 +21381,8 @@
     },
     "empty": {
       "promptHeading": "Aún no hay automatizaciones",
-      "promptDescription": "Crea una automatización cron para ejecutar tu prompt según una programación."
+      "promptDescription": "Crea una automatización cron para ejecutar tu prompt según una programación.",
+      "remoteHeading": "Aún no hay automatizaciones en {{device}}"
     },
     "template": {
       "useTemplate": "Primeros pasos",
@@ -21350,7 +21399,8 @@
         "pr": "Automatización de PR",
         "web": "Búsqueda web",
         "params": "Personalizable"
-      }
+      },
+      "dialogTitle": "Crear desde plantilla"
     },
     "projectAutomation": {
       "import": {
@@ -21379,7 +21429,10 @@
       "edit": "Editar",
       "enable": "Activar",
       "disable": "Desactivar",
-      "delete": "Eliminar"
+      "delete": "Eliminar",
+      "moreCreateOptionsAria": "Más opciones de creación",
+      "newBlankAutomation": "Nueva automatización en blanco",
+      "createFromTemplate": "Crear desde plantilla…"
     },
     "list": {
       "filterAria": "Filtrar (Estado: {{status}})",
@@ -21398,7 +21451,9 @@
         "openConfigFailed": "No se pudo abrir el archivo",
         "reload": "Recargar",
         "reloadAria": "Recargar automatización del proyecto",
-        "teammate": "{{name}} · Amigo"
+        "teammate": "{{name}} · Amigo",
+        "copyConfigPath": "Copiar ruta de configuración",
+        "copyConfigPathAria": "Copiar ruta de configuración de automatización"
       },
       "promote": {
         "menu": "Convertir en automatización del proyecto",
@@ -21422,7 +21477,15 @@
         "demote": "Quitar y conservar una copia personal",
         "demoteSuccess": "Se quitó del proyecto y se conservó como personal"
       },
-      "resizeAria": "Cambiar el tamaño del panel de lista de tareas"
+      "resizeAria": "Cambiar el tamaño del panel de lista de tareas",
+      "deviceOfflineCached": "{{device}} sin conexión · mostrando caché (solo lectura)",
+      "searchPlaceholder": "Buscar automatizaciones…",
+      "searchAria": "Buscar automatizaciones",
+      "clearSearchAria": "Borrar búsqueda",
+      "clearSearch": "Borrar búsqueda",
+      "noSearchResults": "No hay automatizaciones coincidentes",
+      "markAllRead": "Leído",
+      "markAllReadTitle": "Marcar todas las ejecuciones no leídas de esta lista como leídas"
     },
     "cell": {
       "subtitlePaused": "En pausa",
@@ -21440,7 +21503,8 @@
         "rename": "Cambiar nombre",
         "resume": "Reanudar",
         "pause": "Pausar",
-        "deleteAutomation": "Eliminar automatización"
+        "deleteAutomation": "Eliminar automatización",
+        "duplicate": "Duplicar / Copiar a otro dispositivo…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Evento de complemento"
@@ -21457,7 +21521,22 @@
         "pause": "Pausar",
         "deleteAutomation": "Eliminar automatización"
       },
-      "openWorkdirFailed": "No se pudo abrir la carpeta"
+      "openWorkdirFailed": "No se pudo abrir la carpeta",
+      "deviceOfflineBanner": "{{device}} está sin conexión. Ejecutar, editar, pausar y eliminar no están disponibles hasta que se reconecte.",
+      "copyRemotePathTitle": "Copiar ruta remota: {{path}}",
+      "remotePathCopied": "Ruta copiada",
+      "remotePathCopyFailed": "No se pudo copiar la ruta",
+      "selectPrompt": "Selecciona una automatización para ver detalles e historial",
+      "moreActionsAria": "Más acciones",
+      "brief": {
+        "promptLabel": "Instrucción",
+        "scriptLabel": "Script",
+        "precheckOnly": "Comprobación previa configurada",
+        "hasPrecheck": "Comprobación previa",
+        "modelLabel": "Modelo:",
+        "precheckCommandLabel": "Script previo:",
+        "workdirLabel": "Directorio:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "La automatización no pudo ejecutarse con el motor de complemento. Abre los detalles del error para consultar el motivo.",
@@ -21527,7 +21606,21 @@
         "stderr": "stderr",
         "truncated": "Salida truncada",
         "noOutput": "Sin salida"
-      }
+      },
+      "sparkbarAria": "Resultados recientes",
+      "filterAria": "Filtrar historial de ejecuciones",
+      "filter": {
+        "all": "Todas",
+        "actionable": "Con resultado",
+        "actionableCount": "Con resultado ({{count}})",
+        "failed": "Fallidas",
+        "failedCount": "Fallidas ({{count}})",
+        "showAll": "Mostrar todas"
+      },
+      "filterEmpty": "No hay ejecuciones para este filtro",
+      "skippedGroupSummary": "Omitida {{count}} veces seguidas ({{start}} – {{end}})",
+      "expandSkippedGroup": "Expandir",
+      "collapseSkippedGroup": "Contraer"
     },
     "editor": {
       "reviewModelReadFailed": "No se pudo leer el modelo de la automatización. Cierra y vuelve a abrir el editor para reintentar.",
@@ -21605,7 +21698,8 @@
         "configFeishu": "Configurar FeishuBot",
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "Equipo"
       },
       "runSession": {
         "label": "Sesión de ejecución",
@@ -21672,7 +21766,8 @@
             "requestFailed": "la solicitud falló"
           }
         },
-        "browse": "Elige un archivo de script (o arrastra uno al campo)"
+        "browse": "Elige un archivo de script (o arrastra uno al campo)",
+        "remoteTestDisabled": "Las pruebas de comprobación previa y la generación con IA solo están disponibles en el equipo de destino."
       },
       "preRunPlugin": {
         "sourceLabel": "Comprobar con",
@@ -21921,7 +22016,9 @@
         "timed": "Programado",
         "event": "Evento"
       },
-      "runSettings": "Ajustes de ejecución"
+      "runSettings": "Ajustes de ejecución",
+      "deviceOfflineWarning": "{{device}} está sin conexión. Tu borrador se conserva y podrás guardarlo al reconectarse.",
+      "remoteWorkingDirPlaceholder": "Introduce una ruta de carpeta en el equipo de destino"
     },
     "chips": {
       "selectProject": "Seleccionar proyecto",
@@ -22013,7 +22110,11 @@
       "renameFailed": "Error al cambiar el nombre: {{error}}",
       "deleteFailed": "Error al eliminar: {{error}}",
       "restartFailed": "Error al reiniciar: {{error}}",
-      "pluginDraftIgnoredFormOpen": "“{{name}}” solicitó crear una automatización, pero ya hay un formulario abierto. Tus cambios se conservaron: guárdalo o ciérralo y vuelve a activar la solicitud."
+      "pluginDraftIgnoredFormOpen": "“{{name}}” solicitó crear una automatización, pero ya hay un formulario abierto. Tus cambios se conservaron: guárdalo o ciérralo y vuelve a activar la solicitud.",
+      "markedAllRead": "Ejecuciones no leídas marcadas como leídas",
+      "markAllReadFailed": "No se pudieron marcar como leídas",
+      "markAllReadPartial": "{{processed}} marcadas como leídas, {{failed}} fallaron",
+      "hydrateFailed": "No se pudieron cargar los detalles de la automatización: {{error}}"
     },
     "deleteDialog": {
       "title": "¿Eliminar la automatización “{{name}}”?",
@@ -22212,7 +22313,8 @@
         "reconnectConfirmHint": "Se usará una plaza y se creará una nueva dirección de recepción. Actualiza la dirección y el secreto en el remitente.",
         "reconnectFailed": "No se pudo reconectar. Comprueba las plazas disponibles antes de intentarlo de nuevo."
       },
-      "pluginTitle": "Activador por evento de complemento"
+      "pluginTitle": "Activador por evento de complemento",
+      "remoteManageHint": "La gestión de secretos de webhook y la rotación de URL deben realizarse en el equipo de destino."
     },
     "pause": {
       "prBarTitle": "{{count}} seguimientos de PR en pausa",
@@ -22263,6 +22365,31 @@
       "RATE_LIMITED": "Demasiados envíos seguidos.",
       "UNKNOWN": "No se pudo confirmar el envío.",
       "FAILED": "El servicio del grupo rechazó el mensaje."
+    },
+    "devicePicker": {
+      "heading": "Equipo",
+      "ariaLabel": "Ámbito de equipo: {{device}}",
+      "allDevices": "Todos los equipos",
+      "thisComputer": "Este equipo",
+      "thisComputerNamed": "Este equipo ({{name}})",
+      "offline": "Sin conexión",
+      "revoked": "Acceso revocado",
+      "revokedHint": "El control remoto de {{name}} está desactivado.",
+      "loadFailedShort": "Error al cargar",
+      "deviceLoadFailed": "No se pudieron cargar las automatizaciones de este equipo.",
+      "deviceEmptyInFilter": "No hay automatizaciones coincidentes",
+      "retry": "Reintentar",
+      "offlineActionHint": "Este equipo está sin conexión. Reconéctalo para aplicar cambios.",
+      "offlineStateTitle": "{{device}} está sin conexión",
+      "offlineStateDesc": "Las automatizaciones de este equipo se sincronizarán automáticamente al reconectarse.",
+      "errorStateTitle": "No se pudieron cargar las automatizaciones de {{device}}",
+      "loadingDevice": "Cargando automatizaciones de {{device}}…",
+      "backToThisComputer": "Volver a este equipo",
+      "onlineSection": "En línea",
+      "offlineSection": "Sin conexión"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Copia)"
     }
   },
   "issueTracker": {
@@ -23676,7 +23803,8 @@
       "remoteDirLabel": "Carpeta en {{device}}",
       "remoteDirChat": "Conversación",
       "remoteDirPath": "Especificar carpeta",
-      "remoteDirChatHint": "Crea una sesión de chat en {{device}} sin vincularla a un proyecto.",
+      "remoteDirChatHint": "El Worker trabajará en un directorio nuevo propio en {{device}}, sin modificar ningún proyecto.",
+      "remoteDirProjectHint": "El Worker hará cambios directamente en {{project}} de {{device}}. Aún no se puede crear un worktree nuevo para el Worker en otro ordenador.",
       "remoteDirPathHint": "Se verifica en {{device}}. Si no existe, la creación falla; nunca se usa una carpeta de este equipo en su lugar.",
       "remoteDirInvalid": "Ingresa una ruta absoluta en {{device}}.",
       "errors": {

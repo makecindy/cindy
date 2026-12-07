@@ -56,7 +56,6 @@ it.each([false, true])(
     await act(async () => root.unmount());
   },
 );
-// 普通任务的记忆页只在电脑上: 手机上的回执是一行文字, 不可点、不进伙伴设置, 也不出现技能行。
 it('shows an ordinary task receipt as plain text that opens nothing', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');

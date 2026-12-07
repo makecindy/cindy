@@ -1,22 +1,3 @@
-/**
- * memory/write.ts — memory_write tool
- *
- * 写入或覆盖 memory 分片。schema 强校验 (frontmatter + size + slug 路径) 在 storage
- * 层完成, 这里只接管 z.object 校验 + tool result 包装。
- *
- * name 接受 MEMORY.md 索引里的文件名、带 type 前缀的 slug 或纯 slug, 由 storage
- * 按逻辑地址解析到同一个分片 (见 storage.resolveFilename)。
- *
- * mode 语义:
- *  - 'create' (默认): 撞名抛 ALREADY_EXISTS, LLM 应改 'update' 或 'append'
- *  - 'update'       : 覆盖现有 (不存在抛 NOT_FOUND)
- *  - 'append'       : 追加到 body 末尾 (不存在抛 NOT_FOUND)
- *
- * 返 WriteResult 含可选 warning ('shard-size-exceeded' / 'index-size-exceeded')
- * 与 warningDetail (sizeBytes/softLimitBytes;hardLimitBytes 仅分片警告带,
- * 索引警告无硬上限), LLM 按超限幅度决定不动 / 微剪 / memory_consolidate 瘦身。
- */
-
 import { z } from 'zod';
 
 import { shardNameSchema, memoryProjectArg, memoryScopeArg, storeForNew, storeHolding, withStore, type MemoryScopeName } from './_shared.js';
@@ -27,7 +8,6 @@ import type { MakerMemoryStore, WriteOptions, WriteResult } from '@cindy/maker-c
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RECENT_MAX = 5;
 
-/** 这份记忆里最近 24 小时保存的其它条目 (新的在前, 至多 5 条); 内部的 digest 不算。 */
 async function recentlySaved(
   store: MakerMemoryStore,
   justWritten: string,
@@ -78,21 +58,13 @@ export function registerMemoryWriteTool(registry: MemoryToolRegistry, deps: Memo
       let written: WriteResult | undefined;
       let writtenScope: MemoryScopeName | undefined;
       const result = await withStore(deps, async (_store, ctx) => {
-        // 改已有条目时跟着文件走 (旧数据里 user 类可能还在项目那一份); 新建按规则选。
         const target = args.mode === 'update' || args.mode === 'append'
           ? await storeHolding(ctx, args.name as string, scope as MemoryScopeName | undefined, args.type as WriteOptions['type'])
           : await storeForNew(ctx, scope as MemoryScopeName | undefined, args.type as string);
         written = await target.store.write(args as WriteOptions);
-        // 伙伴只有一份记忆, 回执不带 scope; Cindy 记忆才分账号级和项目。写进另一个项目
-        // (`project` 参数) 时也不带: 回执里的 `project` 指的是当前任务的项目, 带上会把用户
-        // 领到没有这条记忆的那一页; 回执不存路径, 所以只领到记忆页。
         if (ctx.scopes.user && !(project && target.scope === 'project')) writtenScope = target.scope;
-        // 索引是任务启动时的快照: 别的任务 (或本任务更早) 刚存下的条目模型看不到, 实际数据里
-        // 同一天存出过两条说同一件事的记忆。新建时把这份记忆里刚存的其它条目告诉它, 由它判断
-        // 是否重复 —— 宿主不做相似度判断 (标题相近的常常是两件事)。
         const savedRecently = args.mode === 'update' || args.mode === 'append'
           ? []
-          // 只是提示: 记忆已经存好, 列不出来也不能把这次写入报成失败 (账号边界由 withStore 收尾复核)。
           : await recentlySaved(target.store, written.filename).catch(() => []);
         return { ...written, scope: target.scope, ...(savedRecently.length ? { savedRecently } : {}) };
       }, { project: project as string | undefined, createIfMissing: false, mutating: true });

@@ -13,9 +13,6 @@ import {
 
 const main = (file) => `apps/desktop/src/main/${file}`;
 
-// Production renderMarkdown output, CodeQL #489: a backslash before a pipe broke
-// the GFM cell. Existing tests only covered classification, not rendered cells.
-// Minimal failure: one channel containing "\\|". Tier: runner, in-process GFM.
 test('renders code cells without splitting tables or changing literal characters', () => {
   const require = createRequire(new URL('../../apps/desktop/package.json', import.meta.url));
   const { marked } = require('marked');
@@ -38,9 +35,6 @@ test('renders code cells without splitting tables or changing literal characters
   }
 });
 
-// Production renderMarkdown output: the committed doc carried a commit hash and count tables, so
-// every pair of parallel PRs that touched channels conflicted on it. Existing tests never compared
-// two generations. Minimal failure: reclassify or add one channel. Tier: runner, in-process.
 test('one channel changing between two generations changes exactly its own doc line', () => {
   const at = (channel, file, gui = []) => ({ channel, kind: 'invoke', file: main(file), line: 1, gui });
   const base = [
@@ -58,7 +52,6 @@ test('one channel changing between two generations changes exactly its own doc l
     ['alpha:read', 'clipboard:copy-text', 'maker:schedule:export', 'maker:schedule:list', 'zeta:read']);
 
   const changed = (after) => after.map((line, index) => [index, line]).filter(([index, line]) => line !== before[index]);
-  // A → C-两段式 and A → contract each rewrite one line in place; totals moved, the doc did not.
   for (const after of [
     render(base.map((r) => (r.channel === 'maker:schedule:export' ? { ...r, gui: ['dialog'] } : r))),
     render(base, new Set(['invoke:zeta:read'])),
@@ -68,7 +61,6 @@ test('one channel changing between two generations changes exactly its own doc l
     assert.equal(diff.length, 1, JSON.stringify(diff));
     assert.ok(rows.some((line) => line.split('`')[1] === diff[0][1].split('`')[1]));
   }
-  // A new channel is one inserted line; every other line keeps its text and order.
   const added = render([...base, at('maker:schedule:pause', 'maker-ipc/register.ts')]);
   const index = added.findIndex((line) => line.includes('`maker:schedule:pause`'));
   assert.deepEqual([...added.slice(0, index), ...added.slice(index + 1)], before);
@@ -128,8 +120,6 @@ test('C buckets: backend, window-local, two-phase and special design', () => {
   assert.equal(owner({ channel: 'input-handoff:submit', file: main('maker-ipc/x.ts') }), 'C:special');
 });
 
-// Unit: the production classifier retains Desktop Device Link during the transition.
-// A GUI-backed entry tests rule priority and a sibling prefix tests exact matching.
 test('Desktop owns device-link channels during the transition and records the invoke boundary', () => {
   const file = main('device-link/ipc.ts');
   assert.equal(owner({ channel: 'device-link:list-devices', file }), 'B');
@@ -140,8 +130,6 @@ test('Desktop owns device-link channels during the transition and records the in
   assert.match(invoke.reason, /远控派发的安全边界待专项设计/);
 });
 
-// Unit: the production classifier must keep cloud computer requests in Host work
-// even though Desktop registers them. The device-link prefix used to hide all four.
 test('cloud computer requests remain Host work pending owner authorization forwarding', () => {
   for (const action of ['entry', 'list', 'power', 'reconnect']) {
     const row = classify({ channel: `device-link:cloud-computer-${action}`, file: main('device-link/ipc.ts') }, contract);
@@ -176,9 +164,7 @@ test('sync channels form their own class: local settings or Host data behind a w
   assert.equal(sync('sidebar-settings:load-snapshot-sync', 'sidebarSettingsStore.ts'), 'S:local');
   assert.equal(sync('client-endpoints:get-sync', 'clientEndpointsService.ts'), 'S:local');
   assert.equal(sync('ghosts:unread', 'cindy-brain/index.ts'), 'S:mirror');
-  // First-frame hint read from the profile before the event stream connects; login state stays with the Host.
   assert.equal(sync('auth:has-persisted-session-hint-sync', 'bootstrap-electron.ts'), 'S:local');
-  // A window-only sync read stays B.
   assert.equal(sync('voice-input:history:get', 'voice-input/index.ts'), 'B');
   assert.equal(owner({ channel: 'sidebar-settings:get-project-order', file: main('projectOrderStore.ts') }), 'W');
 });
@@ -188,7 +174,6 @@ test('sync-local domains match A-rule reasons exactly, so renaming a domain cann
   for (const domain of SYNC_LOCAL_DOMAINS) {
     assert.ok(domains.has(domain), `SYNC_LOCAL_DOMAINS has "${domain}", which no A rule uses as its reason`);
   }
-  // Each domain keeps its channels local, and the account hint keeps its own wording.
   const sync = (channel, file) => classify({ channel, kind: 'event', file: main(file), sync: true, gui: [] }, contract);
   const settings = sync('layout:get', 'layout/ipc.ts');
   assert.deepEqual([settings.category, settings.sub], ['S', 'local']);
@@ -280,7 +265,6 @@ test('reports what a window-class channel does in client mode from the two handl
   assert.equal(clientBehavior(row('lazy:thing'), client, embedded), 'not-registered-either');
   assert.equal(clientBehavior(row('ghost-page:pick-model', 'invoke', { perWebContents: true }), client, embedded), 'per-webcontents');
   assert.equal(clientBehavior(row('clipboard:copy-text'), null, embedded), 'unknown');
-  // A registrar the client branch calls makes its channels local even when the snapshot predates it.
   const registrars = new Set(['registerComputerUseIpc']);
   const computer = row('maker:computer:status', 'invoke', { enclosing: 'registerComputerUseIpc' });
   assert.equal(clientBehavior(computer, client, embedded), 'unsupported');
@@ -301,8 +285,6 @@ test('reports what a window-class channel does in client mode from the two handl
   ]);
 });
 
-// The client branch is read from the real bootstrap, so a moved or renamed branch
-// stops generation instead of reporting every window-local registration as rejected.
 test('reads the registrars the client-mode branch calls from the real bootstrap', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
@@ -340,10 +322,6 @@ test('every Host IPC registry entry resolves to a literal channel the contract c
   assert.ok(!values.includes('invoke:ghosts:session-focused'));
 });
 
-// Value: production analyzer output, PR #10047 Greptile P2 regressions.
-// Existing tests had neither a same-name invoke/event pair nor default parameters.
-// Minimal inputs: two typed report entries; the real git-review open-file handler.
-// Tier: runner (source analysis is this tool's production behavior).
 test('keeps same-name invoke and event calls separate in totals and ranking', () => {
   const channel = 'ghosts:workdir-prefs';
   const inventory = { registrations: [
@@ -396,7 +374,6 @@ test('real git-review open-file chain detects shell in openReviewFile default ar
     assert.equal(classify({ channel: 'git-review:open-file', file: main('git-review/ipc.ts'), gui }, contract).sub, 'two-phase');
   };
   check();
-  // Exercise Windows separators on every platform using the same parsed program.
   const names = program.getSourceFiles().map(source => [source, source.fileName]);
   try {
     for (const [source, name] of names) source.fileName = name.replace(/\//g, '\\');
@@ -406,11 +383,6 @@ test('real git-review open-file chain detects shell in openReviewFile default ar
   }
 });
 
-/** A program over in-memory sources, typed only by its own declarations. */
-/**
- * In-memory program. TypeScript hands the host forward-slash names even on
- * Windows, so the virtual files are keyed by that form, not by `path.join`'s.
- */
 function virtualProgram(ts, files) {
   const slash = name => name.replaceAll('\\', '/');
   const virtual = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
@@ -430,7 +402,6 @@ test('real host channel contract resolves every desktopChannel, including Object
   const require = createRequire(path.join(root, 'apps/desktop/package.json'));
   const ts = require('typescript');
   const file = path.join(root, 'packages/maker-shared/src/hostChannelContract.ts');
-  // The ES library keeps `(['a', 'b'] as const).map(action => …)` typed as the literal union.
   const program = ts.createProgram([file], { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(file), 'desktopChannel', constValues);
@@ -481,7 +452,6 @@ test('delegation table re-reading contract entries is a pass-through, not an unr
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(name), 'channel', constValues);
   assert.deepEqual(values, ['invoke:maker:send']);
-  // Only the shared contract is a pass-through; any other source must still resolve.
   assert.deepEqual(unresolved.map(entry => entry.expression), ['def.desktopChannel']);
 });
 
@@ -513,9 +483,6 @@ test('checkCoverageInvariants passes when unresolved and rejected window channel
   assert.equal(windowIssues.length, 1);
   assert.match(windowIssues[0], /window-class IPC channels rejected in client mode \(1\): invoke:get-window-maximized-state/);
 
-  // Live source drift guard: catches a window-class channel moved out of client mode
-  // even when a stale client snapshot still lists it as local, AND catches a brand-new
-  // window-class channel added on an embedded-only path absent from both snapshots.
   const sourceDrift = summarize({
     registrations: [
       { channel: 'clipboard:copy-text', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 1, gui: ['clipboard'], enclosing: 'registerEmbeddedOnly' },
@@ -545,7 +512,6 @@ test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-elect
   assert.ok(!embeddedOnly.has('registerComputerUseIpc'));
 });
 
-/** In-memory TypeScript LanguageService for testing `scanIpcRegistrations` end to end. */
 function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
@@ -658,7 +624,6 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
     'union:shared',
   ]);
 
-  // Every negative case must independently fail closed as unresolved rather than being silently dropped or mis-resolved.
   const unresolvedExprs = unresolved.map(u => u.expression).sort();
   assert.deepEqual(unresolvedExprs, [
     'ch',

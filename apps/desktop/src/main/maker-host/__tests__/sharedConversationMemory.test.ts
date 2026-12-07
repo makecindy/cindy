@@ -1,12 +1,3 @@
-/**
- * 对话里别人也能说话的任务, 启动时不带账号级记忆的索引
- * (docs/product-rules/cindy-memory.md §7)。
- *
- * 入口: 任务启动钩子里的这一步, 对着真的 MakerMemoryManager (真文件、真 sqlite)。
- * 保护的规则: 登记过的任务拿到的索引快照里没有账号级记忆的标题和摘要; 没登记的任务、
- * 伙伴任务不受影响; 取不到索引时给空快照, 不回落到完整索引。
- */
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -94,7 +85,6 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     const opts: SharedConversationMemoryOpts = { workingDir };
     await run(opts, false);
     expect(opts.makerMemoryIndexSnapshot).toBeUndefined();
-    // 渠道据此知道: 这个任务以后要是被接管到群里, 得先重启。
     expect(noteStart).toHaveBeenCalledWith('task-1', true, { resumed: false });
   });
 

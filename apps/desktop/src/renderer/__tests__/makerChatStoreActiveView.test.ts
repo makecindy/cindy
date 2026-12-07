@@ -261,17 +261,13 @@ describe('makerChatStore active view tracking', () => {
     expect(makerChatStore.getSnapshot(b.id).messages).toBe(b.messages);
   });
 
-  // 持续挂载的 view（Orca worker 面板）没有 leaveView 时机，trim 原本永远轮不到它：
-  // 30s 维护拍必须能裁贴底读者的窗口，但裁剪必须按「渲染窗口覆盖地板」——
-  // 渲染窗口外的原始行没有 DOM，裁掉才可证不可见（折叠工具过程/隐藏子代理行会让
-  // 贴底 ≠ 前缀离屏，Greptile P1）。快照缺地板字段时无法证明，不裁。
   it('trims a continuously mounted near-bottom view above its render-window floor on the maintenance tick', async () => {
     const view = await readingWindow('mounted-tail');
     saveSessionScroll(view.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-149',
       messageClientId: 'client-149', offset: 0, isNearBottom: true, windowFloorClientId: 'client-149' });
     vi.advanceTimersByTime(31_000);
     const messages = makerChatStore.getSnapshot(view.id).messages;
-    expect(messages).toHaveLength(201); // 350 - 149：窗口地板之上全裁，地板行本身保留
+    expect(messages).toHaveLength(201);
     expect(messages[0]?.clientId).toBe('client-149');
     view.leave();
   });
@@ -285,11 +281,9 @@ describe('makerChatStore active view tracking', () => {
     view.leave();
   });
 
-  // 自动跟随的挂载面板不走滚动保存分支，只有渲染窗口推进同步的地板字段
-  // (updateRenderWindowFloor) —— 维护拍仍必须能裁(Greptile P1 回归)。
   it('trims a continuously mounted auto-following view via the window-advance floor sync', async () => {
     const view = await readingWindow('mounted-autofollow');
-    clearSessionScroll(view.id); // 自动跟随面板从未手动滚动过，没有阅读位置快照
+    clearSessionScroll(view.id);
     updateRenderWindowFloor(view.id, 'client-149');
     vi.advanceTimersByTime(31_000);
     const messages = makerChatStore.getSnapshot(view.id).messages;
@@ -317,10 +311,6 @@ describe('makerChatStore active view tracking', () => {
     view.leave();
   });
 
-  // 残留 false + 尾部地板：读者读完后面板回到自动跟随，窗口推进地板同步会把尾部
-  // 地板合并进快照，但 isNearBottom 不会被它刷新（见 floor-merge 用例）。残留的
-  // false 曾把豁免变成永久，挂载面板随 live push 无界堆积成刻度墙。地板距尾
-  // 不超过暖读上限时，读者窗口就是地板到结尾，裁掉地板之前的行不动它。
   it('trims a stale scrolled-up mounted view whose render-window floor is back at the tail', async () => {
     const view = await readingWindow('stale-false-tail');
     updateRenderWindowFloor(view.id, 'client-149');
@@ -340,14 +330,10 @@ describe('makerChatStore active view tracking', () => {
     view.leave();
   });
 
-  // 双面板同挂一个会话（如 Orca worker 面板 + 侧栏）：各视图的渲染窗口地板按
-  // viewId 各自记录。读历史的深读视图还在时，即使另一视图已自动跟随回尾部，
-  // 也不能按尾部地板裁掉深读窗口（Codex P2：单槽地板被跟随面覆盖后误裁）。
   it('keeps a dual-mounted session exempt while one view still reads deep history', async () => {
     const view = await readingWindow('dual-reading', 1500);
     saveSessionScroll(view.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-10',
       messageClientId: 'client-10', offset: 0, isNearBottom: false });
-    // 视图 A（读者）：地板在 client-10，距尾 1490 > 暖读上限；视图 B（跟随）：尾部。
     updateRenderWindowFloor(view.id, 'client-10', 'view-reader');
     updateRenderWindowFloor(view.id, 'client-1400', 'view-follower');
     vi.advanceTimersByTime(31_000);
@@ -368,16 +354,11 @@ describe('makerChatStore active view tracking', () => {
     view.leave();
   });
 
-  // 滚动保存(整体替换快照)曾把 renderFloorsByView 一并抹掉:跟随面随后的字段级
-  // 更新只会重建自己那份,深读者的地板丢失,下一拍按尾部地板裁掉它仍在渲染的行
-  // (Codex P2: Preserve per-view floors across scroll snapshot saves)。
   it('preserves per-view floors when a mounted view saves a plain scroll snapshot', async () => {
     const view = await readingWindow('dual-save', 1500);
     updateRenderWindowFloor(view.id, 'client-10', 'view-reader');
-    // 读者面板一次普通滚动保存(不带地板字段的快照)整体替换 scroll 对象。
     saveSessionScroll(view.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-10',
       messageClientId: 'client-10', offset: 0, isNearBottom: false });
-    // 跟随面推进自己的地板 —— 若上面的保存把地板映射抹了,这里只会剩 follower 一份。
     updateRenderWindowFloor(view.id, 'client-1400', 'view-follower');
     vi.advanceTimersByTime(31_000);
     expect(makerChatStore.getSnapshot(view.id).messages).toHaveLength(1500);
@@ -385,10 +366,6 @@ describe('makerChatStore active view tracking', () => {
   });
 
   it('bounds a busy session above its in-flight turn floor on the maintenance tick', async () => {
-    // 300 行完成轮 + user 触发行 + 100 行运行轮 + 一条插话行（steer，不打断轮）+
-    // 100 行运行轮：502 行窗口在 leaveView / 维护拍上都必须收敛到整段在途轮
-    // （触发行 + 201 行 = 202 行），不砍进运行轮 —— 首行是 user 触发行；
-    // 轮起点必须跳过 steer 插话行（Greptile P1：插话不是轮起点）。
     const busyId = sid('busy-worker');
     const leaveBusy = enter(busyId);
     const at = (i: number) => new Date(BASE_TIME.getTime() + i * 1000).toISOString();
@@ -396,7 +373,6 @@ describe('makerChatStore active view tracking', () => {
       ...Array.from({ length: 300 }, (_, i) => dbMessage(busyId, `old-${i}`, 'x', at(i))),
       { ...dbMessage(busyId, 'trigger', 'dispatch', at(300)), role: 'user' },
       ...Array.from({ length: 100 }, (_, i) => dbMessage(busyId, `run-a-${i}`, 'y', at(401 + i))),
-      // 插话行:历史持久化形态是 agentMeta.delivery=steer(映射后成为 ChatMessage.delivery)。
       { ...dbMessage(busyId, 'steer', '插话', at(501)), role: 'user', agentMeta: { delivery: 'steer' } },
       ...Array.from({ length: 100 }, (_, i) => dbMessage(busyId, `run-b-${i}`, 'y', at(601 + i))),
     ]);
@@ -411,7 +387,6 @@ describe('makerChatStore active view tracking', () => {
     expect(busyMessages[0]?.clientId).toBe('client-trigger');
     expect(busyMessages.some((m) => m.clientId === 'client-steer')).toBe(true);
 
-    // 没有任何 user 行 → 轮边界定位不到，维持豁免不裁。
     const noUser = await readingWindow('busy-no-user');
     saveSessionScroll(noUser.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-0', offset: 0, isNearBottom: true });
     makerChatStore.__activeViewTest.setStreamingForTest(noUser.id, true);
@@ -461,16 +436,11 @@ describe('makerChatStore active view tracking', () => {
     disposeLead();
   });
 
-  // F3 回归:硬 LRU 回收 (_evictLruIfNeeded,缓存 > MAX_CACHED_SESSIONS 时触发) 必须
-  // 跳过仍被 mounted view 看着的 session —— 多窗/分屏副屏钉的 idle 会话不能因为沉到
-  // LRU 最旧就被 _purgeSession 删掉(否则活 view 变 blank)。与 demote/trim 对齐。
   it('never hard-evicts an active-view session even when it is the LRU-oldest', () => {
-    // keepId 先建 + 落一条消息(此刻在 MRU),随后不再 touch → 被后续创建挤到 LRU 最旧。
     const keepId = sid('keep-active');
     addMessage(keepId);
-    enter(keepId); // 标记为 active-view(模拟副窗钉着它)
+    enter(keepId);
 
-    // 创建 25 个(> MAX_CACHED_SESSIONS=20)idle 会话,反复强制触发硬回收。
     const otherIds: string[] = [];
     for (let i = 0; i < 25; i++) {
       const id = sid(`idle-${i}`);
@@ -478,10 +448,7 @@ describe('makerChatStore active view tracking', () => {
       addMessage(id);
     }
 
-    // keepId 虽是 LRU 最旧,但 active-view → 不被回收,消息仍在。
     expect(makerChatStore.getSnapshot(keepId).messages).toHaveLength(1);
-    // 非空泛验证:回收确实发生了 —— 最早创建的 idle 会话(非 active)已被 purge,
-    // 重新 getSnapshot 只会拿到重建的空 slice。
     expect(makerChatStore.getSnapshot(otherIds[0]).messages).toHaveLength(0);
   });
 
@@ -575,8 +542,6 @@ describe('makerChatStore active view tracking', () => {
     expect(firstPageSnapshot.isLoadingMore).toBe(true);
     expect(messageService.list).toHaveBeenCalledTimes(2);
 
-    // The background phase owns the same pagination lock; a user scroll cannot
-    // start a competing request or move the cursor backwards.
     makerChatStore.loadOlderMessages(sessionId);
     expect(messageService.list).toHaveBeenCalledTimes(2);
 
@@ -594,8 +559,6 @@ describe('makerChatStore active view tracking', () => {
 
   it('initial history load treats swallowed plan tool rows as non-anchor rows', async () => {
     const sessionId = sid('initial-plan-non-anchor');
-    // Preserve a local-only row so loadOlderMessages would have a beforeTs
-    // cursor if the initial non-anchor backfill failed to acquire its lock.
     addMessage(sessionId);
     vi.mocked(messageService.list).mockClear();
     const latestPage = Array.from({ length: 50 }, (_, i) =>
@@ -1191,11 +1154,6 @@ describe('makerChatStore active view tracking', () => {
     ]);
   });
 
-  // 首拉未回来就深跳 → 只能用 around 孤岛下沿播种游标(那时窗口里只有孤岛)。首拉的最新页
-  // 落地后,游标必须**交还给最新页的下沿**:缺失区间比孤岛更新,继续保留更老的孤岛游标会让
-  // 普通翻页与孤岛感知补齐都只请求"比孤岛更老"的行,那段洞永远拉不回来(#676 review codex P1)。
-  // 本用例原来断言的是"保留孤岛游标",那是修复前的行为;新断言同时守住播种(跳转当时)与
-  // 交还(最新页落地后)两个阶段。
   it('hands the cursor back to the latest page when initial history resolves after a jump', async () => {
     const sessionId = sid('search-jump-initial-race');
     vi.stubGlobal('window', {
@@ -1231,7 +1189,6 @@ describe('makerChatStore active view tracking', () => {
 
     makerChatStore.ensureInitialMessages(sessionId);
     await makerChatStore.loadAroundMessage(sessionId, 'hit', { radius: 60 });
-    // 阶段一:窗口里只有孤岛 → 必须播种,游标为 null 会让下一次翻页从最新重开、把跳转位置顶掉。
     expect(makerChatStore.getSnapshot(sessionId).oldestMessageId).toBe('older-hit-context');
     expect(makerChatStore.getSnapshot(sessionId).historyWindowIslands).toHaveLength(1);
     expect(makerChatStore.getLightSnapshot(sessionId).historyWindowHasIsland).toBe(true);
@@ -1251,9 +1208,7 @@ describe('makerChatStore active view tracking', () => {
       'client-latest-page-oldest',
       'client-latest-page-newest',
     ]);
-    // 阶段二:最新页落地 → 游标交还给它的下沿,往上翻才会穿过孤岛与尾段之间的缺失区间。
     expect(snapshot.oldestMessageId).toBe('latest-page-oldest');
-    // 洞还在,孤岛区间不清 —— 下一次跳转仍会尝试补齐。
     expect(snapshot.historyWindowIslands).toHaveLength(1);
   });
 
@@ -1297,12 +1252,7 @@ describe('makerChatStore active view tracking', () => {
     expect(snapshot.hasMoreMessages).toBe(false);
   });
 
-  // 向上翻页追页回归(2026-07 用户反馈"加载不动"):单页 50 行可能整页都是同一
-  // turn 的工作过程(渲染层折叠后可见高度零增长),loadOlderMessages 需带着
-  // spinner 连续追页,直到页里出现 user 行(可见锚点)或翻完;半程失败要提交
-  // 已拉到的页并保持 hasMoreMessages 可重试。
   describe('loadOlderMessages visible-anchor backfill paging', () => {
-    /** 生成一整页 50 行(newest-first),行号 newestIdx..newestIdx-49。 */
     function fullPage(
       sessionId: string,
       newestIdx: number,
@@ -1318,12 +1268,10 @@ describe('makerChatStore active view tracking', () => {
       return rows;
     }
 
-    /** 追页循环全靠 microtask 链推进,多 flush 几轮保证 10 页内的链条都跑完。 */
     async function flushPagingLoop(): Promise<void> {
       for (let i = 0; i < 100; i++) await Promise.resolve();
     }
 
-    /** 用 loadAroundMessage 播种 oldestMessageId=current + hasMoreMessages=true。 */
     async function seedSession(sessionId: string): Promise<void> {
       vi.mocked(messageService.around).mockResolvedValueOnce([
         dbMessage(sessionId, 'current', 'current message', '2026-05-19T00:00:00.000Z'),
@@ -1336,8 +1284,6 @@ describe('makerChatStore active view tracking', () => {
       const sessionId = sid('older-backfill-stop-at-user');
       await seedSession(sessionId);
 
-      // 第 1 页整页无 user 行(模拟长 turn 中段工作过程)→ 继续追;
-      // 第 2 页含 user 行(turn 边界,可见锚点)→ 停,即使整页 50 行 hasMore=true。
       vi.mocked(messageService.list)
         .mockResolvedValueOnce(fullPage(sessionId, 999))
         .mockResolvedValueOnce(fullPage(sessionId, 949, { userAtIdx: 920 }));
@@ -1353,7 +1299,7 @@ describe('makerChatStore active view tracking', () => {
       expect(snapshot.isLoadingMore).toBe(false);
       expect(snapshot.hasMoreMessages).toBe(true);
       expect(snapshot.oldestMessageId).toBe('row-900');
-      expect(snapshot.messages).toHaveLength(101); // current + 两页各 50
+      expect(snapshot.messages).toHaveLength(101);
       expect(snapshot.messages[0].clientId).toBe('client-row-900');
       expect(snapshot.messages.at(-1)?.clientId).toBe('client-current');
       expect(snapshot.messages.some((m) => m.clientId === 'client-row-920' && m.role === 'user')).toBe(true);
@@ -1363,7 +1309,6 @@ describe('makerChatStore active view tracking', () => {
       const sessionId = sid('older-backfill-page-cap');
       await seedSession(sessionId);
 
-      // 10 页全是无 user 行的整页(游标停在同一批行也没关系,循环靠页数上限收口)。
       for (let i = 0; i < 10; i++) {
         vi.mocked(messageService.list).mockResolvedValueOnce(fullPage(sessionId, 999));
       }
@@ -1374,9 +1319,9 @@ describe('makerChatStore active view tracking', () => {
       expect(vi.mocked(messageService.list)).toHaveBeenCalledTimes(10);
       const snapshot = makerChatStore.getSnapshot(sessionId);
       expect(snapshot.isLoadingMore).toBe(false);
-      expect(snapshot.hasMoreMessages).toBe(true); // 没翻完,下次手势继续
+      expect(snapshot.hasMoreMessages).toBe(true);
       expect(snapshot.oldestMessageId).toBe('row-950');
-      expect(snapshot.messages).toHaveLength(51); // current + 去重后的 50 行
+      expect(snapshot.messages).toHaveLength(51);
     });
 
     it('commits already-fetched pages when a later page fetch fails', async () => {
@@ -1393,7 +1338,6 @@ describe('makerChatStore active view tracking', () => {
       expect(didAdvanceWindow).toBe(true);
       expect(restoreSessionAutomaticHistoryLoadAttempts(sessionId, 5)).toBe(5);
       expect(snapshot.isLoadingMore).toBe(false);
-      // 第 1 页已进 UI(游标推进、内容不丢),失败只终止追页,保持可重试。
       expect(snapshot.hasMoreMessages).toBe(true);
       expect(snapshot.oldestMessageId).toBe('row-950');
       expect(snapshot.messages).toHaveLength(51);
@@ -1429,13 +1373,8 @@ describe('makerChatStore active view tracking', () => {
       expect(restoreSessionAutomaticHistoryLoadAttempts(sessionId, 5)).toBe(0);
     });
 
-    // rewind 竞态守卫:追页 in-flight 期间 reloadMessages(rewind commit 后的强制
-    // 重载)把切片清空重置,晚到的翻页窗口必须整体作废——merge 回去会让服务端
-    // 已软删的行复活。守卫走 _messagesEpoch 代际比对。
     it('discards an in-flight paging window when the session is reloaded mid-flight', async () => {
       const sessionId = sid('older-backfill-reload-race');
-      // reloadMessages → ensureInitialMessages → reconcilePendingInteractions 需要
-      // window.electronAPI(与"preserves the search jump cursor"测试同款 stub)。
       vi.stubGlobal('window', {
         electronAPI: {
           maker: {
@@ -1464,8 +1403,8 @@ describe('makerChatStore active view tracking', () => {
         resolveOlderPage = resolve;
       });
       vi.mocked(messageService.list)
-        .mockReturnValueOnce(olderPagePromise) // loadOlderMessages 第 1 页(挂起中)
-        .mockResolvedValueOnce([]); // reloadMessages → ensureInitialMessages(重载后空历史)
+        .mockReturnValueOnce(olderPagePromise)
+        .mockResolvedValueOnce([]);
 
       markSessionAutomaticHistoryLoadCompleted(sessionId);
       const loadResult = makerChatStore.loadOlderMessages(sessionId, true);
@@ -1475,14 +1414,13 @@ describe('makerChatStore active view tracking', () => {
       await Promise.resolve();
       expect(restoreSessionAutomaticHistoryLoadAttempts(sessionId, 5)).toBe(0);
 
-      // 翻页此刻才返回(短页 → 循环立即收口进入提交),但代际已变 → 作废。
       resolveOlderPage(fullPage(sessionId, 999).slice(0, 10));
       await flushPagingLoop();
 
       const snapshot = makerChatStore.getSnapshot(sessionId);
       await expect(loadResult).resolves.toBe(false);
       expect(snapshot.isLoadingMore).toBe(false);
-      expect(snapshot.messages).toHaveLength(0); // 旧窗口没有被 merge 回清空后的切片
+      expect(snapshot.messages).toHaveLength(0);
       expect(snapshot.oldestMessageId).toBeNull();
       expect(snapshot.hasMoreMessages).toBe(false);
     });
@@ -1535,8 +1473,6 @@ describe('makerChatStore active view tracking', () => {
     });
   });
 
-  // 离开时长本身不再清空窗口:用户常在几分钟后切回,任务往往已跑完。只有缓存总量
-  // 超出预算时才按离开先后整窗淘汰。
   it('keeps a left session warm past five minutes until the total budget is exceeded', () => {
     const sessionId = sid('soft-evict');
     const dispose = enter(sessionId);
@@ -1573,7 +1509,6 @@ describe('makerChatStore active view tracking', () => {
     addMessage(mounted);
 
     try {
-      // Three cached rows against a two-row budget: only the oldest leave goes.
       makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 2, characters: 1 << 30 });
       vi.advanceTimersByTime(30_000);
       expect(makerChatStore.getSnapshot(oldest).messages).toHaveLength(0);
@@ -1591,7 +1526,6 @@ describe('makerChatStore active view tracking', () => {
 
   it('counts deeply nested, cyclic tool input toward the text budget', () => {
     const sessionId = sid('soft-evict-tool-input');
-    // Deeply nested (and cyclic) arbitrary MCP input must still be counted.
     let deepInput: Record<string, unknown> = { content: 'x'.repeat(5_000) };
     for (let level = 0; level < 20; level++) deepInput = { level, nested: deepInput };
     deepInput.self = deepInput;
@@ -1606,7 +1540,6 @@ describe('makerChatStore active view tracking', () => {
     expect(row.content.length).toBeLessThan(5_000);
 
     try {
-      // The summary alone fits, the full Write input does not.
       makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 100, characters: 4_000 });
       vi.advanceTimersByTime(30_000);
     } finally {
@@ -1659,9 +1592,6 @@ describe('makerChatStore active view tracking', () => {
     expect(makerChatStore.getSnapshot(sessionId).historyLoaded).toBe(false);
   });
 
-  // Regression: when ensureInitialMessages backfill is invalidated by an epoch
-  // change (e.g. reloadMessages), isLoadingMore must be released so that
-  // loadOlderMessages is not permanently blocked.
   it('releases isLoadingMore when initial backfill is invalidated by epoch change', async () => {
     const sessionId = sid('initial-backfill-invalidation-lock');
     const latestPage = Array.from({ length: 49 }, (_, i) =>
@@ -1691,21 +1621,17 @@ describe('makerChatStore active view tracking', () => {
     makerChatStore.ensureInitialMessages(sessionId);
     await flushPromises(4);
 
-    // Backfill is in progress, lock held.
     expect(makerChatStore.getSnapshot(sessionId).isLoadingMore).toBe(true);
     expect(messageService.list).toHaveBeenCalledTimes(2);
 
-    // Epoch change invalidates the in-flight backfill.
     makerChatStore.reloadMessages(sessionId);
     await Promise.resolve();
 
-    // Resolve the pending backfill — it should detect invalidation and exit.
     resolveOlderPage([
       dbMessage(sessionId, 'older-visible', 'older visible message', BASE_TIME.toISOString()),
     ]);
     await flushPromises();
 
-    // isLoadingMore must have been released despite the invalidation path.
     expect(makerChatStore.getSnapshot(sessionId).isLoadingMore).toBe(false);
   });
 
@@ -1757,18 +1683,13 @@ describe('makerChatStore active view tracking', () => {
     }
   });
 
-  // Regression (P0-3.2 & PR #13388 review): during a long single autonomous turn, turnStart pins
-  // _trimSessionMessages at index 0; older persisted completed tool_use inputs and DB-lossless
-  // (<= 8KB) tool_results are slimmed in memory while >8KB live tool_results (only copy of the
-  // tail beyond SQLite's 8KB cap), recent rows, in-flight tools, and plan tools stay intact, and
-  // expanding rehydrates both adjacent and non-adjacent (parallel tool) rows from SQLite.
   it.each([{ excerpt: true, length: 513 }, { excerpt: false, length: 4096 }, { excerpt: false, length: 4097 }])(
     'slims heavy historical tool payloads and rehydrates them on demand (excerpt=$excerpt, path length=$length)', async ({ excerpt, length }) => {
     const sessionId = sid('long-single-turn-compact');
     enter(sessionId);
     const bigFileBody = 'line\n'.repeat(3000);
-    const recoverableStdout = 'out\n'.repeat(1500); // 6KB: >4KB compact threshold, <=8KB SQLite cap
-    const oversizedLiveStdout = 'big\n'.repeat(3000); // 12KB: >8KB SQLite cap, must stay uncompacted
+    const recoverableStdout = 'out\n'.repeat(1500);
+    const oversizedLiveStdout = 'big\n'.repeat(3000);
 
     const userRow: Message = {
       id: 'u-0',
@@ -1811,7 +1732,6 @@ describe('makerChatStore active view tracking', () => {
       oversizedLiveStdout,
       new Date(BASE_TIME.getTime() + 1700).toISOString(),
     );
-    // Non-adjacent parallel tool call: 5 intervening rows separate tool_use from tool_result (> radius 2).
     const target = '/repo/'.padEnd(length - 1, 'a') + ' ';
     const parallelTool = dbToolUseMessage(
       sessionId,
@@ -1901,8 +1821,6 @@ describe('makerChatStore active view tracking', () => {
     ]);
     vi.mocked(messageService.aroundClientId)
       .mockResolvedValueOnce([oldWrite, oldWriteResult])
-      // First aroundClientId(radius=2) around parallelTool misses non-adjacent parallelResult;
-      // second aroundClientId(radius=0) fetches parallelResult directly by its own clientId.
       .mockResolvedValueOnce([excerpt ? { ...parallelTool, agentMeta: { remoteContentTruncated: true },
         content: { ...(parallelTool.content as object), acpLocations: [],
           input: { TargetFile: '/stale.ts', content: bigFileBody.slice(0, 4096) } } } : parallelTool, intervening[0], intervening[1]])
@@ -1912,7 +1830,6 @@ describe('makerChatStore active view tracking', () => {
     makerChatStore.ensureInitialMessages(sessionId);
     await flushPromises(10);
 
-    // Put session into active running state so turnStart pins _trimSessionMessages at index 0.
     saveSessionScroll(sessionId, {
       windowAnchorKey: null,
       viewportTopKey: 'msg-client-0',
@@ -1921,7 +1838,6 @@ describe('makerChatStore active view tracking', () => {
       isNearBottom: true,
     });
     makerChatStore.__activeViewTest.setStreamingForTest(sessionId, true);
-    // Trigger the periodic 30s trim/maintenance pass.
     vi.advanceTimersByTime(31_000);
     leave();
 
@@ -1935,7 +1851,6 @@ describe('makerChatStore active view tracking', () => {
     const keptInflight = afterCompact.find((m) => m.clientId === 'client-inflight-write');
     const keptRecent = afterCompact.find((m) => m.clientId === 'client-recent-write');
 
-    // Older completed persisted Write + DB-recoverable (<=8KB) result were slimmed while preserving metadata.
     expect(compactedWrite?.payloadCompacted).toBe(true);
     expect(compactedWrite?.toolInput).toEqual(excerpt ? undefined : { file_path: '/repo/src/large.ts' });
     expect(collectGeneratedFiles([compactedWrite!, compactedRes!], '/repo').map(file => file.path))
@@ -1954,18 +1869,15 @@ describe('makerChatStore active view tracking', () => {
     });
     expect(compactedParallelRes?.payloadCompacted).toBe(true);
 
-    // Oversized live (>8KB) tool_result stays uncompacted so active-turn tail beyond SQLite's 8KB cap is never lost.
     expect(keptOversizedLiveRes?.payloadCompacted).toBeUndefined();
     expect(keptOversizedLiveRes?.content).toBe(oversizedLiveStdout);
 
-    // Exempt plan tool, in-flight tool (no result), and recent-window tool stay untouched.
     expect(keptPlan?.payloadCompacted).toBeUndefined();
     expect(keptInflight?.payloadCompacted).toBeUndefined();
     expect((keptInflight?.toolInput as { content?: string })?.content).toBe(bigFileBody);
     expect(keptRecent?.payloadCompacted).toBeUndefined();
     expect((keptRecent?.toolInput as { content?: string })?.content).toBe(bigFileBody);
 
-    // Expanding/clicking rehydrates full payload on demand from SQLite via aroundClientId.
     expect(
       makerChatStore.hasCompactedToolPayload(sessionId, 'client-old-write', 'tool-old-write'),
     ).toBe(true);
@@ -1982,7 +1894,6 @@ describe('makerChatStore active view tracking', () => {
       makerChatStore.hasCompactedToolPayload(sessionId, 'client-old-write', 'tool-old-write'),
     ).toBe(false);
 
-    // Expanding a parallel tool call whose tool_result is >radius=2 rows away rehydrates BOTH rows.
     const hydratedParallel = await makerChatStore.hydrateCompactedMessage(
       sessionId,
       'client-parallel-write',
@@ -2006,12 +1917,9 @@ describe('makerChatStore active view tracking', () => {
     ).toBe(false);
   });
 
-  // CN-YXE4-43QR / CN-ZZ97-CDC4: compact heavy persisted tool inputs by character
-  // budget even when message count is below TRIM_THRESHOLD (300), keeping V8 heap
-  // bounded without compacting any row inside any mounted view's rendered window.
   it('compacts multi-MB persisted tool inputs under TRIM_THRESHOLD while protecting rows rendered in any mounted view', async () => {
     const sessionId = 'char-budget-compact-session';
-    const hugeBody = 'W'.repeat(1_200_000); // ~1.2M chars per Write call (~2.4 MB UTF-16)
+    const hugeBody = 'W'.repeat(1_200_000);
     const rows: Message[] = [
       dbMessage(sessionId, 'u-0', 'start', BASE_TIME.toISOString(), 'user'),
     ];
@@ -2033,8 +1941,6 @@ describe('makerChatStore active view tracking', () => {
         ),
       );
     }
-    // Keep total rows well below TRIM_THRESHOLD (300), while pushing heavy rows
-    // outside LONG_TURN_RECENT_WINDOW (60).
     for (let i = 0; i < 70; i += 1) {
       rows.push(
         dbMessage(
@@ -2049,15 +1955,12 @@ describe('makerChatStore active view tracking', () => {
     vi.mocked(messageService.list).mockResolvedValueOnce(rows);
     vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([rows[9]]);
 
-    // Mount two views of the same session: one reading an older heavy row,
-    // another sitting at the tail and overwriting session-global isNearBottom=true.
     const leaveReader = enter(sessionId);
     const leaveTail = enter(sessionId);
     makerChatStore.ensureInitialMessages(sessionId);
     await flushPromises(10);
     expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThan(300);
 
-    // Before both views report their render floors, compaction must fail closed.
     saveSessionScroll(sessionId, {
       windowAnchorKey: null,
       viewportTopKey: 'msg-client-tail-50',
@@ -2071,10 +1974,6 @@ describe('makerChatStore active view tracking', () => {
         ?.payloadCompacted,
     ).not.toBe(true);
 
-    // Reader view reports floor at heavy-write-4 (index 9); tail view overwrites
-    // global isNearBottom=true. Rows at/after heavy-write-4 stay protected, while
-    // rows strictly above BOTH views' rendered windows (heavy-write-0..3, >4M chars)
-    // compact safely.
     updateRenderWindowFloor(sessionId, 'client-heavy-write-4', 'view-reader');
     saveSessionScroll(sessionId, {
       windowAnchorKey: null,
@@ -2092,8 +1991,6 @@ describe('makerChatStore active view tracking', () => {
         ?.payloadCompacted,
     ).toBe(true);
 
-    // Once the reader view unmounts and clears its floor (leaving only the tail view),
-    // heavy-write-4 is now outside every mounted view and compacts cleanly.
     clearRenderWindowFloor(sessionId, 'view-reader');
     leaveReader();
     vi.advanceTimersByTime(31_000);

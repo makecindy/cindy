@@ -109,7 +109,6 @@ function runWindowsProcessTable(): void {
     try {
       child.kill('SIGKILL');
     } catch {
-      // Parent owns the announced PID and performs a taskkill fallback.
     }
   }
 

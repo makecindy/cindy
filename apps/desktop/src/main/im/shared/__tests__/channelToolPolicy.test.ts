@@ -13,7 +13,6 @@ import {
   withGuestMemoryConfirmation,
 } from '../channelToolPolicy';
 
-// Unit: the production channel approval guard accepts complete ACP command metadata, even with a display title.
 it('requires the command input for an ACP command approval', () => {
   const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };
   expect(checkChannelDestructiveToolCall('Run command', { command: 'pwd' }, metadata)).toEqual({
@@ -101,13 +100,6 @@ describe('channel policy for Host app update cards', () => {
   });
 });
 
-/**
- * 访客轮次里的 Cindy 记忆 (docs/product-rules/cindy-memory.md §7)。
- *
- * 入口: 渠道逐轮策略的 forceConfirmToolCall。三种 Agent 把同一次记忆调用包成不同形态
- * (Claude / Pi `mcp__cindy_memory__call_tool`、Codex `mcp:cindy_memory` + toolParams),
- * 任何一种漏判, 访客就能不经账号所有者确认读到账号级记忆。
- */
 describe('channel policy for Cindy memory in guest turns', () => {
   const memoryCalls: Array<[string, string, unknown]> = [
     ['Claude / Pi call_tool', 'mcp__cindy_memory__call_tool', { name: 'memory_read', args: { filename: 'user_tone.md' } }],
@@ -123,7 +115,6 @@ describe('channel policy for Cindy memory in guest turns', () => {
 
   it.each(memoryCalls)('treats %s as a memory call', (_label, toolName, input) => {
     expect(isCindyMemoryToolCall(toolName, input)).toBe(true);
-    // 账号所有者轮次用的原策略不拦读写记忆; 访客轮次用的那一份拦。
     expect(channelGuestForceConfirmToolCall(toolName, input)).toBe(true);
     expect(channelGuestForceConfirmMutatingToolCall(toolName, input)).toBe(true);
   });
@@ -150,7 +141,6 @@ describe('channel policy for Cindy memory in guest turns', () => {
     expect(isGuestTurnAuthority({ requesterAuthority: 'guest', source: 'group' })).toBe(true);
     expect(isGuestTurnAuthority({ requesterAuthority: 'guest', source: 'direct' })).toBe(true);
     expect(isGuestTurnAuthority({ requesterAuthority: 'unknown', source: 'group' })).toBe(true);
-    // 个人微信: 私聊、身份恒为 unknown, 对话另一端就是用它的人。
     expect(isGuestTurnAuthority({ requesterAuthority: 'unknown', source: 'direct' })).toBe(false);
     expect(isGuestTurnAuthority({ requesterAuthority: 'owner', source: 'group' })).toBe(false);
     expect(isGuestTurnAuthority(undefined)).toBe(false);
@@ -174,7 +164,6 @@ describe('channel policy for Cindy memory in guest turns', () => {
     expect(guest.forceConfirmToolCall(...read)).toBe(true);
     expect(withGuestMemoryConfirmation(policy('unknown', channelForceConfirmMutatingToolCall)).forceConfirmToolCall)
       .toBe(channelGuestForceConfirmMutatingToolCall);
-    // 已经加过的不再包一层。
     expect(withGuestMemoryConfirmation(guest)).toBe(guest);
   });
 

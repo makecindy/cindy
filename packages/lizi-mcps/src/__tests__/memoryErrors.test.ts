@@ -1,10 +1,3 @@
-/**
- * memory/errors.ts + _shared.ts 回归 — issue #2341:
- * manager 的 owner 作用域守卫抛的 memory:not-ready 必须翻译成
- * MAKER_MEMORY_NOT_READY, 与「真空库返回 ok+[]」在响应层面可区分;
- * withStore 在 store 操作完成后复核 scope (review #2388 Codex 4th P1)。
- */
-
 import { MemoryError, type MakerMemoryManager } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 
@@ -18,7 +11,6 @@ const mockStore = {
   delete: async () => ({ ok: true as const }),
 };
 
-/** 与真 manager 一致: 普通工作目录的任务有账号级 + 项目两份记忆。 */
 const memoryScopesFor = (scopeKey: string) => ({ user: 'user:account', project: scopeKey });
 
 function depsWithManager(manager: Partial<MakerMemoryManager>): MemoryMcpDeps {
@@ -61,7 +53,6 @@ describe('classifyMemoryError · owner not-ready (#2341)', () => {
     expect(classifyMemoryError(new MemoryError('shard-too-large', 'x')).code).toBe(
       'INVALID_PARAMS',
     );
-    // 索引硬上限拒绝的写入是调用方可自行纠正的 (先合并或删除再写), 不是内部错误。
     expect(classifyMemoryError(new MemoryError('index-too-large', 'x')).code).toBe(
       'INVALID_PARAMS',
     );
@@ -78,7 +69,6 @@ describe('withStore · 操作后 scope 复核 (review #2388 Codex 4th P1)', () =
       currentOwnerScopeKey: () => scope,
     };
     const deps = depsWithManager(manager);
-    // fn 执行中模拟登出/切账号: scope 前进
     const result = await withStore(deps, async () => {
       scope = 'cloud:new:2';
       return mockStore.list();
@@ -123,7 +113,6 @@ describe('withStore · 每次打开另一份记忆前按入口账号复核 (评�
     };
     const deleted: string[] = [];
     const result = await withStore(depsWithManager(manager), async (_store, ctx) => {
-      // 与 memory_delete 不传 scope 时同形: 先在项目里找, 找不到再去账号级。
       await ctx.open('project');
       scope = 'cloud:b:2';
       const user = await ctx.open('user');
@@ -132,7 +121,6 @@ describe('withStore · 每次打开另一份记忆前按入口账号复核 (评�
 
     expect((result.content[0] as { text?: string }).text ?? '').toContain('MAKER_MEMORY_NOT_READY');
     expect(result.isError).toBe(true);
-    // 入口打开一次 + 第一份一次; 切换之后没有再打开。
     expect(opened).toHaveLength(2);
     expect(deleted).toEqual([]);
   });

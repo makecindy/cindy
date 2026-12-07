@@ -46,7 +46,6 @@ mountPage({
     return {
       maker: {
         memoryEntries: {
-          // 带了任务位置就指向它的项目（保存回执点开）；否则落在「关于你」。
           scopes: async (task?: MakerMemoryTaskLocation) => ({ scopes, taskScopeKey: task ? PROJECT : null }),
           list: async (scopeKey: string) => (scopeKey === PROJECT ? details.map(summary) : []),
           read: async (_scopeKey: string, filename: string) => details.find((entry) => entry.filename === filename)!,

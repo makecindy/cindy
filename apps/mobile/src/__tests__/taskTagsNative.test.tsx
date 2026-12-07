@@ -169,7 +169,6 @@ it('maps SwiftUI insertion points to the final index in both directions', () => 
   expect(taskTagMoveTarget(0, 3)).toBe(2);
   expect(taskTagMoveTarget(0, 2)).toBe(1);
   expect(taskTagMoveTarget(2, 0)).toBe(0);
-  // Dropping a row where it already is must stay a no-op.
   expect(taskTagMoveTarget(1, 1)).toBe(1);
   expect(taskTagMoveTarget(1, 2)).toBe(1);
 });

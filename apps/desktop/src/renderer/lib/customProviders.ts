@@ -1,15 +1,4 @@
 import { catalogModelMetadata, mergeDiscoveredRuntimeModels, isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
-/**
- * customProviders —— 自定义供应商「配置 + per-runtime 密钥」的 renderer 侧写入编排。
- *
- * 配置走 maker IPC（入 localDb）；密钥按 runtime 存（`provider_key_<id>_<agent>`，本地加密），随配置一起
- * 交给 main 写入或清除；renderer 只经通用 safeStorage IPC 读取，用于编辑态回填。main 路由 resolve 时按
- * (id, agent) 读出注入鉴权头。
- *
- * 顺序约定：
- *   - create / update / delete：配置 + 密钥一次提交给 main，由 main 的 per-provider queue
- *     串行暂存 / 回滚，跨窗口 mutation 不会被较早请求的迟到回滚覆盖。
- */
 
 import type { TFunction } from 'i18next';
 
@@ -46,7 +35,6 @@ interface PiCatalogRouteDraft {
   models?: readonly ProviderRuntimeModelConfig[];
 }
 
-/** The catalog marker is valid while the route and every existing model's capability fields stay unchanged. */
 export function piCatalogProviderIdAfterRouteEdit(
   agent: AgentKind,
   previous: PiCatalogRouteDraft,
@@ -62,10 +50,8 @@ export function piCatalogProviderIdAfterRouteEdit(
     : undefined;
 }
 
-/** per-runtime 密钥输入：键为 agent，值为该 runtime 的 API key（空串 = 不改 / 不存）。 */
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
 
-/** PI always persists the selected protocol, including its common Chat default. */
 export function customProviderWireProtocolForSave(
   agent: AgentKind,
   wireProtocol: ProviderWireProtocol,
@@ -74,12 +60,6 @@ export function customProviderWireProtocolForSave(
   return agent === 'pi' || wireProtocol !== defaultWireProtocol ? wireProtocol : undefined;
 }
 
-/**
- * 运行期 CatalogModel 已把缺省 contextWindow 物化为通用默认值；转回用户配置时不能把该
- * 默认快照写成 override，否则未来默认升级后老配置无法跟随。判据以 contextWindowExplicit
- * 标记为准——用户显式填的值哪怕恰好等于当前默认（如 200K）也必须原样保留，不能靠等值
- * 推断（PR review P1）；无标记的旧视图快照回退等值判断,行为不变。
- */
 export function customProviderModelConfigFromCatalogModel(
   model: Pick<CatalogModel, 'id' | 'name' | 'contextWindow'> & Partial<CatalogModel>,
   agent?: AgentKind,
@@ -122,7 +102,6 @@ export function customProviderModelConfigFromCatalogModel(
   };
 }
 
-/** ProviderView → 编辑表单配置；必须无损保留所有非密钥路由/鉴权字段。 */
 export function providerViewToCustomProviderConfig(p: ProviderView): CustomProviderConfig {
   if (p.auth.native) {
     const native = p.auth.native;
@@ -170,7 +149,6 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
   };
 }
 
-/** Refresh metadata and append new models; native-engine defaults decide visibility. */
 export function appendDiscoveredCustomProviderModels(
   existing: readonly ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
@@ -179,8 +157,6 @@ export function appendDiscoveredCustomProviderModels(
   let prior = existing;
   if (discoveryUrl && isOpenRouterModelsUrl(discoveryUrl)) {
     const actual = new Map(discovered.map(model => [model.id, model]));
-    // Repair only discovery-created Anthropic wrappers confirmed by the complete
-    // canonical response. Keep manual IDs and never guess another supplier's aliases.
     const canonicalId = (model: ProviderRuntimeModelConfig) => {
       if (actual.has(model.id) || !model.discoveredMetadata || model.nameExplicit || model.route || model.piApi || !model.id.startsWith('anthropic/')) return model.id;
       const candidate = model.id.slice('anthropic/'.length).replace(/\[1m\]$/, '');
@@ -196,13 +172,9 @@ export function appendDiscoveredCustomProviderModels(
     }
     prior = [...normalized.values()];
   }
-  // #11298: remember which saved IDs this runtime's own catalog listed. Manual rows
-  // (nameExplicit) and routed extra-catalog rows are never marked, so they can never
-  // be offered as withdrawn later.
   const listed = new Set(discovered.map((model) => model.id));
   const models = mergeDiscoveredRuntimeModels(prior, discovered).map((model) => {
     if (!listed.has(model.id)) return model;
-    // Listed again: any earlier absence receipt is void.
     const { missingUpstream: _missing, ...rest } = model;
     return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;
   });
@@ -213,13 +185,6 @@ export function appendDiscoveredCustomProviderModels(
   };
 }
 
-/**
- * Models an earlier Settings refresh saw in this runtime's own catalog (`listedUpstream`)
- * that a complete, fresh catalog no longer lists (#11298). Only offered for
- * user-confirmed removal; refresh itself never deletes. Unmarked rows (manual, preset,
- * speech reference, import, pre-upgrade) and routed rows are never candidates.
- * `suspicious`: an empty catalog, or at least half of the marked models missing.
- */
 export function findWithdrawnCustomProviderModels(
   models: readonly ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
@@ -232,11 +197,6 @@ export function findWithdrawnCustomProviderModels(
   return { withdrawn, suspicious };
 }
 
-/**
- * 读取该自定义供应商**某 runtime** 本机已存的明文密钥（用户自己的 key）；无密钥返回 null，
- * IPC 读取失败则向调用方抛出，避免把“无法读取”误当成“没有密钥”。
- * 用于编辑态回填(「能看」)与已保存探测。明文仅在 renderer 本地用于回显 / 核对,不外发。
- */
 export async function readCustomProviderKey(
   providerId: string,
   agent: AgentKind,
@@ -247,7 +207,6 @@ export async function readCustomProviderKey(
   return value && value.length > 0 ? value : null;
 }
 
-/** Overlap reads from shared catalogs so Main can coalesce identical requests. */
 export async function fetchCustomProviderModelsForRefresh(
   provider: ProviderView,
   config: CustomProviderConfig,
@@ -259,8 +218,6 @@ export async function fetchCustomProviderModelsForRefresh(
     return modelsUrl === 'https://inference.hinoki.security/v1/models'
       || modelsUrl === 'https://api.commandcode.ai/provider/v1/models';
   })) return null;
-  // Prepare every stored key before network work; slow key reads must not turn
-  // this back into disjoint requests. Main isolates unequal saved headers/keys.
   const requests = await Promise.all(provider.agents.map(async agent => {
     const rt = config.runtimes[agent]!;
     return {
@@ -268,7 +225,6 @@ export async function fetchCustomProviderModelsForRefresh(
       apiKey: await readCustomProviderKey(provider.id, agent),
       ...(rt.wireProtocol ? { wireProtocol: rt.wireProtocol } : {}),
       modelsUrl: rt.modelsUrl ?? null,
-      // Saved encrypted headers and owner checks remain Main-only per agent.
       savedProviderId: provider.id,
     };
   }));
@@ -277,20 +233,10 @@ export async function fetchCustomProviderModelsForRefresh(
   })));
 }
 
-// 鉴权请求头是 main-only 密文(通用 safe-storage 白名单不放行 provider_headers_
-// 前缀,与 API key 不同),renderer 不得回读明文。编辑时不再向 renderer 暴露头值:未在
-// 表单显式改动请求头,update 由 main 侧保留旧值(planProviderHeaderMutations 'update' 分支)。
-
-/**
- * The message for a connection change the desktop stopped part way (it was using the settings):
- * the connection may now lack its key. The connection list refreshes on its own; null for any
- * other error.
- */
 export function customProviderPartialSaveMessage(error: unknown, t: TFunction): string | null {
   return isProviderCredentialsNotWritten(error) ? t('settings.providers.custom.toast.credentialsNotWritten') : null;
 }
 
-/** 新建：配置与 runtime 密钥交给 main 的同一 provider mutation queue。 */
 export async function createCustomProvider(
   config: CustomProviderConfig,
   keys: RuntimeKeys,
@@ -301,7 +247,6 @@ export async function createCustomProvider(
     : window.electronAPI.maker.createCustomProvider(config, keys, options);
 }
 
-/** 编辑：main 在同一 provider mutation queue 内提交配置与 runtime 密钥。 */
 export async function updateCustomProvider(
   config: CustomProviderConfig,
   keys: RuntimeKeys,
@@ -313,7 +258,6 @@ export async function updateCustomProvider(
     : window.electronAPI.maker.updateCustomProvider(storedConfig, keys, options);
 }
 
-/** 删除：main 在同一 provider mutation queue 内清配置与所有凭证。 */
 export async function deleteCustomProvider(providerId: string, ownerScope?: { dataOwnerId: string | null; ownerGeneration: number }, options?: CustomProviderUpdateOptions): Promise<CustomProviderUpdateResult> {
   const owner = getDataOwnerGeneration();
   const invalidateDefault = prepareAppDefaultProviderDeletion(providerId,
