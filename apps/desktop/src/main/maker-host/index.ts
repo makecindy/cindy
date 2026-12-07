@@ -242,6 +242,7 @@ import {
   createBashConcurrencyHooks,
   mergeClaudeHooks,
 } from './claude-hooks/bash-concurrency-hook.js';
+import { evaluateOrcaTurnGate } from './claude-hooks/orca-turn-gate-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
@@ -1638,6 +1639,11 @@ export function getMaker(): Maker {
           desktopMakerLogger,
         ),
       ),
+      // 回合收口闸门:maker-core 在每个会话构造时把它装进 Stop hook,与用户自己的 Stop
+      // 检查共用同一次续跑。转发到当前安装的判定器(desktop 在 createOrcaTeamService 时
+      // setOrcaTurnGateEvaluator);未安装时返回 undefined,maker-core 因此不注册检查。
+      // 必须显式绑定:漏掉这一行会让 Claude Lead 的收口检查整条失效。
+      evaluateOrcaTurnGate,
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
       // 远端 Claude 会话的路由 materialization:把该会话真实上游 + 鉴权 + 定制头解析成 cc
