@@ -122,6 +122,8 @@ export interface MyDevicesCloudSlot {
   remoteActionsReady?(deviceId: string): boolean;
   /** Optional: suppress universal Settings & Update buttons when the slot owns its own menu (legacy CIS). */
   hideUniversalActions?(deviceId: string): boolean;
+  /** Optional: the cloud computer id when the device is this account's cloud Host, so its update dialog can ask the service to update it. */
+  hostUpdateComputerId?(deviceId: string): string | null;
   /**
    * The instance's state from CIS or Cloud Computer, in place of the directory's online / last seen on its card;
    * null for other devices.
@@ -912,6 +914,7 @@ function MyDevicesPanelBody({
                                   deviceName: title,
                                   appVersion: d.appVersion,
                                   platform: d.platform,
+                                  cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                                 })
                               }
                               className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"

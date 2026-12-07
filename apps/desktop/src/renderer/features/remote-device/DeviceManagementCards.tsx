@@ -639,6 +639,7 @@ export function DeviceManagementCards({
                     deviceName: title,
                     appVersion: d.appVersion,
                     platform: d.platform,
+                    cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                   });
                 }}
               />
@@ -1389,6 +1390,7 @@ export function DeviceManagementCards({
                     deviceName: title,
                     appVersion: d.appVersion,
                     platform: d.platform,
+                    cloudComputerId: cloud?.hostUpdateComputerId?.(d.deviceId) ?? null,
                   })
                 }
               >

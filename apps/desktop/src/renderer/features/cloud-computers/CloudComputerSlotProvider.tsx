@@ -204,6 +204,7 @@ export function mergeCloudSlots(
     remoteDesktopReady: (deviceId) => pick(deviceId)?.remoteDesktopReady(deviceId) ?? true,
     remoteActionsReady: (deviceId) => pick(deviceId)?.remoteActionsReady?.(deviceId) ?? true,
     hideUniversalActions: (deviceId) => pick(deviceId)?.hideUniversalActions?.(deviceId) ?? false,
+    hostUpdateComputerId: (deviceId) => pick(deviceId)?.hostUpdateComputerId?.(deviceId) ?? null,
     status: (deviceId) => primary.status(deviceId) ?? secondary.status(deviceId),
     titleBadge: (deviceId) => primary.titleBadge?.(deviceId) ?? secondary.titleBadge?.(deviceId) ?? null,
     subtitleMeta: (deviceId) => primary.subtitleMeta?.(deviceId) ?? secondary.subtitleMeta?.(deviceId) ?? null,
@@ -759,6 +760,10 @@ export function CloudComputerSlotProvider({
         if (!machine) return true;
         const pending = cloud.pendingPower[machine.computerId ?? machine.id];
         return effectivePowerState(machine, pending) === 'running' && !isCloudComputerTransitioning(machine);
+      },
+      hostUpdateComputerId: (deviceId) => {
+        const machine = byDeviceId.get(deviceId);
+        return machine?.runtime === 'host' ? (machine.computerId ?? null) : null;
       },
       titleBadge: (deviceId) =>
         byDeviceId.has(deviceId) ? (
