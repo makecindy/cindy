@@ -70,10 +70,6 @@ export interface MobileOutboxCreationDeps {
   now?: () => number;
 }
 
-/**
- * Unified host-session creation, post-creation setup (model group binding & Orca team),
- * and reconciled cancellation for durable outbox creation records.
- */
 export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDeps) {
   const sessionStore = deps.sessionStore ?? remoteSessionStore;
   const seedSessionHandoff = deps.seedSessionHandoff ?? seedOutboxSessionHandoff;
@@ -138,7 +134,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       return currentRecord;
     };
 
-    // Stage B1: Resolve deferred model group / source route once online.
     const modelRoute = currentRecord.creation?.modelRoute;
     if (modelRoute && !modelRoute.resolved) {
       const hasImages = currentRecord.item.slotMeta.some((slot) => slot.kind === 'image')
@@ -164,7 +159,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         );
       } catch (error) {
         if (isAutoRecoveringRemoteError(error)) throw error;
-        // Old host / missing route falls back to the draft's base model.
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
@@ -188,7 +182,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       }
     }
 
-    // Stage B2: Fresh auth & catalog revalidation for built-in local agents.
     if (!effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine) {
       const authVerdict = await confirmAgentAuth(
         currentRecord.deviceId,
@@ -223,7 +216,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
 
-    // Stage C: Deferred Worktree creation once online.
     let wt = currentRecord.creation?.worktree;
     if (wt && !wt.fallbackToBaseDir) {
       if (wt.createdPath) {
@@ -247,8 +239,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
         const eligibility = resolveWorktreeEligibility(detected, wt.workingDir);
         if (eligibility.status === 'ineligible') {
-          // Match online behavior: non-git / inside-worktree / git-missing folders
-          // silently fall back to the original project directory instead of failing.
           const previousWorktree = wt;
           if (previousWorktree.createStarted) {
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -285,7 +275,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           }
           let recoveryKey = wt.recoveryKey;
           let createdAt = wt.createdAt ?? now();
-          // Discard any uncertain prior create attempt before rotating recoveryKey and retrying.
           if (wt.createStarted) {
             const previousWorktree = wt;
             await discardStartedWorktree(host, currentRecord, previousWorktree);
@@ -381,7 +370,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
 
-    // Stage D: Create the session on the host with the pre-generated id.
     const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
     const epochBeforeCreate = deps.connectionEpochFor(currentRecord.deviceId);
     const projectDir = currentRecord.creation?.worktree?.fallbackToBaseDir
@@ -536,7 +524,6 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         }
       } catch (error) {
         if (isPreconditionFailedRemoteError(error)) {
-          // Session may have been claimed between getSession and cancel/discardPrecreated.
           if (await deleteHostSessionIfPresent()) {
             await forgetWorktreeLedger(record, wt);
             sessionStore.applySessionPatch(record.deviceId, sessionId, { status: 'deleted' });

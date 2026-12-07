@@ -126,7 +126,6 @@ import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
 
-/** Answer colors are Cindy theme colors; the model only names a role. */
 const richPalette = (colors: ThemeColors): RichPalette => ({
   primary: colors.textPrimary,
   secondary: colors.textSecondary,
@@ -160,7 +159,6 @@ const memory = new RichInteractionMemory({
     await AsyncStorage.setItem("cindy.richAnswer.viewState.v1", value);
   },
 });
-/** Click-time copy: an export never changes the conversation's local controls. */
 export function snapshotRichAnswerValues(
   source: string,
   scope: {
@@ -180,7 +178,6 @@ export function snapshotRichAnswerValues(
 const submissions = new RichSubmissionController(memory);
 const calls = new RichCallController(memory);
 
-/** Plugin call button: only an explicit tap runs it, on the computer that runs the task. */
 function RichCallAction({ node, request, issue, stateKey, receiptKey, ready, buttonTextStyle }: {
   node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
   buttonTextStyle: TextStyle;
@@ -215,16 +212,12 @@ function cellOf(row: RichData, key: string): RichData | undefined {
 function displayValue(v: RichData | undefined): string {
   return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
 }
-/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
- * text stays one tap away, so the user still sees exactly what will be sent. */
 function RichSendPreview({ text }: { text: string }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [open, setOpen] = useState(false);
   const [foldable, setFoldable] = useState(false);
   return <View style={styles.sendPreview}>
-    {/* A clamped Text reports its lines differently per platform; an invisible full copy
-        gives the real line count at the current width. */}
     <Text style={[styles.caption, styles.sendPreviewMeasure]} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       onTextLayout={(event) => setFoldable(event.nativeEvent.lines.length > 4)}>{text}</Text>
     <Text style={styles.caption} numberOfLines={open ? undefined : 4}>{text}</Text>
@@ -257,19 +250,15 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTex
     {status === 'failed' ? <Text accessibilityRole="alert" style={styles.caption}>{t('message.richAnswer.sendFailed')}</Text> : null}
   </View>;
 }
-// The canvas (and its gesture library) loads only when an answer actually contains one.
 const SHOWN_LAYOUT_KINDS = new Set(["stack", "row", "grid", "group", "tabs"]);
 const RichAnnotate = lazy(async () => ({ default: (await import("./RichAnnotate")).RichAnnotate }));
-// The select menu needs the native menu module; it loads only when an answer has a select.
 const RichSelectMenu = lazy(async () => ({ default: (await import("./RichSelectMenu")).RichSelectMenu }));
 type Props = {
   source: string;
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode, visible: boolean) => ReactNode;
-  /** Turns an answer image source into a URL an Image can load (same rules as answer media). */
   resolveImageUrl?: (raw: string) => string | null;
-  /** Fetches a task file or managed image from the computer; returns a loadable address. */
   loadImage?: (url: string, signal: AbortSignal) => Promise<string>;
   renderMarkdown: (source: string, id: string, visible: boolean) => ReactNode;
 };
@@ -311,17 +300,13 @@ function RichDocumentView({
       void memory.flush();
     };
   }, []);
-  // Answers read the width they actually have as $width (split view, folded screen, rotation).
   const rootValues = richResolvedValues(doc, richWithWidth(edited, rootWidth));
   const awaited = richAwaitedResults(doc, rootValues);
   const [sheetWidth, setSheetWidth] = useState(0);
-  // Layout props may depend on $width; a node the answer hides at this width is left out.
   const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
     const found = doc.nodes.get(id);
     return found && richLaidOut(found, values);
   };
-  // The full-screen copy keeps only which part (and which list item) it shows; values are
-  // rebuilt from the live answer state each render, so edits there and inline stay in step.
   const [expanded, setExpanded] = useState<{ id: string; scope: RichValues; path: string } | null>(null);
   const change = (key: string, value: RichData) => {
     memory.set(stateKey, { [key]: value });
@@ -329,7 +314,6 @@ function RichDocumentView({
   const apply = (node: RichNode, values: RichValues) => {
     memory.set(stateKey, richAction(node, values));
   };
-  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, inherited: TextStyle = {}, visible = true, values: RichValues = rootValues, path = ""): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
@@ -358,7 +342,6 @@ function RichDocumentView({
       delete viewStyle.minHeight;
       delete viewStyle.maxHeight;
     }
-    // Answers written on a desktop are read here too: fixed widths stay within the screen.
     if (typeof viewStyle.width === "number" && viewStyle.maxWidth === undefined)
       viewStyle.maxWidth = "100%";
     if (typeof viewStyle.minWidth === "number")
@@ -421,12 +404,10 @@ function RichDocumentView({
     );
     const found = nodeAt(id, values);
     if (!found || richHidden(found)) return null;
-    // Hidden children give up their column, tab and width ratio.
     const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
       const shown = nodeAt(child, values);
       return !!shown && richHidden(shown);
     }) : found;
-    // Parts showing a plugin result appear once the user has run its call.
     if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
       return (
@@ -439,15 +420,12 @@ function RichDocumentView({
     const selected = node.kind === "tabs"
       ? node.children.includes(String(values[bind])) ? String(values[bind]) : node.children[0]
       : undefined;
-    // Hidden controls retain their mounted state. Media preparation follows the
-    // entire ancestor path, including nested layouts and expanded inner details.
     const childVisible = (child: string) => visible && (node.kind === "details"
       ? Boolean(values[bind]) : node.kind === "tabs" ? selected === child : true);
     const children = node.children.map((child) => (
       <Fragment key={child}>{render(child, textStyle, childVisible(child), values, path)}</Fragment>
     ));
     if (["image", "video", "audio"].includes(node.kind) && renderMedia) {
-      // A source read from data (e.g. a plugin's processed image) renders once it resolves.
       const dynamic = node.props.src !== null && typeof node.props.src === "object";
       const src = dynamic ? richMediaSource(node, values) : null;
       if (dynamic && !src) return null;
@@ -700,8 +678,6 @@ function RichDocumentView({
           value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} /></Suspense>;
       }
       case "badge":
-        // The row wrapper keeps the pill content-sized while following its container's
-        // alignment (start in a plain stack, end under a right-aligned amount).
         return (
           <View style={styles.badgeLine}>
             <View style={styles.badge}>
@@ -761,7 +737,6 @@ function RichDocumentView({
         );
       }
       case "table": {
-        // Phones read tables row by row: each row is a labelled block, never a sideways scroll.
         const columns = richTableColumns(node);
         const rows = richTableRows(node, values);
         const editable = typeof node.props.bind === "string";
@@ -882,7 +857,6 @@ function RichDocumentView({
       {doc.issues ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
-      {/* Full-screen view of a part marked `expand`: a sheet with its own close control. */}
       {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
         onRequestClose={() => setExpanded(null)}>
         <View style={styles.sheet}>
@@ -895,7 +869,6 @@ function RichDocumentView({
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.sheetBody}>
-            {/* The full-screen copy lays itself out for the sheet's width. */}
             <View onLayout={(e) => setSheetWidth(e.nativeEvent.layout.width)}>
               {renderContent(expanded.id, {}, true, richWithWidth({ ...rootValues, ...expanded.scope }, sheetWidth), expanded.path)}
             </View>
@@ -941,7 +914,6 @@ function AnswerVector({
         width="100%"
         height={height}
         viewBox={vector.viewBox}
-        // Unpainted shapes take the host text color instead of SVG's default black.
         fill={palette.primary}
         accessibilityLabel={richString(node, "label", richString(node, "alt"))}
       >
@@ -1011,7 +983,6 @@ function AnswerLayout({
           key={id}
           style={{
             width:
-              // Ratios still apply when the answer keeps several columns on a phone.
               columns > 1 && (mobile ? weights.length === columns : weights.length > 0)
                 ? (usable * weights[i % columns]) /
                   weights.reduce((a, b) => a + b, 0)

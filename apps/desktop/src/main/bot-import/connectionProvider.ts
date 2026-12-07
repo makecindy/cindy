@@ -14,14 +14,12 @@ import { withImportedSkillResources } from './skillResources.js';
 
 export const COMPANION_CONNECTIONS_MCP_NAME = 'companion_connections';
 
-/** Discovery checks the same caller scope as tools/list without opening connections. */
 export async function readCompanionConnectionsAvailability(context: LiziMcpSessionContext): Promise<string | null> {
   const session = resolveLiziMcpSessionContext(context);
   const scope = session.sessionId ? await readCompanionSessionDiscovery(session.sessionId) : undefined;
   return scope ? null : 'not-applicable-without-companion-environment';
 }
 
-/** The shared bridge recovers the caller for every operation, including tools/list. */
 export function createCompanionConnectionsProvider(): McpProvider {
   return {
     name: COMPANION_CONNECTIONS_MCP_NAME,
@@ -47,8 +45,6 @@ export function createCompanionConnectionsProvider(): McpProvider {
           inputSchema: { type: 'object', properties: { operation: { type: 'string', enum: ['status', 'retry', 'use_cindy_settings'] }, offset: { type: 'integer', minimum: 0 }, entryIds: { type: 'array', items: { type: 'string' } } }, required: ['operation'], additionalProperties: false } });
         for (const connection of scope.environment.mcp.filter(connection => connection.enabled !== false)) {
           const secrets = connectionRedactions(connection, scope.environment.env);
-          // Keep a failed or partially paginated catalog local to its connection.
-          // Never swallow cancellation or an account change as an optional outage.
           try {
             const available = await withImportedConnection(connection, scope.environment.env, scope.assertOwner, async client => {
               const entries = await listImportedTools(client, IMPORTED_TOOL_LIMIT - tools.length);
@@ -92,7 +88,6 @@ export function createCompanionConnectionsProvider(): McpProvider {
             if (extra.signal.aborted) throw new CompanionImportError('AUTOMATION_CANCELLED');
             if (Date.now() >= deadline) throw new CompanionImportError('AUTOMATION_TIMEOUT');
           };
-          // cmd /s strips the outer quotes; its command text must bypass CRT argv escaping.
           const output = await withImportedSkillResources(scope.environment, assertCommand, env => runImportedProcess({ command: process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : '/bin/sh',
             args: process.platform === 'win32' ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command],
             windowsVerbatimArguments: process.platform === 'win32',
@@ -100,7 +95,6 @@ export function createCompanionConnectionsProvider(): McpProvider {
             signal: extra.signal, assertOwner: scope.assertOwner }));
           return { content: [{ type: 'text', text: redactEnvironmentValues(output.stdout, importedContentRedactions(scope.environment)) }], isError: output.exitCode !== 0 };
         }
-        // Resolve against the actual catalog; an arbitrary model-supplied name cannot choose a server.
         for (const connection of scope.environment.mcp.filter(connection => connection.enabled !== false && request.params.name.startsWith(`c_${fingerprint(connection.name).slice(0, 12)}_`))) {
           const secrets = connectionRedactions(connection, scope.environment.env);
           const result = await withImportedConnection(connection, scope.environment.env, scope.assertOwner, async client => {

@@ -1,8 +1,3 @@
-/**
- * xdt-helper/update_worker.ts —— 修改已创建 worker 的展示角色名(role)与 team 内唯一标识(label)。
- * 只改身份元数据,不改 Agent/模型/权限,也不重启会话。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 

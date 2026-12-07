@@ -28,10 +28,6 @@ function mount() {
   return renderHook(() => useProvisionalDraftEmptyCleanup(draftKey, refreshTitle));
 }
 
-// Unit regression for the 2026-10-23 report: voice preview was visible while
-// the saved editor document was empty. The lifecycle tests never mounted the
-// draft-content subscriber or advanced its empty timer. This hook needs jsdom;
-// the non-React provisional task tests remain in their existing node file.
 describe('provisional draft empty cleanup', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -100,9 +96,6 @@ describe('provisional draft empty cleanup', () => {
     expect(mocks.discard).toHaveBeenCalledTimes(busy ? 0 : 1);
   });
 
-  // PR #6956 review: unmount stops the React subscriber, so exercise the real
-  // detached persistence completion too. Empty ASR must remove only its source
-  // task; text or a replacement task must survive (unit, fake timers).
   it.each([
     { text: '', replacement: false, discarded: 1 },
     { text: 'Recognized words', replacement: false, discarded: 0 },
@@ -113,8 +106,6 @@ describe('provisional draft empty cleanup', () => {
     armDetachedVoiceDraftPersist(draftKey, '', result.current.onVoiceDetached());
     unmount();
     expect(mocks.discard).not.toHaveBeenCalled();
-    // PR #6956's second review: detached completion must refresh the source
-    // preview after saving, and must leave a replacement task's title alone.
     titlePreview = 'default';
     if (replacement) mocks.currentId = 'draft-2';
     settleArmedDetachedVoiceDraft(text);

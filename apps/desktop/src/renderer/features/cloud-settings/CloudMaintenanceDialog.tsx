@@ -8,12 +8,6 @@ import {
 import { CloudInstanceSection, type CloudInstanceFeed } from './CloudInstanceSection';
 import { createCloudSettingsClient } from './client';
 
-/**
- * Updates and maintenance of one cloud instance, in a dialog opened from its device card: the
- * version state on top, the automatic updates saved as they change, and only Done in the footer.
- * DESIGN.md "Dialog & Modal": min(460px, 100vw-32px), no ×, the scrim does not close it, Esc is
- * Done, and focus returns to the card's button.
- */
 export function CloudMaintenanceDialog({
   open,
   onOpenChange,
@@ -27,13 +21,11 @@ export function CloudMaintenanceDialog({
   deviceId: string;
   name: string;
   feed: CloudInstanceFeed;
-  /** Opened from a plain button, not a Dialog.Trigger: focus returns there on close (§14.2). */
   opener: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const owner = useRef(getDataOwnerGeneration());
-  // Instance operations only (upgrade, policy); no settings session is opened.
   const client = useMemo(
     () =>
       !open || !window.electronAPI?.cloudSettings
@@ -44,7 +36,6 @@ export function CloudMaintenanceDialog({
           }),
     [open, deviceId],
   );
-  // Changes are saved as they are made: closing never asks.
   const finish = () => onOpenChange(false);
   return (
     <Dialog.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : finish())}>
@@ -53,7 +44,6 @@ export function CloudMaintenanceDialog({
         <Dialog.Content
           aria-describedby={undefined}
           onPointerDownOutside={(event) => event.preventDefault()}
-          // The auto-update switch takes focus once the policy has loaded (autoFocus in the form).
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -78,7 +68,6 @@ export function CloudMaintenanceDialog({
               />
             )}
           </div>
-          {/* The form's rows sit in the section's inset box (px-3); the buttons line up with them. */}
           <div ref={setFooter} className="mt-4 flex flex-wrap justify-end gap-2 px-3" />
         </Dialog.Content>
       </Dialog.Portal>

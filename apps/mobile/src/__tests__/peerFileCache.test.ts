@@ -106,15 +106,12 @@ afterEach(() => {
   disk.available = 10 * 1024 ** 3;
 });
 
-// Cached previews have no fresh metadata: identity and owner fencing must hold locally.
 it('restores preview bytes offline, isolates account/device/SSH, and rejects a copy crossing an account switch', async () => {
   setMobileAuthOwner('html-owner');
-  // Shared guests must revalidate membership before reading, including HTML.
   expect(createMobileHtmlPreviewCache(sharedTaskHostPeer('shared', 'host'), '/site')).toBeUndefined();
   const cache = createMobileHtmlPreviewCache('desktop-a', '/site')!;
   const input = new File('file:///input.html');
   input.writeSync('<p>Cached</p>');
-  // A transfer saved before cache-first previews existed must also open offline.
   const transfer = await createPeerFileCache(JSON.stringify(['global', 'html-owner']));
   const meta = { ...metadata, size: input.size };
   const media = { ossKey: '', ...meta };
@@ -176,9 +173,6 @@ it.each([0, 5])('shares %s-byte inline files with the durable version cache', as
   expect(await cache.readInline('device', 'url', { ...result, version: 'b'.repeat(64) }, () => true)).toBeNull();
   expect(await cache.readLatest('device', 'url', () => true)).toEqual(result);
 });
-// PR #6299: the mocked cache IO hid empty-file rejection. Exercise the real cache
-// and Expo adapter with an in-memory filesystem (unit): empty first writes and
-// nonempty -> empty refresh must survive an index reload and shadow old transfers.
 it.each(['', '<p>Old</p>'])('persists empty preview files after initial content %j', async (initial) => {
   const account = `empty-preview-${initial.length}`;
   const owner = JSON.stringify(['global', account]);
@@ -290,8 +284,6 @@ it.each(['download', 'store', 'direct'] as const)('keeps the old version when %s
   expect(await cache.readLatest('device', 'url', () => true)).toMatchObject(metadata);
 });
 
-// Companion icons used to bypass the disk cache entirely. Verify real bytes survive
-// opening a new index reader, and account/device/content identities remain separate (unit).
 it('persists avatar bytes in the existing account cache and reads them without a download', async () => {
   const owner = JSON.stringify(['global', 'avatar-owner']);
   const identity = JSON.stringify(['mac', 'cindy-media://blobs/avatar.png']);
@@ -313,8 +305,6 @@ it('persists avatar bytes in the existing account cache and reads them without a
   expect(await cache.lookupAvatar('cancelled')).toBeNull();
 });
 
-// Review regression (unit): a public endpoint may return HTTP 200 with an HTML
-// error page. Real cache + download adapter must reject it and allow later recovery.
 it('rejects non-image avatar responses and persists recovered image bytes using their actual MIME', async () => {
   const cache = await createPeerFileCache('avatar-response-owner');
   const url = 'https://avatars.example.invalid/profile';

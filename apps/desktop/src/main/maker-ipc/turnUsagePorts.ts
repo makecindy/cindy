@@ -1,18 +1,4 @@
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
-/**
- * The functions the turn usage recorders' cores (sessionClaudeTurnUsageCore.ts,
- * sessionCodexTurnUsageCore.ts, sessionPiTurnUsageCore.ts, turnUsageContextCore.ts,
- * piUsageReceiptsCore.ts) take from the process they run in. Electron-free, so the Node Host
- * loads the same recorders and binds its own: its prices, its subscription accounts, its
- * per-task message writes, and empty quota refreshes.
- *
- * Each port has the name and the signature of the import it replaces, so the cores' code is the
- * desktop's unchanged. On the desktop each wrapper (sessionClaudeTurnUsage.ts,
- * sessionCodexTurnUsage.ts, sessionPiTurnUsage.ts, turnUsageContext.ts, piUsageReceipts.ts) binds the
- * ports its own core uses, from the imports the module had before, so its import graph is the one it
- * had. A port called before it is bound throws. The pure helpers that came through the same imports are ports too, so the desktop keeps
- * the very functions it imported (and a test that replaces a module replaces them as before).
- */
 type DesktopAuthAdapters = typeof import('../maker-host/auth-adapters.js');
 type DesktopCodexAccountAuth = typeof import('../maker-host/codex-account-auth.desktop.js');
 type DesktopCodexProxyHost = typeof import('../maker-host/codex-proxy-host.desktop.js');
@@ -60,7 +46,6 @@ export interface TurnUsagePorts {
 
 let ports: Partial<TurnUsagePorts> = {};
 
-/** Bind some of the ports (each desktop wrapper binds the ones its core uses). */
 export function bindTurnUsagePorts(next: Partial<TurnUsagePorts>): void {
   ports = { ...ports, ...next };
 }

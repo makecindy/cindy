@@ -1,13 +1,3 @@
-/**
- * The HTTP status a typed error (createIpcError: `[CODE] message` with `error.code === CODE`) answers
- * with on the Host's request entries: the IPC route (ipc-route.mjs) and the server's catch for the
- * other /api, /sessions and /chat entries (server.mjs). One table and one decision for both.
- *
- * - The request itself was valid and the task's current state refuses it (its context window or
- *   usage, a turn running, a credential switch in progress, a route not usable now): 409, as
- *   PRECONDITION_FAILED. Clients handle it by its code; it is not a server failure.
- * - Anything else, or an error that is not typed exactly, is the caller's 500.
- */
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 
@@ -22,7 +12,6 @@ export const STATUS_BY_CODE = Object.freeze({
   CLOUD_COMPUTER_STATE_CHANGED: 409,
   OWNER_CHANGED: 409,
   UNSUPPORTED_CAPABILITY: 501,
-  // A model change refused by the task's state (sessionRuntimeSelectionApply.ts).
   CREDENTIAL_SWITCH_BUSY: 409,
   MODEL_CONTEXT_USAGE_UNKNOWN: 409,
   MODEL_SELECTION_UNAVAILABLE: 409,

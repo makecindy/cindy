@@ -38,8 +38,6 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
 }
 
 describe('remote history preserves original folding', () => {
-  // Unit #14561: cold projection can prove advancement across identity domains
-  // without keeping or loading activity details, even beyond the previous leaf.
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
     'proves cold history advancement from a %s', async (start) => {
       const question = row(0, 'user', 'Work');
@@ -73,8 +71,6 @@ describe('remote history preserves original folding', () => {
     },
   );
 
-  // Unit #14561: /context is visible in the raw list, but cannot become
-  // the identity a later confirmed work summary is compared with.
   it('uses the last host message before a local card as the reading tail', async () => {
     const question = row(0, 'user', 'Work');
     const answer = row(1, 'assistant', 'First reply');
@@ -101,8 +97,6 @@ describe('remote history preserves original folding', () => {
     }
   });
 
-  // Unit #14561: the cold outline lacks the raw work row, but a displayed
-  // optimistic user message is still the same reading tail after persistence.
   it('keeps the bookmark when the displayed local user message is confirmed', async () => {
     const question = row(0, 'user', 'Work');
     const thinking = thought(1);
@@ -137,8 +131,6 @@ describe('remote history preserves original folding', () => {
     }
   });
 
-  // #14561: stored replies can start before a preceding thinking range
-  // finishes. Only the source order is evidence of reading-tail movement.
   it('uses folded source order rather than display times for reading bookmarks', async () => {
     const question = row(0, 'user', 'Work');
     const finishedAt = Date.parse(question.createdAt) + 10_000;
@@ -161,8 +153,6 @@ describe('remote history preserves original folding', () => {
       expect(shouldRestoreMobileReadingPosition(saved, advanced)).toBe(false);
       rows.pop();
       await view.refresh();
-      // A future-dated raw row not in the history order must not win, and
-      // removing the reply returns to a known predecessor, not a new tail.
       const stray = { ...row(3, 'assistant', 'Unordered'), createdAt: new Date(finishedAt + 1000).toISOString() };
       const earlier = window([question, stray]).readingTail;
       expect(earlier?.storedId).toBe(thinking.id);
@@ -173,9 +163,6 @@ describe('remote history preserves original folding', () => {
     }
   });
 
-  // Unit regression for #14561: the same host history must restore a bookmark
-  // after its lazy details are dropped, while a new source row in that same
-  // group must still take the reader to the latest message.
   it('preserves a reading bookmark across deferred work detail load and eviction', async () => {
     const rows = [row(0, 'user', 'Work'), thought(1), call(2), call(3)];
     let nextPageStarted!: () => void;
@@ -221,7 +208,6 @@ describe('remote history preserves original folding', () => {
       const lastStored = { ...saved, readingTail: storedWork };
       const liveReply = { ...row(5, 'assistant', 'Latest reply'), id: 'client-5', agentMeta: { isStreaming: true } };
       expect(shouldRestoreMobileReadingPosition(lastStored, window(cold.view, [...rows, liveReply]).readingTail)).toBe(false);
-      // Live clock clamping can give a new reply the same time as the folded tail.
       const clampedReply = { ...liveReply, createdAt: newTool.createdAt };
       const clampedTail = window(cold.view, [...rows, clampedReply]).readingTail;
       expect(clampedTail?.clientId).toBe(clampedReply.clientId);
@@ -235,8 +221,6 @@ describe('remote history preserves original folding', () => {
       } finally {
         echoed.view.setActive(false);
       }
-      // The mirror lacks the folded body. Handoff renders the clamped reply
-      // after the work even though the previous raw row is the old question.
       const earlyReply = { ...liveReply, createdAt: rows[0].createdAt };
       const sparse = window(cold.view, [rows[0], earlyReply], undefined, new Set([earlyReply.clientId]));
       expect(sparse.items.at(-1)).toMatchObject({ type: 'message', message: { source: { clientId: earlyReply.clientId } } });
@@ -250,12 +234,9 @@ describe('remote history preserves original folding', () => {
       } finally {
         persistedView.view.setActive(false);
       }
-      // The confirmed raw fallback also contains the original row before the live overlay.
       const rawFallback = harness(rows, false, true);
       expect(shouldRestoreMobileReadingPosition(lastStored, window(rawFallback.view, [...rows, liveReply]).readingTail)).toBe(false);
 
-      // A fresh collapsed host outline can see live work before the local
-      // mirror does. Compare both directions across the stored/live boundary.
       const liveThought = { ...thought(5), id: 'history-live:client-5' };
       rows.push(liveThought);
       await cold.view.refresh();
@@ -278,8 +259,6 @@ describe('remote history preserves original folding', () => {
     }
   });
 
-  // Unit regression #14561: a persistence echo assigns a host ID but must
-  // not invalidate the reading position saved while the same reply was live.
   it.each(['plain reply', 'folded work'] as const)(
     'keeps the live bookmark on persistence, but skips it after new %s', async (nextKind) => {
       const question = row(0, 'user', 'Work');
@@ -312,8 +291,6 @@ describe('remote history preserves original folding', () => {
     },
   );
 
-  // A range end can move when thinking finishes, with no new source row.
-  // Unit: hydrate that same live thought as a single folded source.
   it('does not mistake a completed thinking range for a newly appended message', async () => {
     const question = row(0, 'user', 'Work');
     const stored = { ...thought(1), content: { text: 'reasoning', finishedAt: 1_700_000_004_000 } };
@@ -338,8 +315,6 @@ describe('remote history preserves original folding', () => {
     }
   });
 
-  // Unit: ready history previously normalized old message bodies on every delta.
-  // Exercise the screen entry; stale/changed history must still invalidate reuse.
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {
     let reads = 0;
     const old = row(0, 'user', 'Earlier question');
@@ -373,7 +348,6 @@ describe('remote history preserves original folding', () => {
     expect(prefixCache.current).toBeNull();
     view.setActive(false);
   });
-  // #7081: the host outline must agree with raw grouping when progress directly precedes the final.
   it.each([false, true])('folds adjacent companion commentary after history takeover (lazy=%s)', async (lazy) => {
     const rows = [row(0, 'user', 'Work'),
       { ...row(1, 'assistant', 'Checking'), agentMeta: { assistantPhase: 'commentary' } },
@@ -386,8 +360,6 @@ describe('remote history preserves original folding', () => {
     expect(JSON.stringify(loaded.find(item => item.type === 'work_group'))).toContain('Checking');
     view.setActive(false);
   });
-  // Unit: a child inherits the transcript for the model but only its new turns
-  // belong on screen. Exercise real rendering with both eager and lazy work.
   it.each([false, true])('hides inherited work and messages in a side chat (lazy=%s)', async (lazy) => {
     const rows = [row(0, 'user', 'parent prompt'), thought(1), row(2, 'assistant', 'parent answer'),
       row(3, 'user', 'child question'), thought(4), row(5, 'assistant', 'child answer')];
@@ -400,9 +372,6 @@ describe('remote history preserves original folding', () => {
     expect(view.getSnapshot().items.length).toBeGreaterThan(3);
     view.setActive(false);
   });
-  // Unit: the ordinary-list projection lost the follow-up cutoff. Read and
-  // render real history pages with the host's promoted metadata and an ordinary
-  // task control. The older page crosses the cutoff exactly at the first turn.
   it.each([true, undefined] as const)('renders desktop-source history through paging and refresh (promoted=%s)', async (sideChatPromoted) => {
     const parent = row(0, 'user', 'Parent context');
     const question = row(1, 'user', 'First follow-up message');
@@ -436,9 +405,6 @@ describe('remote history preserves original folding', () => {
       view.setActive(false);
     }
   });
-  // Regression: mobile's companion projection used to flatten away deferred
-  // work after history takeover. Verify the production controller's expansion
-  // still reads the original thinking/tool rows and never hides a provider final.
   it.each(['final_answer', 'commentary'])('preserves companion %s and lazy work through history takeover and expansion', async (assistantPhase) => {
     const rows = [row(0, 'user', 'Work'),
       { ...row(1, 'assistant', 'First reply'), agentMeta: { assistantPhase } },
@@ -525,8 +491,6 @@ describe('remote history preserves original folding', () => {
     });
     const expected = ['message-client-0', 'message-client-1', 'message-client-2', 'message-client-3'];
     expect(render(sent).map((item) => item.key)).toEqual(expected);
-    // Durable push before the history refresh must replace the local body, not
-    // drop the row or append it after its response.
     const echo = row(2, 'user', 'Confirmed');
     expect(render(echo).map((item) => item.key)).toEqual(expected);
     rows.push(echo, row(3, 'assistant', 'Reply'));
@@ -684,8 +648,6 @@ it.each([true, false])('loads a folded subagent only on expansion while retainin
   view.setActive(false);
 });
 
-// Unit: existing history rendering tests bypassed the screen's source selection.
-// Minimal regression: distinct cached/raw answers with a previously warmed prefix.
 it.each([false, true])('selects visible rows without reading unused raw bodies (ready=%s)', async ready => {
   const { view } = harness([row(10, 'assistant', 'Cached answer')]);
   if (ready) await view.refresh();
@@ -715,9 +677,6 @@ it.each([false, true])('selects visible rows without reading unused raw bodies (
   view.setActive(false);
 });
 
-// Unit regression: the screen's real history/raw renderer must not duplicate a
-// live failure when a hidden continuation row follows its persisted record.
-// Existing tail-only tests did not cover this non-tail identity.
 it.each([false, true])('hides only the live error identity and restores history when cleared (history=%s)', async ready => {
   const rows = [row(0, 'user', 'Earlier request'),
     row(1, 'error', { message: 'No capacity' }),
@@ -738,11 +697,6 @@ it.each([false, true])('hides only the live error identity and restores history 
   } finally { view.setActive(false); }
 });
 
-// Unit regression (mid-work async & sync ask_user timeline placement and work duration):
-// Root cause: async ask_user stayed at T_ask before concurrent work while its reply row was
-// hidden, placeholder.createdAt used endedAtMs (doubling fallback duration), and boundaryTimestamp
-// used T_ask (counting human wait time into post-answer work). Existing tests did not exercise
-// ask_user across history-view-v1, raw fallback, and streaming prefix cache.
 it.each([
   { ready: true, delivery: 'steer' as const },
   { ready: true, delivery: 'enqueue' as const },
@@ -784,17 +738,13 @@ it.each([
     expect(summary.map((item) => item.type === 'message' ? `${item.kind}:${item.clientId}` : item.type))
       .toEqual(['user:u1', 'work_group', 'ask_user:ask1', 'work_group', 'assistant:a1']);
     const workGroups = result.items.filter((item) => item.type === 'work_group');
-    // Pre-answer work ends at 120s (not stretched across 180s human wait to 300s, and never doubled).
     expect(workGroups[0]?.type === 'work_group' ? workGroups[0].durationMs : undefined).toBe(120_000);
-    // Post-answer work starts at answer time (300s) and ends at final assistant (340s) = 40s.
     expect(workGroups[1]?.type === 'work_group' ? workGroups[1].durationMs : undefined).toBe(40_000);
   } finally {
     view.setActive(false);
   }
 });
 
-// Unit regression: sync mid-work question keeps two work folds around Q/A and excludes human wait
-// time from the post-answer work group, and streaming prefix cache does not split async pairs.
 it.each([true, false])('excludes human wait from post-answer work after sync ask_user (history=%s)', async (ready) => {
   const base = Date.parse('2026-09-08T00:00:00Z');
   const at = (sec: number) => new Date(base + sec * 1000).toISOString();
@@ -824,15 +774,12 @@ it.each([true, false])('excludes human wait from post-answer work after sync ask
     expect(result.items.map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : item.type))
       .toEqual(['user:u1', 'work_group', 'ask_user:ask1', 'work_group', 'assistant:a1']);
     expect(workGroups[0]?.type === 'work_group' ? workGroups[0].durationMs : undefined).toBe(120_000);
-    // 4-minute human wait (120s..360s) must not inflate the 30s post-answer work group.
     expect(workGroups[1]?.type === 'work_group' ? workGroups[1].durationMs : undefined).toBe(30_000);
   } finally {
     view.setActive(false);
   }
 });
 
-// Unit regression: streaming prefix cache must not split an answered async ask_user in the prefix
-// from its question-reply:answered: row in the active streaming tail.
 it('relocates an async ask_user when streaming prefix cache spans its reply', () => {
   const base = Date.parse('2026-09-08T00:00:00Z');
   const at = (sec: number) => new Date(base + sec * 1000).toISOString();
@@ -866,8 +813,6 @@ it('relocates an async ask_user when streaming prefix cache spans its reply', ()
     .map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : '');
   expect(ids).toEqual(['user:u0', 'assistant:a0', 'user:u1', 'assistant:proposal', 'ask_user:ask1', 'assistant:stream']);
 
-  // Also verify trusted-prefix invalidation when a cached history prefix holds an unpaired
-  // answered async ask_user and its question-reply:answered: arrives later in the streaming tail.
   const token = {};
   const cachedBeforeReply: RemoteMessage[] = [
     make('u0', 'user', '第一轮', 0),

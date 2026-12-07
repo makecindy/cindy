@@ -229,9 +229,6 @@ export function ProjectIcon({
   return <Folder size={size} strokeWidth={1.6} color="var(--text-primary)" />;
 }
 
-// Shared by list and settings previews: one host request per account/device/project.
-// Persistent disk cache (Main `projectIconCache`) handles cross-restart reuse; in-memory
-// Fresh automatic icons keep Main's expiry; unsuccessful refreshes use a short retry delay.
 const FAILURE_TTL_MS = 60_000;
 
 type IconValue = CachedAutomaticProjectIcon | string | null;

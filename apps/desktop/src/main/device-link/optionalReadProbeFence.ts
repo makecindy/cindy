@@ -22,11 +22,6 @@ export interface OptionalReadProbeFence {
   clearWindow(windowKey: string | number): void;
 }
 
-/**
- * 主进程侧可选只读单飞探测的 closeEpoch 围栏：
- * 当多窗口中窗口 A 触发 closeLink 翻代而窗口 B 的 leader 回包抢在 PEER_LINK_CLOSED 之前到达时，
- * 跟随者携带的 origin probe token 仍可在此被主进程权威拦截，杜绝跨 closeEpoch 重开已关闭链路。
- */
 export function createOptionalReadProbeFence(
   getCloseEpoch: (deviceId: string) => number,
 ): OptionalReadProbeFence {

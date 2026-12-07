@@ -62,7 +62,6 @@ it.each([undefined, 'remote'])('rejects hidden active sessions on %s', async (de
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// Local detail reads carry the stored JSON. Device Link projects the same Worker binding as an object.
 it.each([undefined, 'remote'])('keeps an execution-device Worker out of plugin navigation on %s', async device => {
   const { ports, session, request } = fixture();
   const lead = { leadDeviceId: 'desktop', leadSessionId: 'lead', workerLabel: 'reviewer', releasedAt: 1 };
@@ -80,8 +79,6 @@ it('distinguishes a missing remote session from an unavailable connection', asyn
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-// Unit coverage for the observe/history contract and engineering-conventions §8.1.
-// Navigation alone cannot show which computer supplied a status or which fields reached the plugin.
 describe('session-status', () => {
   const channel = 'local-db:sessions:get-many';
   const localRow = { id: 'session', status: 'idle' as const };
@@ -202,7 +199,6 @@ describe('session-status', () => {
     [{ code: 'CHANNEL_NOT_ALLOWED', message: `channel '${channel}' not allowed` }, 'PERMISSION_DENIED'],
     [new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'), 'PERMISSION_DENIED'],
     [{ code: 'ACCESS_REVOKED', message: 'access revoked by target device' }, 'PERMISSION_DENIED'],
-    // Device Link forwards the source status reader's account-switch error message in IPC_ERROR.
     [{ code: 'IPC_ERROR', message: 'PERMISSION_DENIED' }, 'PERMISSION_DENIED'],
     [new Error('[UNSUPPORTED_CAPABILITY] remote device does not support background links'), 'UNSUPPORTED_CAPABILITY'],
   ] as const)('maps %s to %s without retrying a preview read', async (error, code) => {

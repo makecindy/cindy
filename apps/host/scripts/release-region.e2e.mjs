@@ -1,18 +1,3 @@
-/**
- * Packaged acceptance for the Host's edition: one release per region (region-and-editions.md §2.4).
- * Separate from the unit suite: it needs one release of each region, built by scripts/build.mjs.
- *
- *   CINDY_TEST_HOST_RELEASE_CN=<cn release> CINDY_TEST_HOST_RELEASE_GLOBAL=<global release> \
- *     node scripts/release-region.e2e.mjs        (from apps/host)
- *
- * For each release, signed out, in a new empty profile and HOME (never a real profile):
- * - release.json and `cindy-host status --json` give its build region;
- * - the web client it serves is the renderer of that region, and boots with that region's voice input
- *   default language (zh-CN for cn, automatic for global), read by the packaged desktop module;
- * - started with CINDY_HOST_REGION naming the other edition, it refuses with HOST_REGION_MISMATCH and
- *   publishes no endpoint.
- * Takes about 10 s for both releases on an Apple Silicon Mac.
- */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -82,7 +67,6 @@ async function checkRelease(region, release) {
     assert.equal(status.code, 0, status.stderr);
     assert.equal(JSON.parse(status.stdout).region, region, 'status --json region');
 
-    // The local API token stands in for a paired browser (server.mjs isWebAuthorized); unpaired, / is the connect page.
     const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
     const page = await fetch(readHostEndpoint(profile).baseUrl + '/', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
     assert.equal(page.status, 200);

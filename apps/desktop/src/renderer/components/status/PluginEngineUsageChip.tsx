@@ -91,14 +91,6 @@ function renderSegmentedLabel(segments: React.ReactNode[]): React.ReactNode {
   ));
 }
 
-/**
- * Task status-bar quota chip for plugin engines, visually and behaviorally aligned with
- * `TodaySpendChip` (compact countdown + "剩余 XX%", vertical dividers, per-percent alert tint,
- * minute/second boundary ticks, reset-pending ellipsis, reset rollup/confetti, and shared
- * status-bar hover card exclusivity).
- *
- * Mounted only for the visible task. Its React key includes the account device and engine.
- */
 export function PluginEngineUsageChip({
   engineKey,
   providerId,
@@ -118,24 +110,17 @@ export function PluginEngineUsageChip({
   sessionInitialTokens = null,
   routingContext = null,
 }: {
-  /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
   mixedBalance?: RouteBalance | null;
   engineKey: string;
-  /** Task provider ID for usage attribution, including any host provider suffix. */
   providerId?: string | null;
   name?: string;
   deviceId: string | null;
   running: boolean;
-  /** Original task id. A borrowed engine namespaces it by the calling computer. */
   sessionId?: string;
-  /** Local task session id used to read session consumption & switch attribution for the hover card. */
   taskSessionId?: string;
   hosted?: boolean;
-  /** When this computer runs another computer's task, its binding is scoped to that computer. */
   hostedForDeviceId?: string;
-  /** Active (or next-message) model id, used to pick the matching quota window group. */
   modelId?: string | null;
-  /** Display name of `modelId`, used when the plugin did not attach `models[]` to windows. */
   modelName?: string | null;
   sessionInitialMoney?: RegionalMoney | null;
   sessionInitialCostUsd?: number | null;
@@ -176,15 +161,12 @@ export function PluginEngineUsageChip({
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
       setUsage(snapshot);
-      // A cold remote read can time out while the task computer is fetching its quota.
-      // Give that read one more chance without requiring a focus change or another turn.
       if (deviceId && !snapshot && !retriedMissingUsage) {
         retriedMissingUsage = true;
         timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
         return;
       }
       if (snapshot) retriedMissingUsage = false;
-      // One read after the nearest reset. An already elapsed window waits for a new user event.
       const resets =
         snapshot?.windows?.flatMap((row) =>
           row.resetsAt && row.resetsAt > Date.now() ? [row.resetsAt] : [],
@@ -220,8 +202,6 @@ export function PluginEngineUsageChip({
     [modelId, modelName],
   );
 
-  // Align with TodaySpendChip: select this model's applicable windows in shortest-to-longest order
-  // (e.g. 5h | weekly), retaining windows inside the reset-pending grace period.
   const chipWindows = useMemo<PluginChipWindowSegment[]>(() => {
     if (!usage?.windows?.length) return [];
     const selected = selectPluginWindowsForModel(usage.windows, modelRef, now, {
@@ -263,7 +243,6 @@ export function PluginEngineUsageChip({
   const rollupB = useQuotaResetRollup(windowSlotB);
   const rollupC = useQuotaResetRollup(windowSlotC);
 
-  // Popover state & status-bar exclusivity, matching TodaySpendChip verbatim.
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
@@ -377,7 +356,6 @@ export function PluginEngineUsageChip({
     [clearCloseTimer, clearOpenTimer],
   );
 
-  // Minute / final-minute second tick cadence aligned with TodaySpendChip.
   const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
   const resetsAtSignature = [
     ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
@@ -399,7 +377,6 @@ export function PluginEngineUsageChip({
     return () => window.clearTimeout(timer);
   }, [chipResetsAtMsList, popoverOpen, now]);
 
-  // Nudge refresh while any window is inside the reset-pending window.
   const hasPendingResetWindow = chipWindows.some((window) => window.resetPending);
   useEffect(() => {
     if (!hasPendingResetWindow) return;
@@ -461,7 +438,6 @@ export function PluginEngineUsageChip({
     };
   }, [taskSessionId, sessionUsage, sessionTokenTotal]);
 
-  // Confetti burst on full recovery, matching TodaySpendChip.
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);
@@ -539,7 +515,6 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
-  // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
   const chipSegments = mixed
     ? mixedBalanceSegments(mixed, t, now)
     : windowSegments.length > 0
@@ -549,7 +524,6 @@ export function PluginEngineUsageChip({
         : [t('quotaCard.resetPending')];
 
   const title = name || t('quotaCard.usageTitle');
-  // 混合余额时卡片最上面是路由一共剩多少，下面仍是正在用的这个引擎账号各窗口的余额。
   const baseAccount = pluginEngineUsageAccount(usage, {
     title: mixed ? t('modelGroups.balance.current') : title,
     now,

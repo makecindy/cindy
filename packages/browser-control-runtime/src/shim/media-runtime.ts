@@ -1,12 +1,3 @@
-/**
- * Shim: openclaw/plugin-sdk/media-runtime.
- *
- * Upstream uses `rastermill` (an OpenClaw image lib) + an OpenClaw media store.
- * We re-implement the small surface the browser core actually calls using
- * `sharp` (already a first-class dep in Cindy) for image ops, and plain fs
- * for media persistence. Image resize/metadata are standard, well-defined ops
- * (not security-sensitive). The media dir is the neutral scratch CONFIG_DIR.
- */
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -50,7 +41,6 @@ export function isImageProcessorUnavailableError(err: unknown): boolean {
   return err instanceof ImageProcessorUnavailableError;
 }
 
-/** Candidate max-side grid, mirrors upstream ordering (descending, deduped). */
 export function buildImageResizeSideGrid(maxSide: number, sideStart: number): number[] {
   return [sideStart, 1800, 1600, 1400, 1200, 1000, 800]
     .map((value) => Math.min(maxSide, value))
@@ -92,7 +82,6 @@ function mediaRoot(): string {
   return path.join(CONFIG_DIR, 'media');
 }
 
-/** Ensure the media scratch root exists. */
 export async function ensureMediaDir(): Promise<string> {
   const root = mediaRoot();
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -113,7 +102,6 @@ function extForContentType(contentType?: string): string {
   return 'bin';
 }
 
-/** Persist a media buffer under the scratch media dir; returns its path. */
 export async function saveMediaBuffer(
   buffer: Buffer,
   contentType?: string,

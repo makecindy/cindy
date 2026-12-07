@@ -6,8 +6,6 @@ import { isInputHandoffDisabledForSession } from '../input-handoff/botPolicy.js'
 import { t } from '../i18n.desktop.js';
 import { recoverGoogleAccount, type VerificationUi } from './antigravityVerification.js';
 
-// Encode only the issuer's HTTPS landing page. Google's login and all further verification
-// take place in the owner's browser, outside the task and its engine.
 async function qrPicture(url: string) {
   const png = await toBuffer(url, { width: 448, margin: 4 });
   const image = nativeImage.createFromBuffer(png);

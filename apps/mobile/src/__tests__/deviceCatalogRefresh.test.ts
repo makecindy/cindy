@@ -43,7 +43,6 @@ describe('catalog invalidation under a slow device link', () => {
     expect(readProviders).toHaveBeenCalledExactlyOnceWith('b');
     expect(readCapabilities.mock.calls.every(([id]) => id === 'b')).toBe(true);
     available = true;
-    // Recovery needs no second provider notification or picker remount.
     await vi.advanceTimersByTimeAsync(2000);
     expect(readProviders).toHaveBeenCalledWith('a');
     refresh.dispose();
@@ -58,7 +57,7 @@ describe('catalog invalidation under a slow device link', () => {
     refresh.notify('pending');
     refresh.notify('healthy');
     await vi.advanceTimersByTimeAsync(60000);
-    refresh.wake(); // Still unreadable: no RPC and no changed cache generation.
+    refresh.wake();
     expect(readProviders).toHaveBeenCalledExactlyOnceWith('healthy');
     const generation = cache.getDeviceProvidersGen('healthy');
     available = true;
@@ -79,7 +78,7 @@ describe('catalog invalidation under a slow device link', () => {
     const refresh = createDeviceCatalogRefresh({ readProviders, readCapabilities: async () => null,
       connectionEpoch: () => 1, canRead: () => available });
     refresh.notify('a');
-    vi.advanceTimersByTime(50); // Start gated runner without settling its promise.
+    vi.advanceTimersByTime(50);
     available = true;
     refresh.wake('a');
     await flush();
@@ -102,7 +101,6 @@ describe('catalog invalidation under a slow device link', () => {
     await flush();
     expect(readProviders).toHaveBeenCalledTimes(1);
     expect(readCapabilities).toHaveBeenCalledTimes(3);
-    // A mounted page joins the same capability read as the push refresh.
     const pageRead = vi.fn();
     const joined = caps.fetchAgentCapabilities('a', 'codex', pageRead);
     for (let i = 0; i < 10; i++) refresh.notify('a');
@@ -112,7 +110,7 @@ describe('catalog invalidation under a slow device link', () => {
     await flush();
     expect(published).not.toHaveBeenCalled();
     expect(cache.getDeviceFetchEpoch('a')).toBeUndefined();
-    expect(readProviders).toHaveBeenCalledTimes(1); // Whole batch still settling.
+    expect(readProviders).toHaveBeenCalledTimes(1);
     firstCaps.resolve(null);
     await joined;
     await flush();
@@ -287,7 +285,6 @@ describe('catalog invalidation under a slow device link', () => {
 
       available = false;
       refresh.suspend('a');
-      // User leaves the screen while disconnected.
       offConsumer();
       inFlight.resolve(catalog('stale-reply'));
       await flush();
@@ -323,9 +320,6 @@ describe('catalog invalidation under a slow device link', () => {
     try {
       refresh.notify('a', 'catalog');
       await flush();
-      // While the catalog refresh is waiting for the superseded read to settle,
-      // close the read gate and bump capability generation so read() rejects with
-      // internal 'Catalog refresh superseded'.
       available = false;
       caps.evictAgentCapabilitiesForDevice('a');
       oldRead.resolve(catalog('old'));

@@ -53,7 +53,6 @@ import {
 
 const log = createLogger('settings/AppearanceSection');
 
-/** IPC 错误码 → 专门文案；未列出的码落到通用 importFailed。 */
 const IMPORT_ERROR_KEYS: Record<string, string> = {
   THEME_UNSUPPORTED_FILE: 'settings.appearance.localThemes.importUnsupported',
   THEME_CONTRAST_UNSUPPORTED: 'settings.appearance.localThemes.importContrastUnsupported',
@@ -80,7 +79,6 @@ const CODE_FONT_PREVIEW_SAMPLE =
   '  `Hello, ${name}!`.repeat(n);\n' +
   'if (greet("AI", 0).length !== 0) throw new Error("oops");';
 
-/** 缩略图配色:取所选配色主题的真实 token,让三张预览随配色变化。 */
 interface ModePalette {
   canvas: string;
   sidebar: string;
@@ -91,7 +89,6 @@ interface ModePalette {
 }
 
 function modePalette(theme: Theme): ModePalette {
-  // 回退用同名语义角色的 CSS 变量,不写字面色值(所选主题缺项时跟随当前全局主题)。
   const value = (id: string) => resolveThemeValue(theme, id) ?? `var(--${id})`;
   return {
     canvas: value('surface'),
@@ -103,7 +100,6 @@ function modePalette(theme: Theme): ModePalette {
   };
 }
 
-/** 一张迷你 Cindy 窗口:左侧栏、右上用户消息、几行回复、底部输入框与发送键。 */
 function ModeThumbnail({ palette }: { palette: ModePalette }) {
   const bar = 'absolute h-[2px] rounded-full';
   return (
@@ -163,14 +159,9 @@ interface ThemeCardProps {
   isSelected: boolean;
   onClick: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
-  /** 当前主题只有一种方案时，显示模式不可选。 */
   disabled?: boolean;
 }
 
-/**
- * 显示模式缩略图:外圈 12px(2px 描边 + 2px 间隙)与内图 8px 同心;选中态外圈用
- * 现有 preview-border-active,未选中透明、悬停时显出普通描边。「跟随系统」左浅右深。
- */
 function ThemeCard({
   value,
   label,
@@ -232,10 +223,6 @@ function ThemeCard({
   );
 }
 
-/**
- * 本地主题工具按钮 —— icon-only 方钮（36×36），hover 出 tooltip 显示文案。
- * 三个动作（新建副本 / 打开目录 / 刷新）统一描边样式、同色图标，主次靠分组而非配色区分。
- */
 function LocalThemeIconButton({
   icon: Icon,
   label,
@@ -268,7 +255,6 @@ interface FamilyDropdownProps {
   selectedId: string;
   onSelect: (familyId: string) => void;
   getLabel: (family: ThemeFamily) => string;
-  /** 只有浅色或只有深色方案的主题，在名称后标注「仅浅色 / 仅深色」。 */
   getVariantBadge: (family: ThemeFamily) => string | null;
 }
 
@@ -287,10 +273,6 @@ function VariantBadge({ text }: { text: string | null }) {
   );
 }
 
-/**
- * 主题选择:一行设置——左侧名称,右侧与「显示语言」同款的胶囊下拉(Radix Select,
- * 同尺寸、同展开面板与选中样式)。单方案主题在名称后标「仅浅色 / 仅深色」。
- */
 function FamilyDropdown({
   label,
   ariaLabel,
@@ -444,7 +426,6 @@ export function AppearanceSection() {
       toast.error(t('settings.appearance.localThemes.exportFailed', { error: result.error }));
       return;
     }
-    // openDir 失败只 log,不退化 success toast — 文件已落盘是主要事实
     const [, openResult] = await Promise.all([
       refreshLocalThemes(),
       window.electronAPI.localThemes.openDir(),
@@ -546,12 +527,9 @@ export function AppearanceSection() {
     setUiSizeInput(String(uiSize));
   }, [uiSize, uiSizeInput, setUiSize]);
 
-  // 三张缩略图按所选配色的浅 / 深方案上色;配色缺某一方案时用另一方案(此时模式已锁定)。
   const lightPalette = modePalette(resolveFamilyVariant(selectedFamily.id, 'light').theme);
   const darkPalette = modePalette(resolveFamilyVariant(selectedFamily.id, 'dark').theme);
 
-  // 只有一种方案的主题:显示模式固定为该方案,模式卡片只读并按实际显示选中;
-  // 用户保存的显示模式不改,换回双方案主题后照旧生效。
   const lockedType = singleVariantType(selectedFamily);
   const modeSelected = (option: ThemeOption) =>
     lockedType ? option === lockedType : theme === option;
@@ -560,11 +538,8 @@ export function AppearanceSection() {
     return only ? t(`settings.appearance.singleVariant.${only}Only`) : null;
   };
 
-  // 「外观」已是独立分区,页内不再重复页名;按主题 / 壁纸 / 字体 / 侧边栏与面板分节,
-  // 每节标题在卡片外,卡片内是带分割线的设置行(settings-rows)。
   return (
     <div className="flex flex-col gap-6">
-      {/* 页面标题:比各节标题(16px)高一级,标题段 20px / 1.3 */}
       <h2 className={SETTINGS_PAGE_TITLE_CLASS}>
         {t('settings.appearance.title')}
       </h2>
@@ -574,7 +549,6 @@ export function AppearanceSection() {
           id="settings-search-target-appearance-theme"
           aria-label={t(appearanceSettings.themeLabel.titleKey)}
         >
-          {/* 主题卡片紧接页面标题,不再另设节标题 */}
           <SettingsCard id={appearanceSettings.themeLabel.targetId}>
             <FamilyDropdown
               label={t(appearanceSettings.themeLabel.titleKey)}
@@ -586,7 +560,6 @@ export function AppearanceSection() {
               getVariantBadge={getVariantBadge}
             />
 
-            {/* Appearance mode — 主题决定可用方案,故排在主题之后;左名称、右缩略图 */}
             <SettingsRow
               className="cindy-segmented-row"
               title={<span id={appearanceSettings.modeLabel.targetId}>{t(appearanceSettings.modeLabel.titleKey)}</span>}
@@ -877,8 +850,6 @@ export function AppearanceSection() {
           </SettingsCard>
         </SettingsSection>
 
-        {/* Sidebar view modes — 置顶段(三态) / 主列表(两态)分离(sidebar-redesign B 期)。
-          独立卡片，沿用 NotificationSection 的 label+hint+Switch 行模式。 */}
         <SettingsSection
           id={appearanceSettings.sidebar.targetId}
           headingLevel={3}

@@ -1,9 +1,3 @@
-/**
- * 中转加入申请的窗口宿主(做法同 `ProviderShareGlobalHost`):主窗口在任何页面都逐条弹审批,
- * 副窗口只显示中转页「处理」手动打开的那条。× / Esc = 稍后处理,申请留在中转那一行里。
- *
- * 申请由 main 在分享链接有效期内轮询中转得到,随 CHANGED 推送过来;这里不另起轮询。
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SelfHostedRelayState } from '../../../shared/selfHostedRelay';
@@ -12,11 +6,9 @@ import { closeRelayApproval, useRelayApprovalSelection } from './relayApprovalSt
 import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState';
 
 export function RelayShareGlobalHost({ manualOnly = false }: { manualOnly?: boolean }) {
-  // 协议更新确认挡着时保留待审队列、暂不弹窗,确认后再显示(见 legalTermsGateState)。
   const legalTermsGateBlocking = useLegalTermsGateBlocking();
   const [state, setState] = useState<SelfHostedRelayState | null>(null);
   const selection = useRelayApprovalSelection();
-  // 本次运行已排过队的申请:main 每轮都会推送全部待处理申请,不重复弹。
   const queuedRef = useRef(new Set<string>());
   const [queue, setQueue] = useState<readonly string[]>([]);
 
@@ -52,13 +44,11 @@ export function RelayShareGlobalHost({ manualOnly = false }: { manualOnly?: bool
   const selectedId = selection?.requestId;
   useEffect(() => {
     if (!selectedId) return;
-    // 手动打开的也算本次运行弹过:之后的推送不再把它排进自动队列。
     queuedRef.current.add(selectedId);
     setQueue((items) => items.filter((id) => id !== selectedId));
   }, [selectedId]);
 
   const selected = selectedId ? pending.find((item) => item.requestId === selectedId) ?? null : null;
-  // 手动打开的申请已不在(过期、被撤回或已处理):撤掉这次打开。
   useEffect(() => {
     if (selectedId && state && !selected) closeRelayApproval(selectedId);
   }, [selectedId, selected, state]);

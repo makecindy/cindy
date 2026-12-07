@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// SVG files formerly opened as XML. Browser integration checks real decoding,
-// default visibility and source switching, which jsdom cannot establish.
 export default {
   name: 'svg-file-preview',
   entry: './fixture.tsx',
@@ -21,8 +19,6 @@ export default {
       await scroller.evaluate(el => { el.scrollTop = 1500; el.dispatchEvent(new Event('scroll')); });
       await page.waitForFunction(() => document.querySelector('.cm-scroller')?.scrollTop > 1400);
       await page.getByRole('button', { name: 'Reopen SVG', exact: true }).click();
-      // Restoration completes after eight animation frames. Stay in image mode
-      // longer than that before revealing the editor, as a reader would.
       await page.evaluate(() => new Promise(resolve => {
         let frames = 16;
         const tick = () => --frames ? requestAnimationFrame(tick) : resolve();

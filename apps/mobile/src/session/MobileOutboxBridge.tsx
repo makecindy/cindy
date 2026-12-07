@@ -75,7 +75,6 @@ import {
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
 
-/** Runs only while the OS gives the app execution time; foreground/reconnect resume the same ledger. */
 export function MobileOutboxBridge() {
   const auth = useAuth();
   const link = useDeviceLink();
@@ -107,7 +106,6 @@ export function MobileOutboxBridge() {
     try {
       initializeComposerAttachmentStage();
     } catch {
-      // A later retain retries before writing; stage cleanup must not block existing outbox delivery.
     }
     let active = true;
     const isCurrent = () =>
@@ -121,12 +119,8 @@ export function MobileOutboxBridge() {
     const needsReconciliation = (record: DurableOutboxRecord) =>
       outboxNeedsReconciliation(record,
         findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
-    // A Host can support durable input for only some tasks. Reuse evidence from
-    // this task and connection when its clear boundary is also known.
     const durableTasks = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
-    // What a host answered belongs to the connection it answered on: a host that
-    // restarted or was replaced by an older build must be asked again.
     const connectionEpochFor = (deviceId: string) =>
       latest.current.link.getConnectionEpoch?.(deviceId)
       ?? latest.current.link.getConnectionState?.(deviceId).connectionEpoch
@@ -172,8 +166,6 @@ export function MobileOutboxBridge() {
         localNetworkStatus: localNetworkStore.getSnapshot().status,
         isDeviceUnresponsive: unresponsiveDevicesStore.has,
       }),
-      // The list owns an in-flight archive/delete. Avoid delivering the first
-      // input (which would unarchive its task) while that write is settling.
       isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
@@ -367,7 +359,6 @@ export function MobileOutboxBridge() {
         await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
         guard();
       },
-      // A later projection can confirm delivery even if the enqueue reply was lost.
       accepted: async (record) => {
         endOutboxBackgroundSend(record);
       },
@@ -383,10 +374,7 @@ export function MobileOutboxBridge() {
           },
         );
         endOutboxBackgroundSend(r);
-        // An automatic first-message delivery must not undo a later archive.
         if (r.creation) return projection;
-        // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
-        // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(
           r.item.sessionId,
           r.deviceId,
@@ -485,7 +473,6 @@ export function MobileOutboxBridge() {
         scheduled = false;
         if (!isCurrent()) return;
         messageLeases.refresh();
-        // User cancellation can settle a record outside the delivery runner.
         for (const record of mobileDurableOutbox.getSnapshot()) {
           if (record.cleanupOutcome === "cancelled") {
             endNewSessionBackgroundDelivery(record);
@@ -499,7 +486,6 @@ export function MobileOutboxBridge() {
       .activate(accountId)
       .then(() => {
         if (!isCurrent()) return;
-        // New file copies await this same sweep in retainOutboxFile.
         void initializeOutboxFiles().catch(() => undefined);
         run();
       })
@@ -546,8 +532,6 @@ export function MobileOutboxBridge() {
       messageLeases.dispose();
     };
   }, [accountId, owner]);
-  // Remember texts still on the way when the user leaves, including one saved
-  // just after Home from the editor's hidden snapshot.
   useEffect(() => {
     const sync = () => syncOutboxLeftInBackground(getCurrentMobileOutboxRecords(), AppState.currentState === "background");
     sync();

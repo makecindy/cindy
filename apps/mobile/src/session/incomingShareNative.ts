@@ -21,7 +21,6 @@ const unfilteredLegacyPayloads = new WeakMap<SharePayload[], SharePayload[]>();
 const confirmedEmptyReads = new WeakSet<SharePayload[]>();
 const cancelledShares = new WeakSet<SharePayload[]>();
 
-/** Filtered payloads are for display, not for identifying a legacy snapshot. */
 export function getUnfilteredLegacyPayloads(payloads: SharePayload[]): SharePayload[] {
   return unfilteredLegacyPayloads.get(payloads) ?? payloads;
 }
@@ -70,8 +69,6 @@ function describeNativeError(error: unknown): string {
 }
 
 function bestEffortClearRawSnapshot(snapshot: string): void {
-  // Self-healing must never write or retire an account fence. Compare only
-  // against the captured bytes, even when waiting for the native lock.
   try {
     native?.clearSnapshot(snapshot);
   } catch {
@@ -79,7 +76,6 @@ function bestEffortClearRawSnapshot(snapshot: string): void {
   }
 }
 
-/** Account-boundary or user-cancel discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {
@@ -93,8 +89,6 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
       rejectedSnapshot = null;
       return;
     } catch (error) {
-      // Lock contention on the App Group still persisted the tombstone; finish clearing off the JS
-      // thread only while this exact tombstone remains active so newer account fences stay intact.
       if (native.completeDiscardSnapshotAsync) {
         void Promise.resolve(native.completeDiscardSnapshotAsync(snapshot))
           .then((cleared) => { if (cleared && rejectedSnapshot === snapshot) rejectedSnapshot = null; })
@@ -116,14 +110,10 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
   }
 }
 
-/** Account changed while the App Group was unreadable: fence its next snapshot. */
 export function rejectUnreadableSharedPayloads(): void {
   native?.rejectUnreadableSnapshot?.();
 }
 
-/** Only discard a managed copy when a successful directory listing proves it is gone.
- * File.exists alone also returns false for inaccessible files (e.g. device protection).
- */
 function isMissingShareCopy(uri: string): boolean {
   const match = /^(file:\/\/.*)\/(cindy-share-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/([^/]+)$/i.exec(uri);
   if (!match) return false;
@@ -136,7 +126,6 @@ function isMissingShareCopy(uri: string): boolean {
     const decodedUri = decodeURIComponent(uri);
     return !entries.some((entry) => decodeURIComponent(entry.uri) === decodedUri);
   } catch {
-    // An unreadable container is not proof of deletion; preserve the share.
     return false;
   }
 }
@@ -145,24 +134,21 @@ export function getSharedPayloads(): SharePayload[] {
   return parseSnapshot(native?.readSnapshot());
 }
 
-/** Routine receipt waits off the JS thread; old installed binaries keep working. */
 export async function getSharedPayloadsAsync(): Promise<SharePayload[]> {
   const owner = getMobileAuthOwner();
   const snapshot = native?.readSnapshotAsync ? await native.readSnapshotAsync() : native?.readSnapshot();
-  // Parsing may itself clean up a corrupt or empty snapshot.
   return isMobileAuthOwnerCurrent(owner) ? parseSnapshot(snapshot) : [];
 }
 
 function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   if (!snapshot) { rejectedSnapshot = null; return confirmedEmptyRead(); }
   if (snapshot === rejectedSnapshot) {
-    // Fence before filtering deleted files: surviving text is still old content.
     try {
       if (native?.clearSnapshot(snapshot)) {
         rejectedSnapshot = null;
         return confirmedEmptyRead();
       }
-    } catch { /* Retry on refresh. */ }
+    } catch { }
     return [];
   }
   rejectedSnapshot = null;
@@ -211,11 +197,10 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   if (payloads.length === 0) {
     if (rawItems.length === 0) confirmedEmptyReads.add(payloads);
     else {
-      // A filtered snapshot is not an empty slot until native acknowledges it.
       try {
         clearSharedPayloads(payloads);
         confirmedEmptyReads.add(payloads);
-      } catch { /* Diagnosed by the adapter below. */ }
+      } catch { }
     }
   }
   return payloads;
@@ -242,8 +227,6 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
   }
   try {
     if (native?.clearSnapshot(snapshot)) return;
-    // False normally means a newer share replaced this one. Check whether the
-    // extension marked this exact batch cancelled before allowing handoff.
     const current = native?.readSnapshot();
     if (current !== snapshot) {
       if (isCancelledSnapshotFor(current, shareIds.get(expected))) {
@@ -256,12 +239,9 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     if (error instanceof Error && error.message === 'INCOMING_SHARE_CANCELLED') throw error;
     mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
-  // Never hand off an unacknowledged batch or mutate individual copies: a partial
-  // filesystem fallback could hide unclaimed files after a failed rollback.
   throw new Error('INCOMING_SHARE_ACK_FAILED');
 }
 
-/** Async acknowledgement waits on the cross-process lock off the JS thread, avoiding transient EWOULDBLOCK. */
 export async function clearSharedPayloadsAsync(expected: SharePayload[]): Promise<void> {
   const snapshot = snapshots.get(expected);
   if (snapshot === undefined) {

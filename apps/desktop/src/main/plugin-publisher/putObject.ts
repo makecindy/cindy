@@ -1,16 +1,3 @@
-/**
- * Streaming raw PUT of a local file to a trusted pre-signed URL.
- *
- * Must carry the two signed headers exactly as issued. Content-Length is not
- * signed and must be set precisely. Do not use outboundFetch: its proxy path
- * buffers the whole body. 3xx is rejected because a consumed stream cannot
- * be replayed by following Location. 3xx is refused (`maxRedirections: 0`)
- * and treated as retry_same_url because the PUT did not execute a write.
- *
- * `bytesSent` is bytes queued into the Transform, not bytes acknowledged by
- * OSS. That bias is conservative: abort after enqueue may commit and then
- * see UPLOAD_OBJECT_MISSING, never overwrite or double-publish.
- */
 import type { FileHandle } from 'node:fs/promises';
 import { Transform, type Readable } from 'node:stream';
 import { request, type Dispatcher } from 'undici';
@@ -134,7 +121,6 @@ export async function putLocalFile(
       ((url, init) =>
         request(url, {
           ...init,
-          // Streamed bodies cannot be replayed; refuse OSS 3xx instead of following.
           maxRedirections: 0,
         } as Parameters<typeof request>[1]));
     const response = await requestImpl(options.putUrl, {
@@ -159,7 +145,6 @@ export async function putLocalFile(
       );
     }
     if (status === 409) {
-      // x-oss-forbid-overwrite hit: the object is already there. Commit.
       return { bytesSent: options.sizeBytes };
     }
     if (status === 200) return { bytesSent };

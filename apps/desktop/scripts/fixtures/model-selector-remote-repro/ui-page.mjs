@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Browser-tier regression for duplicate source rails when remotely viewing a task.
-// The former performance/group fixtures do not cover equivalent account records.
-// Minimal input: two target records with equal verified account keys and models,
-// plus a distinct viewer catalog. Observe both the rail and selectable model rows.
-// Only host catalog data is replaced. Production filtering and rail rendering stay real.
 export default {
   name: 'model-selector-remote-repro', entry: './fixture.tsx', viewport: { width: 780, height: 650 },
   real: 'Production ModelSelector, draft-model loading gate, and source-folding/rail rendering',

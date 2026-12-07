@@ -1,19 +1,3 @@
-/**
- * The fixed baseline session. One run per controller profile, four measured stages
- * (plus `connect` stages that are reported separately):
- *
- *  1. open_long_task  — cold open of a 10-turn task (no local cache on the controller).
- *  2. live_turn       — the host runs one turn on that open task: text stream, five
- *                       tool calls and one 1.05 MiB tool result.
- *  3. reconnect       — the controller loses its network, the host finishes a short
- *                       turn meanwhile, the controller reconnects and catches up.
- *  4. sidebar_refresh — a freshly started controller loads the task list and reads
- *                       ahead the five most recent histories.
- *
- * Controller request sequences are scripted from the cited controller code; history
- * reads, debouncing and work patches run through the real shared HistoryViewController,
- * and Mobile reconnect uses the real Mobile recovery core.
- */
 import {
   MAKER_EVENT_BATCH_CHANNEL,
   PeerRecoveryScheduler,
@@ -62,27 +46,7 @@ import type { ControllerProfile } from './profiles';
 import type { WireMeter } from './wireMeter';
 
 export const STAGES = ['open_long_task', 'live_turn', 'reconnect', 'sidebar_refresh'] as const;
-/**
- * Added in scenario v2, after the v1 stages so v1 numbers stay comparable:
- *  5. live_turn_tool_results  — a turn whose ordinary-size tool results are not
- *                               deferred (Edit / Write / TodoWrite / Agent / plugin call /
- *                               a failed command), i.e. they ride maker:event and
- *                               messages:created, including Mobile's 8 KB preview.
- *  6. expand_work_groups      — expand a folded history group, collapse it, then expand
- *                               the live turn's group holding the 1.05 MiB result.
- *  7. live_turn_with_expanded — another live turn while that completed group stays expanded.
- */
 export const EXTRA_STAGES = ['live_turn_tool_results', 'expand_work_groups', 'live_turn_with_expanded'] as const;
-/**
- * Added in scenario v3 (sidebar repeat reads; earlier stages unchanged). Each runs on a
- * controller that has already read the list once in the same process, so list deltas,
- * notModified and read-ahead skipping can show up:
- *  - phone:   backgrounded past the stop grace (client.stop() keeping the result cache, as in
- *             production; TRANSFER_BASELINE_PHONE_STOP_RETAIN=0 for a plain stop), foregrounded,
- *             list re-read, with the list unchanged and with one task changed meanwhile;
- *  - desktop: periodic reconcile with the list unchanged and with one task changed.
- * Each also runs against a 200-task list, with LIST_SCALE_SUFFIX appended to its name.
- */
 export const LIST_REPEAT_STAGES = {
   phone: ['foreground_list_unchanged', 'foreground_list_changed'],
   desktop: ['reconcile_list_unchanged', 'reconcile_list_changed'],
@@ -90,42 +54,11 @@ export const LIST_REPEAT_STAGES = {
 export const LIST_REPEAT_SETUP_STAGES = ['v3_connect', 'v3_list_first', 'v3_tick_first'] as const;
 export const LIST_SCALE_SUFFIX = '.rows200';
 
-/** Stage names with their list-scale variants, in report order. */
 export function withListScale(names: readonly string[]): string[] {
   return names.flatMap((name) => [name, `${name}${LIST_SCALE_SUFFIX}`]);
 }
-/**
- * Added in scenario v4 (earlier stages unchanged), on their own host, in this order on one
- * controller that started on Home (list + read-ahead) and then opened the long task:
- *  - reconnect_after_prefetch:        reconnect with the read-ahead record kept, as the real
- *                                     App does in one process (unchanged tasks are skipped);
- *  - reconnect_after_prefetch_noskip: the same again with the record ignored, i.e. what those
- *                                     five pages cost when re-read (see session:<id> breakdown);
- *  - reconnect_after_long_turn:       while offline the host finishes a whole long turn with
- *                                     ordinary-size tool results, then the controller catches up;
- *  - live_turn_expanded_running:      the controller expands the running work group, then the
- *                                     host publishes a 1.05 MiB result (production shape).
- */
-// v4 also paces every watched live turn in steps (HostTurnHooks.step): live_turn,
-// live_turn_tool_results, live_turn_with_expanded and live_turn_expanded_running change
-// numbers from v3 and become deterministic; all other earlier stages are unchanged.
 export const V4_STAGES = ['reconnect_after_prefetch', 'reconnect_after_prefetch_noskip', 'reconnect_after_long_turn', 'live_turn_expanded_running'] as const;
 export const V4_SETUP_STAGES = ['v4_connect', 'v4_home', 'v4_open'] as const;
-/**
- * Added in scenario v5 (earlier stages unchanged), on a fresh host with rich non-empty
- * fixtures and the `inflight-weak` network profile (~1000 ms RTT, 28 KiB/s via LinkShaper):
- *  - weak_net_cold_boot:            cold start across the 6 high-traffic channels exposed on
- *                                   the 2026-12-07 flight (schedule index ~230 KiB, 4 project
- *                                   auto-icons ~200 KiB PNG each, composer plugin catalog ~830 KiB,
- *                                   remote-resources `plugins`/`teammates`/`bot-groups` ~820 KiB,
- *                                   remote-desktop capabilities+screens, concurrent model-catalog reads);
- *  - weak_net_warm_unchanged:       warm secondary pull on the same controller (invokes hitting
- *                                   `notModified` vs repeated screens polling & model-catalog reads);
- *  - weak_net_warm_changed:         warm secondary pull after a minimal 1-item host mutation
- *                                   (highlights full resend vs Desktop `iconRefs` reuse on main);
- *  - weak_net_reconnect_retransmit: weak-net disconnect/reconnect burst with deterministic
- *                                   downlink frame drop triggering real reliable retransmits.
- */
 export const V5_WEAK_NET_STAGES = [
   'weak_net_cold_boot',
   'weak_net_warm_unchanged',
@@ -135,9 +68,7 @@ export const V5_WEAK_NET_STAGES = [
 export const V5_WEAK_NET_SETUP_STAGES = ['v5_connect'] as const;
 export const SCENARIO_VERSION = 5;
 
-/** Longest quiet gap inside a stage: host notice (500 ms) / Desktop repair debounce (1.5 s). */
 const SETTLE_IDLE_MS = 2_200;
-/** Direct invoke stages (v5) have no 1.5 s history repair timer; settle once reliable queues & shaper drain. */
 const WEAK_NET_SETTLE_IDLE_MS = 600;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -146,11 +77,8 @@ export interface ScenarioEnv {
   meter: WireMeter;
   wsUrl: string;
   credentials: Map<string, string>;
-  /** Optional deterministic LinkShaper active on the controller socket. */
   shaper?: LinkShaper;
-  /** Optional controller timing overrides (e.g. scaled retry interval under LinkShaper). */
   controllerTiming?: Partial<DeviceLinkTiming>;
-  /** Per-request transfer fields stripped from controller invokes (switches.ts). */
   dropTransfer?: readonly string[];
 }
 
@@ -186,21 +114,13 @@ async function until(check: () => boolean, label: string, timeoutMs = 30_000): P
   }
 }
 
-// ─── host turn generator ────────────────────────────────────────────────────
-
 let liveRow = 0;
 const liveId = (kind: string) => fixtureId(`live${kind}`, ++liveRow);
 let liveClock = FIXTURE_EPOCH + 60_000;
 const nextAt = () => (liveClock += 1_000);
 
-/** The large live tool result: T3's 1.05 MiB fresh-turn result. */
 export const LIVE_LARGE_RESULT_BYTES = Math.round(1.05 * 1024 * 1024);
 
-/**
- * One Agent turn as the main process publishes it: maker:event for every streamed
- * piece (register.ts:26153 payload shape), rows persisted through createMessage.
- */
-/** Turn start as the main process publishes it (register.ts:6094 status, maker:event, user row). */
 async function beginTurn(host: BaselineHost, sessionId: string, userText: string): Promise<void> {
   host.setRunning(sessionId, true);
   host.broadcast('maker:status-changed', { sessionId, status: 'running' });
@@ -208,7 +128,6 @@ async function beginTurn(host: BaselineHost, sessionId: string, userText: string
   await host.persist(sessionId, { clientId: liveId('u'), role: 'user', content: { text: userText, images: [], files: [] }, toolUseId: null, createdAt: nextAt() });
 }
 
-/** Streamed answer, final text, completed assistant row, done, idle, list patch. */
 async function finishTurn(host: BaselineHost, sessionId: string, answer: string, textDeltas: number): Promise<void> {
   const answerId = liveId('a');
   const step = Math.ceil(answer.length / textDeltas);
@@ -224,23 +143,9 @@ async function finishTurn(host: BaselineHost, sessionId: string, answer: string,
   host.patchSession(sessionId, { lastTurnEndedAt: liveClock, updatedAt: liveClock });
 }
 
-/**
- * One Agent turn as the main process publishes it: maker:event for every streamed
- * piece (register.ts:26153 payload shape), rows persisted through createMessage.
- * v1 stages publish tool_result_full without resolvedContent. Returns the createdAt of
- * the large result row when the shape has one.
- */
 interface HostTurnHooks {
-  /** Publish tool results in the production shape (with resolvedContent); v1/v2 turns omit it. */
   resolvedContent?: boolean;
-  /** Runs after the large tool has started and before its result is published. */
   beforeLargeResult?: () => Promise<void>;
-  /**
-   * Scenario v4 pacing for a watched turn: after each step (user message, thinking, each tool,
-   * the answer) wait until the controller's debounced reads have run and the link is quiet.
-   * Every read then sees a whole step, so the run no longer depends on millisecond races
-   * between host writes and controller timers. Offline turns pass none.
-   */
   step?: () => Promise<void>;
 }
 
@@ -287,12 +192,6 @@ const EXPANDED_TURN = { ...LONG_TURN, largeResultBytes: 0, textDeltas: 40 };
 
 interface VisibleTool { toolName: string; input: Record<string, unknown>; result: string; isError?: boolean }
 
-/**
- * Ordinary-size results that history-view controllers still receive live: tools that
- * isHistoryDetailTool excludes (packages/maker-shared/src/historyViewProjection.ts:29)
- * and a failed command (isError bypasses deferral, historyViewPush.ts isDeferredHistoryPush).
- * Sizes span a few hundred bytes to 12 KB, so the 8 KB Mobile preview cut is exercised.
- */
 function visibleTools(random: () => number): VisibleTool[] {
   const editSnippet = codeText(random, 1_536);
   return [
@@ -311,7 +210,6 @@ function visibleTools(random: () => number): VisibleTool[] {
   ];
 }
 
-/** A turn with ordinary-size visible results, published with the production payload: event + persistId + resolvedContent. */
 async function runToolResultsTurn(host: BaselineHost, sessionId: string, seed: number, step?: () => Promise<void>): Promise<void> {
   const random = createRandom(seed);
   await beginTurn(host, sessionId, zhProse(random, 120));
@@ -323,7 +221,6 @@ async function runToolResultsTurn(host: BaselineHost, sessionId: string, seed: n
     await host.persist(sessionId, { clientId: liveId('tu'), role: 'tool_use', content: { toolUseId, toolName: tool.toolName, input: tool.input }, toolUseId, createdAt: nextAt() });
     await sleep(150);
     const resultId = liveId('tr');
-    // messagePersistBroadcaster.ts markFailedToolResultText + onToolResultFullEvent: resolvedContent is the full text.
     const fullText = tool.isError ? `<tool_use_error>${tool.result}</tool_use_error>` : tool.result;
     host.broadcast('maker:event', {
       sessionId,
@@ -338,13 +235,6 @@ async function runToolResultsTurn(host: BaselineHost, sessionId: string, seed: n
   await finishTurn(host, sessionId, zhProse(random, 600), 20);
 }
 
-// ─── controller behavior ────────────────────────────────────────────────────
-
-/**
- * The Mobile recovery core (apps/mobile/src/device-link/rehydrate.ts, topicRegistry.ts)
- * is loaded at run time: Mobile's `@/` path alias cannot share one TypeScript program
- * with Desktop's, so only the surface used here is typed.
- */
 interface MobileRehydrateStep { capturedPresenceEpoch: number; capturedResponseEvidenceEpoch: number; request: Promise<unknown> }
 interface MobileRecoveryCore {
   rehydrateDeviceLinkPeer(plan: unknown, deps: {
@@ -390,7 +280,6 @@ function pushes(controller: BaselineController, handler: (channel: string, paylo
   });
 }
 
-/** Mobile task screen push reactions: DeviceLinkContext.tsx:2296-2317. */
 function wirePhoneTask(controller: BaselineController, view: HistoryViewController<HistoryMessageSource>, sessionId: string): () => void {
   return pushes(controller, (channel, payload) => {
     if ((payload as { sessionId?: unknown } | null)?.sessionId !== sessionId) return;
@@ -400,7 +289,6 @@ function wirePhoneTask(controller: BaselineController, view: HistoryViewControll
   });
 }
 
-/** Desktop task push reactions: makerChatStore.ts:9468-9476, 7793-7813, 13360-13394; useRemoteSessionSync.ts:131-140. */
 function wireDesktopTask(controller: BaselineController, view: HistoryViewController<HistoryMessageSource>, sessionId: string): () => void {
   let repairTimer: ReturnType<typeof setTimeout> | null = null;
   let lastNoticeAt = 0;
@@ -448,7 +336,6 @@ function wireDesktopTask(controller: BaselineController, view: HistoryViewContro
   };
 }
 
-/** Mobile `syncSession` reads on open: [sessionId].tsx:4096-4118 plus goal status on focus (:8944-8961). */
 async function openPhoneTask(controller: BaselineController, sessionId: string): Promise<OpenTask> {
   await controller.subscribe([`session:${sessionId}`]);
   const view = controller.createHistoryView(sessionId);
@@ -464,7 +351,6 @@ async function openPhoneTask(controller: BaselineController, sessionId: string):
   return { view, off };
 }
 
-/** Desktop `ensureInitialMessages` + content recovery: makerChatStore.ts:12504+, useRemoteSessionSync.ts:389-391, older page :12972. */
 async function openDesktopTask(controller: BaselineController, sessionId: string): Promise<OpenTask> {
   const view = controller.createHistoryView(sessionId);
   const off = wireDesktopTask(controller, view, sessionId);
@@ -496,17 +382,11 @@ async function expandAndLoad(view: HistoryViewController<HistoryMessageSource>, 
   }, `details of ${key}`);
 }
 
-/**
- * The user expands an older folded group (historyViewRender.ts:178 toggle → setExpanded),
- * collapses it again, then expands the group holding the 1.05 MiB result. Both
- * controllers drive the same HistoryViewController for this (view-intent + work-details).
- */
 async function expandWorkGroups(task: OpenTask, largeResultAt: number): Promise<string> {
   const leaves = workLeaves(task.view);
   const expanded = task.view.getSnapshot().expanded;
   const large = leaves.find((item) => item.summary.startedAtMs <= largeResultAt && largeResultAt <= item.summary.endedAtMs);
   if (!large) throw new Error('large result work group is not on the latest page');
-  // setExpanded is a no-op for an already expanded key, which would measure nothing.
   const older = leaves.find((item) => item.key !== large.key && !item.summary.isStreaming && !expanded.has(item.key));
   if (!older) throw new Error('no folded history work group on the latest page');
   if (expanded.has(large.key)) throw new Error('large result work group is already expanded');
@@ -518,11 +398,9 @@ async function expandWorkGroups(task: OpenTask, largeResultAt: number): Promise<
 
 interface ListedSession { id: string; updatedAt: string; status?: string; source?: string; activeTurnStartedAt?: number | null; lastTurnEndedAt?: number | null }
 
-/** Sidebar list refresh + read ahead. Mobile: HomeSurface.tsx:1052-1098, remoteHistoryPrefetch.ts; Desktop: refreshRemoteSessions.ts:51, 411-510, makerChatStore.ts:12431-12499. */
 async function refreshSidebar(controller: BaselineController, options: {
   openSessionId?: string;
   cached?: ReadonlySet<string>;
-  /** Same-process read-ahead record (session id → prefetch version); v1/v2 stages pass none. */
   prefetched?: Map<string, string>;
 }): Promise<void> {
   const profile = controller.profile;
@@ -544,7 +422,6 @@ async function refreshSidebar(controller: BaselineController, options: {
       controller.invoke('maker:schedule:list', [null, { sessionBindings: true }]),
     ]);
   }
-  // Mobile coalesces read-ahead for 1.5 s (RemoteHistoryPrefetchBridge.tsx:10); Desktop runs it after bootstrap.
   if (profile.id === 'phone') await sleep(1_500);
   const targets = selectHistoryPrefetchSessions(listed, {
     eligible: (session) => session.status !== 'archived' && session.source !== 'scheduler' && session.id !== options.openSessionId,
@@ -581,15 +458,9 @@ async function connect(
 
 type TopicRegistry = InstanceType<MobileRecoveryCore['DeviceLinkTopicRegistry']>;
 
-/**
- * Mobile recovery wiring shared by reconnect and foreground: PeerRecoveryScheduler →
- * rehydrateDeviceLinkPeer over a DeviceLinkTopicRegistry plan (DeviceLinkContext.tsx:1083-1099,
- * 907-919). `rebuild` is rebuildSessionSnapshot for each held `session:<id>` topic.
- */
 function createPhoneRecovery(core: MobileRecoveryCore, controller: BaselineController, hostId: string,
   openSessionId: string | null, rebuild: (sessionId: string) => Promise<unknown>) {
   const registry: TopicRegistry = new core.DeviceLinkTopicRegistry();
-  // The Home screen holds `sessions`; an open task screen adds its own topic.
   registry.trackOpenLink(hostId);
   registry.trackSubscribe('home', hostId, ['sessions']);
   if (openSessionId) registry.trackSubscribe(`session:${openSessionId}`, hostId, ['sessions', `session:${openSessionId}`]);
@@ -616,20 +487,15 @@ function createPhoneRecovery(core: MobileRecoveryCore, controller: BaselineContr
       rebuildSessionSnapshot: (_id, sid) => rebuild(sid),
     });
     const retry = result.transientFailures > 0;
-    // A transient failure is retried by the scheduler; the stage waits for a complete pass.
     if (!retry) state.done = true;
     return { retry };
   }, { retryBaseMs: 200, retryMaxMs: 1_000 });
   return { state, scheduler };
 }
 
-/** Mobile reconnect: DeviceLinkContext.tsx:1470-1477, rehydrate.ts:80-199, rebuildSessionSnapshot DLC:2320-2509, re-run syncSession SCR:4531-4537. */
 interface ReconnectOptions {
-  /** What the host does while the controller is away (v1: the short catch-up turn). */
   offlineWork?: () => Promise<unknown>;
-  /** Same-process read-ahead record for the sidebar refresh after recovery (v1: none). */
   prefetched?: Map<string, string>;
-  /** Fail when Mobile recovery does not reseed the list (v4 stages are named after that read). */
   requireReseed?: boolean;
 }
 
@@ -651,8 +517,6 @@ async function reconnectPhone(env: ScenarioEnv, controller: BaselineController, 
   controller.restoreNetwork();
   await until(() => controller.client.getStatus() === 'online', 'phone back online');
   scheduler.request(env.host.deviceId);
-  // The open screen re-runs syncSession on the new connection epoch; single-flight
-  // merges pending/projection/history, the rest are sent again.
   const rerun = Promise.all([
     controller.invoke('local-db:sessions:get', [sessionId]),
     controller.invoke('maker:list-active', [{ summary: true, snapshotVersion: 2 }]),
@@ -664,7 +528,6 @@ async function reconnectPhone(env: ScenarioEnv, controller: BaselineController, 
   if (state.reseeds > 0) await refreshSidebar(controller, { openSessionId: sessionId, prefetched: options.prefetched });
 }
 
-/** Desktop reconnect: index.ts:1189 subscription replay, useDeviceLinkRemoteProjects.ts:616-687 sidebar bootstrap, useRemoteSessionSync.ts:450-459. */
 async function reconnectDesktop(env: ScenarioEnv, controller: BaselineController, task: OpenTask, sessionId: string,
   options: ReconnectOptions = {}): Promise<void> {
   controller.dropNetwork();
@@ -709,7 +572,6 @@ export async function runProfile(env: ScenarioEnv, profile: ControllerProfile, o
   else await reconnectDesktop(env, controller, task, LONG_SESSION_ID);
   await settle(env, controller);
 
-  // A new controller process: empty invoke cache, no known message bodies, no disk snapshot.
   setStage(env, 'teardown');
   task.off();
   controller.close();
@@ -722,14 +584,12 @@ export async function runProfile(env: ScenarioEnv, profile: ControllerProfile, o
   await refreshSidebar(controller, {});
   await settle(env, controller);
   if (options.v1Only) {
-    // Debug scope (TRANSFER_BASELINE_SCOPE=v1): stop after the v1 stages.
     setStage(env, 'teardown');
     controller.close();
     await settle(env, null);
     return;
   }
 
-  // ── scenario v2 stages: same controller, task opened again (setup is reported separately) ──
   setStage(env, 'extra_open');
   const extra = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
@@ -754,34 +614,21 @@ export async function runProfile(env: ScenarioEnv, profile: ControllerProfile, o
   await settle(env, null);
 }
 
-// ─── scenario v3: repeated list reads ───────────────────────────────────────
-
-/** The task whose list row changes between two reads (inside the five read-ahead targets). */
 const CHANGED_SESSION_ID = fixtureId('tbside', 3);
 
-/** One task writes a message, as a running task would; its list row (count / preview) changes. */
 async function touchSession(host: BaselineHost, sessionId: string, at: number, seed: number): Promise<void> {
   const random = createRandom(seed);
   await host.persist(sessionId, { clientId: fixtureId('v3touch', at % 100_000), role: 'assistant', content: zhProse(random, 300), toolUseId: null, agentMeta: { turnCompleted: true }, createdAt: at });
 }
 
-/**
- * Mobile back from background after the stop grace: DeviceLinkContext.tsx:1799-1810
- * (stop after BACKGROUND_STOP_GRACE_MS, connectAllNow on active), :1818-1844 (rehydrate,
- * one explicit aliases refresh), rehydrate.ts reseed → Home list refresh + read ahead,
- * skipping tasks this process already read ahead.
- */
 async function phoneBackgroundForeground(env: ScenarioEnv, controller: BaselineController, prefetched: Map<string, string>,
   change: (() => Promise<void>) | null): Promise<void> {
   const core = await loadMobileRecoveryCore();
   const { state, scheduler } = createPhoneRecovery(core, controller, env.host.deviceId, null, async () => undefined);
   const departures = env.host.peerOfflineCount(controller.profile.deviceId);
   if (readHarnessSwitches().phoneStopRetainResultCache) {
-    // Mobile's background stop with the result cache kept: stop({ retainResultCache: true }).
-    // Clients whose stop() takes no argument ignore it, so the switch type-checks and runs on them too.
     (controller.client.stop as (options?: { retainResultCache?: boolean }) => void).call(controller.client, { retainResultCache: true });
   } else controller.client.stop();
-  // Past the stop grace the host has seen this stop (a new presence offline) before anything changes.
   await until(() => env.host.peerOfflineCount(controller.profile.deviceId) > departures, 'host sees phone offline');
   if (change) await change();
   controller.client.connectAllNow('appstate-active', { overrideCongestionCooldown: true, keepInFlightAttempt: true });
@@ -790,19 +637,16 @@ async function phoneBackgroundForeground(env: ScenarioEnv, controller: BaselineC
   await until(() => state.done, 'phone foreground recovery');
   scheduler.pause();
   if (state.reseeds === 0) throw new Error('foreground recovery did not reseed the task list');
-  // DeviceLinkContext.tsx:1838-1843 refreshes aliases once on return; Home's list refresh sends its own (:2051).
   await controller.invoke('sidebar-settings:get-project-aliases', []);
   await refreshSidebar(controller, { prefetched });
 }
 
-/** Desktop periodic reconcile tick: useDeviceLinkRemoteProjects.ts:922-961, refreshRemoteSessions.ts:411-424 (no `fresh`). */
 async function desktopReconcileTick(controller: BaselineController): Promise<void> {
   await controller.invoke('sidebar-settings:get-project-aliases', []);
   await controller.invoke('local-db:sessions:list', [200, 'active', { includePinned: true }]);
   await controller.invoke('local-db:history:query', [{ tool: 'list_sessions', args: { source: 'bot', time_field: 'activity', limit: 200 } }]);
 }
 
-/** Scenario v3 for one profile on one host; `suffix` names the list-scale variant. */
 export async function runListRepeat(env: ScenarioEnv, profile: ControllerProfile, suffix = ''): Promise<void> {
   const at = FIXTURE_EPOCH + 3_600_000;
   const prefetched = new Map<string, string>();
@@ -835,35 +679,25 @@ export async function runListRepeat(env: ScenarioEnv, profile: ControllerProfile
   await settle(env, null);
 }
 
-// ─── scenario v4: reconnect variants and an expanded running group ──────────
-
 const EXPANDED_RUNNING_TURN = { ...LONG_TURN, largeResultBytes: 1, textDeltas: 40 };
 
-/**
- * The user expands the running work group (historyViewRender.ts toggle → setExpanded) once it
- * shows up on the open view, and its details have loaded before the host continues.
- */
 async function expandRunningGroup(env: ScenarioEnv, task: OpenTask): Promise<void> {
   let key: string | undefined;
   await until(() => {
     key = workLeaves(task.view).find((item) => item.summary.isStreaming)?.key;
     return key !== undefined;
   }, 'running work group on the open view');
-  // setExpanded is a no-op for an already expanded key, which would measure nothing.
   if (task.view.getSnapshot().expanded.has(key!)) throw new Error('running work group is already expanded');
   await expandAndLoad(task.view, key!);
-  // Let the view-intent and detail reads land on the host before the result is published.
   await until(() => env.meter.idleMs() >= 300, 'expand requests delivered');
 }
 
-/** Scenario v4 for one profile on a fresh host. */
 export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promise<void> {
   liveRow = 500;
   liveClock = FIXTURE_EPOCH + 7_200_000;
   const prefetched = new Map<string, string>();
   setStage(env, 'v4_connect');
   const controller = await connect(env, profile);
-  // The App starts on Home: list + read-ahead, then the user opens the long task.
   setStage(env, 'v4_home');
   await refreshSidebar(controller, { prefetched });
   await settle(env, controller);
@@ -906,8 +740,6 @@ export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promi
   await settle(env, null);
 }
 
-// ─── scenario v5: 2026-12-07 in-flight weak-network high-traffic channels ───
-
 const WEAK_NET_RESOURCE_CLIENT = {
   protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
   primitives: ['markdown', 'status', 'plugin-capabilities'],
@@ -931,7 +763,6 @@ async function readComposerCatalog(
     }
     return entries;
   }
-  // Mobile on main (`apps/mobile/src/device-link/mobileMakerTransport.ts:1159`) does not pass iconRefs yet.
   return controller.invoke<GhostComposerEntry[]>(GHOST_COMPOSER_LIST_CHANNEL, ['/workspace/demo']);
 }
 
@@ -941,8 +772,6 @@ async function readModelCatalogBurst(controller: BaselineController): Promise<vo
     [{ op: 'locations' }],
   );
   const locations = snapshot?.locations ?? [];
-  // Keep per-location catalog reads concurrent (3 in flight per location) without exceeding
-  // dispatch.ts REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT (16) alongside other cold-boot reads.
   for (const location of locations) {
     await Promise.all([
       controller.invoke(CONTROLLED_MODEL_CATALOG_CHANNEL, [
@@ -972,12 +801,6 @@ async function readProjectAutoIcons(controller: BaselineController, keys: readon
   }
 }
 
-/**
- * Scenario v5 for one profile on a fresh host shaped by `INFLIGHT_WEAK_NETWORK`:
- * covers cold boot, warm unchanged refresh, warm changed refresh (after 1-item host
- * mutation), and reconnect + deterministic downlink loss retransmission across the
- * 6 high-traffic channels exposed in the 2026-12-07 flight logs.
- */
 export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile): Promise<void> {
   const knownComposerIcons = new Set<string>();
   setStage(env, 'v5_connect');
@@ -986,7 +809,6 @@ export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile)
     topics: ['sessions', `session:${LONG_SESSION_ID}`],
   });
 
-  // 1. Cold boot: empty invoke transfer cache, no remembered plugin icons.
   setStage(env, 'weak_net_cold_boot');
   await Promise.all([
     controller.invoke('maker:schedule:list-sidebar-index-runs', []),
@@ -1001,7 +823,6 @@ export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile)
   ]);
   await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
 
-  // 2. Warm unchanged re-read: same controller process (etag / iconRefs warm), plus screens polling.
   setStage(env, 'weak_net_warm_unchanged');
   await Promise.all([
     controller.invoke('maker:schedule:list-sidebar-index-runs', []),
@@ -1016,8 +837,6 @@ export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile)
   ]);
   await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
 
-  // 3. Warm changed re-read: host mutates 1 schedule run, 1 plugin tool description (icons unchanged),
-  //    and 1 item in plugins & teammates, plus 3 live-screens polls concurrent with model-catalog reads.
   env.host.mutateWeakNet(1);
   setStage(env, 'weak_net_warm_changed');
   await Promise.all([
@@ -1034,7 +853,6 @@ export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile)
   ]);
   await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
 
-  // 4. Weak-net reconnect + transient downlink frame loss triggering real reliable retransmissions.
   setStage(env, 'weak_net_reconnect_retransmit');
   controller.dropNetwork();
   await until(() => controller.client.getStatus() !== 'online', `${profile.id} weak-net offline`);
@@ -1045,7 +863,6 @@ export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile)
   await controller.subscribe(['sessions', `session:${LONG_SESSION_ID}`]);
   env.shaper?.setDropRule(createDropOnceReliableResultRule([1, 2]));
   try {
-    // Issue schedule index & screens first so the two dropped downlink segments retry promptly.
     await Promise.all([
       controller.invoke('maker:schedule:list-sidebar-index-runs', []),
       controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]),

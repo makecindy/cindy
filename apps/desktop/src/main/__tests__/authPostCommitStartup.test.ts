@@ -15,8 +15,6 @@ import * as hostTools from '../mcp-integrations/hostToolCaller.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { StableOwnerPostCommitTask } from '../stableOwnerPostCommit';
 
-// Run the production auth entrypoints with the real post-commit coordinator,
-// without loading Electron, credentials or another account's files.
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const bootstrap = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
 const stableTaskStart = bootstrap.indexOf('authManager.setStableOwnerPostCommitTask(');
@@ -57,7 +55,6 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
   const deps = {
     authRefreshOverride: null,
     stableOwnerPostCommitCoordinator: coordinator,
-    // Not a managed instance, so initialize keeps the ordinary path.
     getInstanceConfig: () => null,
     isPassiveSharedUserDataInstance: () => passive,
     getActiveAppSession: () => state,
@@ -105,9 +102,6 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
 
 describe('authentication does not wait for optional plugin provisioning', () => {
   it('commits cloud login without requiring local asset adoption', async () => {
-    // Unit, #10357 rollback: a failed asset handoff used to reject an already
-    // committed login and skip native provider binding. Existing startup cases
-    // do not execute the cloud-owner commit with an unavailable asset source.
     let authenticated = false;
     let claimed = false;
     let visible = false;
@@ -147,9 +141,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     expect(deps.requestStableOwnerPostCommit).toHaveBeenCalledWith('owner-commit');
   });
 
-  // Unit, #9801: the real stable-owner callback must recover the public provider
-  // factory after a same-owner generation bump. Existing startup tests did not
-  // call Host tools; one live provider previously remained HOST_NOT_READY.
   it.each([
     { liveMaker: true, pending: false, ownerId: 'owner', ready: true },
     { liveMaker: false, pending: false, ownerId: 'owner', ready: false },
@@ -186,9 +177,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     } finally { hostTools.setHostToolProviders([], original); }
   });
 
-  // Unit, #12177 / #12376: resident activation can precede the DB/model startup hook.
-  // The same-owner cases above never start with a discarded signed-out Maker.
-  // One installed, approved discovery plugin must succeed on its first call.
   it('registers the new owner’s Host tools before post-login resident activation', async () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'cindy-host-login-')));
     const manager = new GhostManager({ getRootDir: () => join(dir, 'plugins') });
@@ -230,10 +218,10 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       expect(installed).toHaveProperty('ghost.approval.state', 'approved');
       const ghost = manager.list()[0]!;
       const id = installedGhostStoragePart(ghost);
-      getMakerCore(); // Signed-out registration predates the login.
+      getMakerCore();
       expect(await request(id)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
       pending = true;
-      maker = null; // The real account teardown discards Maker before publishing the owner.
+      maker = null;
       expect(await request(id)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
       owner = loggedIn;
       pending = false;
@@ -264,7 +252,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       new Function(...Object.keys(deps), stableTaskCode)(...Object.values(deps));
       await task({ reason: 'owner-commit', scopeKey: 'cloud:owner-a:2', dataOwnerId: loggedIn.dataOwnerId });
 
-      // The existing post-DB path is a positive control. Both calls use the same gateway.
       getMakerCore();
       const discovery = { ok: true, scope: 'local', services: expect.arrayContaining([
         expect.objectContaining({ group: 'discovery', available: true, declared: true }),
@@ -288,9 +275,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     }
   });
 
-  // The optional early registration must neither construct a signed-out or
-  // unconfigured Maker nor prevent the existing provisioning fallback on failure.
-  // Unit tier, production stable-owner callback; one throwing constructor is enough.
   it.each([
     { configured: false, ownerId: 'owner', attempts: 0 },
     { configured: true, ownerId: null, attempts: 0 },
@@ -321,9 +305,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
   });
 
   it.each([false, true])('settles the startup boundary push even with notify=false (teardown fails: %s)', async (fails) => {
-    // The main window sees the pending push while its initialize IPC is in flight.
-    // Its auth service deliberately ignores the later IPC result, so Main must
-    // close that push boundary on both success and rollback.
     let mode = 'signed-out';
     let pending = false;
     const projections: Array<{ mode: string; pending: boolean }> = [];
@@ -410,7 +391,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
         await expect(run.initialize()).resolves.toBe(run.state);
         await expect(run.initialize()).resolves.toBe(run.state);
         expect(run.task).toHaveBeenCalledTimes(1);
-        // Explicit completion consumers still wait; only authentication was detached.
         const completed = vi.fn();
         const completion = run.coordinator.ensure('observer').then(completed);
         await Promise.resolve();
@@ -449,12 +429,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     expect(run.task).not.toHaveBeenCalled();
   });
 
-  // Unit: cold-start splash racing auth teardown/commit used to construct Maker
-  // while dataOwnerId was null (pending boundary), stamping hostToolCaller with
-  // { dataOwnerId: null, ownerGeneration: 0 }. After commit, refreshHostToolProviderOwner
-  // rejected null -> cloud owner and left every plugin host.call stuck on HOST_NOT_READY.
-  // Existing tests never ran the production commit boundary hook, splash eager guard,
-  // and post-commit task together against a pending signed-out -> cloud startup race.
   it.each([
     { name: 'splash runs during pending teardown before owner commit', strayPreCommitMaker: false, configuredBeforeCommit: true },
     { name: 'stray pre-commit Maker is discarded by commit boundary hook', strayPreCommitMaker: true, configuredBeforeCommit: true },
@@ -565,7 +539,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     };
 
     try {
-      // 1. Splash runs during the pending signed-out startup boundary.
       if (scenario.configuredBeforeCommit) {
         await runSplashEagerWarmup();
         expect(getMakerCore).not.toHaveBeenCalled();
@@ -573,12 +546,10 @@ describe('authentication does not wait for optional plugin provisioning', () => 
         expect(getMakerCore).not.toHaveBeenCalled();
       }
       if (scenario.strayPreCommitMaker) {
-        // Simulate an unexpected pre-commit Maker constructed with dataOwnerId=null.
         getMakerCore();
         expect(hostTools.createHostToolRuntime('cindy_scheduler', { ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github' })).toBeNull();
       }
 
-      // 2. Owner commits signed-out -> cloud (fires commit boundary hook synchronously).
       commitBoundaryHook!();
       owner = cloudOwner;
       pending = false;
@@ -587,15 +558,12 @@ describe('authentication does not wait for optional plugin provisioning', () => 
         expect(maker).toBeNull();
       }
 
-      // 3. Post-commit startup runs.
       await runStableTask();
       if (!scenario.configuredBeforeCommit) {
         expect(getMakerCore).not.toHaveBeenCalled();
         markConfigured();
       }
 
-      // 4. Plugin host.call('cindy_scheduler', ...) succeeds for the committed owner
-      //    and rejects the stale signed-out stamp.
       const activeRuntime = hostTools.createHostToolRuntime('cindy_scheduler', {
         ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github',
       });
@@ -605,7 +573,6 @@ describe('authentication does not wait for optional plugin provisioning', () => 
         ...signedOut, kind: 'plugin', pluginId: 'cindy-github',
       })).toBeNull();
 
-      // 5. Resetting Maker clears Host-tool providers cleanly.
       resetMaker();
       expect(hostTools.createHostToolRuntime('cindy_scheduler', {
         ...cloudOwner, kind: 'plugin', pluginId: 'cindy-github',

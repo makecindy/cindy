@@ -1,9 +1,3 @@
-/**
- * `maker:agent:binary-version` — About 页的本地版本与线上更新判断。
- *
- * 普通调用不能等网络（离线时关于页要立刻显示本地版本）；checkLatest 只在线上
- * 版本严格更高时报告可更新，与启动安装「保留不旧于 manifest 的本地版本」同口径。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 
@@ -63,8 +57,6 @@ function invoke(kind: unknown, options?: unknown) {
 }
 
 describe('maker:agent:binary-version', () => {
-  // Unit regression: the IPC previously spawned Codex outside the startup probe's
-  // environment boundary. Check the actual handler's child env and cleanup.
   it('isolates the About version query from the user Codex home', async () => {
     let home = '';
     h.fetchManifest.mockResolvedValue(null);
@@ -146,7 +138,6 @@ describe('maker:agent:binary-version', () => {
   it('does not offer an update from a legacy codex manifest field the installer cannot consume', async () => {
     h.versions.set('/managed/codex', 'codex-cli 0.145.0');
     h.fetchManifest.mockResolvedValue({ codex: { version: '0.146.0' } });
-    // The manifest was read; a missing installable asset is "no update", not a failed check.
     await expect(invoke('codex', { checkLatest: true })).resolves.toMatchObject({
       latestVersion: null,
       updateAvailable: false,

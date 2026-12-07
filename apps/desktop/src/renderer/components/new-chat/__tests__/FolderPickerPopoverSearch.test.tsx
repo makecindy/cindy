@@ -2,8 +2,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: () => null }));
-vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({ useProjectInfo: () => undefined }));
+const projectIcon = vi.hoisted(() => vi.fn((_props: { automaticEnabled?: boolean; projectName?: string; value?: string | null }) => null));
+const useProjectInfo = vi.hoisted(() => vi.fn(() => undefined));
+vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: projectIcon }));
+vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({ useProjectInfo }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/recentWorkdirsStore', () => ({ recentWorkdirsStore: { remove: vi.fn() } }));
@@ -63,7 +65,6 @@ describe('filterFolderPickerOptions', () => {
   });
 
   it('folds case the same way regardless of the system locale', () => {
-    // 模拟土耳其语区域:按区域折叠时 I → ı,ASCII 项目名会搜不到。
     const turkish = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (
       this: string,
     ) {
@@ -152,17 +153,12 @@ describe('FolderPickerPopover project search', () => {
   });
 });
 
-// #11653: Enter used to select visibleProjectOptions[0] no matter which match the
-// user wanted, and the arrow keys did nothing. These cases go through the real search
-// box and assert which project the selection callback receives. Unit tier (jsdom):
-// native scrolling still needs the desktop black-box check recorded in the PR.
 describe('FolderPickerPopover keyboard highlight', () => {
   const rowOf = (name: string) =>
     screen.getByText(name).closest('[data-folder-picker-index]') as HTMLElement;
 
   it('moves the Enter target with arrow keys, stops at both ends and scrolls the row into view', () => {
     const scrolled: Element[] = [];
-    // jsdom has no layout, so record which row the picker asks the browser to reveal.
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
@@ -173,7 +169,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
     try {
       const { onSelect } = renderPicker(manyProjects);
       const input = screen.getByPlaceholderText(SEARCH);
-      // Matches cindy, cindy-server, cindy-official-plugins (the first by its makecindy path).
       fireEvent.change(input, { target: { value: 'cindy' } });
       for (const key of ['ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) {
         fireEvent.keyDown(input, { key });
@@ -194,7 +189,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
     const input = screen.getByPlaceholderText(SEARCH);
     fireEvent.change(input, { target: { value: 'cindy' } });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
-    // Two matches remain; a stale index 1 would pick cindy-official-plugins.
     fireEvent.change(input, { target: { value: 'cindy-' } });
     fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
@@ -204,8 +198,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
     expect(onSelect).toHaveBeenCalledWith(manyProjects[1].path, 'project', manyProjects[1]);
   });
 
-  // PR #12492 review: the highlight was keyed by query text, so returning to an
-  // earlier query revived the index moved under it instead of the default.
   it.each([
     {
       name: 'typing back to an earlier query targets its first match again',
@@ -230,8 +222,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
     else expect(onSelect).not.toHaveBeenCalled();
   });
 
-  // Chromium reports how far the pointer travelled; the move it synthesises when rows
-  // scroll or appear beneath a still pointer has none. jsdom lacks movementX, so set it.
   const pointerMove = (target: HTMLElement, movementX: number) => {
     const event = new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 40 });
     Object.defineProperties(event, {
@@ -267,7 +257,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
   ])('$name', ({ interact, expected }) => {
     const { onSelect } = renderPicker(manyProjects);
     const input = screen.getByPlaceholderText(SEARCH);
-    // No query: Enter selects nothing until a row is highlighted.
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -281,11 +270,6 @@ describe('FolderPickerPopover keyboard highlight', () => {
   });
 });
 
-// #9695: exercise the real portal and DOM event cancellation, which the old
-// source-string wheel check missed. jsdom cannot perform native scrolling;
-// real wheel displacement and scroll chaining still require browser validation.
-// Unit tier: one cancelable wheel outside the list exposes the passive-listener
-// failure; an icon target and a close/reopen cover native routing and lifetime.
 describe('FolderPickerPopover wheel routing', () => {
   function scrollList() {
     const list = document.querySelector<HTMLElement>('[data-folder-picker-scroll]')!;
@@ -328,13 +312,6 @@ describe('FolderPickerPopover wheel routing', () => {
     expect(list.scrollTop).toBe(40);
   });
 
-  // Short windows: the menu is capped to the space beside the trigger and the
-  // section above the pinned "new project / add remote project" actions scrolls.
-  // Minimal failing input: list already at its end, section still scrollable —
-  // before the cap there was no such section and the rest was unreachable.
-  // The pointer may sit on the heading or stay on a project row: the list's own
-  // overscroll-contain stops the browser passing the wheel outward, so a row
-  // wheel at the list's end must be handed over too (review on #13341).
   it.each([
     ['the projects heading', () => screen.getByText('newChat.folderPicker.projects')],
     ['a project row', () => document.querySelector<HTMLElement>('[data-folder-picker-scroll] svg')!],
@@ -357,8 +334,6 @@ describe('FolderPickerPopover wheel routing', () => {
   });
 
   it('routes recent-folder header wheels to its separate list without intercepting its rows', () => {
-    // The legacy picker has a separate scroll node and no project-search ref.
-    // One cancelable header event must still cancel before manual forwarding.
     localStorage.setItem('cc-agent-recent-folders', JSON.stringify(manyProjects));
     try {
       render(
@@ -403,8 +378,28 @@ describe('FolderPickerPopover wheel routing', () => {
     const heading = screen.getByText('newChat.folderPicker.projects');
     fireEvent.wheel(heading, { deltaY: 24, cancelable: true });
     expect(list.scrollTop).toBe(24);
-    // If the browser does not allow cancellation, do not add manual scrolling.
     fireEvent.wheel(heading, { deltaY: 24, cancelable: false });
     expect(list.scrollTop).toBe(24);
   });
+});
+
+it('uses local monograms without project info reads and always offers search for the Worker picker', () => {
+  projectIcon.mockClear();
+  useProjectInfo.mockClear();
+  const props = { open: true, onOpenChange: vi.fn(), onSelect: vi.fn(), projectOptions: manyProjects.slice(0, 2) };
+  const view = render(<FolderPickerPopover {...props} staticProjectIcons alwaysShowProjectSearch>
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: SEARCH })).toBeTruthy();
+  expect(projectIcon).toHaveBeenCalledWith(expect.objectContaining({ projectName: 'cindy', value: null, automaticEnabled: false }), undefined);
+  expect(useProjectInfo).not.toHaveBeenCalled();
+
+  view.rerender(<FolderPickerPopover {...props}>
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+  expect(projectIcon).toHaveBeenCalled();
+  expect(useProjectInfo).toHaveBeenCalled();
+  expect(screen.queryByRole('textbox', { name: SEARCH })).toBeNull();
 });

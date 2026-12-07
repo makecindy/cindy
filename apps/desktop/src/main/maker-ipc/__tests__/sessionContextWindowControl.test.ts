@@ -61,8 +61,6 @@ describe('projectSessionContextWindow', () => {
     expect(projectSessionContextWindow(source(null))).toMatchObject({ available: false, options: [], currentWindow: null });
   });
 
-  // #15984: the route lives only on the computer running the engine, which settles the budget.
-  // The window it actually runs with wins over the saved value; the saved value stays in `budget`.
   it('reports the running window when this computer cannot resolve the route', () => {
     const remote: SessionContextWindowBounds = {
       providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null, budget: 1_000_000, budgetCustomized: true,
@@ -70,7 +68,6 @@ describe('projectSessionContextWindow', () => {
     };
     expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 800_000 }))
       .toMatchObject({ available: false, currentWindow: 800_000, budget: 1_000_000, customized: true });
-    // No live engine (or none reported yet): the saved value is what the next start requests.
     expect(projectSessionContextWindow(source(remote)).currentWindow).toBe(1_000_000);
     expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 0 }).currentWindow).toBe(1_000_000);
   });

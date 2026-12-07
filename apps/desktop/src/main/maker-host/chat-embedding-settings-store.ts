@@ -1,15 +1,3 @@
-/**
- * chat-embedding-settings-store —— 对话语义索引开关的 main 端持久化真值。
- *
- * 新设置按 data owner 落在 <userData>/owners/<ownerKey>/chat-embedding-settings.json。
- * 文件只记录用户明确拨动的 override；有效默认值由当前稳定账号决定：企业组织账号开，
- * 个人账号 / 本地模式 / 未登录关。恢复默认只删除 override，不快照当时的账号默认。
- *
- * 旧版把设置写在 <userData>/chat-embedding-settings.json，且系统默认 true，因此只有
- * enabled:false 能证明用户明确关闭过。升级时把这份 opt-out 归给第一个稳定云账号；
- * 本地模式过去不展示该开关，不参与认领。
- */
-
 import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -36,7 +24,6 @@ import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields, 
 
 const log = desktopMakerLogger.child('chat-embedding-settings-store');
 
-/** 原样观察现有归属，不认领旧数据，也不探测独占权限或进程。 */
 export function inspectChatEmbeddingSettings(options: {
   ownerRoot: string;
   userDataPath: string;
@@ -48,7 +35,6 @@ export function inspectChatEmbeddingSettings(options: {
     maxBytes: MAX_SETTINGS_BYTES,
     validate: (raw) => {
       validateOptionalSettingsFields(raw, { enabled: isSettingBoolean });
-      // 本 writer 会删除空 override；文件存在却没有开关字段时，不能冒充已知默认态。
       if (!Object.hasOwn(raw, 'enabled')) throw new Error('Invalid setting');
     },
   });
@@ -68,7 +54,6 @@ export function inspectChatEmbeddingSettings(options: {
   }, MAX_SETTINGS_BYTES);
   if (legacy.status !== 'ready') return legacy;
   if (legacy.missing || legacy.raw.enabled !== false) return result;
-  // 尚未认领的 opt-out 没有当前 owner；只读观察不得替当前账号认领它。
   if (claim.missing) return { status: 'migrationPending' };
   return { status: 'ready', value: { enabled: false }, sources: { enabled: 'override' } };
 }
@@ -195,7 +180,6 @@ function tryCreateLegacyClaim(ownerKey: string): LegacyClaimRead {
     try {
       fs.unlinkSync(temporaryPath);
     } catch {
-      // The temporary file is not authoritative until the hard link exists.
     }
   }
   return readLegacyClaim();
@@ -222,16 +206,10 @@ function completeLegacyClaim(ownerKey: string): boolean {
     try {
       fs.unlinkSync(temporaryPath);
     } catch {
-      // rename already consumed the temporary file, or creation failed.
     }
   }
 }
 
-/**
- * Returns true while a recognizable legacy opt-out still needs to be honored for this owner.
- * The synchronous migration is safe because it only runs for a stable owner while this process
- * has exclusive access to the shared legacy userData root.
- */
 function migrateLegacyOptOut(context: ChatEmbeddingDefaultContext): boolean {
   const session = getActiveAppSession();
   if (
@@ -333,9 +311,6 @@ function projectState(
   const pendingLegacyOptOut = migrateLegacyOptOut(context);
   const state = store.readState();
   const hasEnabledOverride = state.customizedKeys.includes('enabled');
-  // A preserved but unreadable owner file may contain an opt-out. Because a valid empty override
-  // file is never emitted by createOverrideSettingsFile, file-present + no enabled key fails closed.
-  // Project it as customized so Settings exposes the explicit Reset recovery path.
   const unreadableOrUnknownOwnerOverride = !hasEnabledOverride && fs.existsSync(settingsFilePath());
   const enabled = hasEnabledOverride
     ? state.value.enabled
@@ -402,7 +377,7 @@ export function inspectHostChatEmbeddingSettings(context: ChatEmbeddingDefaultCo
   const current = store.inspect();
   if (passive.status !== 'ready') return { status: 'unavailable' as const, revision: null };
   if (passive.sources.enabled === 'override' && current.status === 'ready' && !current.customizedKeys.includes('enabled')) {
-    return { status: 'unavailable' as const, revision: null }; // Pending native legacy migration.
+    return { status: 'unavailable' as const, revision: null };
   }
   return projectHostState(current, context);
 }

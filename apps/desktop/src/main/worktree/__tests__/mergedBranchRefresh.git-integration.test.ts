@@ -1,11 +1,3 @@
-/** Test value: send-time recovery may only move a rebuilt task branch to the latest default
- * branch when everything on it is already in that branch and nothing is uncommitted; otherwise
- * the restored branch must stay exactly as it was. Coverage gap: the restore suites mock Git,
- * so squash-merge detection, `reset --keep` and upstream cleanup are unverified there.
- * Minimal inputs: one bare remote, a task worktree whose commit was squash-merged upstream,
- * one with an unmerged commit, and one with an uncommitted file.
- * Tier: git-integration (real Git refs/index/worktrees, local file remote, no network).
- */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,7 +54,6 @@ afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** A clone with a managed task worktree on `cindy/<name>` that committed `file` and pushed it. */
 function taskWorktree(file: string) {
   const name = `wt-${++sequence}`;
   const repo = path.join(root, `repo-${name}`);
@@ -75,7 +66,6 @@ function taskWorktree(file: string) {
   return { repo, branch, worktreePath, taskCommit };
 }
 
-/** Squash-merge the task's change into main on the remote, then add an unrelated commit. */
 function squashMergeUpstream(file: string, content: string) {
   git(seed, 'pull', '--ff-only', 'origin', 'main');
   fs.writeFileSync(path.join(seed, file), content);
@@ -129,7 +119,6 @@ it('moves a squash-merged, clean task branch to the freshly fetched default bran
   expect(git(t.worktreePath, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${t.branch}`);
   expect(git(t.worktreePath, 'rev-parse', 'HEAD')).toBe(latestMain);
   expect(fs.existsSync(path.join(t.worktreePath, 'later-feature-a'))).toBe(true);
-  // The stale upstream (the merged remote branch) is dropped so status/push don't report divergence.
   expect(() => git(t.worktreePath, 'config', '--get', `branch.${t.branch}.remote`)).toThrow();
   expect(git(t.worktreePath, 'reflog', '--format=%H', t.branch).split('\n')).toContain(t.taskCommit);
 });
