@@ -1451,8 +1451,8 @@ export class UserRouteSelectionMarkerError extends Error {
 }
 
 /**
- * 用户选择落地 → 给任务打「脱离跟随」标记。只认用户选择: 系统配置对齐
- * (configStaged)与 Agent 自选都由默认变化覆盖, 不得永久脱离。
+ * 完整路由选择落地后退休旧自动化基线。系统配置对齐(configStaged)和 Agent
+ * 自选都不写「脱离跟随」标记；但两者成功落地后都不能再被旧基线覆盖。
  *
  * **先立碑再清意图**: 同值重选的唯一证据就是这份墓碑, 写入必须等成功 —— 失败抛错
  * 让意图保留、下一条消息重试, 不得把选择当成功消费(PR #5155 review P2)。
@@ -1462,16 +1462,16 @@ async function noteLandedUserRouteSelection(
   sessionId: string,
   intent: PendingAgentSwitchIntent,
 ): Promise<void> {
-  if (intent.runtimeSource === 'agent') {
+  if (intent.runtimeSource === 'agent' || intent.configStaged === true) {
     try {
       await deps.onAgentRouteSelectionLanded?.(sessionId);
     } catch (err) {
-      deps.log.warn('failed to retire scheduled baseline after landed Agent route', {
+      deps.log.warn('failed to retire scheduled baseline after landed complete route', {
         sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
       // The switch can clear pending during its same-engine no-op before this
-      // durable cleanup runs. Restore the full Agent intent so another send can
+      // durable cleanup runs. Restore the full route intent so another send can
       // retry baseline retirement instead of restoring the stale route.
       if (!deps.pendingSwitches?.get(sessionId)) deps.pendingSwitches?.set(sessionId, intent);
       throw new UserRouteSelectionMarkerError(err);
