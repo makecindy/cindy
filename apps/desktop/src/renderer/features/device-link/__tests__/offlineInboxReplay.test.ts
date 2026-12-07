@@ -484,4 +484,39 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(getOfflineInboxIntent('dev-1', pinnedSession.id)?.kind).toBe('complete');
     expect(notifyRejected).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { response: new Error('[LINK_NOT_OPEN] peer disconnected'), retry: true },
+    { response: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] index unavailable'), retry: false },
+    { response: { runs: null }, retry: false },
+  ])('replays Done according to the actual post-write mirror error (retry: $retry)', async ({ response, retry }) => {
+    const pinned = makeSession({ pinnedAt: '2026-11-26T09:00:00.000Z', inboxHandledAt: null });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [pinned], 'active');
+    await queueOfflineInboxComplete('dev-1', pinned.id, pinned);
+    let indexReads = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:get') return pinned;
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        if (++indexReads === 1) return { runs: [{
+          sessionId: pinned.id, runId: 'unread', scheduleId: 'schedule', scheduleName: 'Daily',
+          scheduleStatus: 'active', status: 'failed', firedAt: 1,
+        }] };
+        if (response instanceof Error) throw response;
+        return response;
+      }
+      return null;
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+    const warning = vi.spyOn(toast, 'warning');
+    try {
+      await replayOfflineInboxIntentsForDevice('dev-1');
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:schedule:mark-run-read', ['unread']);
+      expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('local-db:sessions:patch-meta');
+      expect(getOfflineInboxIntent('dev-1', pinned.id)?.kind).toBe(retry ? 'complete' : undefined);
+      expect(warning).toHaveBeenCalledTimes(retry ? 0 : 1);
+    } finally {
+      warning.mockRestore();
+    }
+  });
 });

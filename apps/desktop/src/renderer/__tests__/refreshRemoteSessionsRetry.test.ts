@@ -1264,6 +1264,46 @@ describe('remote schedule mirror', () => {
     expect(await midDisconnect).toEqual({ status: 'superseded' });
   });
 
+  it.each([false, true])('weak reconcile still refreshes schedule bindings (sessions already in flight: %s)', async (joinSessions) => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      const indexOnly = deferred<unknown>();
+      const sessions = deferred<Session[]>();
+      const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+      invoke.mockImplementation((_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') return sessions.promise;
+        if (channel === 'maker:schedule:list') return Promise.resolve([binding]);
+        return Promise.resolve(snapshot());
+      });
+      invoke.mockReturnValueOnce(indexOnly.promise);
+
+      const indexRead = readAndSyncRemoteScheduleIndex(device);
+      const sessionRead = joinSessions && refreshRemoteDeviceSessions(device, 'Remote', { coalescingMode: 'weak' });
+      const reconcile = () => refreshRemoteDeviceSessions(device, 'Remote', { scope: 'both', coalescingMode: 'weak' });
+      const results = Promise.all([reconcile(), reconcile()]);
+      sessions.resolve([session('schedule-session')]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+        'maker:schedule:list-sidebar-index-runs', 'local-db:sessions:list',
+      ]);
+
+      indexOnly.resolve(snapshot(20));
+      await expect(indexRead).resolves.toMatchObject({ status: 'ok' });
+      if (sessionRead) await expect(sessionRead).resolves.toBe('ok');
+      await expect(results).resolves.toEqual(['ok', 'ok']);
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+        'maker:schedule:list-sidebar-index-runs', 'local-db:sessions:list',
+        'maker:schedule:list-sidebar-index-runs', 'maker:schedule:list',
+      ]);
+      expect(remoteProjectsStore.getSessionScheduleBindings(device, 'schedule-session')).toEqual([
+        expect.objectContaining(binding),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not drop a refresh started on the microtask right after a prior task settles', async () => {
     const device = did();
     const firstPending = deferred<Session[]>();

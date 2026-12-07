@@ -228,7 +228,7 @@ export interface RefreshOptions {
   snapshotMode?: 'replace' | 'merge';
   /** 要读取的远程状态桶；默认 active，archived 仅由侧栏筛选按需触发。 */
   status?: RemoteSessionStatus;
-  /** 周期 tick 可弱合并到任意在途 refresh；事件型 refresh 默认强语义补跑。 */
+  /** 周期 tick 可弱合并到覆盖同等读取范围的在途 refresh；事件型 refresh 默认强语义补跑。 */
   coalescingMode?: 'strong' | 'weak';
 }
 
@@ -384,18 +384,12 @@ export async function refreshRemoteDeviceSessions(
   // the mirror and avoid starting another listing/retry chain in every window.
   if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
   if (opts.scope === 'schedule') {
-    return (await refreshRemoteDeviceSchedule(deviceId, opts)).result;
+    return (await refreshRemoteScheduleMirror(deviceId, opts)).result;
   }
   if (opts.scope !== 'both') {
     return refreshRemoteDeviceSessionsOnly(deviceId, name, opts);
   }
-  const status = opts.status ?? 'active';
-  const taskKey = refreshTaskKey(deviceId, status);
   const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
-  const existing = refreshTasks.get(taskKey);
-  if (opts.coalescingMode === 'weak' && existing && existing.lifecycleEpoch === lifecycleEpoch) {
-    return existing.promise;
-  }
   const sessionsResult = await refreshRemoteDeviceSessionsOnly(deviceId, name, opts);
   if (sessionsResult !== 'ok') return sessionsResult;
   if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch) return 'superseded';
@@ -407,11 +401,7 @@ export async function refreshRemoteDeviceSessions(
     tolerateIndexFailure: true,
     includeBindings: true,
   });
-  if (scheduleOutcome.result === 'revoked' || scheduleOutcome.result === 'superseded') {
-    return scheduleOutcome.result;
-  }
-  if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
-  return 'ok';
+  return scheduleOutcome.result;
 }
 
 async function refreshRemoteDeviceSessionsOnly(
@@ -500,6 +490,13 @@ async function drainRefreshTask(
   }
 }
 
+export function refreshRemoteScheduleMirror(
+  deviceId: string,
+  opts: Pick<RefreshOptions, 'sleep' | 'maxAttempts' | 'coalescingMode'> = {},
+): Promise<ScheduleRefreshOutcome> {
+  return refreshRemoteDeviceSchedule(deviceId, opts);
+}
+
 async function refreshRemoteDeviceSchedule(
   deviceId: string,
   opts: ScheduleRefreshOptions = {},
@@ -514,11 +511,22 @@ async function refreshRemoteDeviceSchedule(
         return { result: 'superseded' };
       return refreshRemoteDeviceSchedule(deviceId, opts);
     }
-    if (opts.coalescingMode === 'weak') return existing.promise;
-
-    existing.rerun = true;
     const prevAttempts = existing.opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     const nextAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    if (opts.coalescingMode === 'weak') {
+      const coversRequest =
+        (opts.includeBindings === false || existing.opts.includeBindings !== false) &&
+        (opts.tolerateIndexFailure || !existing.opts.tolerateIndexFailure) &&
+        prevAttempts >= nextAttempts;
+      if (coversRequest) return existing.promise;
+      const outcome = await existing.promise;
+      if (outcome.result === 'revoked' || outcome.result === 'superseded') return outcome;
+      if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch)
+        return { result: 'superseded' };
+      return refreshRemoteDeviceSchedule(deviceId, opts);
+    }
+
+    existing.rerun = true;
     existing.opts = {
       sleep: opts.sleep ?? existing.opts.sleep,
       maxAttempts: Math.max(prevAttempts, nextAttempts),

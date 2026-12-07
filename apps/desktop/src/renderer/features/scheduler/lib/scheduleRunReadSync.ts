@@ -17,7 +17,7 @@
  */
 
 import {
-  refreshRemoteDeviceSessions,
+  refreshRemoteScheduleMirror,
   type RefreshResult,
 } from '../../device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '../../device-link/remoteProjectsStore';
@@ -107,15 +107,18 @@ export async function markScheduleRunsReadAndSync(
     // A successful write (including no-op) is not enough: Done needs a current mirror.
     // Keep the write counts truthful and report refresh failure through the same error result.
     try {
-      let refresh = await refreshRemoteDeviceSessions(deviceId, undefined, { scope: 'schedule' });
+      let refresh = await refreshRemoteScheduleMirror(deviceId);
       // A brief reconnect or epoch replacement while the device is already back online
       // should self-heal once before surfacing a failure to the user.
-      if (refresh === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
-        refresh = await refreshRemoteDeviceSessions(deviceId, undefined, { scope: 'schedule' });
+      if (refresh.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
+        refresh = await refreshRemoteScheduleMirror(deviceId);
       }
-      if (refresh !== 'ok' && firstError === undefined) {
-        firstError = `Remote schedule refresh: ${refresh}`;
-        refreshResult = refresh;
+      if (refresh.result !== 'ok' && firstError === undefined) {
+        const { error } = refresh;
+        firstError = error === undefined
+          ? refresh.result === 'gave-up' ? 'DEVICE_UNRESPONSIVE' : `Remote schedule refresh: ${refresh.result}`
+          : error instanceof Error ? error.message : String(error);
+        refreshResult = refresh.result;
       }
     } catch (error) {
       firstError ??= error instanceof Error ? error.message : String(error);
