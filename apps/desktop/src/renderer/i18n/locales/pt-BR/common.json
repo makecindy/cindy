@@ -53,6 +53,18 @@
       "disconnect": "Desconectar cota do Qianfan",
       "tokensLine": "Restam {{remaining}} de {{total}} tokens"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "solicitações premium",
+      "chatRequests": "solicitações de chat",
+      "completions": "conclusões de código",
+      "used": "Usado: {{value}} {{unit}}",
+      "remaining": "Restante: {{value}} {{unit}}",
+      "shared": "Cota compartilhada da organização",
+      "sharedExhausted": "Cota compartilhada indisponível",
+      "unlimited": "Ilimitado"
+    },
     "bailianCodingConfirm": "Confirmar vínculo da conta",
     "bailianCodingNote": "Confirme que esta conexão usa o Coding Plan da conta Bailian em que você entrou. A cota vem da conta vinculada nesta sessão.",
     "stepFunPlan": {
@@ -2439,6 +2451,12 @@
         "errorWorkdirEmpty": "Informe um diretório de trabalho remoto",
         "modelCatalogLoading": "O catálogo de modelos ainda não está pronto. Tente novamente em breve.",
         "modelCatalogFailed": "Não foi possível carregar o catálogo de modelos. Atualize-o nas configurações de modelos e tente novamente.",
+        "codexNotInstalled": "O Codex não está instalado no host SSH. Instale-o nesse host e tente novamente.",
+        "codexIncompatible": "A versão do Codex no host SSH é incompatível. Atualize-a nesse host e tente novamente.",
+        "codexNotSignedIn": "Entre no Codex no host SSH e tente novamente.",
+        "codexDaemonUnavailable": "O serviço do Codex no host SSH não está pronto. Inicie-o nesse host e tente novamente.",
+        "sshTrustRequired": "Verifique a impressão digital do host ao conectar por SSH e tente novamente.",
+        "sshPassphraseRequired": "Conecte-se ao host SSH, digite a frase secreta da chave privada e tente novamente.",
         "noCompatibleModel": "Nenhum modelo disponível para SSH. Primeiro, conecte um provedor compatível nas configurações de modelos.",
         "errorWorkdirIsFile": "{{path}} existe, mas não é um diretório; escolha outro caminho",
         "confirmCreateTitle": "O diretório não existe — criar?",
@@ -3951,7 +3969,7 @@
       }
     },
     "sessionImport": {
-      "title": "Importar sessões",
+      "title": "Importação de sessões",
       "description": "Traga sessões de outras ferramentas de programação com IA para o Cindy e continue trabalhando. O Cindy apenas lê os originais e nunca os altera.",
       "rescan": "Buscar novamente",
       "allSources": "Todas as origens",
@@ -4156,6 +4174,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Apenas imagens",
       "tasksInUse": {
         "count": {
           "running_many": "{{count}} em execução",
@@ -4779,7 +4798,7 @@
           "heading": "Modelos que não são mais oferecidos",
           "intro": "Ao atualizar {{provider}}, o serviço não retornou estes modelos. Selecione os que deseja remover. Os motores que ainda os listam não são afetados.",
           "suspicious": "Estão faltando muito mais modelos do que o normal. O serviço pode ter retornado uma lista incompleta. Atualize de novo mais tarde para confirmar ou selecione apenas os modelos que você sabe que foram retirados.",
-          "selectAll": "Selecionar todos",
+          "selectAll": "Selecionar tudo",
           "selected": "{{count}} de {{total}} selecionados",
           "consequence": "Os modelos removidos deixam de aparecer na seleção de modelos e aparecerão como indisponíveis onde forem usados. Se o serviço voltar a oferecê-los, atualize para adicioná-los de novo.",
           "confirm": "Remover modelos ({{count}})",
@@ -5039,7 +5058,7 @@
         "runLocation": {
           "label": "Executar em",
           "optionLocal": "Este computador",
-          "notSignedIn": "Sem login",
+          "notSignedIn": "Login não realizado",
           "local": "As novas tarefas rodam neste computador. Você pode escolher outro dos seus computadores conectados.",
           "pinned": "As novas tarefas rodam em {{device}} com o login dele. As tarefas em andamento continuam onde estão.",
           "inline": "Executa em",
@@ -5638,7 +5657,7 @@
         "cancel": "Cancelar"
       },
       "lifecycleAnnouncement": {
-        "label": "Notificações de online/offline",
+        "label": "Notificações online/offline",
         "cellLabel": "Notificações de mensagens",
         "hint": "Fazer o bot do Discord enviar uma mensagem quando este dispositivo ficar online ou offline"
       },
@@ -6030,6 +6049,7 @@
       "aria": "Sair"
     },
     "memory": {
+      "migrationPending": "As configurações de memória estão aguardando a migração.",
       "title": "Memória",
       "description": "Fornece memória por espaço de trabalho. Após alterar as configurações, geralmente é preciso iniciar uma nova sessão do Agent para que elas tenham efeito. Se a memória apresentar problemas, clique em Redefinir ou desative-a.",
       "maker": {
@@ -6150,6 +6170,7 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são testados na ordem escolhida e também servem de alternativa à Revisão automática quando os modelos integrados estão indisponíveis. Os provedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes de tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de arquivos e sistema operacional.",
+      "compatibilityHint": "Apenas modelos de texto compatíveis são listados. Fontes exclusivas de imagens e protocolos não compatíveis, incluindo o nativo do Google, são omitidos. Para texto do Gemini, adicione uma conexão Google Gemini API com OpenAI Chat.",
       "claudeSubscriptionHint": "As assinaturas do Claude funcionam com o mecanismo Claude Code integrado. Para usar um modelo Claude aqui, escolha um provedor compatível configurado com uma chave de API. O uso da API é cobrado separadamente da assinatura.",
       "signInHint": "Entre na Cindy para usar as recomendações automáticas. Sem fazer login, escolha um modelo configurado de outro provedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
@@ -6390,7 +6411,8 @@
         "options": {
           "sparkle": "Brilho",
           "orb": "Orbe",
-          "cat": "Gato pixelado"
+          "cat": "Gato pixelado",
+          "matrix": "Matriz de pontos"
         }
       },
       "sparkleColor": {
@@ -6412,6 +6434,17 @@
           "ocean": "Oceano",
           "sunset": "Pôr do sol",
           "mint": "Menta",
+          "silver": "Prata"
+        }
+      },
+      "matrixColor": {
+        "label": "Cor da matriz de pontos",
+        "presets": {
+          "orange": "Laranja quente",
+          "green": "Fósforo",
+          "crimson": "Carmesim",
+          "ocean": "Oceano",
+          "violet": "Violeta",
           "silver": "Prata"
         }
       },
@@ -7564,7 +7597,7 @@
             "error": {
               "load": "Não foi possível carregar o comportamento do Telegram. Verifique a conexão e tente novamente.",
               "save": "O comportamento do Telegram não foi salvo. As últimas configurações confirmadas foram restauradas.",
-              "retry": "Tentar carregar novamente"
+              "retry": "Recarregar"
             }
           },
           "groups": {
@@ -7574,7 +7607,7 @@
             "error": {
               "load": "Não foi possível carregar os grupos do Telegram. Verifique a conexão e tente novamente.",
               "save": "O modo do grupo não foi salvo. O último modo confirmado foi restaurado.",
-              "retry": "Tentar carregar novamente"
+              "retry": "Recarregar"
             },
             "mode": {
               "mention": "Somente @",
@@ -7800,7 +7833,7 @@
           "legacyEncryptionHint": "O caminho pelo retransmissor da conexão anterior não tem criptografia de ponta a ponta.",
           "routePreference": "Escolha de rota",
           "routeAuto": "Auto",
-          "routeDirect": "Direta",
+          "routeDirect": "Direto",
           "routeRelay": "Retransmissão",
           "routeUnavailable": "Indisponível",
           "routeMeasuring": "Medindo…",
@@ -7853,7 +7886,7 @@
           "reconnecting": "Reconectando",
           "toAgentNet": "Mudar para Agent-Net",
           "toDeviceLink": "Voltar para Device Link",
-          "retry": "Tentar de novo",
+          "retry": "Tentar novamente",
           "hint": "A conexão com este dispositivo passa a ter criptografia de ponta a ponta. Se ele não reconectar em 60 segundos, volta para Device Link.",
           "steps": {
             "request": {
@@ -9660,7 +9693,7 @@
         "filtersAria": "Filtrar plugins por origem",
         "origin": {
           "public": "Públicos",
-          "organization": "Da equipe",
+          "organization": "Compartilhados pela equipe",
           "local": "Locais",
           "custom": "Personalizados"
         },
@@ -9976,7 +10009,7 @@
         "noPermissions": "Este plugin não declara permissões adicionais.",
         "addedTitle": "Permissões novas ou alteradas:",
         "removedTitle": "Não são mais necessárias:",
-        "addedBadge": "Nova",
+        "addedBadge": "Novo",
         "unchangedCount": "Permissões inalteradas: {{count}}",
         "oauthClientChanged": "Esta atualização altera o cliente OAuth. As contas conectadas que usam a autorização integrada do plugin expirarão após a atualização e precisarão ser reconectadas.",
         "originMarket": "Do marketplace de plugins do {{appName}}",
@@ -12224,7 +12257,7 @@
         "syncedAt": "Dados de {{time}}",
         "offline": "Offline",
         "remoteDisabled": "Controle remoto não permitido",
-        "unsupported": "Requer atualização do Cindy",
+        "unsupported": "Precisa atualizar o Cindy",
         "error": "Não foi possível ler",
         "noData": "Ainda sem dados"
       },
@@ -18217,6 +18250,8 @@
       "piRetryHistoryUnavailable": "A mensagem não foi enviada. O Pi não conseguiu ler o histórico necessário para enviá-la. Você pode tentar novamente ou continuar em uma nova tarefa.",
       "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
       "messageNotSent": "A mensagem não foi enviada.",
+      "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está processando a mensagem anterior. Tente novamente em instantes.",
+      "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent a interrompeu antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
@@ -19580,7 +19615,7 @@
       "unknown": "Ainda sem dados",
       "continueHint": "Continue. Nenhum ajuste é necessário por enquanto.",
       "unknownHint": "O uso atual aparece quando o modelo o informa.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} restantes",
       "compact": "Compactar contexto",
       "compactHelp": "Resuma o conteúdo anterior para liberar espaço. Alguns detalhes podem ser omitidos.",
       "adjust": "Ajustar janela",
@@ -20245,7 +20280,7 @@
         "nameTaken": "Já existe uma pasta com este nome",
         "nameInvalid": "O nome não pode conter \\ / : * ? \" < > | nem terminar com ponto ou espaço",
         "loadFailed": "Não foi possível carregar o local do projeto",
-        "failed": "Falha ao criar o projeto",
+        "failed": "Falha ao criar projeto",
         "done": "Projeto criado e sessão movida"
       },
       "sessionMenu": {
@@ -20380,7 +20415,7 @@
         "tomorrow": "Amanhã",
         "nextWeek": "Na próxima semana",
         "indefinite": "Indefinidamente",
-        "custom": "Personalizar…",
+        "custom": "Personalizado…",
         "wakeAt": "Data e hora de retorno",
         "timeZone": "Hora local ({{zone}})",
         "invalidTime": "Escolha uma data e hora futuras dentro de um ano.",
@@ -20589,7 +20624,7 @@
     "sessionHeader": {
       "untitled": "Sessão sem título",
       "moreActions": "Mais ações",
-      "agentDevice": "O Agent é executado em {{device}}",
+      "agentDevice": "Agent é executado em {{device}}",
       "agentDeviceOffline": "O Agent é executado em {{device}}, que está offline — ele continuará quando esse computador voltar a ficar online",
       "orcaRemoteLead": "Colaboração de {{device}}",
       "orcaRemoteLeadReleased": "Colaboração encerrada · de {{device}}",
@@ -20698,7 +20733,7 @@
             "timeout": "O código expirou. Tente novamente para obter um novo código."
           },
           "account": {
-            "checking": "Verificando conexão com o GitHub…",
+            "checking": "Verificando a conexão com o GitHub…",
             "connected": "Conectado · @{{login}}",
             "missing": "Conecte o GitHub para começar.",
             "auth": "A autorização expirou. Entre novamente ou substitua o token alternativo abaixo.",
@@ -21252,7 +21287,7 @@
       "filterStatusHeading": "Status",
       "status": {
         "all": "Todas",
-        "active": "Ativo",
+        "active": "Ativas",
         "paused": "Em pausa"
       },
       "section": {
@@ -22907,6 +22942,7 @@
       "notFound": "Esta Skill não existe mais. Volte à lista e atualize",
       "managementApiUnavailable": "A API de gerenciamento do Hub não está pronta. Tente novamente mais tarde",
       "invalidVisibility": "Esta organização não oferece suporte a essa visibilidade. Escolha Público",
+      "unsupportedCapability": "Esta ação não está disponível enquanto você está conectado a este computador.",
       "default": "Falha na operação. Tente novamente mais tarde"
     },
     "installPicker": {
@@ -23031,7 +23067,7 @@
         "message": "Escolha uma categoria antes de publicar no Mercado"
       },
       "NAME_TAKEN": {
-        "title": "Nome em uso",
+        "title": "Nome já em uso",
         "message": "Este nome já é usado por outro autor. Renomeie e publique novamente."
       },
       "INVALID_DEPT": {
@@ -23649,7 +23685,7 @@
       "labelPlaceholder": "Rótulo do Worker (deixe vazio para manter)",
       "labelInvalid": "O rótulo só pode conter letras, números, hífens e sublinhados",
       "duplicateLabel": "O rótulo {{label}} já é usado por outro Worker nesta equipe",
-      "saveFailed": "Falha ao salvar. Tente novamente.",
+      "saveFailed": "Não foi possível salvar. Tente novamente",
       "labelLocked": "O rótulo deste Worker é referenciado por um plano de equipe de plugin ativo e não pode ser alterado até o plano terminar. Altere o nome da função ou libere o Worker primeiro."
     }
   },
@@ -25108,7 +25144,7 @@
         "resolve": "Resolver conflitos",
         "retry": "Tentar novamente",
         "build": "Gerar versão pessoal",
-        "end": "Encerrar build",
+        "end": "Encerrar compilação",
         "retry-prepare": "Tentar preparar novamente",
         "retry-cleanup": "Tentar limpar novamente"
       },
@@ -26101,7 +26137,7 @@
     },
     "stepsLabel": "Etapas do guia",
     "close": "Fechar o guia",
-    "next": "Avançar",
+    "next": "Próximo",
     "skip": "Pular",
     "preparing": "Preparando…",
     "steps": {
@@ -26573,7 +26609,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes em uma única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um provedor combinado une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes em uma única opção. Um modelo inteligente reúne vários modelos específicos e escolhe um para usar. Um provedor inteligente une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -26627,7 +26663,7 @@
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
-      "autoTab": "Auto",
+      "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",
       "taskEffortHint": "Só esta tarefa",
       "draftEffortHint": "Só esta tarefa",
@@ -26691,8 +26727,8 @@
       "noteHint": "Explique quando usar esta rota para que a IA possa escolhê-la corretamente.",
       "notePlaceholder": "ex.: arquitetura complexa, depuração difícil ou tarefas leves do dia a dia",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota personalizada",
-      "routeTypeProvider": "Provedor combinado",
+      "routeTypeModel": "Modelo inteligente",
+      "routeTypeProvider": "Provedor inteligente",
       "switchTypeConfirmTitle": "Trocar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções permanecem.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
@@ -26717,8 +26753,8 @@
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e mecanismo.",
-      "mergedUnavailable": "Provedor combinado indisponível",
-      "coveredByMerged": "Já faz parte de {{name}} combinado; conta apenas uma vez",
+      "mergedUnavailable": "Provedor inteligente indisponível",
+      "coveredByMerged": "Já faz parte do provedor inteligente {{name}}; conta apenas uma vez",
       "notConnected": "Sem conexão",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
@@ -26843,8 +26879,8 @@
       "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Rotas personalizadas",
-      "byProvider": "Provedores combinados"
+      "byModel": "Modelos inteligentes",
+      "byProvider": "Provedores inteligentes"
     },
     "buddies": {
       "title": "Modelos dos parceiros",

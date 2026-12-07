@@ -59,7 +59,7 @@ vi.mock('@/device-link/agentNetNotifications', () => ({ clearMobileAgentNetNotif
   updateMobileAgentNetNotificationTrust: vi.fn(), sendMobileAgentNetNotification: vi.fn() }));
 vi.mock('@/device-link/agentNetLan', () => ({ mobileAgentNetDiscovery: vi.fn() }));
 vi.mock('@/device-link/agentNetProtocol', () => ({ verifyMobileAgentNetCertificate: fake.verifyCertificate, verifyMobileAgentNetDelegation: vi.fn() }));
-vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn() }));
+vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn(async () => undefined) }));
 vi.mock('@/device-link/agentNetMode', () => ({ verifyMobileAgentNetModeProof: vi.fn() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarget: fake.target, setMobileAgentNetPrivateSharingSupport: vi.fn() }));
 
@@ -67,7 +67,8 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
+  isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -87,6 +88,33 @@ beforeEach(() => {
 afterEach(() => setMobileAuthOwner(null));
 const deviceId = sharedTaskHostPeer('unit-shared-task', 'host');
 const candidate = { name: 'note.txt', size: 1, mimeType: 'text/plain' };
+
+it.each([false, true])('publishes only a live directory, including when it arrives during socket open (%s)', async duringOpen => {
+  fake.enabled = true;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  let publishDirectory: PortableSocketOptions['onDirectory'];
+  fake.open.mockImplementation(async (options: PortableSocketOptions) => {
+    publishDirectory = options.onDirectory;
+    if (duringOpen) publishDirectory?.([]);
+    return socket;
+  });
+  const listener = vi.fn(() => isMobileAgentNetDirectoryPending());
+  const unsubscribe = subscribeMobileAgentNetDirectory(listener);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    if (!duringOpen) {
+      expect(isMobileAgentNetDirectoryPending()).toBe(true);
+      expect(listener).not.toHaveBeenCalled();
+      publishDirectory?.([]);
+    }
+    expect(listener.mock.results.map(result => result.value)).toEqual([false]);
+    expect(isMobileAgentNetDirectoryPending()).toBe(false);
+  } finally {
+    unsubscribe();
+  }
+});
 
 // Unit: the actual attachment gate used to select OSS while the native socket or relay hello
 // was still opening. One cached peer can send while a second waits; a cancelled or stale

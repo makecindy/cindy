@@ -28,6 +28,7 @@ import {
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
 import type { Session } from '@/lib/ccAgent.types';
+import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
@@ -81,6 +82,26 @@ const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onS
   return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
 });
 
+/**
+ * Local tasks whose question, permission, plan review, plugin setup or input handoff still waits
+ * for the user: the same live state as the row's "waiting for your reply" text. The waiting dot is
+ * raised once per request and cleared once the task is viewed, but the task stays the user's turn
+ * (Pending) until the request is answered, even while its turn keeps running. Remote tasks and
+ * Orca leads with an asking worker already reach Pending through their live waiting signals.
+ */
+let pendingInteractionCache: { snapshot: ReadonlyMap<string, SessionStatusInfo>; key: string } | null = null;
+function pendingInteractionKey(): string {
+  const snapshot = makerChatStore.getRunningSnapshot();
+  if (pendingInteractionCache?.snapshot === snapshot) return pendingInteractionCache.key;
+  const ids: string[] = [];
+  for (const [id, info] of snapshot) {
+    if (info.hasPendingAskUser || info.hasPendingPermission || info.hasPendingPlanReview
+      || info.hasPendingPluginSetup || info.hasPendingInputHandoff) ids.push(id);
+  }
+  pendingInteractionCache = { snapshot, key: ids.sort().join('\n') };
+  return pendingInteractionCache.key;
+}
+
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
 export function TaskInbox({
@@ -109,13 +130,15 @@ export function TaskInbox({
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const offlineInboxRevision = useOfflineInboxIntentsRevision();
   void offlineInboxRevision;
-  const inboxContext = useMemo(
-    () => sidebarPriorityContext(priorityContext, sessions,
+  const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
+  const inboxContext = useMemo(() => {
+    const waiting = new Set(priorityContext.waitingSessionIds);
+    for (const id of pendingInteractions ? pendingInteractions.split('\n') : []) waiting.add(id);
+    return sidebarPriorityContext({ ...priorityContext, waitingSessionIds: waiting }, sessions,
       (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
-      { projectRemotePhasesById: false }),
+      { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-    [priorityContext, sessions, remoteActivityRevision],
-  );
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision]);
   const [settlement, setSettlement] = useState<{ viewedId?: string; keys: ReadonlySet<string> }>(
     () => ({ viewedId: rows.activeSessionId, keys: EMPTY_KEYS }),
   );

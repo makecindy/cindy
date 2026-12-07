@@ -56,9 +56,9 @@ describe('theme tokens', () => {
     }
   });
 
-  // Owner-approved A2-Full (2026-12-05, DESIGN.md §2): the home avatar glow stays full-bleed
-  // (inset 0), shares Desktop Stop's 8-hue comet spectrum while connecting in standard mode,
-  // keeps friendly mode in the orange family anchored on warningFg, and leaves connected clean.
+  // Owner-approved full-bleed avatar (2026-12-07, DESIGN.md §2): offline stays frameless monochrome,
+  // connecting / reconnecting pairs monochrome with Desktop Stop's 8-hue comet spectrum (orange family
+  // anchored on warningFg in friendly mode), and connected restores full color with zero persistent ring.
   it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
     const hue = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
@@ -92,8 +92,11 @@ describe('theme tokens', () => {
     for (const geometry of Object.values(homeAvatarRingGeometry)) {
       expect(geometry.inset).toBe(0);
       expect(geometry.cometRim).toBeGreaterThan(0);
-      expect(geometry.offlineStroke).toBeGreaterThan(0);
-      expect(geometry.offlineHaloStroke).toBeGreaterThan(geometry.offlineStroke);
+    }
+    for (const colors of [lightColors, darkColors]) {
+      expect(colors.avatarMonochromeDesaturate).toBe('#808080');
+      expect(colors.avatarMonochromePhotoVeil).toMatch(/^rgba\(/);
+      expect(colors.avatarMonochromeMonogramVeil).toMatch(/^rgba\(/);
     }
   });
 

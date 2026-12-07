@@ -12,6 +12,7 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
+import { createBotGroupAttachmentStoreCore } from '../../../desktop/src/main/maker-ipc/botGroupAttachmentsCore.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { markGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
@@ -27,6 +28,7 @@ import { getForSession, listAll, revParseCommit } from '../../../desktop/src/mai
 import type { HostGroupExecutionBindings, HostGroupExecutionScope } from './group-execution-entry.js';
 import { createHostGroupExecutionLocal, type createHostGroupToolAuthority } from './group-execution-local.js';
 import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
+import { hostBlobStore } from '../media-store.js';
 
 type Runtime = HostGroupExecutionBindings['runtime'];
 
@@ -50,12 +52,15 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   translate: (key: string) => string;
   decidePlan: HostGroupExecutionBindings['decidePlan'];
-  prepareAttachments?: HostGroupExecutionBindings['prepareAttachments'];
   log: NonNullable<Runtime['log']>;
 }): HostGroupExecutionBindings {
   const assertCurrent = () => { if (!scope.current()) throw new Error('OWNER_CHANGED'); };
   assertCurrent();
   const root = ownerScopedUserDataPath();
+  const attachments = createBotGroupAttachmentStoreCore({
+    ownerRoot: () => root, db: () => scope.owner.client.drizzle,
+    blobStore: hostBlobStore, assertCurrent, log: ports.log,
+  });
   const { syncBotLanePermission, syncBotLinkedLanePermissions } = createBotPermissionSync({
     getMakerIfReady: ports.maker, broadcastSessionPatched: ports.sessionPatched,
   });
@@ -156,7 +161,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       return { title: row.title, state: botGroupLiveTaskStateOfPhase(phase), ...(prUrl ? { prUrl } : {}), ...(options?.model ? { model: row.model } : {}) };
     },
   };
-  return { local, runtime, decidePlan: ports.decidePlan, prepareAttachments: ports.prepareAttachments,
+  return { local, runtime, decidePlan: ports.decidePlan, prepareAttachments: attachments.prepare,
     companion: {
       installConfirmed: ports.companionCanClaim,
       isShadowed: () => false, // canRun combines installation confirmation and shadowing.

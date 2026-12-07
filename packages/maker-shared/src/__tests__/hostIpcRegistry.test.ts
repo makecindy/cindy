@@ -28,6 +28,13 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'buddy-workspace:get': '2d656cd76d9e5263',
+  'builtin-api-key-has': '41e8bf32d9992e99',
+  'builtin-api-key-remove': '223cf9082558a0b3',
+  'builtin-api-key-store': '8557de7372c6ba68',
+  'cindy-media:storage-reconcile': '73d6143d7930d9ed',
+  'cindy-media:storage-stats': '7c95d9f5491e37bc',
+  'create-project-from-task:prepare': 'cac2af7b7d92f9dc',
   'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
   'database-size-warning:get-status': 'e0c6c82236a92e97',
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
@@ -37,6 +44,25 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'device-link:cloud-computer-list': 'be604065cd19ee93',
   'device-link:cloud-computer-power': 'd5d8355bd2498ef2',
   'device-link:cloud-computer-reconnect': 'f84d762562fdcf2d',
+  'dialogue-workspace:get': 'ddf62b6cb56a1dd3',
+  'ghosts:activate-browser': 'f8be79cd6846c1c3',
+  'ghosts:card:report-height': 'b66329a720923625',
+  'ghosts:clear-unread': '5fcd99158eddcf86',
+  'ghosts:control-points:candidates': '42f301988bcd279f',
+  'ghosts:control-points:get': 'cf63b2348a8527fb',
+  'ghosts:errand-prefs:set': 'd31908fa9598b255',
+  'ghosts:event-sources': 'ea1e6eef1df4e9bd',
+  'ghosts:file-opener:get': 'd4ba502eb99e4828',
+  'ghosts:file-opener:set': 'cc41f8408e6f9692',
+  'ghosts:mark-used': '9df5cc15776fae48',
+  'ghosts:models:list': '11da63386aff74db',
+  'ghosts:readme': 'b7b4f5d705569c2c',
+  'ghosts:reload': 'fa63b046f174a013',
+  'ghosts:session-focused': '89e6237be35236bd',
+  'ghosts:setup-status': 'a274cdb645d141e2',
+  'ghosts:ui-prompts': '252a06943c4b29dd',
+  'ghosts:workdir-prefs': 'b9a68e9663448506',
+  'ghosts:workdir-prefs:set': '42af434bb75b89b0',
   'git-context:find-linked-worktree': 'eb2fe855a52a63ae',
   'git-context:get': '7201582040c55a24',
   'git-context:get-for-session': '6defe11d04770846',
@@ -56,6 +82,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
   'maker:bot-group:list': 'fb06394f1460885c',
+  'maker:bot-group:outbox': 'b29aa8f80e165e63',
+  'maker:bot-group:outbox-command': '6c073cd32c990c67',
+  'maker:bot-group:send': '1f54a2ec492d6b5e',
   'maker:browser:open-for-login': '2cca4820ab36d7ff',
   'maker:browser:status': '555d8e12d62fe1a1',
   'maker:claude-session-route:get': '5ecd714df283636f',
@@ -74,6 +103,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:im-default-settings:get': '192f0ba31601c6c6',
   'maker:im-default-settings:reset': '36b41552f0bc2779',
   'maker:im-default-settings:set': '2f99cf797f957f96',
+  'maker:maker-memory:set-enabled': 'dd97e435c7aa94e9',
   'maker:mcp:custom:create': '7d4c104828e9dc66',
   'maker:mcp:custom:delete': '0a0492751c72f76e',
   'maker:mcp:custom:list': '657b94f91870a21c',
@@ -82,6 +112,11 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:mcp:duplicates:choose': 'b98525e6b15e8015',
   'maker:mcp:duplicates:list': '455e596978b9d85d',
   'maker:memory:get': 'a08fcf814f1585d5',
+  'maker:memory:get-settings': 'ae850d64cd60c59c',
+  'maker:memory:get-settings-state': '7a7496c3146a9397',
+  'maker:memory:preserve-legacy-maker-disabled': '1d9aeba7cdd13191',
+  'maker:memory:reset-settings': '1b88532ba5d8805f',
+  'maker:memory:set': 'ea33661912e0ddec',
   'maker:model-compaction:set': '3c4e3e30f9b5e184',
   'maker:model-context-limit:get': 'f9a43507a388e86c',
   'maker:model-context-limit:reset': '6026794afc913e9f',
@@ -108,12 +143,15 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:plugins:list': '4cd3458987ae4628',
   'maker:plugins:set-enabled': 'fc41308af6c6f873',
   'maker:plugins:set-project-enabled': '059392ca166fc708',
+  'maker:provider:local-cli-scan': 'f1f7460eff7805b9',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
+  'maker:provider:presets': '0cff20d1947fba8a',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',
@@ -182,7 +220,12 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
+  'profile:get-state': 'fd41b87b871e1277',
+  'projects-root:get': '5f883946962d2788',
+  'skillhub:cancel-install': '65f66f1507878b01',
+  'skillhub:cancel-publish': 'cb66850c46ba510c',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
+  'skillhub:delete-published': '1096386bf74dda51',
   'skillhub:get-folder-hash': '249470689289b225',
   'skillhub:get-my-depts': 'a323bdd45ebc0efe',
   'skillhub:get-published-files': '9b4d76ce6cfdf599',
@@ -192,12 +235,17 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:get-usage-diagnosis-context': 'e35d9cbd861d2b20',
   'skillhub:get-usage-summary': '54e54d36a3b4d037',
   'skillhub:has-snapshot': '0f894eb27ccd3620',
+  'skillhub:import-local': '6823f4b174a8a23d',
   'skillhub:info': '7139ecd3847c903a',
+  'skillhub:install': '21eb37dc25a0a5f6',
   'skillhub:list-categories': 'c8f9fdee5fd3649a',
   'skillhub:list-children': 'ea808ab26eb3e3fa',
   'skillhub:list-market': '88c8882b3c191ac5',
   'skillhub:list-published-versions': '10e66a1b5d83548b',
   'skillhub:list-user-teams': '2d7e36a4e5fddb35',
+  'skillhub:pick-destination': '54461f3d315154d4',
+  'skillhub:pick-local': 'ff28300a85a37cf3',
+  'skillhub:publish': '40b9fb29447f9f49',
   'skillhub:read-published-file': 'c94886f23059d0de',
   'skillhub:read-raw': 'd2f898d2e34c0d1c',
   'skillhub:read-sibling-file': '6e7ded08e392f115',
@@ -208,10 +256,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'skillhub:retry-uninstall-cleanup': '6203b54b223dd493',
   'skillhub:scan': 'e74b6000008e6246',
   'skillhub:set-enabled': '2982343a2e465637',
+  'skillhub:set-published-visibility': '2b0ac890b295c574',
+  'skillhub:start-scan-poll': 'a24bf106d2297975',
+  'skillhub:stop-scan-poll': 'cc643f16c4402d10',
   'skillhub:sync': '9fbdd9c4f261c773',
   'skillhub:uninstall': 'a269b4732f1633df',
+  'skillhub:unpublish-published': 'c58044171e437bc8',
+  'skillhub:update-published': 'd2ae7acc511d4285',
   'skillhub:validate-frontmatter': '235ac056b3d8e509',
   'skillhub:write-file': 'bfb3922aae6bfb9e',
+  'task-export-directory:get': 'c5e49ef3ec2e7292',
   'worktree:branch-sync-status': '79d9ae541aff9460',
   'worktree:cleanup-candidates': 'bc4f06b973701cd1',
   'worktree:detect-cwd': '6ff1f227a7c47ac5',
@@ -220,6 +274,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'worktree:list-branches': 'f41e381617158713',
   'worktree:provisioning:list': '597de952ca8913bd',
   'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:restore-status': 'e38a96ac12e9e491',
   'worktree:storage-overview': 'f0e75df7575604b9',
   'worktree:suggest-name': '83b05349920f86ac',
   'worktree:workspace-clutter-summary': '0a95abdb424716a9',
@@ -302,6 +357,29 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('validates the SSH Codex provider and its nested model projection', () => {
+    const { result } = findHostIpcEntry('maker:remote-ssh:list-codex-models')!;
+    const model = {
+      id: 'fixture-model', name: 'Fixture', group: 'gpt', sortOrder: 0, contextWindow: 272_000,
+      efforts: [], defaultEffort: null, status: 'active', defaultEnabled: true,
+      supportsUltrafastMode: false, discoveredMetadata: { defaultEffort: 'minimal' },
+    };
+    const provider = {
+      id: 'openai', name: 'Codex', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [model] },
+    };
+    expect(checkHostIpcValue(result, [provider])).toBeNull();
+    expect(checkHostIpcValue(result, [{ id: 'openai' }])).toBe('value[0].name must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{}] } }]))
+      .toBe('value[0].models.codex[0].id must be a string');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, effort: 'low' }] } }]))
+      .toBe('value[0].models.codex[0].effort is not part of the contract');
+    expect(checkHostIpcValue(result, [{ ...provider, models: { codex: [{ ...model, defaultEffort: 'minimal' }] } }]))
+      .toBe('value[0].models.codex[0].defaultEffort is not an allowed value');
   });
 
   it('checks the plugin author result fields without requiring optional server fields', () => {

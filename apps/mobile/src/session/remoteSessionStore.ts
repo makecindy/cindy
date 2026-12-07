@@ -58,6 +58,7 @@ import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inpu
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts } from '@/session/interactionDraftStore';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
+import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
   createLatestWriteGuard,
   createPendingWriteTracker,
@@ -5485,6 +5486,7 @@ export const remoteSessionStore = {
     if (channel === 'maker:new-maker-draft:changed') {
       const enabled = readPushedNewMakerWorktreeEnabled(payload);
       if (enabled !== null) this.setNewMakerWorktreePreference(deviceId, enabled);
+      applyNewSessionHostModelGroupPush(deviceId, payload);
       return;
     }
     if (channel === 'maker:new-maker-worktree-branch:changed') {

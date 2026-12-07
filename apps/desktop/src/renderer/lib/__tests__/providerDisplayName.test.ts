@@ -15,6 +15,11 @@ const catalog = [
 ] as unknown as ProviderView[];
 
 describe('providerDisplayNameById', () => {
+  it('labels the built-in Gemini image source without relabeling a Google API connection', () => {
+    const translate = (key: string) => key === 'settings.providers.imagesOnly' ? 'Images only' : t(key);
+    expect(providerDisplayName({ id: 'gemini', name: 'Google Gemini' }, translate)).toBe('Google Gemini · Images only');
+    expect(providerDisplayName({ id: 'google-api', name: 'Google Gemini API' }, translate)).toBe('Google Gemini API');
+  });
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])(
     'preserves the source computer name %s in selectors and usage history', (name) => {
       const provider = { id: 'xd', name } as ProviderView;

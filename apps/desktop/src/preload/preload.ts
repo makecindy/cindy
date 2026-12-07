@@ -861,6 +861,7 @@ const fanOutLayoutChanged = createIpcFanOut('layout:changed');
 const fanOutRetirementOpen = createIpcFanOut('ghosts:retirement-open');
 const fanOutGithubPluginReleaseProgress = createIpcFanOut('ghosts:github-release:progress');
 const fanOutGhostsChanged = createIpcFanOut('ghosts:changed');
+const fanOutGhostUiPromptsChanged = createIpcFanOut('ghosts:ui-prompts-changed');
 const fanOutGhostWorkdirPrefsChanged = createIpcFanOut('ghosts:workdir-prefs-changed');
 // Client mode: the Host mirror's errand slice became authoritative (or one plugin changed).
 const fanOutGhostErrandPrefsChanged = createIpcFanOut('ghosts:errand-prefs-changed');
@@ -1803,6 +1804,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:set-enabled', id, enabled, expectedInstalledApproval),
     uiPrompts: (): Promise<Array<{id: string; name: string; version: string}>> => ipcRenderer.invoke('ghosts:ui-prompts'),
     deferUiPrompt: (id: string, version: string): Promise<void> => ipcRenderer.invoke('ghosts:defer-ui-prompt', id, version),
+    onUiPromptsChanged: (callback: () => void): (() => void) => fanOutGhostUiPromptsChanged(callback),
     requestUiApproval: (id: string): Promise<{ granted: boolean }> => ipcRenderer.invoke('ghosts:request-ui-approval', id),
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks'): Promise<{ granted: boolean }> =>
       ipcRenderer.invoke('ghosts:request-task-approval', id, capability),
@@ -2116,6 +2118,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       requests: import('../shared/pluginMarket').PluginMarketLocalIconRequest[],
     ): Promise<import('../shared/pluginMarket').PluginMarketLocalIconResult[]> =>
       ipcRenderer.invoke('plugin-market:local-icons', requests),
+    cachedServerIcon: (request: {
+      sha256: string;
+      variant: 'thumb' | 'full';
+      url?: string | null;
+      fetch?: boolean;
+    }): Promise<string | null> =>
+      ipcRenderer.invoke('plugin-market:cached-server-icon', request),
     install: (
       pluginId: string,
       options: import('../shared/pluginMarket').PluginMarketInstallOptions,
@@ -4599,6 +4608,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       force?: boolean;
       /** 完整安装目标路径。不传 → global scope 默认路径。 */
       installPath?: string;
+      destinationGrantToken?: string;
       /** force 覆盖时跳过 .bak.{ts}/ 持久备份,直接 rmrf 旧目录(完整替换)。 */
       skipBackup?: boolean;
     }): Promise<
@@ -4636,10 +4646,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { success: false; errorCode: string; message: string }
     > => ipcRenderer.invoke('skillhub:pick-local'),
 
+    pickDestination: (name: string): Promise<
+      | { success: true; canceled: true }
+      | { success: true; canceled?: false; installPath: string; destinationGrantToken?: string }
+    > => ipcRenderer.invoke('skillhub:pick-destination', name),
+
     /** 使用 main 签发的文件授权导入到全局或指定 installPath；registry origin=imported。 */
     importLocal: (params: {
       grantToken: string;
       installPath?: string;
+      destinationGrantToken?: string;
       force?: boolean;
     }): Promise<
       | {
@@ -5700,6 +5716,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;
@@ -6128,6 +6145,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
        */
       clear: (deviceId: string): Promise<{ ok: true }> =>
         ipcRenderer.invoke('device-link:mirror-cache:clear', { deviceId }),
+      getPluginIcons: (deviceId: string): Promise<{ refs: string[]; icons: Record<string, string> }> =>
+        ipcRenderer.invoke('device-link:mirror-cache:plugin-icons:get', { deviceId }),
+      putPluginIcons: (
+        deviceId: string,
+        refs: readonly string[],
+        icons: Readonly<Record<string, string>>,
+      ): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('device-link:mirror-cache:plugin-icons:put', { deviceId, refs, icons }),
     },
     offlineInboxIntents: {
       list: (): Promise<import('@cindy/maker-shared/offline-inbox-intent').OfflineInboxIntent[]> =>
@@ -7322,6 +7347,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       snapshot: (input?: { previewName: string }) => ipcRenderer.invoke('sidebar-settings:get-project-aliases', ...(input ? [input] : [])),
       autoIcon: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-auto-icon', input),
       iconImage: (input: unknown) => ipcRenderer.invoke('sidebar-settings:get-project-icon-image', input),
+      cachedAutoIcon: (input: { deviceId?: string | null; projectKey: string; fetch?: boolean }): Promise<import('../shared/deviceLinkIpc').CachedAutomaticProjectIcon | null> =>
+        ipcRenderer.invoke('sidebar-settings:resolve-cached-project-auto-icon', input),
+      cachedIconImage: (input: { deviceId?: string | null; projectKey: string; icon: string; fetch?: boolean }): Promise<string | null> =>
+        ipcRenderer.invoke('sidebar-settings:resolve-cached-project-icon-image', input),
       updateInfo: (input: unknown) => ipcRenderer.invoke('sidebar-settings:set-project-info', input),
       list: (): Promise<unknown> => ipcRenderer.invoke('local-db:project-aliases:list'),
       set: (input: { projectKey: string; alias: string }): Promise<unknown> =>
@@ -7633,7 +7662,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listPluginEngines: (): Promise<import('../shared/pluginEngines.js').PluginEngineView[]> =>
       ipcRenderer.invoke('maker:list-plugin-engines'),
     /** Private account snapshot for one approved engine on this computer. */
-    getPluginEngineUsage: (key: string, task?: { sessionId: string }): Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null> =>
+    getPluginEngineUsage: (key: string, task?: import('../shared/pluginEngines.js').PluginEngineUsageTask): Promise<import('@cindy/plugin-protocol').GhostHarnessUsage | null> =>
       task ? ipcRenderer.invoke('maker:get-plugin-engine-usage', key, task) : ipcRenderer.invoke('maker:get-plugin-engine-usage', key),
     /** Asks engine plugins to republish their models (cooldown in main); results arrive as a change push. */
     refreshPluginEngines: (targetGhostId?: string): Promise<void> => ipcRenderer.invoke('maker:refresh-plugin-engines', targetGhostId),
@@ -9046,8 +9075,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
+      legacyMigrationPending?: boolean;
     }> => ipcRenderer.invoke('maker:memory:get-settings'),
     memoryGetSettingsState: (): Promise<{
+      legacyMigrationPending?: boolean;
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
@@ -9059,12 +9090,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 启动期迁移旧版 renderer/native memory opt-out；null 表示 renderer marker 缺失。 */
     memoryPreserveLegacyMakerDisabled: (
       legacyRendererValue: boolean | null,
+      expectedOwnerId?: string,
     ): Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
-    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue),
+    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue,
+      ...(expectedOwnerId === undefined ? [] : [expectedOwnerId])),
     memoryResetSettings: (): Promise<{
       maker: boolean;
       claudeCode: boolean;

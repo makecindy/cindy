@@ -596,11 +596,11 @@ export function StorageManagementCard() {
           >
             {reconcile && (
               <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
-                {reconcile.orphanCount === 0 && reconcile.missingCount === 0 && reconcile.strayCount === 0
+                {!reconcile.orphanScanIncomplete && reconcile.orphanCount === 0 && reconcile.missingCount === 0 && reconcile.strayCount === 0
                   ? t('settings.about.storage.reconcileHealthy')
                   : t('settings.about.storage.reconcileIssues', {
-                      orphans: reconcile.orphanCount,
-                      orphanSize: formatBytes(reconcile.orphanBytes),
+                      orphans: reconcile.orphanScanIncomplete ? t('settings.about.storage.unknown') : reconcile.orphanCount,
+                      orphanSize: reconcile.orphanScanIncomplete ? t('settings.about.storage.unknown') : formatBytes(reconcile.orphanBytes),
                       missing: reconcile.missingCount,
                       stray: reconcile.strayCount,
                     })}

@@ -1,0 +1,623 @@
+/*
+ * Production path: Desktop IPC proxy → localhost HTTP → media bindings → owner
+ * SQLite and Host blob store. Exercises the coverage gap for held-profile reads,
+ * unreadable ancestry, and account/DB changes while a filesystem read is pending.
+ * Minimal fixture: one ledger record, a disk-only blob, and a linked bucket.
+ * Tier: integration with an isolated profile, no Electron or real user data.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.ts';
+import type { StorageReconcileResult, StorageStatsResult } from '../../../desktop/src/main/cindy-media/storageReadCore.ts';
+import { holdError } from '../agent/profile-hold.ts';
+import { resolveHostStartupOwner } from '../auth/startup-owner.ts';
+import { createEventHub } from '../events.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createWebAuth } from '../web-auth.mjs';
+import { acquireHostRuntimeLease, acquireHostServiceLease } from '../runtime-lock.ts';
+import { ownerDatabasePath } from '../profile-path.mjs';
+import { cindyMediaIpcBindings } from './cindy-media.ts';
+
+const ownerId = 'fixture-owner-a';
+const diskOnlyHash = 'ab'.repeat(32);
+const ledgerOnlyHash = 'cd'.repeat(32);
+const linkedHash = 'ef'.repeat(32);
+
+function put(file: string, bytes: string, mtime?: Date) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes);
+  if (mtime) fs.utimesSync(file, mtime, mtime);
+}
+
+function fingerprint(root: string, { ignoreShm = false } = {}) {
+  return fs.readdirSync(root, { recursive: true }).map(String).filter(file => !ignoreShm || !file.endsWith('-shm')).sort().map(file => {
+    const absolute = path.join(root, file);
+    const stat = fs.lstatSync(absolute);
+    const content = stat.isSymbolicLink() ? fs.readlinkSync(absolute)
+      : stat.isFile() ? createHash('sha256').update(fs.readFileSync(absolute)).digest('hex') : null;
+    return [file, stat.mode, stat.mtimeMs, content];
+  });
+}
+
+async function fixture(context: TestContext) {
+  const t: TestContext = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-http-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(profile);
+  configureUserDataDir(profile);
+  function openLedger(userId: string) {
+    const filename = ownerDatabasePath(profile, userId);
+    const db = new Database(filename);
+    t.after(() => { if (db.open) db.close(); });
+    db.pragma('journal_mode = WAL');
+    db.pragma('wal_autocheckpoint = 0');
+    db.exec(`
+      CREATE TABLE media_blobs (
+        hash TEXT PRIMARY KEY, ext TEXT NOT NULL, mime_type TEXT NOT NULL, bytes INTEGER NOT NULL,
+        is_cache INTEGER NOT NULL, created_at INTEGER NOT NULL, last_access_at INTEGER NOT NULL
+      );
+      CREATE TABLE media_refs (hash TEXT NOT NULL, ref_kind TEXT NOT NULL, origin_id TEXT);
+    `);
+    const read = new Database(filename, { fileMustExist: true });
+    read.pragma('query_only = ON');
+    t.after(() => { if (read.open) read.close(); });
+    const client = createDbClientForHandle({ db: read, drizzle: drizzle(read) });
+    return { db, read, client, filename };
+  }
+
+  const { db, read, client, filename } = openLedger(ownerId);
+  db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 9, 1, 1, 1)").run(ledgerOnlyHash);
+  db.prepare("INSERT INTO media_refs VALUES (?, 'integration-cache', 'remote-media')").run(ledgerOnlyHash);
+  setCurrentDbClient(client, ownerId);
+  t.after(() => clearCurrentDbClient());
+
+  let owner = { dataOwnerId: ownerId, ownerGeneration: 1 };
+  let windowOwner = owner;
+  const instanceId = 'fixture-media';
+  const route = createHostIpcRoute({
+    instanceId,
+    entries: HOST_IPC_FAMILIES['cindy-media'],
+    bindings: cindyMediaIpcBindings({
+      getUserDataDir: () => profile,
+      isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
+      isOwnerBoundaryPending: () => false,
+    }),
+    readOwnerStamp: () => owner,
+    assertWritable: () => { throw holdError('Fixture profile is held'); },
+  });
+  const token = 'synthetic-media-test-token';
+  const server = createHostServer({
+    instanceId, token, isOwnerReady: () => true, ipcRoute: route, probe: () => ({}),
+    webAuth: createWebAuth(), events: createEventHub(), getAuthState: () => ({ ...owner, canEnterApp: true }),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const replies: { status: number; body: { error: { code: string } } }[] = [];
+  const proxy = createHostIpcProxy({
+    instanceId, token, baseUrl,
+    readOwner: () => ({ ...windowOwner, canEnterApp: true }),
+    applyAuthState: state => { windowOwner = state as typeof windowOwner; },
+    fetch: async (url, options) => {
+      const result = await fetch(url, options);
+      if (['cindy-media:storage-reconcile', 'cindy-media:storage-stats'].some(channel =>
+        url === baseUrl + hostIpcPath(channel))) {
+        replies.push({ status: result.status, body: await result.clone().json() });
+      }
+      return result;
+    },
+  });
+  return {
+    root, profile, client, db, read, filename, replies, openLedger, cleanup: t,
+    call: <Channel extends keyof MediaResults>(channel: Channel) =>
+      proxy.invoke(findHostIpcEntry(channel)!, [], { id: 'doc', signal: new AbortController().signal }) as Promise<MediaResults[Channel]>,
+    switchOwner: () => { owner = { dataOwnerId: 'fixture-owner-b', ownerGeneration: 2 }; },
+    attachOwner(userId: string, nextClient: typeof client) {
+      owner = { dataOwnerId: userId, ownerGeneration: owner.ownerGeneration + 1 };
+      windowOwner = owner;
+      setCurrentDbClient(nextClient, userId);
+    },
+  };
+}
+
+type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
+
+type MediaResults = {
+  'cindy-media:storage-stats': StorageStatsResult;
+  'cindy-media:storage-reconcile': StorageReconcileResult;
+};
+
+function tryLink(t: TestContext, target: string, link: string, isDirectory = false) {
+  try {
+    fs.symlinkSync(target, link, isDirectory ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file');
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(code!)) throw error;
+    t.skip('Fixture filesystem cannot create the requested link (' + code + ')');
+    return false;
+  }
+}
+
+test('held profile returns owner media stats and path-safe reconciliation without business writes', async t => {
+  const { root, profile, call } = await fixture(t);
+  const old = new Date('2024-01-01T00:00:00Z');
+  const blobRoot = path.join(profile, 'cindy-media', 'blobs');
+  put(path.join(blobRoot, 'ab', diskOnlyHash + '.png'), 'disk', old);
+  put(path.join(blobRoot, 'ab', '.tmp-abandoned'), 'temporary');
+  put(path.join(root, 'external', linkedHash + '.png'), 'outside', old);
+  if (!tryLink(t, path.join(root, 'external'), path.join(blobRoot, 'ef'), true)) return;
+  const linkedFileHash = 'ab' + 'f'.repeat(62);
+  if (!tryLink(t, path.join(root, 'external', linkedHash + '.png'), path.join(blobRoot, 'ab', linkedFileHash + '.png'))) return;
+  put(path.join(profile, 'cc-agent', 'images', 'legacy'), 'old');
+  put(path.join(profile, 'cc-agent', 'mivo', 'legacy'), 'dead', old);
+  put(path.join(chatAttachmentOwnerCacheRoot(profile, ownerId), 'owner-a.dat'), 'aaaa');
+  put(path.join(chatAttachmentOwnerCacheRoot(profile, 'fixture-owner-b'), 'owner-b.dat'), 'other account');
+  if (!tryLink(t, path.join(root, 'external'), path.join(profile, 'cc-agent', '@cindy'), true)) return;
+  const before = fingerprint(root, { ignoreShm: true });
+
+  const stats = await call('cindy-media:storage-stats');
+  assert.deepEqual(stats.blobs, { totalCount: 1, totalBytes: 9, cacheCount: 1, cacheBytes: 9 });
+  assert.deepEqual(stats.remoteMedia, { bytes: 9, fileCount: 1 });
+  assert.deepEqual(stats.fixedCaches, {
+    legacyImages: { bytes: 3, fileCount: 1 }, chatAttachments: { bytes: 4, fileCount: 1 },
+  });
+  assert.deepEqual(stats.deadDirs.map(dir => [dir.name, dir.bytes, dir.eligible]), [
+    ['@cindy/image-media', 0, false], ['mivo-media', 0, false], ['mivo', 4, true],
+  ]);
+  assert.deepEqual(await call('cindy-media:storage-reconcile'), {
+    success: true,
+    orphanCount: 1,
+    orphanBytes: 4,
+    missingCount: 1,
+    strayCount: 2,
+    tmpFileCount: 1,
+    orphanSamples: [],
+    missingSamples: [ledgerOnlyHash + '.png'],
+  });
+  assert.deepEqual(fingerprint(root, { ignoreShm: true }), before);
+});
+
+test('a missing fixed cache stays absent and a linked ancestor is never counted', async t => {
+  const { root, profile, call } = await fixture(t);
+  const before = fingerprint(profile, { ignoreShm: true });
+  const initial = await call('cindy-media:storage-stats');
+  assert.deepEqual(initial.fixedCaches.chatAttachments, { bytes: 0, fileCount: 0 });
+  assert.deepEqual(fingerprint(profile, { ignoreShm: true }), before);
+
+  const external = path.join(root, 'other-profile');
+  put(path.join(chatAttachmentOwnerCacheRoot(external, ownerId), 'unrelated.dat'), 'outside');
+  if (!tryLink(t, chatAttachmentCacheRoot(external), chatAttachmentCacheRoot(profile), true)) return;
+  const linked = fingerprint(root, { ignoreShm: true });
+  const stats = await call('cindy-media:storage-stats');
+  assert.deepEqual(stats.fixedCaches.chatAttachments, { bytes: 0, fileCount: 0 });
+  assert.deepEqual(fingerprint(root, { ignoreShm: true }), linked);
+});
+
+test('a replaced DB snapshot or a switched account rejects the in-flight media read', async t => {
+  const { profile, client, call, replies, switchOwner } = await fixture(t);
+  const blobRoot = path.join(profile, 'cindy-media', 'blobs');
+  fs.mkdirSync(blobRoot, { recursive: true });
+  const readdir = fs.promises.readdir;
+  let enter: () => void;
+  let release: () => void;
+  t.mock.method(fs.promises, 'readdir', async (file: Parameters<typeof readdir>[0], ...args: Tail<Parameters<typeof readdir>>) => {
+    if (file === blobRoot) {
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      enter();
+      await gate;
+    }
+    return readdir(file, ...args);
+  });
+  async function whileReading(action: () => void) {
+    const started = new Promise<void>(resolve => { enter = resolve; });
+    const read = call('cindy-media:storage-reconcile');
+    await started;
+    try { action(); } finally { release!(); }
+    await assert.rejects(read, { code: 'OWNER_CHANGED' });
+  }
+
+  await whileReading(() => setCurrentDbClient(client, ownerId));
+  assert.equal(replies.at(-1)!.status, 409);
+  assert.equal(replies.at(-1)!.body.error.code, 'OWNER_CHANGED');
+  await whileReading(switchOwner);
+  assert.equal(replies.at(-1)!.status, 409);
+  assert.equal(replies.at(-1)!.body.error.code, 'owner_scope_changed');
+});
+
+function assertOrphans(report: StorageReconcileResult, count: number, bytes: number, incomplete = false) {
+  assert.equal(report.orphanCount, count);
+  assert.equal(report.orphanBytes, bytes);
+  assert.deepEqual(report.orphanSamples, []);
+  assert.equal(report.orphanScanIncomplete ?? false, incomplete);
+}
+
+const reconcile = 'cindy-media:storage-reconcile';
+const stats = 'cindy-media:storage-stats';
+const oldMediaDate = new Date('2024-01-01T00:00:00Z');
+function putBlob(profile: string, hash: string, data: string) {
+  put(path.join(profile, 'cindy-media', 'blobs', hash.slice(0, 2), hash + '.png'), data, oldMediaDate);
+}
+
+function takeLeases({ cleanup, profile }: Awaited<ReturnType<typeof fixture>>, userId: string, mode: string, persisted = false) {
+  const acquire = (open: () => ReturnType<typeof acquireHostServiceLease>) => {
+    const lease = open();
+    assert.equal(lease.held, true);
+    cleanup.after(() => lease.release());
+  };
+  if (persisted) {
+    for (const name of ['cindy-host-service.lock.db', 'cindy-host-runtime-' + userId + '.lock.db']) {
+      const db = new Database(path.join(profile, name));
+      try { db.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { db.close(); }
+    }
+  }
+  if (mode !== 'runtime') acquire(() => acquireHostServiceLease(profile));
+  if (mode !== 'service') acquire(() => acquireHostRuntimeLease(profile, userId));
+}
+
+for (const mode of ['service', 'runtime', 'both']) {
+  test('a definite four-byte orphan remains countable with the ' + mode + ' Host lease', async t => {
+    const f = await fixture(t);
+    putBlob(f.profile, diskOnlyHash, 'disk');
+    takeLeases(f, ownerId, mode);
+    const before = fingerprint(f.profile, { ignoreShm: true });
+    assertOrphans(await f.call(reconcile), 1, 4);
+    assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+  });
+}
+
+test('persisted service and runtime lock databases do not hide definite orphans', async t => {
+  const f = await fixture(t);
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  takeLeases(f, ownerId, 'both', true);
+  const before = fingerprint(f.profile, { ignoreShm: true });
+  assertOrphans(await f.call(reconcile), 1, 4);
+  assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+for (const persisted of [false, true]) {
+  test('a released ' + (persisted ? 'persisted' : 'fresh') + ' runtime lease does not hide a later orphan', async t => {
+    const f = await fixture(t);
+    const formerOwner = 'former-fixture-owner';
+    if (persisted) {
+      const db = new Database(path.join(f.profile, 'cindy-host-runtime-' + formerOwner + '.lock.db'));
+      try { db.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { db.close(); }
+    }
+    const lease = acquireHostRuntimeLease(f.profile, formerOwner);
+    assert.equal(lease.held, true);
+    lease.release();
+    const before = ledgerFingerprint(lease.lockPath);
+    assert.equal(before[0]![2] > 0n, persisted);
+    assert.deepEqual(before.slice(1), [null, null, null]);
+    takeLeases(f, ownerId, 'both');
+    putBlob(f.profile, diskOnlyHash, 'disk');
+    assertOrphans(await f.call(reconcile), 1, 4);
+    assert.deepEqual(ledgerFingerprint(lease.lockPath), before);
+    put(lease.lockPath + '-journal', 'unverified rollback sidecar');
+    assertOrphans(await f.call(reconcile), 0, 0, true);
+  });
+}
+
+test('acquiring a runtime lease on a lease-shaped account ledger does not hide its references', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('host-runtime-collision.lock');
+  peer.db.prepare("INSERT INTO media_refs VALUES (?, 'fixture', 'fixture')").run(diskOnlyHash);
+  peer.read.close();
+  peer.db.close();
+  takeLeases(f, 'collision', 'runtime');
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  const before = ledgerFingerprint(peer.filename);
+  assertOrphans(await f.call(reconcile), 0, 0, true);
+  assert.deepEqual(ledgerFingerprint(peer.filename), before);
+});
+
+test('switching accounts with Host leases never exposes a checkpointed shared blob as an orphan', async t => {
+  const f = await fixture(t);
+  const newOwner = 'fixture-owner-b';
+  const next = f.openLedger(newOwner);
+  f.read.close();
+  f.db.close();
+  f.attachOwner(newOwner, next.client);
+  takeLeases(f, newOwner, 'both');
+  assertOrphans(await f.call(reconcile), 0, 0);
+  putBlob(f.profile, ledgerOnlyHash, 'account A media');
+  const before = fingerprint(f.profile, { ignoreShm: true });
+  assertOrphans(await f.call(reconcile), 0, 0);
+  assert.equal(JSON.stringify(f.replies.at(-1)).includes(ledgerOnlyHash), false);
+  assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('a checkpointed ledger for an explicit owner with a lease-shaped name leaves the result unknown', async t => {
+  const f = await fixture(t);
+  const owner = await resolveHostStartupOwner({
+    explicitOwner: 'host-runtime-inactive-fixture.lock', userDataDir: f.profile,
+  } as Parameters<typeof resolveHostStartupOwner>[0]); // The explicit branch never uses the discovery ports.
+  assert.equal(owner.mode, 'explicit');
+  const peer = f.openLedger(owner.ownerId!);
+  peer.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 4, 0, 1, 1)").run(diskOnlyHash);
+  peer.db.prepare("INSERT INTO media_refs VALUES (?, 'fixture', 'fixture')").run(diskOnlyHash);
+  peer.read.close();
+  peer.db.close();
+  takeLeases(f, ownerId, 'both');
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  const before = ledgerFingerprint(peer.filename);
+  assert.ok(before[0]![2] > 0n);
+  assert.deepEqual(before.slice(1), [null, null, null]);
+  assertOrphans(await f.call(reconcile), 0, 0, true);
+  assert.equal(JSON.stringify(f.replies.at(-1)).includes(diskOnlyHash), false);
+  assert.deepEqual(ledgerFingerprint(peer.filename), before);
+});
+
+test('held reconciliation does not trust an inactive ledger while an in-memory rollback transaction is open', async t => {
+  const f = await fixture(t);
+  const file = ownerDatabasePath(f.profile, 'inactive-rollback-fixture');
+  const writer = new Database(file);
+  f.cleanup.after(() => writer.close());
+  writer.exec(`
+    PRAGMA page_size=1024;
+    PRAGMA journal_mode=MEMORY;
+    PRAGMA cache_size=8;
+    CREATE TABLE media_blobs(hash TEXT);
+    CREATE TABLE media_refs(hash TEXT, sequence INTEGER, padding BLOB);
+  `);
+  const add = writer.prepare('INSERT INTO media_refs VALUES (?, 0, zeroblob(720))');
+  writer.transaction(() => {
+    for (let row = 0; row < 256; row++) add.run('10'.repeat(32));
+  })();
+  putBlob(f.profile, diskOnlyHash, 'disk');
+
+  const committed = ledgerFingerprint(file);
+  writer.exec('BEGIN IMMEDIATE');
+  try {
+    writer.prepare('UPDATE media_refs SET hash=?, sequence=1 WHERE rowid=1').run(diskOnlyHash);
+    writer.exec('UPDATE media_refs SET sequence=1');
+    const pending = ledgerFingerprint(file);
+    assert.notEqual(pending[0]![3], committed[0]![3], 'uncommitted pages reached the main file');
+    assert.deepEqual(pending.slice(1), [null, null, null]);
+    const report = await f.call(reconcile);
+    assert.deepEqual(ledgerFingerprint(file), pending);
+    assertOrphans(report, 0, 0, true);
+  } finally {
+    writer.exec('ROLLBACK');
+  }
+  assert.equal(ledgerFingerprint(file)[0]![3], committed[0]![3]);
+  assertOrphans(await f.call(reconcile), 0, 0, true);
+});
+
+test('an unreadable ledger leaves the orphan count unknown and legacy paths stay private', async t => {
+  const f = await fixture(t);
+  put(path.join(f.profile, 'cindy-media', 'blobs', 'ab', diskOnlyHash + '.png'), 'unknown',
+    new Date('2024-01-01T00:00:00Z'));
+  put(ownerDatabasePath(f.profile, 'fixture-unreadable'), 'not a SQLite database');
+  const add = f.db.prepare("INSERT INTO media_blobs VALUES (?, ?, 'image/png', 1, 0, 1, 1)");
+  add.run('/tmp/private-fixture', '.png');
+  add.run('C:\\private-fixture', '.png');
+  add.run('21'.repeat(32), '/private-fixture');
+  const before = fingerprint(f.profile, { ignoreShm: true });
+  const report = await f.call('cindy-media:storage-reconcile');
+  assert.equal(report.orphanCount, 0);
+  assert.equal(report.orphanScanIncomplete, true);
+  assert.deepEqual(report.orphanSamples, []);
+  assert.equal(report.missingCount, 4);
+  assert.deepEqual(report.missingSamples, [ledgerOnlyHash + '.png']);
+  assert.equal(JSON.stringify(f.replies.at(-1)).includes('private-fixture'), false);
+  assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('fixed-cache hard links count once and unowned shared inodes are not counted', async t => {
+  const f = await fixture(t);
+  const cache = chatAttachmentOwnerCacheRoot(f.profile, ownerId);
+  const file = path.join(cache, 'a.bin');
+  put(file, 'owned');
+  fs.mkdirSync(path.join(cache, 'deep'));
+  fs.linkSync(file, path.join(cache, 'deep', 'alias.bin'));
+  const outside = path.join(f.root, 'outside.bin');
+  put(outside, 'unowned', new Date('2024-01-01T00:00:00Z'));
+  fs.linkSync(outside, path.join(cache, 'outside.bin'));
+  const bucket = path.join(f.profile, 'cindy-media', 'blobs', 'ab');
+  fs.mkdirSync(bucket, { recursive: true });
+  fs.linkSync(outside, path.join(bucket, diskOnlyHash + '.png'));
+  const stats = await f.call('cindy-media:storage-stats');
+  assert.deepEqual(stats.fixedCaches.chatAttachments, { bytes: 5, fileCount: 1 });
+  const report = await f.call('cindy-media:storage-reconcile');
+  assert.equal(report.orphanCount, 0);
+  assert.equal(report.orphanScanIncomplete, true);
+});
+
+test('cache and blob enumerations refuse results from replaced directories', async t => {
+  const f = await fixture(t);
+  const cache = chatAttachmentOwnerCacheRoot(f.profile, ownerId);
+  const bucket = path.join(f.profile, 'cindy-media', 'blobs', 'ab');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.mkdirSync(bucket, { recursive: true });
+  const replace = new Set([cache, bucket]);
+  const readdir = fs.promises.readdir;
+  t.mock.method(fs.promises, 'readdir', async (dir: string, ...args: Tail<Parameters<typeof readdir>>) => {
+    if (replace.delete(dir)) {
+      fs.renameSync(dir, dir + '-retired');
+      fs.mkdirSync(dir);
+      put(path.join(dir, 'unexpected.bin'), 'changed');
+    }
+    return readdir(dir, ...args);
+  });
+  await assert.rejects(f.call('cindy-media:storage-stats'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(f.call('cindy-media:storage-reconcile'), { code: 'PRECONDITION_FAILED' });
+});
+
+for (const channel of ['cindy-media:storage-stats', 'cindy-media:storage-reconcile'] as const) {
+  test(channel + ' first WAL read preserves the main DB, WAL and business changes counter', async t => {
+    const f = await fixture(t);
+    assert.ok(fs.statSync(f.filename + '-wal').size > 32);
+    assert.ok(fs.existsSync(f.filename + '-shm'));
+    const before = fingerprint(f.profile, { ignoreShm: true });
+    const changes = f.read.prepare<[], { count: number }>('SELECT total_changes() AS count').get()!.count;
+    const report = await f.call(channel);
+    assert.equal(report.success, true);
+    assert.equal(f.read.prepare<[], { count: number }>('SELECT total_changes() AS count').get()!.count, changes);
+    assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+    assert.ok(fs.existsSync(f.filename + '-shm'));
+  });
+}
+
+test('a checkpointed inactive WAL ledger can confirm a definite orphan without opening sidecars', async t => {
+  const f = await fixture(t);
+  const foreign = ownerDatabasePath(f.profile, 'inactive # fixture');
+  const db = new Database(foreign);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.exec('CREATE TABLE media_blobs (hash TEXT); CREATE TABLE media_refs (hash TEXT)');
+  } finally { db.close(); }
+  assert.equal(fs.existsSync(foreign + '-wal'), false);
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  const before = fingerprint(f.profile, { ignoreShm: true });
+  assertOrphans(await f.call(reconcile), 1, 4);
+  assert.equal(fs.existsSync(foreign + '-shm'), false);
+  assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('inactive ledger lookups exclude blob and reference matches across candidate batches', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('peer-multiple-batches');
+  const candidateHashes = Array.from({ length: 257 }, (_, index) => index.toString(16).padStart(64, '0'));
+  try {
+    peer.db.exec('CREATE INDEX media_refs_hash_idx ON media_refs(hash)');
+    peer.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 4, 0, 1, 1)").run(candidateHashes[0]);
+    const add = peer.db.prepare("INSERT INTO media_refs VALUES (?, 'fixture', 'fixture')");
+    add.run(candidateHashes[256]);
+    add.run(candidateHashes[256]);
+    add.run(ledgerOnlyHash);
+  } finally {
+    peer.read.close();
+    peer.db.close();
+  }
+  for (const hash of candidateHashes) putBlob(f.profile, hash, 'disk');
+  const before = ledgerFingerprint(peer.filename);
+  assertOrphans(await f.call(reconcile), 255, 1020);
+  assert.deepEqual(ledgerFingerprint(peer.filename), before);
+});
+
+function openForeignWal({ cleanup }: Awaited<ReturnType<typeof fixture>>, file: string) {
+  const db = new Database(file);
+  cleanup.after(() => { if (db.open) db.close(); });
+  db.pragma('journal_mode = WAL');
+  db.pragma('wal_autocheckpoint = 0');
+  db.exec('CREATE TABLE media_blobs (hash TEXT); CREATE TABLE media_refs (hash TEXT)');
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  db.prepare('INSERT INTO media_refs VALUES (?)').run(diskOnlyHash);
+  return db;
+}
+
+function ledgerFingerprint(file: string): ([bigint, bigint, bigint, string] | null)[] {
+  return ['', '-wal', '-shm', '-journal'].map(suffix => {
+    const entry = file + suffix;
+    const stat = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
+    return stat ? [stat.ino, stat.mtimeNs, stat.size, createHash('sha256').update(fs.readFileSync(entry)).digest('hex')] : null;
+  });
+}
+
+for (const mode of ['empty SHM', 'copied SHM']) {
+  test('held reconciliation leaves the inactive WAL and ' + mode + ' byte-for-byte intact', async t => {
+    const f = await fixture(t);
+    const sourcePath = path.join(f.root, 'source.sqlite');
+    const source = openForeignWal(f, sourcePath);
+    const foreign = ownerDatabasePath(f.profile, 'fixture-copied');
+    for (const suffix of ['', '-wal', '-shm']) fs.copyFileSync(sourcePath + suffix, foreign + suffix);
+    if (mode === 'empty SHM') fs.truncateSync(foreign + '-shm', 0);
+    source.close();
+    assert.ok(fs.statSync(foreign + '-wal').size > 32);
+    putBlob(f.profile, diskOnlyHash, 'disk');
+    const before = ledgerFingerprint(foreign);
+    const report = await f.call(reconcile);
+    assert.deepEqual(ledgerFingerprint(foreign), before);
+    assertOrphans(report, 0, 0, true);
+  });
+}
+
+test('held reconciliation creates no sidecar when an inactive writer closes during preflight', async t => {
+  const f = await fixture(t);
+  const foreign = ownerDatabasePath(f.profile, 'fixture-finishing');
+  const writer = openForeignWal(f, foreign);
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  let afterClose: ReturnType<typeof ledgerFingerprint> | undefined;
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file: Parameters<typeof lstat>[0], ...args: Tail<Parameters<typeof lstat>>) => {
+    const stat = lstat(file, ...args);
+    if (file === foreign + '-journal' && writer.open) {
+      writer.close();
+      afterClose = ledgerFingerprint(foreign);
+    }
+    return stat;
+  });
+  const report = await f.call(reconcile);
+  assert.ok(afterClose, 'the inactive writer closed after the sidecar observations began');
+  assert.deepEqual(afterClose.slice(1), [null, null, null]);
+  assert.deepEqual(ledgerFingerprint(foreign), afterClose);
+  assertOrphans(report, 0, 0, true);
+});
+
+test('held reconciliation stays physically read-only when WAL appears after preflight', async t => {
+  const f = await fixture(t);
+  const sourcePath = path.join(f.root, 'source.sqlite');
+  const source = openForeignWal(f, sourcePath);
+  const foreign = ownerDatabasePath(f.profile, 'fixture-late-write');
+  fs.copyFileSync(sourcePath, foreign);
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  let afterPublish: ReturnType<typeof ledgerFingerprint> | undefined;
+  let published = false;
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file: Parameters<typeof lstat>[0], ...args: Tail<Parameters<typeof lstat>>) => {
+    const stat = lstat(file, ...args);
+    if (file === foreign + '-journal' && !published) {
+      published = true;
+      fs.copyFileSync(sourcePath + '-wal', foreign + '-wal');
+      fs.writeFileSync(foreign + '-shm', '');
+      afterPublish = ledgerFingerprint(foreign);
+    }
+    return stat;
+  });
+  const report = await f.call(reconcile);
+  assert.ok(afterPublish, 'the inactive WAL appeared after the sidecar observations');
+  assert.deepEqual(ledgerFingerprint(foreign), afterPublish);
+  assertOrphans(report, 0, 0, true);
+});
+
+for (const location of ['fixed cache', 'blob root', 'blob bucket']) {
+  test('a vanishing ' + location + ' during enumeration returns HTTP 409', async t => {
+    const f = await fixture(t);
+    const bucket = path.join(f.profile, 'cindy-media', 'blobs', 'ab');
+    const cache = chatAttachmentOwnerCacheRoot(f.profile, ownerId);
+    fs.mkdirSync(bucket, { recursive: true });
+    fs.mkdirSync(cache, { recursive: true });
+    const target = location === 'fixed cache' ? cache : location === 'blob root' ? path.dirname(bucket) : bucket;
+    const readdir = fs.promises.readdir;
+    let removed = false;
+    t.mock.method(fs.promises, 'readdir', async (dir: Parameters<typeof readdir>[0], ...args: Tail<Parameters<typeof readdir>>) => {
+      if (dir === target && !removed) {
+        fs.renameSync(dir, dir + '-retired');
+        removed = true;
+      }
+      return readdir(dir, ...args);
+    });
+    const channel = location === 'fixed cache' ? stats : reconcile;
+    await assert.rejects(f.call(channel), { code: 'PRECONDITION_FAILED' });
+    assert.equal(removed, true);
+    assert.equal(f.replies.at(-1)!.status, 409);
+  });
+}

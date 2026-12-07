@@ -234,7 +234,7 @@ import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { ModelPricingCatalog } from '../../../shared/regionalMoney';
 import { buildProviderSections, isSelectedSourceDisconnected, withFollowedAccountSource } from './sourceSwitch';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
-import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
+import { mergeSshCodexCatalog, sshCodexReadinessErrorKeys, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 
 const MAX_PREFETCH_REMOTE_CATALOGS = 8;
 const REMOTE_CATALOG_WARM_RETRY_MS = 15_000;
@@ -3877,13 +3877,14 @@ function ModelSelectorContentView({
   }
   const sshCodexPending =
     sshCodex?.status === 'loading' || sshCodex?.status === 'error' ? sshCodex.status : null;
+  const sshCodexMessage = sshCodex?.readinessError ? t(sshCodexReadinessErrorKeys[sshCodex.readinessError]) : undefined;
   // 兼容列表只列当前引擎：当前是 Codex 时远端清单就是整张列表。统一面板里其余引擎照常可选，
   // 提示只占列表上方一行。
   if (sshCodex && sshCodexPending && !unifiedPanel && currentAgentKind === 'codex') {
-    return <RemoteModelLoadNotice status={sshCodexPending} onRetry={sshCodex.refresh} />;
+    return <RemoteModelLoadNotice status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} />;
   }
   const sshCodexNotice = sshCodex && sshCodexPending
-    ? <RemoteModelLoadNotice compact status={sshCodexPending} onRetry={sshCodex.refresh} /> : null;
+    ? <RemoteModelLoadNotice compact status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} /> : null;
 
   const localCatalogNotice = !deviceId && !providersOverride && localProviders.error
     ? <LocalModelCatalogNotice failure={localProviders.error} onRetry={localProviders.refetch} /> : null;

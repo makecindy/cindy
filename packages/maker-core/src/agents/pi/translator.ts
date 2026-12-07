@@ -57,6 +57,7 @@ import {
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -856,6 +857,14 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
   };
 }
 
+function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
+  if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
+  const measured = llamaContextSizeRejection(error.message);
+  if (!measured) return;
+  ctx.contextTokens = measured.promptTokens;
+  ctx.contextWindow = measured.contextWindow;
+}
+
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
   if (message.stopReason === 'error') return true;
   if (message.stopReason !== 'aborted') return false;
@@ -1413,6 +1422,7 @@ function translatePiEventInternal(
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
+        applyRejectedContext(ctx, terminalError);
         queue.push({
           type: 'error',
           data: {
@@ -1539,6 +1549,7 @@ function translatePiEventInternal(
       // 没有 auto_retry_*，必须保持无 reason，好让 Host 按网络类接走。
       // auto_retry_end can omit finalError and fall back to the pending SSE
       // error. Never grant Host overload recovery on top of Pi's spent budget.
+      applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
       if (!finalError.reason && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
