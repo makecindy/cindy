@@ -1,9 +1,3 @@
-/**
- * Unit: compare the rendered Lead rules with real cindy_orca MCP replies in memory.
- * #15983 rule 1: independent prompt/tool tests miss drift (change just one queued to
- * queued_v2). A queued input missing from the Host snapshot also omits
- * other_queued_messages; the model must not interpret that as no earlier input.
- */
 import { createOrcaMcpServer, type OrcaMcpDeps } from '@cindy/mcps';
 import { renderOrcaLeadSystemPrompt } from '@cindy/orca-workflow/prompt';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -43,7 +37,6 @@ const task = { target_session_id: 'worker-session-1', message: 'Do the work' };
 type HostWake = Extract<Awaited<ReturnType<OrcaMcpDeps['sendToWorker']>>, { ok: true }>['wakeKind'];
 
 it('keeps the Lead dispatch instructions aligned with actual MCP receipts', async () => {
-  // Exhaustive Host input union; steered is normalized by the MCP tool.
   const modes: Record<HostWake, true> = { resumed: true, 'already-active': true, queued: true, steered: true };
   const hostWakes = Object.keys(modes) as HostWake[];
   const pending = hostWakes.values();
