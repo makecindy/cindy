@@ -23,6 +23,8 @@ export interface SessionContextWindowSource {
   bounds: SessionContextWindowBounds | null;
   /** 该路由的自动压缩阈值（百分比，模型级设置）；未知为 null。 */
   compactionPercent: number | null;
+  /** 活实例上报的工作窗口；没有活实例或未上报时缺省。 */
+  runtimeWindow?: number | null;
 }
 
 export interface SessionContextWindowOptionView {
@@ -39,7 +41,10 @@ export interface SessionContextWindowView {
   providerId: string | null;
   /** false = 路由未知或有歧义，没有可靠档位（只能恢复默认）。 */
   available: boolean;
-  /** 任务当前选中的窗口（tokens）。 */
+  /**
+   * 任务当前的窗口（tokens）：有可靠档位时是选中的那一档；本机解不出这条路由时（例如引擎和线路在
+   * 同账号另一台电脑上，由那台收敛预算）以活实例实际上报的窗口为准，没有活实例才退回保存值。
+   */
   currentWindow: number | null;
   /** 恢复默认后会得到的窗口。 */
   defaultWindow: number | null;
@@ -69,12 +74,14 @@ export function projectSessionContextWindow(source: SessionContextWindowSource):
     storedBudget,
   });
   const available = tiers.defaultTokens !== null && tiers.options.length > 0 && tiers.selectedTokens !== null;
+  const runtimeWindow = typeof source.runtimeWindow === 'number' && Number.isFinite(source.runtimeWindow)
+    && source.runtimeWindow > 0 ? Math.round(source.runtimeWindow) : null;
   return {
     harness: source.agent,
     model: source.modelId,
     providerId: bounds?.providerId ?? source.providerId,
     available,
-    currentWindow: tiers.selectedTokens,
+    currentWindow: available ? tiers.selectedTokens : (runtimeWindow ?? tiers.selectedTokens),
     defaultWindow: tiers.defaultTokens,
     maxWindow: tiers.ceiling,
     customized: bounds?.budgetCustomized === true && storedBudget !== null,
