@@ -21,6 +21,7 @@ import {
   _resetRsbBrowserBridgeForTests,
   consumePendingKillCause,
   forceKillBrowserTab,
+  retainBrowserTab,
   initRsbBrowserBridge,
   PENDING_KILL_CAUSE_TTL_MS,
   releaseRsbBrowserTab,
@@ -39,6 +40,7 @@ import {
 } from '../../store';
 
 interface FakeIpcApi {
+  retention: ReturnType<typeof vi.fn>;
   report: ReturnType<typeof vi.fn>;
   release: ReturnType<typeof vi.fn>;
   snapshot: ReturnType<typeof vi.fn>;
@@ -59,6 +61,7 @@ interface FakeIpcApi {
 
 function installFakeIpc(): FakeIpcApi {
   const api: FakeIpcApi = {
+    retention: vi.fn(async (input) => ({ retained: input.retained ?? false, webContentsId: input.webContentsId })),
     report: vi.fn(async () => ({ ok: true })),
     release: vi.fn(async () => ({ ok: true })),
     snapshot: vi.fn(async () => ({ ok: true, dropped: [], kept: 0, pinnedTabIds: [] })),
@@ -219,7 +222,7 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     browserWebviewPool.acquire('tab-a');
     browserWebviewPool.release('tab-a');
 
-    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-a' });
+    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-a', reason: 'explicit-close' });
   });
 
   it('guest window.close() auto-closes a popup-spawned tab (残留空 tab 修复)', async () => {
@@ -557,11 +560,12 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();
 
-    browserWebviewPool.acquire('tab-r');
-    api.resourceCb?.({ tabId: 'tab-r', kind: 'evict-request' });
+    const entry = browserWebviewPool.acquire('tab-r');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    api.resourceCb?.({ tabId: 'tab-r', kind: 'evict-request', webContentsId: 7 });
 
     expect(browserWebviewPool.inspectTabIds()).not.toContain('tab-r');
-    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-r' });
+    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-r', reason: 'watchdog' });
   });
 
   it('kill-notice records a pending cause consumable exactly once', () => {
@@ -634,5 +638,38 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
 
     api.forceKill.mockRejectedValueOnce(new Error('boom'));
     await expect(forceKillBrowserTab('tab-x')).resolves.toBeUndefined();
+  });
+});
+
+// #16277 unit: unknown is never presented as confirmed retention or an implicit release.
+describe('retention bridge', () => {
+  it('keeps a local guard after unknown delivery and reconciles through readback', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    api.retention.mockRejectedValueOnce(new Error('unknown delivery'));
+    await expect(retainBrowserTab('source', 'editor', true)).rejects.toThrow('unknown delivery');
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+    api.resourceCb?.({ tabId: 'editor', kind: 'evict-request', webContentsId: 7 });
+    expect(browserWebviewPool.peek('editor')).toBe(entry);
+    expect(await retainBrowserTab('source', 'editor')).toBe(false);
+    expect(api.retention).toHaveBeenLastCalledWith({ sessionId: 'source', tabId: 'editor', webContentsId: 7, retained: undefined });
+    expect(browserWebviewPool.isRetained('editor')).toBe(false);
+  });
+  it('rejects late acknowledgements after guest replacement and ignores unversioned eviction', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    let guestId = 7;
+    Object.assign(entry.webview, { getWebContentsId: () => guestId });
+    let finish!: (result: { retained: boolean; webContentsId: number }) => void;
+    api.retention.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = retainBrowserTab('source', 'editor', true);
+    guestId = 8;
+    finish({ retained: true, webContentsId: 7 });
+    await expect(pending).rejects.toThrow('RETENTION_TARGET_CHANGED');
+    api.resourceCb?.({ tabId: 'editor', kind: 'evict-request' });
+    expect(browserWebviewPool.peek('editor')).toBe(entry);
   });
 });

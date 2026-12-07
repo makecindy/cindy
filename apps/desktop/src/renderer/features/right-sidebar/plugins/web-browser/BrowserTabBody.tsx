@@ -55,6 +55,7 @@ import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
+import { BrowserRetentionControl } from './BrowserRetentionControl';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
 import { useBrowserComment } from './useBrowserComment';
@@ -517,6 +518,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         onOverlayOpenChange={setChromeOverlayOpen}
         onRestorePageFocus={isNativePopup ? restoreNativePageFocus : undefined}
       />
+      {!isNativePopup && <BrowserRetentionControl sessionId={sessionId} tabId={tabId} />}
       {/* webview slot:flex-1 占满剩余空间。pool 的 wrapper 用 100% width/height
           填满,所以这里不需要再设尺寸。
           注:slot 自身 overflow-hidden 防 webview 内容溢出抖动 chrome。
@@ -646,7 +648,7 @@ function BrowserCrashBanner({
   onForceKill,
 }: {
   reason: string;
-  cause?: 'resource-memory';
+  cause?: 'resource-memory' | 'resource-cpu';
   onRecover: () => void;
   onForceKill?: () => void;
 }) {
@@ -654,6 +656,8 @@ function BrowserCrashBanner({
   // 区分资源终止、导航熔断、unresponsive 与进程崩溃。沿用同一个克制的恢复
   // banner,不新增布局或视觉分支。
   const titleKey =
+    reason === 'capacity-protected' ? 'rightSidebar.browser.retention.capacityTitle' :
+    cause === 'resource-cpu' ? 'rightSidebar.browser.retention.cpuStopped' :
     cause === 'resource-memory'
       ? 'rightSidebar.browser.crash.resourceKilledTitle'
       : reason === 'navigation-loop'
@@ -662,6 +666,8 @@ function BrowserCrashBanner({
           ? 'rightSidebar.browser.crash.unresponsiveTitle'
           : 'rightSidebar.browser.crash.crashedTitle';
   const descKey =
+    reason === 'capacity-protected' ? 'rightSidebar.browser.retention.capacityHint' :
+    cause === 'resource-cpu' ? 'rightSidebar.browser.retention.cpuStoppedHint' :
     cause === 'resource-memory'
       ? 'rightSidebar.browser.crash.resourceKilledDesc'
       : reason === 'navigation-loop'
@@ -672,7 +678,7 @@ function BrowserCrashBanner({
   return (
     <div className="modal-scrim absolute inset-0 flex items-center justify-center">
       <ErrorNotice className="modal-panel max-w-xs" message={t(titleKey)} description={t(descKey)} actions={<>
-          <Button size="sm" compact type="button" onClick={onRecover}>
+          <Button size="sm" compact type="button" onClick={onRecover} disabled={reason === 'capacity-protected'}>
             <RotateCw size={12} strokeWidth={2.5} />
             {t('rightSidebar.browser.crash.reload')}
           </Button>

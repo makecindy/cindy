@@ -97,6 +97,9 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
+    isRetained: () => false,
+    setForeground: vi.fn(),
+    onRetentionChange: () => () => undefined,
     release: vi.fn(),
     // Navigation tests do not create a real WebView. The wrapper is only used
     // to verify that layout cleanup respects the current Pool generation.

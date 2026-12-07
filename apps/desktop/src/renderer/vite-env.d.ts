@@ -6245,6 +6245,7 @@ interface ElectronAPI {
    * 跟 localDb 平级放在 ElectronAPI 顶层。
    */
   rsbBrowserBridge: {
+    retention(input: import('../shared/rsbBrowserBridge').BrowserRetentionRequest): Promise<import('../shared/rsbBrowserBridge').BrowserRetentionResult>;
     reportPreviewOpener: (input: import('../shared/rsbBrowserBridge').RsbFilePreviewReportPayload) => Promise<unknown>;
     /** webview dom-ready 后调,上报 (sessionId, tabId, webContentsId)。 */
     report: (input: {

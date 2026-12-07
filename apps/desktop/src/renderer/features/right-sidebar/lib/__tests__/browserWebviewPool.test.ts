@@ -200,7 +200,7 @@ describe('browserWebviewPool', () => {
 
     browserWebviewPool.release('tab-a');
 
-    expect(onRelease).toHaveBeenCalledWith('tab-a');
+    expect(onRelease).toHaveBeenCalledWith('tab-a', 'explicit-close');
     expect(onPin).toHaveBeenCalledWith('tab-a', false);
     expect(browserWebviewPool.isPinnedForAutomation('tab-a')).toBe(false);
 
@@ -219,15 +219,12 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.acquire('tab-5');
     browserWebviewPool.acquire('tab-6'); // evicts tab-1
 
-    expect(onRelease).toHaveBeenCalledWith('tab-1');
+    expect(onRelease).toHaveBeenCalledWith('tab-1', 'lru');
     unsub();
   });
 
-  it('LRU fallback evicts oldest pinned tab when every entry is pinned', () => {
-    // Defensive: pool capacity is 5 and we expect pin count << capacity in
-    // practice. If every tab is pinned, the pool MUST still evict to keep
-    // size bounded — automation will fail visibly rather than the pool
-    // growing forever.
+  it('refuses new pages when every live guest is protected', () => {
+    // Unit regression #16277: bounded admission must preserve existing guests.
     browserWebviewPool.acquire('tab-1');
     browserWebviewPool.acquire('tab-2');
     browserWebviewPool.acquire('tab-3');
@@ -239,11 +236,11 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.pinForAutomation('tab-4');
     browserWebviewPool.pinForAutomation('tab-5');
 
-    browserWebviewPool.acquire('tab-6');
+    expect(() => browserWebviewPool.acquire('tab-6')).toThrow('BROWSER_CAPACITY_PROTECTED');
 
-    // tab-1 is the oldest pinned → evicted as fallback.
-    expect(browserWebviewPool.peek('tab-1')).toBeNull();
-    expect(browserWebviewPool.peek('tab-6')).not.toBeNull();
+    // Existing guests remain; only admission fails.
+    expect(browserWebviewPool.peek('tab-1')).not.toBeNull();
+    expect(browserWebviewPool.peek('tab-6')).toBeNull();
   });
 
   it('listener throw does not break pool mutation', () => {
@@ -276,5 +273,30 @@ describe('browserWebviewPool', () => {
 
     expect(onRelease).not.toHaveBeenCalled();
     expect(onEntryCreated).not.toHaveBeenCalled();
+  });
+});
+
+// Synthetic DOM buffer is an identity oracle, not proof of Electron guest survival.
+describe('retained pool generations', () => {
+  afterEach(() => browserWebviewPool.releaseAll());
+  it('preserves unsaved buffer under capacity and stale watchdog requests', () => {
+    const editor = browserWebviewPool.acquire('editor');
+    const input = document.createElement('textarea');
+    input.value = 'unsaved synthetic draft';
+    editor.wrapper.appendChild(input);
+    Object.assign(editor.webview, { getWebContentsId: () => 7 });
+    browserWebviewPool.setRetained('editor', true);
+    for (let id = 0; id < 4; id++) {
+      browserWebviewPool.acquire('other-' + id);
+      browserWebviewPool.setRetained('other-' + id, true);
+    }
+    expect(() => browserWebviewPool.acquire('sixth')).toThrow('BROWSER_CAPACITY_PROTECTED');
+    expect(browserWebviewPool.evictForResources('editor', 7)).toBe(false);
+    expect(browserWebviewPool.peek('editor')).toBe(editor);
+    expect(input.value).toBe('unsaved synthetic draft');
+    browserWebviewPool.setRetained('editor', false);
+    expect(browserWebviewPool.evictForResources('editor', 6)).toBe(false);
+    expect(browserWebviewPool.evictForResources('editor', 7)).toBe(true);
+    expect(editor.wrapper.isConnected).toBe(false);
   });
 });

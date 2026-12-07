@@ -15,8 +15,13 @@ vi.mock('electron', () => {
   };
 });
 
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: (event: { trusted?: boolean }) => { if (!event.trusted) throw new Error('PERMISSION_DENIED'); },
+}));
+
 import { app, ipcMain, webContents, type WebContents } from 'electron';
 import {
+  RSB_BROWSER_BRIDGE_RETENTION_CHANNEL,
   RSB_BROWSER_BRIDGE_PIN_CHANNEL,
   RSB_BROWSER_BRIDGE_UNPIN_CHANNEL,
   RSB_BROWSER_BRIDGE_RELEASE_CHANNEL,
@@ -131,7 +136,7 @@ describe('RSB browser bridge ownership routing', () => {
       expect(owner.send).not.toHaveBeenCalled();
       report({ sender: owner }, { ...record, visible: false });
       vi.advanceTimersByTime(RESOURCE_WATCHDOG_INTERVAL_MS);
-      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'evict-request' });
+      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'evict-request', webContentsId: 101 });
       report({ sender: owner }, { ...record, visible: true });
       vi.mocked(app.getAppMetrics).mockReturnValue(metrics(FG_MEMORY_KILL_KB));
       vi.advanceTimersByTime(RESOURCE_WATCHDOG_INTERVAL_MS);
@@ -183,4 +188,23 @@ describe('RSB browser bridge ownership routing', () => {
       ),
     ).toEqual({ ok: true });
   });
+});
+
+// #16277 unit: actual handler + actual registry, controlled Electron ownership.
+it('retention requires a trusted host, the registered source and the exact guest', () => {
+  const guest = { ...fakeGuest(7), once: vi.fn(), removeListener: vi.fn() } as unknown as WebContents;
+  vi.mocked(webContents.fromId).mockReturnValue(guest);
+  const registry = new TabRegistry({ lookupWebContents: webContents.fromId, logger: { info: vi.fn(), warn: vi.fn() } });
+  registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+  register(registry);
+  const retain = handler(RSB_BROWSER_BRIDGE_RETENTION_CHANNEL);
+  const request = { sessionId: 'source', tabId: 'editor', webContentsId: 101, retained: true };
+  expect(() => retain({ sender: { id: 7 } }, request)).toThrow('PERMISSION_DENIED');
+  expect(() => retain({ trusted: true, sender: { id: 8 } }, request)).toThrow('PERMISSION_DENIED');
+  expect(() => retain({ trusted: true, sender: { id: 7 } }, { ...request, sessionId: 'other' })).toThrow('NOT_FOUND');
+  expect(() => retain({ trusted: true, sender: { id: 7 } }, { ...request, webContentsId: 102 })).toThrow('NOT_FOUND');
+  const event = { trusted: true, sender: { id: 7 } };
+  expect(retain(event, request)).toEqual({ retained: true, webContentsId: 101 });
+  expect(retain(event, { ...request, retained: undefined })).toEqual({ retained: true, webContentsId: 101 });
+  expect(retain(event, { ...request, retained: false })).toEqual({ retained: false, webContentsId: 101 });
 });

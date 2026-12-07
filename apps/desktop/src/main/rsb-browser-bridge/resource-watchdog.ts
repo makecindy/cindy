@@ -51,6 +51,8 @@ export interface ResourceWatchdogDeps {
   listTabs(): Array<{ tabId: string; webContentsId: number }>;
   /** tabId 是否被 automation pin(TabRegistry.isPinned)。 */
   isPinned(tabId: string): boolean;
+  isRetained?(tabId: string): boolean;
+  notifyRetentionPressure?(tabId: string): void;
   /** tabId 是否是某个 renderer 正在展示的前台 tab(ForegroundTabTracker)。 */
   isForeground(tabId: string): boolean;
   lookupWebContents(id: number): GuestWebContentsLike | null;
@@ -59,7 +61,7 @@ export interface ResourceWatchdogDeps {
   /** 请 renderer 淘汰该后台 tab(main → renderer resource-event: evict-request)。 */
   notifyEvict(tabId: string): void;
   /** 通知 renderer "即将强杀"(kill-notice),banner 才能显示资源原因。 */
-  notifyKillNotice(tabId: string): void;
+  notifyKillNotice(tabId: string, cause?: 'memory' | 'cpu'): void;
   /** 前台持续高 CPU 提示(cpu-alert)。 */
   notifyCpuAlert(tabId: string, cpuPercent: number): void;
   logger: WatchdogLogger;
@@ -86,6 +88,8 @@ export const FG_CPU_ALERT_COOLDOWN_TICKS = 10;
 
 /** 单个 tab 的连击计数状态。tab 淘汰 / 被杀 / 注销后清除。 */
 interface TabWatchState {
+  webContentsId: number;
+  emergencyCpuStrikes: number;
   bgCpuStrikes: number;
   fgCpuStrikes: number;
   alertCooldownTicks: number;
@@ -137,6 +141,7 @@ export class BrowserGuestResourceWatchdog {
     // 带走同进程所有 tab,重复调用无意义)。
     interface ResolvedTab {
       tabId: string;
+      webContentsId: number;
       wc: GuestWebContentsLike;
       pid: number;
       metric: GuestProcessMetric;
@@ -144,6 +149,7 @@ export class BrowserGuestResourceWatchdog {
     const resolved: ResolvedTab[] = [];
     const pidPinned = new Set<number>();
     const pidForeground = new Set<number>();
+    const pidRetained = new Set<number>();
     const pidTabs = new Map<number, string[]>();
     const liveTabIds = new Set<string>();
     for (const tab of tabs) {
@@ -162,6 +168,7 @@ export class BrowserGuestResourceWatchdog {
       }
       const metric = metricsByPid.get(pid);
       if (!metric) continue;
+      if (this.deps.isRetained?.(tab.tabId)) pidRetained.add(pid);
       if (this.deps.isPinned(tab.tabId)) pidPinned.add(pid);
       if (this.deps.isForeground(tab.tabId)) pidForeground.add(pid);
       const siblings = pidTabs.get(pid);
@@ -170,20 +177,23 @@ export class BrowserGuestResourceWatchdog {
       } else {
         pidTabs.set(pid, [tab.tabId]);
       }
-      resolved.push({ tabId: tab.tabId, wc, pid, metric });
+      resolved.push({ tabId: tab.tabId, webContentsId: tab.webContentsId, wc, pid, metric });
     }
 
     // ── 第二遍:按聚合后的进程级状态执行阶梯 ─────────────────────────────
     const killedPids = new Set<number>();
     for (const tab of resolved) {
-      if (pidPinned.has(tab.pid)) {
+      if (pidPinned.has(tab.pid) && !pidRetained.has(tab.pid)) {
         // automation 驱动中的进程全豁免(含同进程兄弟 tab);连击计数一并清零,
         // pin 释放后重新累计,避免 automation 期间的高负载"记账"到用户头上。
         this.states.delete(tab.tabId);
         continue;
       }
 
-      const state = this.states.get(tab.tabId) ?? {
+      const previousState = this.states.get(tab.tabId);
+      const state = (previousState?.webContentsId === tab.webContentsId ? previousState : null) ?? {
+        webContentsId: tab.webContentsId,
+        emergencyCpuStrikes: 0,
         bgCpuStrikes: 0,
         fgCpuStrikes: 0,
         alertCooldownTicks: 0,
@@ -195,7 +205,25 @@ export class BrowserGuestResourceWatchdog {
       const memoryKB = tab.metric.memory.workingSetSize;
       const wc = tab.wc;
 
-      if (pidForeground.has(tab.pid)) {
+      const retained = pidRetained.has(tab.pid);
+      if (retained && (memoryKB >= BG_MEMORY_EVICT_KB || cpu >= BG_CPU_PERCENT) && state.alertCooldownTicks === 0) {
+        for (const sibling of pidTabs.get(tab.pid) ?? [tab.tabId]) this.deps.notifyRetentionPressure?.(sibling);
+        state.alertCooldownTicks = FG_CPU_ALERT_COOLDOWN_TICKS;
+      }
+      // Retention is not an unlimited CPU exemption: warn first, then stop a
+      // runaway process after eight consecutive samples at >= 200% CPU.
+      state.emergencyCpuStrikes = retained && cpu >= 200 ? state.emergencyCpuStrikes + 1 : 0;
+      if (state.emergencyCpuStrikes >= 8) {
+        if (!killedPids.has(tab.pid)) {
+          killedPids.add(tab.pid);
+          for (const sibling of pidTabs.get(tab.pid) ?? [tab.tabId]) this.deps.notifyKillNotice(sibling, 'cpu');
+          try { wc.forcefullyCrashRenderer(); }
+          catch (err) { this.deps.logger.warn('forcefullyCrashRenderer threw', err); }
+        }
+        this.states.delete(tab.tabId);
+        continue;
+      }
+      if (pidForeground.has(tab.pid) || retained) {
         state.bgCpuStrikes = 0;
         if (memoryKB >= FG_MEMORY_KILL_KB) {
           // 同 PID 每 tick 至多杀一次:forcefullyCrashRenderer 杀的是整个进程,

@@ -11,6 +11,7 @@
 
 import { webContents as electronWebContents } from 'electron';
 
+import { getActiveAppSession, getDataOwnerLifetime, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { TabRegistry } from './registry.js';
 
@@ -37,6 +38,7 @@ export {
 const logger = createLogger('rsb-browser-bridge');
 
 let registry: TabRegistry | null = null;
+let unsubscribeOwner: (() => void) | null = null;
 
 /**
  * Lazy singleton. Created on first call (typically from bootstrap when
@@ -48,6 +50,13 @@ export function getRsbBrowserBridge(): TabRegistry {
     registry = new TabRegistry({
       lookupWebContents: (id) => electronWebContents.fromId(id) ?? null,
       logger,
+      retentionAllowed: () => !isAppSessionBoundaryPending() && getActiveAppSession().mode !== 'signed-out',
+    });
+    let lifetime = getDataOwnerLifetime();
+    unsubscribeOwner = onAppSessionInvalidated(() => {
+      const next = getDataOwnerLifetime();
+      if (next !== lifetime || getActiveAppSession().mode === 'signed-out') registry?.revokeRetentions();
+      lifetime = next;
     });
   }
   return registry;
@@ -55,5 +64,7 @@ export function getRsbBrowserBridge(): TabRegistry {
 
 /** Test-only reset. */
 export function _resetRsbBrowserBridgeForTests(): void {
+  unsubscribeOwner?.();
+  unsubscribeOwner = null;
   registry = null;
 }

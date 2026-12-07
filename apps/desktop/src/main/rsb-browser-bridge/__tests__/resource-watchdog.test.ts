@@ -61,15 +61,18 @@ function makeHarness() {
     cpu: { percentCPUUsage: 0 },
     memory: { workingSetSize: 100_000 },
   };
-  const flags = { foreground: false, pinned: false, registered: true };
+  const flags = { foreground: false, pinned: false, retained: false, registered: true, guestId: 7 };
+  const notifyRetentionPressure = vi.fn();
   const notifyEvict = vi.fn();
   const notifyKillNotice = vi.fn();
   const notifyCpuAlert = vi.fn();
   const deps: ResourceWatchdogDeps = {
-    listTabs: () => (flags.registered ? [{ tabId: 't1', webContentsId: 7 }] : []),
+    listTabs: () => (flags.registered ? [{ tabId: 't1', webContentsId: flags.guestId }] : []),
     isPinned: () => flags.pinned,
+    isRetained: () => flags.retained,
+    notifyRetentionPressure,
     isForeground: () => flags.foreground,
-    lookupWebContents: (id) => (id === 7 ? guest : null),
+    lookupWebContents: (id) => (id === flags.guestId ? guest : null),
     getMetrics: () => [metric],
     notifyEvict,
     notifyKillNotice,
@@ -77,6 +80,7 @@ function makeHarness() {
     logger: { info: vi.fn(), warn: vi.fn() },
   };
   return {
+    notifyRetentionPressure,
     watchdog: new BrowserGuestResourceWatchdog(deps),
     guest,
     metric,
@@ -391,4 +395,51 @@ describe('ForegroundTabTracker', () => {
     expect(tracker.isForegroundFor('a', 2)).toBe(false);
     expect(tracker.isForegroundFor('b', 1)).toBe(false);
   });
+});
+
+// #16277 unit regression: explicit retention outlives tool pins and task focus.
+describe('retained guest pressure', () => {
+  it('keeps the same guest through four background watchdog ticks and warns once', () => {
+    const h = makeHarness();
+    h.flags.retained = true;
+    h.metric.memory.workingSetSize = BG_MEMORY_EVICT_KB;
+    h.metric.cpu.percentCPUUsage = 60;
+    for (let tick = 0; tick < 4; tick++) h.watchdog.tick();
+    expect(h.notifyEvict).not.toHaveBeenCalled();
+    expect(h.guest.crashed).toBe(false);
+    expect(h.notifyRetentionPressure).toHaveBeenCalledOnce();
+    h.flags.retained = false;
+    h.watchdog.tick();
+    expect(h.notifyEvict).toHaveBeenCalledOnce();
+  });
+  it('does not exempt retained pages from the emergency memory ceiling', () => {
+    const h = makeHarness();
+    h.flags.retained = true;
+    h.metric.memory.workingSetSize = FG_MEMORY_KILL_KB;
+    h.watchdog.tick();
+    expect(h.notifyKillNotice).toHaveBeenCalledOnce();
+    expect(h.guest.crashed).toBe(true);
+  });
+});
+
+it('warns first, then stops a retained runaway CPU process at the bounded limit', () => {
+  const h = makeHarness();
+  h.flags.retained = true;
+  h.metric.cpu.percentCPUUsage = 200;
+  for (let tick = 0; tick < 7; tick++) h.watchdog.tick();
+  expect(h.guest.crashed).toBe(false);
+  expect(h.notifyRetentionPressure).toHaveBeenCalledOnce();
+  h.watchdog.tick();
+  expect(h.notifyKillNotice).toHaveBeenCalledWith('t1', 'cpu');
+  expect(h.guest.crashed).toBe(true);
+});
+
+it('does not charge a replacement guest for the previous generation CPU strikes', () => {
+  const h = makeHarness();
+  h.flags.retained = true;
+  h.metric.cpu.percentCPUUsage = 200;
+  for (let tick = 0; tick < 7; tick++) h.watchdog.tick();
+  h.flags.guestId = 8;
+  h.watchdog.tick();
+  expect(h.guest.crashed).toBe(false);
 });

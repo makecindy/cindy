@@ -47,6 +47,7 @@ export interface TabRecord {
 export interface TabRegistryOptions {
   lookupWebContents: WebContentsLookup;
   logger: RegistryLogger;
+  retentionAllowed?: () => boolean;
 }
 
 /** Subscriber notified on pin set changes (used by IPC to broadcast). */
@@ -62,6 +63,46 @@ export class TabRegistry {
   private readonly records = new Map<string, TabRecord>(); // tabId → record
   /** tabId set of automation-active tabs that must not be LRU-evicted. */
   private readonly pinned = new Set<string>();
+  private readonly retained = new Map<string, number>();
+  private readonly revokedGuests = new Set<number>();
+  private readonly retentionInvalidatedListeners = new Set<(record: TabRecord) => void>();
+
+  onRetentionInvalidated(listener: (record: TabRecord) => void): () => void {
+    this.retentionInvalidatedListeners.add(listener);
+    return () => { this.retentionInvalidatedListeners.delete(listener); };
+  }
+
+  revokeRetentions(): void {
+    for (const record of this.records.values()) {
+      this.revokedGuests.add(record.webContentsId);
+      for (const listener of this.retentionInvalidatedListeners) listener(record);
+    }
+    this.retained.clear();
+  }
+
+  private readonly lifecycle: Array<{ tabId: string; webContentsId: number; reason: string }> = [];
+
+  /** Bounded metadata only; never URLs, titles, document content or credentials. */
+  lifecycleSnapshot() { return this.lifecycle.map((entry) => ({ ...entry })); }
+
+  isRetained(tabId: string): boolean {
+    const record = this.records.get(tabId);
+    return !!record && this.retained.get(tabId) === record.webContentsId;
+  }
+
+  setRetained(sessionId: string, tabId: string, webContentsId: number, retained: boolean): boolean {
+    const record = this.records.get(tabId);
+    if (this.opts.retentionAllowed?.() === false || this.revokedGuests.has(webContentsId)) throw new Error('RETENTION_REVOKED');
+    if (!record || record.sessionId !== sessionId || record.webContentsId !== webContentsId || !this.getWebContentsByTabId(tabId)) {
+      throw new Error('RETENTION_TARGET_CHANGED');
+    }
+    if (retained) {
+      if (!this.retained.has(tabId) && this.retained.size >= 5) throw new Error('RETENTION_CAPACITY');
+      this.retained.set(tabId, webContentsId);
+    } else this.retained.delete(tabId);
+    return this.isRetained(tabId);
+  }
+
   /** Legacy/manual pin ownership, kept separate from scoped backend leases. */
   private readonly manualPins = new Set<string>();
   /** Unique leases prevent a late old-generation release from touching a new pin. */
@@ -88,6 +129,9 @@ export class TabRegistry {
     // Detach any prior listener for this tabId BEFORE recording the new state.
     // Covers: replaced webContentsId, same webContentsId reported twice,
     // or different tab reusing a recycled webContentsId.
+    const previous = this.records.get(record.tabId);
+    if (previous && previous.sessionId !== record.sessionId) throw new Error('TAB_SOURCE_MISMATCH');
+    if (previous && previous.webContentsId !== record.webContentsId) this.release(record.tabId, previous.webContentsId, 'guest-replaced');
     this.detachDestroyedListener(record.tabId);
     this.records.set(record.tabId, record);
     this.attachDestroyedListener(record);
@@ -141,7 +185,7 @@ export class TabRegistry {
    * 保住新窗口的注册。内部调用(reconcile / destroyed 监听 / 懒 GC)不带该参数,
    * 维持无条件释放。
    */
-  release(tabId: string, expectedWebContentsId?: number): void {
+  release(tabId: string, expectedWebContentsId?: number, reason = 'explicit-release'): void {
     const record = this.records.get(tabId);
     if (!record) return;
     if (
@@ -155,6 +199,10 @@ export class TabRegistry {
       });
       return;
     }
+    this.lifecycle.push({ tabId, webContentsId: record.webContentsId, reason });
+    if (this.lifecycle.length > 100) this.lifecycle.shift();
+    this.retained.delete(tabId);
+    this.revokedGuests.delete(record.webContentsId);
     this.detachDestroyedListener(tabId);
     this.records.delete(tabId);
     this.manualPins.delete(tabId);
@@ -189,7 +237,7 @@ export class TabRegistry {
       }
     }
     for (const tabId of dropped) {
-      this.release(tabId);
+      this.release(tabId, undefined, 'reconcile');
     }
     return {
       dropped,
@@ -242,7 +290,7 @@ export class TabRegistry {
     if (!wc || wc.isDestroyed()) {
       // Lazy GC: a webContents died but we missed the `destroyed` event (this
       // shouldn't happen but is a defensive net). Drop the row.
-      this.release(tabId);
+      this.release(tabId, record.webContentsId, 'guest-destroyed');
       return null;
     }
     return wc;
@@ -343,15 +391,17 @@ export class TabRegistry {
       // webContentsId with a fresh one.
       const current = this.records.get(record.tabId);
       if (current && current.webContentsId === record.webContentsId) {
-        this.release(record.tabId);
+        this.release(record.tabId, record.webContentsId, 'guest-destroyed');
       }
     };
     wc.once('destroyed', onDestroyed);
+    wc.once('render-process-gone', onDestroyed);
     this.destroyedCleanup.set(record.tabId, () => {
       // Electron WebContents.removeListener exists but `once` registers a wrapper;
       // safe to call removeListener with the same fn.
       try {
         wc.removeListener('destroyed', onDestroyed);
+        wc.removeListener('render-process-gone', onDestroyed);
       } catch {
         // wc already destroyed — listener fired or auto-cleaned.
       }

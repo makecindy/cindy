@@ -86,7 +86,7 @@ export interface UseBrowserWebviewResult {
    *  BrowserTabBody 据此渲染 crash banner。null = 正常,非 null 是崩溃原因码。
    *  `cause === 'resource-memory'` 表示是资源看门狗因内存超限主动终止的,banner
    *  显示资源文案而不是笼统的"页面崩溃"。reload 后清回 null(did-start-loading)。 */
-  crash: { reason: string; cause?: 'resource-memory' } | null;
+  crash: { reason: string; cause?: 'resource-memory' | 'resource-cpu' } | null;
   /** 资源看门狗 cpu-alert:前台页面持续高 CPU。BrowserTabBody 显示非阻断提示条
    *  (带「强制终止」按钮),null = 无告警。导航 / reload / 用户关闭时清除。 */
   resourceAlert: { cpuPercent: number } | null;
@@ -126,7 +126,7 @@ export function useBrowserWebview(
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [isAudible, setIsAudible] = useState(false);
-  const [crash, setCrash] = useState<{ reason: string; cause?: 'resource-memory' } | null>(
+  const [crash, setCrash] = useState<{ reason: string; cause?: 'resource-memory' | 'resource-cpu' } | null>(
     null,
   );
   const [resourceAlert, setResourceAlert] = useState<{ cpuPercent: number } | null>(null);
@@ -149,7 +149,10 @@ export function useBrowserWebview(
   useEffect(() => {
     if (!enabled) return;
     const unsubRelease = browserWebviewPool.onRelease((releasedTabId) => {
-      if (releasedTabId !== tabId) return;
+      if (releasedTabId !== tabId) {
+        if (visibleRef.current && !browserWebviewPool.peek(tabId)) setEntryEpoch((e) => e + 1);
+        return;
+      }
       // 已释放的 wrapper 不再属于 Pool，先撤销发布，避免下一次渲染把旧代际
       // 重新接回 DOM。webviewRef 保留到新 entry 到来，用于识别代际并复位状态。
       setWrapper(null);
@@ -196,7 +199,10 @@ export function useBrowserWebview(
     if (!existing && visible !== true) return;
     // 可见意味着一次真实访问，必须走 acquire() 更新 LRU；隐藏时只 peek，避免
     // Agent 显式创建的后台 entry 因 hook 观察而被误算成用户访问。
-    const entry = visible === true ? browserWebviewPool.acquire(tabId) : existing;
+    let entry = existing;
+    try { if (visible === true) entry = browserWebviewPool.acquire(tabId); }
+    catch { setCrash({ reason: 'capacity-protected' }); return; }
+    if (crashRef.current?.reason === 'capacity-protected') setCrash(null);
     if (!entry) return;
     const observingNewWebview = webviewRef.current !== entry.webview;
     if (observingNewWebview) {
@@ -229,7 +235,7 @@ export function useBrowserWebview(
         : null;
       const restored = {
         reason: entry.guestFailure.reason,
-        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : {}),
+        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : cause === 'cpu' ? { cause: 'resource-cpu' as const } : {}),
       };
       crashRef.current = restored;
       setCrash(restored);
@@ -359,7 +365,7 @@ export function useBrowserWebview(
       const cause = consumePendingKillCause(tabId);
       const next = {
         reason: e.details.reason,
-        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : {}),
+        ...(cause === 'memory' ? { cause: 'resource-memory' as const } : cause === 'cpu' ? { cause: 'resource-cpu' as const } : {}),
       };
       // 同步写 ref:kill-notice 可能与本事件同一批到达(React 还没 commit),
       // 订阅回调靠 crashRef 判断"crash 是否已发生",不能等渲染期镜像。
@@ -400,7 +406,7 @@ export function useBrowserWebview(
         setResourceAlert({ cpuPercent: event.cpuPercent });
       } else if (event.kind === 'kill-notice' && crashRef.current) {
         consumePendingKillCause(tabId);
-        const upgraded = { ...crashRef.current, cause: 'resource-memory' as const };
+        const upgraded = { ...crashRef.current, cause: event.cause === 'cpu' ? 'resource-cpu' as const : 'resource-memory' as const };
         crashRef.current = upgraded;
         setCrash(upgraded);
       }

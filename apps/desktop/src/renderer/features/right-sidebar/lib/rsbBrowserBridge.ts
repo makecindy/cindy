@@ -47,8 +47,9 @@ const GUEST_CLOSE_RETRY_DELAYS_MS = [50, 150, 400] as const;
 
 /** Subset of `window.electronAPI.rsbBrowserBridge` actually used here. */
 interface RsbBrowserBridgeIpcSubset {
+  retention(input: import('../../../../shared/rsbBrowserBridge').BrowserRetentionRequest): Promise<import('../../../../shared/rsbBrowserBridge').BrowserRetentionResult>;
   report(input: { sessionId: string; tabId: string; webContentsId: number }): Promise<unknown>;
-  release(input: { tabId: string; webContentsId?: number }): Promise<unknown>;
+  release(input: { tabId: string; webContentsId?: number; reason?: import('../../../../shared/rsbBrowserBridge').BrowserReleaseReason }): Promise<unknown>;
   snapshot(input: { liveTabIds: string[] }): Promise<{
     ok: true;
     dropped: string[];
@@ -63,7 +64,7 @@ interface RsbBrowserBridgeIpcSubset {
   tabOpResult(result: RsbBrowserBridgeTabOpResult): Promise<unknown>;
   /** 资源看门狗:上报本 renderer 当前展示的浏览器 tab(null = 无)。 */
   setForeground(input: { tabId: string | null }): Promise<unknown>;
-  /** 用户主动强杀 guest 进程(webContentsId = registry 未命中时的兜底解析)。 */
+/** 用户主动强杀 guest 进程(webContentsId = registry 未命中时的兜底解析)。 */
   forceKill(input: { tabId: string; webContentsId?: number }): Promise<unknown>;
   /** main → renderer 资源看门狗事件。 */
   onResourceEvent(cb: (event: RsbBrowserBridgeResourceEvent) => void): () => void;
@@ -95,7 +96,7 @@ const lastReportedWebContentsId = new Map<string, number>();
  * 带新鲜度窗口:kill 在 main 侧失败 / guest 已死时 crash 事件永远不来,残留的
  * cause 不能在很久之后错标一次无关崩溃 —— 超窗直接作废。
  */
-const pendingKillCauses = new Map<string, { cause: 'memory'; at: number }>();
+const pendingKillCauses = new Map<string, { cause: 'memory' | 'cpu'; at: number }>();
 
 /** pending kill cause 的有效窗口(ms)。notice → crash 事件正常在毫秒级到达,
  *  10s 足够覆盖慢 IPC,又不至于跨到下一次无关崩溃。 */
@@ -130,7 +131,7 @@ export function subscribeTabResourceEvent(
 }
 
 /** 取走(并清除)该 tab 的 pending kill 原因;无或已超新鲜度窗口则 null。 */
-export function consumePendingKillCause(tabId: string): 'memory' | null {
+export function consumePendingKillCause(tabId: string): 'memory' | 'cpu' | null {
   const entry = pendingKillCauses.get(tabId) ?? null;
   pendingKillCauses.delete(tabId);
   if (!entry) return null;
@@ -148,9 +149,11 @@ export function setForegroundBrowserTab(tabId: string, active: boolean): void {
   const api = ipc();
   if (active) {
     currentForegroundTabId = tabId;
+    browserWebviewPool.setForeground(tabId);
     if (api) void api.setForeground({ tabId }).catch(() => undefined);
   } else if (currentForegroundTabId === tabId) {
     currentForegroundTabId = null;
+    browserWebviewPool.setForeground(null);
     if (api) void api.setForeground({ tabId: null }).catch(() => undefined);
   }
 }
@@ -158,6 +161,22 @@ export function setForegroundBrowserTab(tabId: string, active: boolean): void {
 /** 用户主动强杀 guest 进程(unresponsive banner / cpu 提示条的「强制终止」)。
  *  随包携带 webview 的现值 webContentsId:页面在首个 dom-ready 前锁死 renderer
  *  时 tab 还没 report 进 main 的 registry,main 用它做兜底解析(归属校验不变)。 */
+  /** Same-source, exact-generation retention. Unknown delivery stays locally protected,
+ * but callers must display unknown and read back before claiming Host protection. */
+export async function retainBrowserTab(sessionId: string, tabId: string, retained?: boolean): Promise<boolean> {
+  const api = ipc();
+  const entry = browserWebviewPool.peek(tabId);
+  if (!api?.retention || !entry) throw new Error('RETENTION_UNAVAILABLE');
+  const webContentsId = entry.webview.getWebContentsId();
+  if (retained === true) browserWebviewPool.setRetained(tabId, true);
+  const result = await api.retention({ sessionId, tabId, webContentsId, retained });
+  if (browserWebviewPool.peek(tabId) !== entry || entry.webview.getWebContentsId() !== result.webContentsId) {
+    throw new Error('RETENTION_TARGET_CHANGED');
+  }
+  browserWebviewPool.setRetained(tabId, result.retained);
+  return result.retained;
+}
+
 export function forceKillBrowserTab(tabId: string): Promise<void> {
   const api = ipc();
   if (!api) return Promise.resolve();
@@ -225,14 +244,14 @@ export function initRsbBrowserBridge(): () => void {
   //  - LRU eviction (capacity overflow)
   // Both must clean main-side registry; the pool can't tell them apart and
   // doesn't need to — main just needs "this tabId is gone".
-  const unsubRelease = browserWebviewPool.onRelease((tabId) => {
+  const unsubRelease = browserWebviewPool.onRelease((tabId, reason) => {
     const reported = lastReportedWebContentsId.get(tabId);
     lastReportedWebContentsId.delete(tabId);
     // 注意:这里**不能**清 popup 标记 —— pool release ≠ tab 关闭。LRU 淘汰 /
     // 宿主迁移只销毁 webview 实例,tab 仍在 store;重新激活后 OAuth callback 的
     // window.close() 仍要能命中标记自关。标记随 tab 关闭清理(见 guestClose)。
     void api
-      .release(reported === undefined ? { tabId } : { tabId, webContentsId: reported })
+      .release(reported === undefined ? { tabId, reason } : { tabId, webContentsId: reported, reason })
       .catch(() => undefined);
   });
 
@@ -318,8 +337,14 @@ export function initRsbBrowserBridge(): () => void {
   //  - cpu-alert:转发给 per-tab 订阅者显示非阻断提示条。
   const unsubResource = api.onResourceEvent((event) => {
     if (event.kind === 'evict-request') {
-      browserWebviewPool.release(event.tabId);
+      // Unknown or delayed events cannot destroy a new guest generation.
+      if (event.webContentsId !== undefined) browserWebviewPool.evictForResources(event.tabId, event.webContentsId);
       return;
+    }
+    if (event.kind === 'retention-revoked') {
+      try {
+        if (browserWebviewPool.peek(event.tabId)?.webview.getWebContentsId() === event.webContentsId) browserWebviewPool.setRetained(event.tabId, false);
+      } catch { /* Old guest already gone. */ }
     }
     if (event.kind === 'kill-notice') {
       pendingKillCauses.set(event.tabId, { cause: event.cause, at: Date.now() });
@@ -375,7 +400,9 @@ export function reportRsbBrowserTab(input: {
 }): Promise<void> {
   const api = ipc();
   if (!api) return Promise.resolve();
+  const previousGuest = lastReportedWebContentsId.get(input.tabId);
   lastReportedWebContentsId.set(input.tabId, input.webContentsId);
+  if (previousGuest !== undefined && previousGuest !== input.webContentsId) browserWebviewPool.setRetained(input.tabId, false);
   return api.report(input).then(
     () => undefined,
     () => undefined,
@@ -456,6 +483,7 @@ async function handleTabOpRequest(
     //    会以 hydrated:true 为 merge base,把 DB 里既有 tab 永久挡在本 renderer 外。
     await ensureHydrated(req.sessionId);
     if (req.op === 'open') {
+      if (!browserWebviewPool.canAcquire()) throw new Error('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
       // The initial state mirrors the popup-spawned tab path in
       // RightSidebarShell — keep the shape consistent so plugins don't see
       // surprise nulls.

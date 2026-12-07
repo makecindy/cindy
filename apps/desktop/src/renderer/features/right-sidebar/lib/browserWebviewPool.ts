@@ -28,6 +28,7 @@
  */
 
 import type { WebviewTag } from 'electron';
+import type { BrowserReleaseReason } from '../../../../shared/rsbBrowserBridge';
 
 import { BROWSER_PARTITION } from './browserPartition';
 
@@ -61,14 +62,45 @@ class BrowserWebviewPoolImpl {
    * "busy executing automation steps". LRU eviction MUST skip these so the
    * automation backend (Phase 3) doesn't get a destroyed webContents mid-call.
    *
-   * The pin is purely advisory at this layer: it never prevents a user from
-   * closing the tab (explicit `release(tabId)` still works); it only changes
-   * who the LRU picks when capacity is reached. If every tab in the pool is
-   * pinned, evictLRU falls back to evicting the oldest one anyway (capacity
-   * trumps pin) — automation will fail with a clear error rather than the
-   * pool growing unbounded.
+   * Explicit close remains available. Automatic eviction skips pinned,
+   * retained and foreground entries; a full protected pool rejects admission.
    */
   private pinned = new Set<string>();
+  private retained = new Set<string>();
+  private foreground: string | null = null;
+  private retentionListeners = new Set<() => void>();
+
+  onRetentionChange = (listener: () => void): (() => void) => {
+    this.retentionListeners.add(listener);
+    return () => { this.retentionListeners.delete(listener); };
+  };
+
+  isRetained(tabId: string): boolean { return this.retained.has(tabId); }
+
+  setRetained(tabId: string, retained: boolean): void {
+    if (!this.entries.has(tabId)) return;
+    if (retained) this.retained.add(tabId);
+    else this.retained.delete(tabId);
+    for (const listener of this.retentionListeners) listener();
+  }
+
+  setForeground(tabId: string | null): void { this.foreground = tabId; }
+
+  canAcquire(): boolean {
+    return this.entries.size < POOL_CAPACITY || [...this.entries.keys()].some(
+      (id) => !this.pinned.has(id) && !this.retained.has(id) && id !== this.foreground,
+    );
+  }
+
+  evictForResources(tabId: string, expectedWebContentsId: number): boolean {
+    const entry = this.entries.get(tabId);
+    if (!entry || this.retained.has(tabId) || this.pinned.has(tabId) || this.foreground === tabId) return false;
+    try { if (entry.webview.getWebContentsId() !== expectedWebContentsId) return false; }
+    catch { return false; }
+    this.release(tabId, 'watchdog');
+    return true;
+  }
+
 
   /**
    * pool 的不可见"停车区" —— 没挂到任何 tab body slot 的 wrapper 暂存在这里。
@@ -168,15 +200,17 @@ class BrowserWebviewPoolImpl {
    * 没意义。pinChangeListeners 通知 caller(主要是 rsbBrowserBridge renderer 端
    * helper)同步上报 main 端释放。
    */
-  release(tabId: string): void {
+  release(tabId: string, reason: BrowserReleaseReason = 'explicit-close'): void {
     const e = this.entries.get(tabId);
     if (!e) return;
+    this.setRetained(tabId, false);
+    if (this.foreground === tabId) this.foreground = null;
     e.wrapper.remove();
     this.entries.delete(tabId);
     if (this.pinned.delete(tabId)) {
       this.firePinChange(tabId, false);
     }
-    this.fireRelease(tabId);
+    this.fireRelease(tabId, reason);
   }
 
   /**
@@ -218,7 +252,7 @@ class BrowserWebviewPoolImpl {
    * 的 TabRegistry —— LRU 淘汰用户感知不到,但 main 端必须及时清掉 webContentsId
    * 映射,否则 backend 拿到 stale id 调 webContents.fromId 会返回 null。
    */
-  onRelease(listener: (tabId: string) => void): () => void {
+  onRelease(listener: (tabId: string, reason?: BrowserReleaseReason) => void): () => void {
     this.releaseListeners.add(listener);
     return () => {
       this.releaseListeners.delete(listener);
@@ -254,6 +288,7 @@ class BrowserWebviewPoolImpl {
    */
   private observeGuestLifecycle(entry: PoolEntry): void {
     const onRenderProcessGone = (event: Electron.RenderProcessGoneEvent) => {
+      this.setRetained(entry.tabId, false);
       entry.guestFailure = {
         kind: 'render-process-gone',
         reason: event.details.reason,
@@ -284,30 +319,19 @@ class BrowserWebviewPoolImpl {
     entry.webview.addEventListener('close', onGuestClose);
   }
 
-  /**
-   * LRU 淘汰 —— 内部用。优先挑最旧的**未 pinned** entry。如果所有 entry 都
-   * pinned,fallback 到挑最旧的(capacity 限制比 pin 更高优先级);理论上不会
-   * 发生(pin 数远小于 POOL_CAPACITY),fallback 是防御式兜底,触发时:
-   *   - release 触发 onRelease listener → bridge 通知 main TabRegistry release
-   *   - 同时 webview DOM 被移除,Electron 销毁 guest webContents
-   *   - main 端 registry 的 destroyed listener 兜底清理(双重保险)
-   * 因此后续 automation backend 调 `registry.getWebContentsByTabId()` 拿到 null,
-   * 给出清晰的 lookup miss(而不是 pool 不断膨胀)。
-   */
+  /** Bounded admission never discards protected buffers to make room. */
   private evictLRU(): void {
-    let oldestUnpinned: PoolEntry | null = null;
-    let oldestAny: PoolEntry | null = null;
-    for (const e of this.entries.values()) {
-      if (!oldestAny || e.lastAccess < oldestAny.lastAccess) oldestAny = e;
-      if (this.pinned.has(e.tabId)) continue;
-      if (!oldestUnpinned || e.lastAccess < oldestUnpinned.lastAccess) oldestUnpinned = e;
+    let victim: PoolEntry | null = null;
+    for (const entry of this.entries.values()) {
+      if (this.pinned.has(entry.tabId) || this.retained.has(entry.tabId) || this.foreground === entry.tabId) continue;
+      if (!victim || entry.lastAccess < victim.lastAccess) victim = entry;
     }
-    const victim = oldestUnpinned ?? oldestAny;
-    if (victim) this.release(victim.tabId);
+    if (!victim) throw new Error('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
+    this.release(victim.tabId, 'lru');
   }
 
   private pinListeners = new Set<(tabId: string, pinned: boolean) => void>();
-  private releaseListeners = new Set<(tabId: string) => void>();
+  private releaseListeners = new Set<(tabId: string, reason?: BrowserReleaseReason) => void>();
   private guestCloseListeners = new Set<(tabId: string) => void>();
   private entryCreatedListeners = new Set<(tabId: string) => void>();
 
@@ -321,10 +345,10 @@ class BrowserWebviewPoolImpl {
     }
   }
 
-  private fireRelease(tabId: string): void {
+  private fireRelease(tabId: string, reason: BrowserReleaseReason): void {
     for (const l of this.releaseListeners) {
       try {
-        l(tabId);
+        l(tabId, reason);
       } catch {
         // listener throw must not stop the pool from advancing
       }
@@ -359,7 +383,7 @@ class BrowserWebviewPoolImpl {
    */
   releaseAll(): void {
     for (const tabId of [...this.entries.keys()]) {
-      this.release(tabId);
+      this.release(tabId, 'host-transition');
     }
   }
 

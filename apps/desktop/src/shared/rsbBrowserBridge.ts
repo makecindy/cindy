@@ -171,7 +171,9 @@ export interface RsbFilePreviewReportPayload extends RsbBrowserBridgeReportPaylo
  * webContentsId 与 release 携带的不一致时忽略该 release,避免误删新窗口的注册。
  * 不带该字段 = 无条件释放(兼容旧行为)。
  */
+export type BrowserReleaseReason = 'explicit-close' | 'lru' | 'watchdog' | 'host-transition' | 'guest-destroyed' | 'guest-replaced' | 'reconcile';
 export interface RsbBrowserBridgeReleasePayload {
+  reason?: BrowserReleaseReason;
   tabId: string;
   webContentsId?: number;
 }
@@ -234,6 +236,20 @@ export interface RsbBrowserBridgeForceKillPayload {
 
 /** Resource watchdog event main pushes on `resource-event`(kind 语义见 channel 注释)。 */
 export type RsbBrowserBridgeResourceEvent =
-  | { tabId: string; kind: 'evict-request' }
-  | { tabId: string; kind: 'kill-notice'; cause: 'memory' }
-  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number };
+  | { tabId: string; kind: 'evict-request'; webContentsId?: number }
+  | { tabId: string; kind: 'kill-notice'; cause: 'memory' | 'cpu' }
+  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number }
+  | { tabId: string; kind: 'retention-pressure' | 'retention-revoked'; webContentsId: number };
+
+/** Explicit retention affects lifecycle only, never page-write authorization. */
+export const RSB_BROWSER_BRIDGE_RETENTION_CHANNEL = 'rsb-browser-bridge:retention';
+export interface BrowserRetentionRequest {
+  sessionId: string;
+  tabId: string;
+  webContentsId: number;
+  retained?: boolean;
+}
+export interface BrowserRetentionResult {
+  webContentsId: number;
+  retained: boolean;
+}
