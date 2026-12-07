@@ -58,7 +58,7 @@ void mountPage({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
       members: false, membersPaused: false, ...extra,
     });
-    let chats = [
+    const telegramChats = [
       // 私聊固定第一行(主进程总会带上), 单独设了模型。
       chat('@dm', '', {
         kind: 'dm', name: null,
@@ -71,9 +71,18 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
+    const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
+    const chatsFor = (channel: string) => channel === 'wecom' ? wecomChats : telegramChats;
+    function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {
+      const chats = chatsFor(channel);
+      const index = chats.findIndex((item) => item.chatId === chatId);
+      if (index < 0) throw new Error('Unknown fixture chat');
+      chats[index] = { ...chats[index], ...patch };
+      return chats[index];
+    }
     const chatList = (channel: string) => ({
       channel, connected: true, source: 'local', listError: null,
-      chats: channel === 'wecom' ? [chats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)] : chats,
+      chats: chatsFor(channel),
       projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
     });
     return {
@@ -86,14 +95,10 @@ void mountPage({
       maker: {
         imDefaultSettingsGet: async () => settings,
         imChatSettingsList: async (channel: string) => chatList(channel),
-        imChatSettingsSet: async (_channel: string, chatId: string, patch: Record<string, unknown>) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, ...('members' in patch ? { members: patch.members, membersPaused: false } : {}) } : item));
-          return chats.find((item) => item.chatId === chatId);
-        },
-        imChatSettingsResumeMembers: async (_channel: string, chatId: string) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, membersPaused: false } : item));
-          return chats.find((item) => item.chatId === chatId);
-        },
+        imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
+          updateChat(channel, chatId, typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false } : {}),
+        imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
+          updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
         getCapabilities: async () => ({
           availableModels: provider.models.codex.map((m) => ({ ...m, displayName: m.name })),

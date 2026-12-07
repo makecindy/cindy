@@ -112,7 +112,13 @@ export default {
     if (ui.data.open === 'wecom' && ui.data.wecomState) {
       const groups = page.locator('[data-im-chat-card="wecom"]');
       for (const tail of ['120456', '987654']) {
-        await groups.getByText(await ui.t('chat.userMessage.sourceIds.group', { id: `…${tail}` }), { exact: true }).waitFor();
+        const name = await ui.t('chat.userMessage.sourceIds.group', { id: `…${tail}` });
+        const row = groups.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name }) });
+        await row.click();
+        const members = groups.getByRole('checkbox');
+        await members.check();
+        await members.uncheck();
+        await groups.locator(`[data-im-chat="wrk-fixture-${tail}"] button[aria-expanded="true"]`).click();
       }
     }
     if (ui.data.deeper === 'chats') {
