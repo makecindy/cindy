@@ -86,7 +86,8 @@ export async function inspectProjectFolder(
     if (stat.isDirectory()) {
       // Offer the disk spelling only for the immediate directory we inspected.
       const actual = await fs.realpath(candidate);
-      if (path.dirname(actual) !== base) continue;
+      // Both parents use native separators; the stored base uses '/' on Windows.
+      if (path.dirname(actual) !== path.dirname(candidate)) continue;
       if (actual !== candidate) {
         const current = await fs.lstat(actual, { bigint: true });
         if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino) continue;
