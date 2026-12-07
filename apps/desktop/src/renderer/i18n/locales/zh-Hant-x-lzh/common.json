@@ -23186,6 +23186,7 @@
       "moreSettings": "其餘規制",
       "executionDeviceLabel": "行於何機",
       "thisComputer": "此機",
+      "leadComputer": "Lead 所在之機",
       "deviceOnline": "在線",
       "deviceNeedsUpdate": "版舊須更",
       "executionDeviceHint": "唯列同名籍、在線且已啟遠端控制之機。",

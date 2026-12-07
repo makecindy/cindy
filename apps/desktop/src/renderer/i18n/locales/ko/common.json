@@ -23186,6 +23186,7 @@
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",
+      "leadComputer": "Lead의 컴퓨터",
       "deviceOnline": "온라인",
       "deviceNeedsUpdate": "업데이트 필요",
       "executionDeviceHint": "같은 계정에서 온라인이고 원격 제어를 켠 컴퓨터만 표시됩니다.",
