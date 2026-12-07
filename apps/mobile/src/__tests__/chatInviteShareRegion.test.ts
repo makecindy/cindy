@@ -1,12 +1,7 @@
-// Unit: 手机端群邀请的区域来源必须只有一个——安装包区域（BUILD_AUTH_REGION）。
-// 生成链接、跨区判定、口令解析的兜底 base 都取这一处；用当前登录区服会出问题：
-// 中国版登录国际区账号后，自己刚生成的 share.cindy.com.cn 链接会被判成跨区，
-// 或者拿国内邀请去海外分享服务器换口令（greptile #14348 P1）。
 import { afterEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   build: 'cn' as 'cn' | 'global',
-  // 故意与 build 不同：证明判定与解析都不看登录区服。
   realm: 'global' as 'cn' | 'global',
   missingShare: false,
 }));

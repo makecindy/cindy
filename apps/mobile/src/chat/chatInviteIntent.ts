@@ -22,16 +22,12 @@ export function isChatInviteLinkPath(path: string): boolean {
 function invitationLink(path: string): string | null {
   const native = path.startsWith('/') ? `cindy:/${path}` : path;
   const address = parseGroupPublicAddress(native);
-  // Keep an official-host URL so the sheet can still tell whether its region matches.
-  // Native/public paths have no host and keep the canonical native form.
   if (address) return groupPublicAddressHostRegion(path) ? path.trim() : `cindy://public-group/${address}`;
   const token = parseChatInvitationToken(native);
   if (token) return `cindy://chat-invite/${token}`;
   return parseChatInvitationShareId(path) ? path.trim() : null;
 }
 
-/** Stable clipboard identity: public addresses ignore native/HTTPS host spelling,
- * and share references ignore which host delivered the same ID. */
 export function chatInviteDedupeKey(link: string): string {
   const address = parseGroupPublicAddress(link);
   if (address) return `public-group:${address}`;

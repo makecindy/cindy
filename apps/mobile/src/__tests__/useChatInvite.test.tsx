@@ -205,8 +205,6 @@ it('resolves a shared link at its own endpoint and reuses the normalized token d
   await act(async () => model.retry());
   expect(h.accept.mock.calls[0][1]).toBe(h.accept.mock.calls[1][1]); expect(h.fetch).toHaveBeenCalledOnce();
 });
-// Incident: a CN app received a global link and resolved it as if it belonged to CN.
-// The current endpoint must never be the silent fallback for the other region's link.
 it('guides a cross-region share link without resolving or previewing it', async () => {
   props.link = undefined; props.onTargetChange = vi.fn(); await render();
   await act(async () => model.setInput(`https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`));
@@ -221,8 +219,6 @@ it('keeps a same-region official share link on the configured endpoint', async (
     expect.objectContaining({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) }));
   expect(h.preview).toHaveBeenCalledExactlyOnceWith(token, h.fetch.mock.calls[0][1].signal);
 });
-// The visible contract: a manual link stays editable, an external link only closes,
-// and neither path asks the current region's Share Server for a token.
 it.each([false, true])('shows the cross-region guidance without joining (manual=%s)', async manual => {
   const link = `https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`;
   props.link = manual ? undefined : link;
@@ -238,8 +234,6 @@ it.each([false, true])('shows the cross-region guidance without joining (manual=
   expect(view.primary.label).toBe(manual ? 'groupChat.invitation.previewInvite' : 'groupChat.invitation.close');
   expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
 });
-// The install region decides the link domain, not the signed-in realm. A CN app with a
-// global org account must not reject the CN link it just generated for itself.
 it('does not reject its own install-region link when the signed-in realm differs', async () => {
   h.buildRegion = 'cn';
   props.link = undefined; await render();
