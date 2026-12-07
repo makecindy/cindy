@@ -481,6 +481,50 @@ describe('device-link 远程交互往返 — permission', () => {
     expect(makerChatStore.getSnapshot(s).pendingPermission).toBeNull();
   });
 
+  it('失败回执在 A 撤回后到达时保留防重窗口，不误批已晋升的 B', async () => {
+    vi.useFakeTimers();
+    const s = openRemoteSession();
+    host.hostInteraction(s, {
+      kind: 'permission',
+      requestId: 'rejected-dismissed-a',
+      toolName: 'Read',
+      input: { file_path: '/a.txt' },
+    });
+    host.hostInteraction(s, {
+      kind: 'permission',
+      requestId: 'rejected-dismissed-b',
+      toolName: 'Read',
+      input: { file_path: '/b.txt' },
+    });
+    await flush();
+
+    let rejectReceipt!: (reason: Error) => void;
+    host.invoke.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectReceipt = reject; }));
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+
+    // Another controller resolves A, promoting B while A's invoke is pending.
+    host.hostDismiss(s, 'rejected-dismissed-a', 'resolved', { behavior: 'allow' });
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingPermission?.requestId).toBe('rejected-dismissed-b');
+
+    // A's delayed rejection must not release the guard protecting the promoted card.
+    rejectReceipt(new Error('late receipt failure'));
+    await flush();
+    makerChatStore.respondToPermission(s, { behavior: 'deny', message: 'duplicate A input' });
+    await flush();
+    expect(host.resolved.map((item) => item.requestId)).not.toContain('rejected-dismissed-b');
+    expect(makerChatStore.getSnapshot(s).pendingPermission).toMatchObject({
+      requestId: 'rejected-dismissed-b',
+      submitting: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(PERMISSION_GUARD_ADVANCE_MS);
+    makerChatStore.respondToPermission(s, { behavior: 'allow' });
+    await flush();
+    expect(host.resolved.map((item) => item.requestId)).toContain('rejected-dismissed-b');
+  });
+
   it('permission deny 同样经隧道回传 behavior=deny', async () => {
     const s = openRemoteSession();
     host.hostInteraction(s, {
