@@ -6203,6 +6203,10 @@ assertRouteCurrent();
     let appliedContextLimit = currentContextLimit();
     activeTurnContextLimit = effectiveThreadContextWindow(appliedContextLimit);
     activeTurnCompactionPct = currentCompactionPct() ?? 90;
+    // 压缩阈值在线程创建时就地烘焙(thread config 或 spawn 期自定义目录),且不像窗口
+    // 那样进入目录身份 —— 全局比例变化不会触发 requiresModelSwitchRebuild,存量会话
+    // 会一直按旧值压缩而界面已显示新值(#12517)。记下构建时的解析值,漂移即报重建。
+    const initialThreadCompactionPct = currentCompactionPct();
 
     function hostedEnvironmentParams(): { environments?: Array<Record<string, unknown>> } {
       if (!hosted || !hostedEnvironmentId) return {};
@@ -13708,7 +13712,11 @@ assertRouteCurrent();
 
       async requiresModelSwitchRebuild(model, target?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes }) {
         return (target?.remoteRuntimeAxes !== undefined && unconfirmedHostedSettingsWrite)
-          || modelSwitchRequiresRebuild(model, target);
+          || await modelSwitchRequiresRebuild(model, target)
+          // 远程会话的线程配置在每次 resume 现算,本机只对本地单会话宿主报漂移;
+          // claude-code 侧同一判定已比较 spawn 时的压缩阈值,这里补齐 Codex 同一口径。
+          || (!opts.remoteHostId && initialThreadCompactionPct !== null
+            && currentCompactionPct() !== initialThreadCompactionPct);
       },
 
       async setModel(
