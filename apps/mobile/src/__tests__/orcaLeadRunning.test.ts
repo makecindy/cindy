@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { SHARED_REMOTE_CONTROL_FIXTURE } from '@cindy/maker-shared/fixtures';
 import type { OrcaBoundSessionRef } from '@cindy/maker-shared/orca-team';
-import { collectOrcaLeadsWithRunningWorkers } from '@/session/orcaLeadRunning';
+import {
+  collectOrcaLeadsWithRunningWorkers,
+  createOrcaWorkerRunningReader,
+  type OrcaWorkerRunStateReader,
+} from '@/session/orcaLeadRunning';
 import type { RemoteSession } from '@/session/types';
 
 function session(patch: Partial<RemoteSession> & Pick<RemoteSession, 'id'>): RemoteSession {
@@ -81,5 +85,60 @@ describe('collectOrcaLeadsWithRunningWorkers', () => {
     const { orcaLead, orcaWorker } = SHARED_REMOTE_CONTROL_FIXTURE.sessions;
     const sessions = [orcaLead, orcaWorker].map((fixture) => session({ ...fixture, deviceLinkDeviceId: 'mac' }));
     expect(collectOrcaLeadsWithRunningWorkers(sessions, runningOn(['mac', orcaWorker.id]))).toEqual(new Set([orcaLead.id]));
+  });
+});
+
+function store(options: {
+  pushHosts: string[];
+  running?: Array<[deviceId: string, sessionId: string]>;
+  liveRunning?: Array<[deviceId: string, sessionId: string]>;
+}): OrcaWorkerRunStateReader {
+  const key = (deviceId: string | undefined, sessionId: string) => `${deviceId ?? ''}/${sessionId}`;
+  const running = new Set((options.running ?? []).map(([d, s]) => key(d, s)));
+  const live = new Set((options.liveRunning ?? []).map(([d, s]) => key(d, s)));
+  return {
+    hasOrcaWorkerActivity: (deviceId) => !!deviceId && options.pushHosts.includes(deviceId),
+    isSessionRunning: (sessionId, deviceId) => running.has(key(deviceId, sessionId)),
+    getSessionLiveActivity: (sessionId, deviceId) => live.has(key(deviceId, sessionId)) ? { phase: 'running' } : null,
+  };
+}
+
+describe('createOrcaWorkerRunningReader', () => {
+  const lead = session({ id: 'lead', orcaRole: 'lead', deviceLinkDeviceId: 'mac' });
+  const worker = session({ id: 'w1', orcaRole: 'worker', orcaLeadSessionId: 'lead', deviceLinkDeviceId: 'mac' });
+  const noSchedule = () => false;
+
+  it('ignores snapshot-only Worker run state from a host that does not push Worker activity', () => {
+    const old = store({ pushHosts: [], running: [['mac', 'w1']], liveRunning: [['mac', 'w1']] });
+    expect(collectOrcaLeadsWithRunningWorkers([lead, worker], createOrcaWorkerRunningReader(old, noSchedule)))
+      .toEqual(new Set());
+    expect(collectOrcaLeadsWithRunningWorkers([lead, worker], createOrcaWorkerRunningReader(old, () => true)))
+      .toEqual(new Set());
+  });
+
+  it('lights the Lead from a pushing host and turns it off once the Worker stops', () => {
+    const current = (running: boolean) => store({ pushHosts: ['mac'], running: running ? [['mac', 'w1']] : [] });
+    expect(collectOrcaLeadsWithRunningWorkers([lead, worker], createOrcaWorkerRunningReader(current(true), noSchedule)))
+      .toEqual(new Set(['lead']));
+    expect(collectOrcaLeadsWithRunningWorkers([lead, worker], createOrcaWorkerRunningReader(current(false), noSchedule)))
+      .toEqual(new Set());
+    const live = store({ pushHosts: ['mac'], liveRunning: [['mac', 'w1']] });
+    expect(collectOrcaLeadsWithRunningWorkers([lead, worker], createOrcaWorkerRunningReader(live, noSchedule)))
+      .toEqual(new Set(['lead']));
+  });
+
+  it('asks the Worker computer, not the Lead computer, whether it pushes Worker activity', () => {
+    const remoteWorker = session({
+      id: 'rw',
+      deviceLinkDeviceId: 'win',
+      orcaRemoteLead: { leadDeviceId: 'mac', leadDeviceName: 'Mac', leadSessionId: 'lead', leadTitle: 'lead', workerLabel: 'Win' },
+    });
+    const sessions = [lead, remoteWorker];
+    const winPushes = store({ pushHosts: ['win'], running: [['win', 'rw']] });
+    expect(collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(winPushes, noSchedule)))
+      .toEqual(new Set(['lead']));
+    const onlyLeadHostPushes = store({ pushHosts: ['mac'], running: [['win', 'rw']] });
+    expect(collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(onlyLeadHostPushes, noSchedule)))
+      .toEqual(new Set());
   });
 });
