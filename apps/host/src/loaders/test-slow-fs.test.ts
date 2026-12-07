@@ -68,7 +68,9 @@ function probe(env: Record<string, string | undefined>) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete childEnv[key];
   const out = execFileSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
-    '--input-type=module', '--eval', PROBE], { cwd: hostRoot, env: childEnv, encoding: 'utf8' });
+    '--input-type=module', '--eval', PROBE], {
+    cwd: hostRoot, env: childEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL',
+  });
   return JSON.parse(out) as {
     marked: Record<string, boolean>; ms: Record<string, number>; same: boolean;
     results: Record<string, unknown>; errors: Record<string, string>;
