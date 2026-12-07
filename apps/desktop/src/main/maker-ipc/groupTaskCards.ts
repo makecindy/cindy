@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
+import { hasLeadingBotGroupMention, prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupLiveTaskReplyLine, buildBotGroupLiveTaskCard, buildBotGroupQuoteCard, isBotGroupNoReplyText,
   type BotGroupLiveTaskCardLabels, type BotGroupLiveTaskState, type BotGroupLiveTaskView, type BotGroupQuoteView,
@@ -32,6 +32,8 @@ export interface GroupTaskCardsDeps {
   /** Posts a group message as `actorId`; the operation makes a retry the same message. */
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
+  /** Current display names of other members, needed only when the answer might already name the requester. */
+  competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
   /** Edits a message `actorId` posted, at the revision it was last seen. */
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
@@ -216,12 +218,25 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const result = item.kind === 'result';
       const names = result && !!card.requesterId;
       const threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
+      let text = item.postText ?? item.text;
+      if (names && card.requesterName && item.postText === undefined) {
+        // Old queued retries already attempted a single-label body; keep their operation stable.
+        const needsRoster = !item.attempts && item.text.trim().length > card.requesterName.trim().length + 1
+          && hasLeadingBotGroupMention(item.text, card.requesterName);
+        const labels = needsRoster ? await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []) : [];
+        text = prependBotGroupMention(item.text, card.requesterName, labels);
+        if (needsRoster) {
+          if (!deps.current() || deps.store().read()[messageId]?.outbox?.[0]?.op !== item.op) return;
+          // Freeze the spelling before sending: a lost receipt or a later rename must not change it.
+          update(messageId, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postText: text } : other) }));
+        }
+      }
       try {
         await deps.post(card.roomId, card.botId, {
           operationId: item.op, mentions: names ? [card.requesterId!] : [],
           ...(threadRootId ? { threadRootId } : {}),
           content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
-            { type: 'text', text: names && card.requesterName ? prependBotGroupMention(item.text, card.requesterName) : item.text }],
+            { type: 'text', text }],
         });
         update(messageId, drop);
         deps.changed(card.roomId);

@@ -93,6 +93,7 @@ describe('group task card refresh', () => {
         },
       }),
       deviceId: () => 'desktop', post, edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [],
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Review', state: 'idle' }),
       inputSender: async () => 'child', storedReply: async () => null,
@@ -117,7 +118,7 @@ describe('group task card refresh', () => {
     expect(stored.card.state).toBe('idle');
   });
 
-  it.each([
+  it.each<{ caseName: string; resultText: string; expectedText: string; requesterName?: string; labels?: string[]; rosterUnavailable?: boolean }>([
     { caseName: 'already starts with @requester and space', resultText: '@小满 已修复', expectedText: '@小满 已修复' },
     { caseName: 'already starts with @requester and comma', resultText: '@小满，已修复', expectedText: '@小满，已修复' },
     { caseName: 'already starts with @requester and newline', resultText: '@小满\n已修复', expectedText: '@小满\n已修复' },
@@ -125,11 +126,15 @@ describe('group task card refresh', () => {
     { caseName: 'already starts with full-width @requester', resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
     { caseName: 'starts with prefix namesake @小满满', resultText: '@小满满 已修复', expectedText: '@小满 @小满满 已修复' },
     { caseName: 'has no leading @mention', resultText: '已修复', expectedText: '@小满 已修复' },
-  ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText }) => {
+    { caseName: 'leading longer member name', requesterName: 'Alice', labels: ['Alice Smith'], resultText: '@Alice Smith 已修复', expectedText: '@Alice @Alice Smith 已修复' },
+    { caseName: 'full-width longer member name', requesterName: 'Alice', labels: ['Alice Smith'], resultText: '＠Alice Smith 已修复', expectedText: '@Alice ＠Alice Smith 已修复' },
+    { caseName: 'longer name is absent from roster', requesterName: 'Alice', labels: ['Alice Jones'], resultText: '@Alice Smith 已修复', expectedText: '@Alice Smith 已修复' },
+    { caseName: 'roster read fails without blocking result', rosterUnavailable: true, resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
+  ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText, requesterName = '小满', labels = [], rosterUnavailable }) => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {
       card: {
         taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
-        title: 'Fix task result mention', requesterName: '小满', botName: 'Cindy', state: 'running',
+        title: 'Fix task result mention', requesterName, botName: 'Cindy', state: 'running',
         roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
       },
     };
@@ -141,6 +146,10 @@ describe('group task card refresh', () => {
       store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
       deviceId: () => 'desktop',
       post,
+      competingMentionLabels: async () => {
+        if (rosterUnavailable) throw new Error('Roster unavailable');
+        return labels;
+      },
       edit: async () => ({ revision: 2 }),
       refusal: () => ({ final: false, gone: false }),
       readTask: async () => ({ title: 'Fix task result mention', state: 'idle' }),
@@ -159,6 +168,39 @@ describe('group task card refresh', () => {
       mentions: ['requester-1'],
       content: [{ type: 'text', text: expectedText }],
     });
+    expect(stored.card.outbox).toEqual([]);
+  });
+
+  it('keeps the roster-aware body on retry even if the member roster changes', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Review', requesterName: 'Alice', botName: 'Cindy', state: 'idle',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
+        outbox: [{ op: 'result-1', kind: 'result', text: '@Alice Smith done' }],
+      },
+    };
+    const post = vi.fn().mockRejectedValueOnce(new Error('lost receipt')).mockResolvedValueOnce({ id: 'posted' });
+    const competingMentionLabels = vi.fn().mockResolvedValueOnce(['Alice Smith']).mockResolvedValue([]);
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop', post, competingMentionLabels, edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Review', state: 'idle' }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    await cards.sync();
+    expect(stored.card.outbox?.[0]).toMatchObject({ postText: '@Alice @Alice Smith done', attempts: 1 });
+    // The caller's next sync happens after the existing outbox backoff.
+    stored.card.outbox![0]!.retryAt = Date.now();
+    await cards.sync();
+    expect(competingMentionLabels).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: '@Alice @Alice Smith done' }] });
     expect(stored.card.outbox).toEqual([]);
   });
 });

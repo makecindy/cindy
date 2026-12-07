@@ -64,6 +64,14 @@ it('reads task cards as the file now is, through the cache of its last read', ()
   const file = path.join(settings, readdirSync(settings)[0]!, 'task-cards.json');
   writeFileSync(file, JSON.stringify({ b: { ...card, title: 'Renamed elsewhere' } }));
   expect(store.read()).toEqual({ b: { ...card, title: 'Renamed elsewhere' } });
+  const pending = { ...card, outbox: [
+    { op: 'old', kind: 'result' as const, text: 'Old answer' },
+    { op: 'new', kind: 'result' as const, text: '@Owner Smith done', postText: '@Owner @Owner Smith done' },
+  ] };
+  store.save({ b: pending });
+  // Read through a fresh file cache, retaining both old unprepared and new frozen outbox entries.
+  chatServerTaskCards('https://chat.example.test', 'bob', () => true).read();
+  expect(store.read()).toEqual({ b: pending });
   rmSync(file);
   expect(store.read()).toEqual({});
   store.save({ a: card });

@@ -463,11 +463,22 @@ export function hasLeadingBotGroupMention(text: string, rawLabel: string): boole
   return after.length === 0 || SINGLE_MENTION_BOUNDARY.test(after);
 }
 
-/** Prepend `@<label> ` or normalize an existing leading mention for display. */
-export function prependBotGroupMention(text: string, rawLabel: string): string {
+/** Prepend `@<label> ` or normalize an existing leading mention for display.
+ * Longer labels of other members take precedence, as in the display parser.
+ */
+export function prependBotGroupMention(text: string, rawLabel: string, competingLabels: readonly string[] = []): string {
   const label = rawLabel.trim();
   if (!label) return text;
-  if (hasLeadingBotGroupMention(text, label)) return text.replace(/^(\s*)＠/, '$1@');
+  if (hasLeadingBotGroupMention(text, label)) {
+    const normalized = text.replace(/^(\s*)＠/, '$1@');
+    const leading = normalized.trimStart();
+    const longer = competingLabels.some(raw => {
+      const other = raw.trim();
+      return other.length > label.length && leading.startsWith(`@${other}`)
+        && endsAtBoundary(other, leading[other.length + 1]);
+    });
+    if (!longer) return normalized;
+  }
   return text ? `@${label} ${text}` : `@${label}`;
 }
 

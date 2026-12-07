@@ -411,4 +411,15 @@ describe('prependBotGroupMention', () => {
     ]);
     expect(botGroupMentionRanges(text, '小满')).toEqual([{ start: 2, end: 5 }]);
   });
+
+  it.each([
+    ['@Alice Smith 已修复', 'Alice Smith', '@Alice @Alice Smith 已修复'],
+    ['＠Alice Smith 已修复', 'Alice Smith', '@Alice ＠Alice Smith 已修复'],
+    ['@Alice · Org done', 'Alice · Org', '@Alice @Alice · Org done'],
+    ['@Alice (Taylor) done', 'Alice (Taylor)', '@Alice @Alice (Taylor) done'],
+    ['@Alice Smithy done', 'Alice Smith', '@Alice Smithy done'],
+    ['@Alice done', 'Alice Smith', '@Alice done'],
+  ])('compares the complete leading name in %s against %s', (text, other, expected) => {
+    expect(prependBotGroupMention(text, 'Alice', [other])).toBe(expected);
+  });
 });
