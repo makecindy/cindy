@@ -28,6 +28,7 @@ import { snapshotRefForSession } from '../../../desktop/src/main/worktree/dirty.
 import { captureWorktreeContent } from '../../../desktop/src/main/worktree/contentSnapshot.js';
 import { newRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { isPackagedWorktreeClient } from '../agent/worktree-restore.js';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -37,6 +38,40 @@ import { gitWorktreeIpcBindings } from './git-worktree.js';
 
 const CHANNEL = 'worktree:restore-status';
 const OWNER = 'restore-a';
+
+test('only the registered client matching the observed process and startup mutex may hold the restore lock', async t => {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'restore-lock-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const pid = 123;
+  const registry = path.join(profile, '.dev-instances');
+  fs.mkdirSync(registry);
+  const identity = { startedAtMs: 1234, executablePath: path.join(profile, 'bin', 'Cindy.exe') };
+  const record = {
+    schemaVersion: 1, pid, runtime: 'client', worktreeLeaseProtocol: 1, state: 'starting', userDataDir: profile,
+    rootDir: path.join(profile, 'bin', 'resources', 'app.asar'), processIdentity: identity,
+  };
+  const write = (fields: object) => fs.writeFileSync(path.join(registry, `${pid}.json`), JSON.stringify({ ...record, ...fields }));
+  const check = () => isPackagedWorktreeClient(profile, pid, async () => identity);
+  assert.equal(await check(), false);
+  write({});
+  assert.equal(await check(), true);
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => null), false);
+  for (const overrides of [
+    { runtime: 'embedded' }, { userDataDir: path.join(profile, 'elsewhere') },
+    { processIdentity: { ...identity, startedAtMs: 1233 } }, { worktreeLeaseProtocol: undefined },
+  ]) {
+    write(overrides);
+    assert.equal(await check(), false);
+  }
+  const dev = { ...identity, executablePath: path.join(profile, 'bin', 'CindyDev.exe') };
+  write({ processIdentity: dev });
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => dev), false);
+  write({});
+  assert.equal(await isPackagedWorktreeClient(profile, pid, async () => {
+    write({ runtime: 'embedded' });
+    return identity;
+  }), false);
+});
 
 function fingerprint(root: string, directory = root): Array<{ name: string; value: string | null; modified: bigint }> {
   return fs.readdirSync(directory).sort().flatMap(name => {

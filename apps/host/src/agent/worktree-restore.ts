@@ -1,8 +1,10 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
+import { readDesktopProcessIdentity } from '../../../desktop/src/main/desktopProcessIdentity.js';
+import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { withStableOwnerBoundaryMutation } from '../../../desktop/src/main/authBoundaryQuarantine.js';
 import * as archiveIO from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import { restoreRecordedWorktreeWith } from '../../../desktop/src/main/worktree/restoreRecoveryCore.js';
@@ -13,6 +15,38 @@ import { createCredentialStore } from '../credentials/store.mjs';
 import { readHostWorktreeRestorePlan } from './worktree-restore-status.js';
 
 type ReadScope = Parameters<typeof readHostWorktreeRestorePlan>[2];
+
+// The PID comes from the singleton window while Chromium's startup mutex is held.
+// A stale registration or a client in another profile cannot establish ownership.
+export async function isPackagedWorktreeClient(
+  profile: string, pid: number, readIdentity = readDesktopProcessIdentity,
+): Promise<boolean> {
+  try {
+    const canonicalProfile = await realpath(profile);
+    const file = path.join(canonicalProfile, '.dev-instances', `${pid}.json`);
+    if (path.relative(file, await realpath(file)) !== '') return false;
+    const readRegistration = () => readBoundedFileNoFollow(file, 32 * 1024, {
+      containWithin: canonicalProfile, nonBlocking: true, rejectHardLinks: true,
+    });
+    const raw = await readRegistration();
+    if (!raw) return false;
+    const record = JSON.parse(raw.toString('utf8'));
+    if (record?.schemaVersion !== 1 || record.pid !== pid || record.runtime !== 'client'
+      || record.worktreeLeaseProtocol !== 1 || !['starting', 'ready'].includes(record.state)
+      || typeof record.userDataDir !== 'string' || !path.isAbsolute(record.userDataDir)
+      || path.relative(profile, record.userDataDir) !== '' || !record.processIdentity) return false;
+    const identity = await readIdentity(pid);
+    if (!identity || identity.startedAtMs !== record.processIdentity.startedAtMs
+      || identity.executablePath !== record.processIdentity.executablePath) return false;
+    const executable = path.basename(identity.executablePath).toLowerCase();
+    if (executable !== `${BRAND_IDENTITY.executableName.toLowerCase()}.exe`) return false;
+    const appRoot = path.join(path.dirname(identity.executablePath), 'resources', 'app.asar');
+    return typeof record.rootDir === 'string' && path.isAbsolute(record.rootDir)
+      && path.relative(appRoot, record.rootDir) === '' && (await readRegistration())?.equals(raw) === true;
+  } catch {
+    return false;
+  }
+}
 
 export async function restoreHostWorktree(
   profile: string, sessionId: string, ownerId: string, scopeForRequest: () => Promise<ReadScope>,
@@ -42,6 +76,7 @@ export async function restoreHostWorktree(
       if (process.platform !== 'win32') return task(() => true);
       const lease = await acquireWindowsPackagedInstanceBarrier({
         userDataDir: profile, programName: BRAND_IDENTITY.executableName,
+        verifyClientOwner: pid => isPackagedWorktreeClient(profile, pid),
       });
       try { return await task(() => lease.isHeld()); } finally { await lease.release(); }
     },
