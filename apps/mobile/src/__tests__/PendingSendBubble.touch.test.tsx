@@ -455,6 +455,59 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
   }
 });
 
+it.each(['confirming', 'unconfirmed', 'requested'] as const)(
+  'rechecks the latest pending-send state (%s) when the user confirms deletion',
+  async (next) => {
+    const initial: DurableOutboxRecord = {
+      version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'sending',
+      enqueueStarted: true, uploads: [],
+      item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'pending message',
+        readyAttachments: [], claimedUploads: [], permissionModeAtSend: 'plan' }),
+    };
+    outbox.records = [initial];
+    const clearSelection = vi.fn();
+    function Screen() {
+      const { removeOutboxItem } = usePendingOutboxActions({
+        deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+        outboxSessionAliveRef: { current: 'task' }, setError: vi.fn(),
+        setQueueSelectedClientId: clearSelection, t: ((key: string) => key) as TFunction,
+      });
+      return <PendingSendBubble item={{ ...item, phase: 'sending', queueIndex: null, actions: null }}
+        actions={{ selectedClientId: 'a', onSelect: select, onRemove: remove, onBeginEdit: edit,
+          onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutboxItem }}
+        renderText={(body) => <span>{body}</span>} renderFile={() => null} renderImage={() => null} />;
+    }
+    try {
+      act(() => root.render(<Screen />));
+      act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+      const [, body, buttons] = outbox.alert.mock.calls[0]!;
+      expect(body).toBe('session.outbox.deleteConfirmBody');
+      const latest: DurableOutboxRecord = next === 'confirming'
+        ? { ...initial, state: 'confirming' }
+        : { ...initial, state: 'failed', historyConfirmation: next };
+      outbox.records = [latest];
+      await act(async () => buttons[1].onPress());
+      if (next === 'confirming') {
+        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, { state: 'confirming', cancelRequested: true });
+        expect(outbox.alert).toHaveBeenCalledOnce();
+      } else {
+        expect(outbox.update).not.toHaveBeenCalled();
+        expect(outbox.discardUnconfirmed).not.toHaveBeenCalled();
+        if (next === 'unconfirmed') {
+          const [, latestBody, latestButtons] = outbox.alert.mock.calls[1]!;
+          expect(latestBody).toBe('session.outbox.deleteUnconfirmedBody');
+          await act(async () => latestButtons[1].onPress());
+          expect(outbox.discardUnconfirmed).toHaveBeenCalledExactlyOnceWith(latest);
+        } else {
+          expect(outbox.alert).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      outbox.records = [];
+    }
+  },
+);
+
 // #7083 unit regression: the production hooks feed the real bubble. Existing
 // touch tests inject static callbacks, so they cannot catch callback churn or
 // a retry/edit routed to the previous task after a task switch. Minimal input:
@@ -866,6 +919,20 @@ it('retries failed uncreated-session outbox records in place without navigating 
     expect(outbox.update.mock.calls[0]?.[1]).not.toHaveProperty('cleanupOutcome');
     expect(outbox.update.mock.calls[0]?.[1]?.creation).not.toHaveProperty('cancelled', true);
     expect(outbox.update).toHaveBeenCalledOnce();
+    expect(deleted).not.toHaveBeenCalled();
+
+    outbox.update.mockClear();
+    outbox.alert.mockClear();
+    const cleanupInterrupted: DurableOutboxRecord = { ...failedStarted, suspended: true };
+    outbox.records = [cleanupInterrupted];
+    act(() => hooks.removeOutboxItem('a'));
+    const [, , cleanupButtons] = outbox.alert.mock.calls[0]!;
+    const latestCleanup = { ...cleanupInterrupted, error: 'worktree cleanup refused' };
+    outbox.records = [latestCleanup];
+    await act(async () => cleanupButtons[1].onPress());
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latestCleanup, expect.objectContaining({
+      state: 'confirming', suspended: false, cancelRequested: true,
+    }));
     expect(deleted).not.toHaveBeenCalled();
 
     const cleanupFailed: DurableOutboxRecord = { ...failedStarted, cancelRequested: true };
