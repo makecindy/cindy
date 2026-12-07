@@ -3,6 +3,9 @@
  * providerSyncCore.ts 决定,这里只管安全地读写)。每个账号、每个聊天服务各一份,放在账号自己的
  * 目录下。Desktop 与 Node Host 可能共用同一个目录,所以写入走跨进程锁,基于盘上最新内容改写。
  *
+ * 缓存丢了可以从服务器再读,排着的修改只有这一份。所以文件在但读不了时(没权限、读出错、过大、
+ * 内容不是 JSON 对象),既不删也不往上写:`load` 和 `update` 都抛错,直到它能读为止。
+ *
  * 不依赖 Electron。
  */
 import { createHash } from 'node:crypto';
@@ -65,8 +68,8 @@ export function createProviderSyncFileStorage(ports: {
     // 等锁期间换了账号:这次写入作废。
     scopeKey: () => ports.account() ?? '',
     maxBytes: MAX_FILE_BYTES,
-    // 读不了的文件直接丢掉重建:它只是缓存,服务器上有完整的一份。
-    preserveUnreadableFile: false,
+    // 读不了的文件原样留着,也不往上写:里面可能有已经答应「排上了队」的修改。
+    preserveUnreadableFile: true,
     // 里面有电脑和供应商的名字,不进日志。
     logLoadedValue: false,
     logReadErrorDetails: false,
@@ -80,8 +83,8 @@ export function createProviderSyncFileStorage(ports: {
   return {
     async load(account) {
       assertAccount(account);
-      file.invalidateIfChanged();
-      return file.read();
+      // 现读一遍:只有文件不存在才算没有,读不了就抛错。
+      return file.readStrict();
     },
     async update(account, change) {
       assertAccount(account);

@@ -5,14 +5,17 @@
  * 这台设备上它负责三件事:
  *   - 读:启动后把清单、表头和每台已登记电脑的那一列各读一次;之后只在服务器推送变更时重读
  *     变化的那一条(2 秒内的多次推送合成一次,同一条同时只有一个请求)。不轮询,失败不自动重试。
+ *     另有一种读:排队的修改不用写就能了结之前,向服务器读一次它指向的那一条(见 `flushKey`)。
  *   - 写:一次修改先记进本机队列并立刻反映在 `snapshot()` 里,再带版本号写到服务器;别的设备先写了
  *     就重读、把修改重新套上去(最多 4 次)。没发出去的留在队列里,下次提交、`sync()` 或收到推送时再发。
- *     套上去时输给了别处更晚的修改的,不写,也不说成「已保存」:`submit()` 回 `superseded`,
- *     `snapshot()` 里是服务器上现在的值。
+ *     套上去时输给了别处更晚的修改的,不写,也不说成「已保存」:`submit()` 回 `superseded`。
+ *     「已保存」只在服务器这一次点了头时才说:它收下了写入,或者专门向它读回来的值已经是这次修改
+ *     要的结果。手头的值是早先读的、或者只是上次存在本机的,都不算数:看上去不用写的修改也照常
+ *     排队,问过服务器再定。
  *   - 存:服务器上的值和还没发出去的修改按账号存在本机,离线时照常可读,重启后队列还在。
- *     `submit()` 说「排上了队」,指的是已经存进了这份文件;发不出去、本机又存不上的修改如实拒绝,
- *     不留在内存里。这份文件由同一台电脑上的几个进程共用:存进去的修改只有发掉(或确定用不上)
- *     才会从里面去掉,放不下时挡在外面的只会是新修改。
+ *     `submit()` 说「排上了队」,指的是这次修改已经存进了这份文件;发不出去、本机又存不上的修改
+ *     如实拒绝,不留在内存里。这份文件由同一台电脑上的几个进程共用:存进去的修改只有发掉(或确定
+ *     用不上)才会从里面去掉,放不下时挡在外面的只会是新修改;文件读不了时原样留着,不删也不往上写。
  *
  * 换账号(或换了连的服务)时,上一个账号的内容整个丢掉:`snapshot()` 不会给出另一个账号的数据,
  * 还在路上的请求回来后作废,排队的修改也不会用新账号的身份发出去。
@@ -58,12 +61,15 @@ const MAX_TRACKED_DEVICES = 64;
 const READ_BATCH = 4;
 
 export interface ProviderSyncStorage {
-  /** 这个账号存在本机的内容;没有时返回 null。当前账号不是 `account` 时必须拒绝。 */
+  /**
+   * 这个账号存在本机的内容;没有时返回 null。当前账号不是 `account` 时必须拒绝。有但读不了时
+   * 抛错,不能当成没有,也不能动那份文件:里面可能有已经答应「排上了队」的修改。
+   */
   load(account: string): Promise<unknown>;
   /**
    * 基于盘上最新的内容改写(同一台电脑上可能还有另一个进程在写)。当前账号不是 `account` 时
    * 必须拒绝,不能把一个账号的内容写进另一个账号的文件。没写成(包括 `change` 抛错)时要
-   * 抛出来,盘上的内容保持原样。
+   * 抛出来,盘上的内容保持原样。盘上的文件读不了时同样拒绝,不能当成空的改写。
    */
   update(account: string, change: (current: unknown) => unknown): Promise<void>;
 }
@@ -116,17 +122,15 @@ export type ProviderSyncRejection =
   | 'backlog'
   /** 现在发不出去,本机也没存上:这次修改没有留下来,可以再试。 */
   | 'storage-failed'
-  /**
-   * 没有生效:别处有更晚的修改,或者要改的那一条已经不在了。这次修改没有写到服务器,
-   * `snapshot()` 里是服务器上现在的值。
-   */
+  /** 没有生效:别处有更晚的修改,或者要改的那一条已经不在了。这次修改没有写到服务器,也没有留在本机。 */
   | 'superseded';
 
 export type ProviderSyncSubmitResult =
-  /** 已经写到服务器,或者服务器上本来就是这次修改要的结果。 */
+  /** 服务器在这次提交里确认了:它收下了写入,或者刚向它读回来的值本来就是这次修改要的结果。 */
   | { status: 'saved' }
-  /** 已经存在本机了,之后再发;重启后还在。 */
+  /** 没发出去,这次修改已经存进本机的文件,之后再发;重启后还在。 */
   | { status: 'queued' }
+  /** 没有生效,也没有留在任何地方。原因是按这台设备手头的值、或者按服务器的回答给的。 */
   | { status: 'rejected'; reason: ProviderSyncRejection };
 
 export interface ProviderSync {
@@ -134,7 +138,10 @@ export interface ProviderSync {
   stop(): void;
   snapshot(): ProviderSyncSnapshot;
   subscribe(listener: () => void): () => void;
-  /** 提交一次修改:立刻反映在 `snapshot()` 里,返回它最后有没有写到服务器。 */
+  /**
+   * 提交一次修改:立刻反映在 `snapshot()` 里,返回它最后有没有写到服务器。每次提交都单独算数:
+   * 连不上时重复提交同一个修改,每一次都会排进队列。
+   */
   submit(change: ProviderSyncChange): Promise<ProviderSyncSubmitResult>;
   /** 服务器推来这个账号的某个设置项变了。 */
   notifyPreferenceChanged(key: string): void;
@@ -368,6 +375,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     try {
       raw = await ports.storage.load(owner);
     } catch {
+      // 读不了:这一次运行当作没有缓存。那份文件留在原处,在它能读之前存盘会被拒绝;里面排着的
+      // 修改等它能读了、下次启动时照常发。
       if (at === epoch) ports.log.warn('provider sync cache unreadable');
     }
     if (!current(at)) return;
@@ -468,6 +477,12 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     }
   }
 
+  /** 向服务器要这一条现在的值。还在路上的那次读可能是更早发出的:等它回来,再读一次。 */
+  async function readNow(key: string, at: number): Promise<void> {
+    await reading.get(key)?.catch(() => undefined);
+    if (current(at)) await readRow(key);
+  }
+
   /** 完整读一遍:清单和表头,再读表头里每台电脑的列。同时只有一次在进行。 */
   function refresh(): Promise<void> {
     if (refreshing) return refreshing;
@@ -507,11 +522,10 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
 
   async function rereadChanged(key: string, at: number): Promise<void> {
     try {
-      // 还在路上的那次读可能是在这次变更之前发出的:等它回来,再读一次。
-      await reading.get(key)?.catch(() => undefined);
       await loaded;
       if (!current(at)) return;
-      await readRow(key);
+      // 还在路上的那次读可能是在这次变更之前发出的。
+      await readNow(key, at);
       if (!current(at)) return;
       // 表头里多了电脑:把它们的列也读进来。
       if (key === PROVIDER_USE_HEADER_KEY) await readRows(trackedColumnKeys().filter((column) => !fresh.has(column)));
@@ -527,7 +541,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   /**
    * 把排队的修改依次套到 `value` 上。`fit` 为 true 时逐个看大小,放不下的那一个跳过、其余照常;
    * 平时整批一起算,不用每一步都量一遍。没用上的(输给了更晚的修改、记录读不了、放不下)连同
-   * 原因放在 `dropped` 里;`unchanged` 是服务器上已经是这个结果,算做完了。
+   * 原因放在 `dropped` 里;`unchanged` 是 `value` 里已经是这个结果,不用写。
    */
   function applyQueued(value: unknown, items: readonly QueuedChange[], fit: boolean) {
     let next = value;
@@ -548,10 +562,20 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     return { value: next, dirty, dropped };
   }
 
-  /** 把队列里指向这条设置项的修改写出去。返回 false = 没写成,这一轮到此为止(修改留在队列里)。 */
+  /**
+   * 把队列里指向这条设置项的修改发出去。返回 false = 没发成,这一轮到此为止(修改留在队列里)。
+   *
+   * 修改离开队列只有两种方式,都要服务器在这一次里点头:
+   *   - 写成功了:带着版本号写的,服务器收下就说明手头那份值没有过时;
+   *   - 不用写:对着专门向服务器要来的值,它要的结果已经在了,或者它用不上(输了、放不下、记录读不了)。
+   * 「专门要来」指的是这条修改排进队列之后才发出去的读;手头那份值是早先读的,不够。
+   */
   async function flushKey(key: string, at: number): Promise<boolean> {
     const record = parseProviderSyncKey(key)?.kind;
-    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    /** 上一次专门向服务器要值时已经在排着的修改:只有它们可以不写就离开队列。 */
+    const asked = new Set<string>();
+    let conflicts = 0;
+    while (conflicts < MAX_WRITE_ATTEMPTS) {
       try {
         if (!fresh.has(key)) await readRow(key);
         if (!current(at)) return false;
@@ -564,6 +588,12 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
           const revision = await ports.preferences.write(key, batch.value, row.revision, guard(at));
           if (!current(at)) return false;
           acceptRow(key, { value: batch.value, revision });
+        } else if (pending.some((item) => !asked.has(item.id))) {
+          // 没有要写的。这个结论是对着手头的值得出的,而它可能是早先读的:向服务器要一次现在的值,再套一遍。
+          for (const item of pending) asked.add(item.id);
+          await readNow(key, at);
+          if (!current(at)) return false;
+          continue;
         }
         if (batch.dropped.length > 0) {
           // 用不上的修改不留在队列里反复重试,等着结果的 `submit` 会被如实告知。输给别处更晚的修改
@@ -590,6 +620,7 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
         if (isAccountPreferenceConflict(error)) {
           // 别的设备先写了:下一轮重读,再把修改套上去。
           fresh.delete(key);
+          conflicts += 1;
           continue;
         }
         ports.log.warn('provider sync send failed', { record, code: errorCode(error) });
@@ -711,18 +742,11 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     const intent = stampProviderSyncChange(change, { at: ports.now(), deviceId, raw: value });
     if (!intent) return rejected('invalid');
     const result = applyProviderSyncIntent(value, intent, ports.now());
-    // 其余几种结果(不成形、记录读不了、要改的那一条已经不在了)当场如实拒绝,不排队。
-    if (result.status === 'unchanged') {
-      // 本来就是这个结果。服务器上已经是了,就是已保存。
-      if (applyProviderSyncIntent(rows.get(key)?.value ?? null, intent, ports.now()).status === 'unchanged') return { status: 'saved' };
-      // 否则它来自本机还没发出去的修改:那些修改都存好了,这一条也就算排上了队。
-      if (queue.every((item) => providerSyncIntentKey(item.intent) !== key || stored.has(item.id))) return { status: 'queued' };
-      // 那些修改自己还没有着落(正在存、正在发):这一条也排进去,跟它们一个结果。
-    } else if (result.status !== 'changed') {
-      return rejected(result.status);
-    } else if (outgrows(value, result.value)) {
-      return rejected('too-large');
-    }
+    // 按这台设备手头的值,这次修改不成形、记录读不了、已经输了或者放不下:当场如实拒绝,什么都不留。
+    if (result.status !== 'changed' && result.status !== 'unchanged') return rejected(result.status);
+    if (result.status === 'changed' && outgrows(value, result.value)) return rejected('too-large');
+    // 「看上去已经是这个结果」不在此列,照常排队:是不是真的已经是了,只有服务器说了算(见 `flushKey`)。
+    // 手头的值可能是早先读的、只是上次存在本机的,或者是本机别的还没发出去的修改带来的。
     if (queue.length >= PROVIDER_SYNC_MAX_QUEUED_CHANGES) return rejected('backlog');
     const id = randomUUID();
     queue.push({ id, intent });

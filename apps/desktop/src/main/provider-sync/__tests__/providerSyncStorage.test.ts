@@ -1,12 +1,15 @@
 /**
  * The file provider sync keeps on this computer. Production entry: the storage's own load/update,
- * against real temporary files (the write goes through the shared cross-process lock).
+ * against real temporary files (the write goes through the shared cross-process lock); the last
+ * case runs the sync core on top of it.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAccountPreferences } from '../../account-preferences/accountPreferencesCore.js';
+import { createProviderSync } from '../providerSyncCore.js';
 import { createProviderSyncFileStorage, providerSyncFileName } from '../providerSyncStorage.js';
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-sync-storage-test-'));
@@ -30,6 +33,15 @@ function open(session: { account: string | null }, assertWritable?: () => void) 
     log: { info: () => undefined, warn: () => undefined },
     ...(assertWritable ? { assertWritable } : {}),
   });
+}
+
+/** The file is still there but cannot be read (its permissions changed, the disk reports an error). */
+function denyReading(file: string) {
+  const read = fs.readFileSync as (...args: unknown[]) => unknown;
+  return vi.spyOn(fs, 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+    if (target === file) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return read(target, ...rest);
+  }) as never);
 }
 
 describe('provider sync file storage', () => {
@@ -82,16 +94,43 @@ describe('provider sync file storage', () => {
     expect(providerSyncFileName('/')).toBe('none.json');
   });
 
-  it('starts over from a damaged file instead of getting stuck on it', async () => {
+  it('keeps a file it cannot read and does not write over it', async () => {
     const session = { account: 'alice' };
-    fs.mkdirSync(path.dirname(fileOf('alice')), { recursive: true });
-    fs.writeFileSync(fileOf('alice'), '{ "rows": ');
+    const file = fileOf('alice');
+    const waiting = JSON.stringify({ v: 1, rows: {}, queue: [{ id: 'made-offline' }] });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, waiting);
+    const overwrite = vi.fn(() => ({ v: 1, rows: {}, queue: [] }));
+
+    const denied = denyReading(file);
+    try {
+      const storage = open(session);
+      // Not the same as having nothing: it says so, and it does not start a new file over this one.
+      await expect(storage.load('alice')).rejects.toThrow('unavailable');
+      await expect(storage.update('alice', overwrite)).rejects.toThrow('unreadable');
+    } finally {
+      denied.mockRestore();
+    }
+    expect(overwrite).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file, 'utf-8')).toBe(waiting);
+    // Readable again: what was waiting in it is still there, and writing works as before.
     const storage = open(session);
-    await expect(storage.load('alice')).resolves.toEqual(EMPTY);
-    await storage.update('alice', () => ({ v: 1, rows: {}, queue: [{ id: 'again' }] }));
-    await expect(open(session).load('alice')).resolves.toMatchObject({ queue: [{ id: 'again' }] });
-    // Anything that is not the expected shape is read as empty rather than passed on.
-    fs.writeFileSync(fileOf('alice'), JSON.stringify({ v: 'x', rows: [], queue: 'none' }));
+    await expect(storage.load('alice')).resolves.toMatchObject({ queue: [{ id: 'made-offline' }] });
+    await storage.update('alice', (current) => ({ ...(current as object), queue: [{ id: 'made-offline' }, { id: 'next' }] }));
+    await expect(open(session).load('alice')).resolves.toMatchObject({ queue: [{ id: 'made-offline' }, { id: 'next' }] });
+
+    // A file whose content is damaged is treated the same way: left as it is until it is repaired or removed.
+    const damaged = '{ "queue": [{ "id": "made-offline" }';
+    fs.writeFileSync(file, damaged);
+    await expect(open(session).load('alice')).rejects.toThrow('unavailable');
+    await expect(open(session).update('alice', overwrite)).rejects.toThrow('unreadable');
+    expect(overwrite).not.toHaveBeenCalled();
+    expect(fs.readFileSync(file, 'utf-8')).toBe(damaged);
+    fs.rmSync(file);
+    await expect(open(session).load('alice')).resolves.toEqual(EMPTY);
+
+    // A file of the right kind with parts in another shape is read as empty rather than passed on.
+    fs.writeFileSync(file, JSON.stringify({ v: 'x', rows: [], queue: 'none' }));
     await expect(open(session).load('alice')).resolves.toEqual(EMPTY);
   });
 
@@ -125,5 +164,50 @@ describe('provider sync file storage', () => {
     held = false;
     await storage.update('alice', () => ({ v: 1, rows: {}, queue: [{ id: 'x' }] }));
     await expect(storage.load('alice')).resolves.toMatchObject({ queue: [{ id: 'x' }] });
+  });
+
+  it('still has the changes that were waiting once a file it could not read can be read again', async () => {
+    const session = { account: 'alice' };
+    const file = fileOf('alice');
+    /** Cindy on this computer with no connection: nothing can be sent, so every change has to wait in the file. */
+    const cindy = () => createProviderSync({
+      preferences: createAccountPreferences({
+        request: async () => { throw new TypeError('fetch failed'); },
+        operationPrefix: 'providers',
+      }),
+      storage: open(session),
+      account: () => session.account,
+      deviceId: () => 'laptop-1',
+      now: () => Date.now(),
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    const add = (entryKey: string) => ({ type: 'entry.add', entryKey, entry: { kind: 'api', name: entryKey } }) as const;
+
+    const first = cindy();
+    first.start();
+    await expect(first.submit(add('made-offline'))).resolves.toEqual({ status: 'queued' });
+    first.stop();
+    const kept = fs.readFileSync(file, 'utf-8');
+
+    // The next time Cindy starts, the file cannot be read.
+    const denied = denyReading(file);
+    try {
+      const second = cindy();
+      second.start();
+      // Nothing can be kept on this computer meanwhile, and it says so rather than start a new file over the old one.
+      await expect(second.submit(add('another'))).resolves.toEqual({ status: 'rejected', reason: 'storage-failed' });
+      expect(second.snapshot().pending).toBe(0);
+      second.stop();
+    } finally {
+      denied.mockRestore();
+    }
+    expect(fs.readFileSync(file, 'utf-8')).toBe(kept);
+
+    const third = cindy();
+    third.start();
+    await third.sync();
+    expect(third.snapshot().pending).toBe(1);
+    expect(third.snapshot().index.order).toEqual(['made-offline']);
+    third.stop();
   });
 });
