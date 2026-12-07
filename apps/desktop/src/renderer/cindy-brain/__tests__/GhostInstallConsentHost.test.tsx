@@ -320,6 +320,54 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
+  // Matching remote pushes during a pending read must not occupy more Device Link slots.
+  it.each(['visible', 'hidden', 'unmounted'] as const)('coalesces in-flight recommendation refreshes when the task is %s', async (state) => {
+    setDataOwnerGeneration('local');
+    let push: Parameters<typeof window.electronAPI.deviceLink.onRemotePush>[0] | undefined;
+    const replies: Array<(response: { effects: []; result: TaskPluginRecommendationBatch }) => void> = [];
+    const invoke = vi.fn(() => new Promise<{ effects: []; result: TaskPluginRecommendationBatch }>(resolve => replies.push(resolve)));
+    const collectionId = PLUGIN_TASK_RECOMMENDATIONS_COLLECTION;
+    const change = {
+      deviceId: 'task-host', channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: { collectionId, resourceRefs: [{ collectionId, kind: 'task', id: 'task' }] },
+    };
+    Object.assign(window.electronAPI, { deviceLink: {
+      invoke,
+      onRemotePush: (callback: typeof push) => { push = callback; return () => {}; },
+      onPresenceChanged: () => () => {},
+      onStatusChanged: () => () => {},
+    } });
+    function Task({ viewVisible }: { viewVisible: boolean }) {
+      const { batch } = useTaskPluginRecommendations('task', 'task-host', viewVisible);
+      return batch?.items[0]?.name ?? null;
+    }
+    const result = (name: string): { effects: []; result: TaskPluginRecommendationBatch } => ({ effects: [], result: {
+      taskId: 'task', messageClientId: 'message',
+      items: [{ pluginId: `c${'a'.repeat(24)}`, name, releaseId: 'release' }],
+    } });
+    try {
+      const view = render(<Task viewVisible />);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      act(() => { push?.(change); push?.(change); push?.(change); });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      if (state === 'hidden') view.rerender(<Task viewVisible={false} />);
+      if (state === 'unmounted') view.unmount();
+
+      await act(async () => replies[0](result('Stale Board')));
+      expect(screen.queryByText('Stale Board')).toBeNull();
+      expect(invoke).toHaveBeenCalledTimes(state === 'visible' ? 2 : 1);
+      if (state === 'unmounted') return;
+      if (state === 'hidden') view.rerender(<Task viewVisible />);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => replies[1](result('Current Board')));
+      expect(screen.getByText('Current Board')).toBeTruthy();
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('installs on the displayed owner-linked computer through its existing confirmation receipt', async () => {
     let operationId: string | undefined;
     const localInstall = vi.fn();

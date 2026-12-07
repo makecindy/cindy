@@ -31,7 +31,7 @@ export function useTaskPluginRecommendations(taskId?: string, deviceId?: string,
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const visible = useWindowShown() && viewVisible;
   const canRead = useEffectEvent(() => visible && isWindowShown());
-  const readIfNeeded = useRef<(() => void) | null>(null);
+  const syncRead = useRef<((epoch: number) => void) | null>(null);
   const link = window.electronAPI?.deviceLink;
   const reconnectEpoch = useDeviceLinkReconnectEpoch(
     taskId && owner.dataOwnerId && typeof link?.onPresenceChanged === 'function' && typeof link.onStatusChanged === 'function'
@@ -54,14 +54,22 @@ export function useTaskPluginRecommendations(taskId?: string, deviceId?: string,
     if (!taskId || !owner.dataOwnerId || !window.electronAPI) return;
     const { pluginMarket: market, deviceLink: link } = window.electronAPI;
     if (deviceId ? !link?.onRemotePush : !market?.taskRecommendations || !market.onTaskRecommendationsChanged) return;
-    let readVersion = 0;
+    let disposed = false;
+    let inFlight = false;
     let needsRead = true;
+    let observedEpoch: number | undefined;
     const read = () => {
-      if (!needsRead || !canRead() || !isDataOwnerGenerationCurrent(owner)) return;
+      if (disposed || inFlight || !needsRead || !canRead() || !isDataOwnerGenerationCurrent(owner)) return;
       needsRead = false;
-      const request = readVersion;
+      inFlight = true;
       const settle = (batch: TaskPluginRecommendationBatch | null, failed: boolean) => {
-        if (readVersion !== request || !isDataOwnerGenerationCurrent(owner)) return;
+        inFlight = false;
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+        // Any invalidation during the request supersedes its result, even while hidden.
+        if (needsRead) {
+          read();
+          return;
+        }
         if (!canRead()) {
           needsRead = true;
           return;
@@ -73,7 +81,6 @@ export function useTaskPluginRecommendations(taskId?: string, deviceId?: string,
       void pending.then(batch => settle(batch, false), () => settle(null, true));
     };
     const invalidate = () => {
-      readVersion += 1;
       needsRead = true;
       read();
     };
@@ -88,19 +95,24 @@ export function useTaskPluginRecommendations(taskId?: string, deviceId?: string,
       : market.onTaskRecommendationsChanged((changedTaskId, stamp) => {
           if (changedTaskId === taskId && isDataOwnerPushStampCurrent(stamp)) invalidate();
         });
-    readIfNeeded.current = read;
-    read();
+    syncRead.current = (epoch) => {
+      if (epoch !== observedEpoch) {
+        observedEpoch = epoch;
+        needsRead = true;
+      }
+      read();
+    };
     return () => {
-      readVersion += 1;
-      readIfNeeded.current = null;
+      disposed = true;
+      syncRead.current = null;
       unsubscribe();
     };
-  }, [taskId, owner, deviceId, reconnectEpoch]);
+  }, [taskId, owner, deviceId]);
 
-  // The same subscriptions mark the snapshot stale while hidden. A clean snapshot is reusable.
+  // Reconnect and visibility share the same in-flight read for this task.
   useEffect(() => {
-    if (visible) readIfNeeded.current?.();
-  }, [visible]);
+    syncRead.current?.(reconnectEpoch);
+  }, [taskId, owner, deviceId, visible, reconnectEpoch]);
 
   const batch = cached?.owner === owner && cached.deviceId === deviceId && cached.batch?.taskId === taskId ? cached.batch : null;
   return useMemo(() => ({ batch, deviceId, remoteInstallSignal }), [batch, deviceId]);
