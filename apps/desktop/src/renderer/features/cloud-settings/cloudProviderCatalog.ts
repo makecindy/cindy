@@ -78,7 +78,10 @@ export function useCloudProviderCatalog({
     setList(next);
     setVisibilityVersion((version) => version + 1);
   };
-  const load = useCallback(async () => {
+  // Moves when a write is sent and when it is answered; a read records where it started.
+  const writes = useRef(0);
+  const reading = useRef<{ after: number; list: Promise<CloudProviderSettingsList | undefined> } | null>(null);
+  const read = useCallback(async (): Promise<CloudProviderSettingsList | undefined> => {
     if (!deviceId || !online) return;
     const seq = ++sequence.current;
     try {
@@ -87,6 +90,7 @@ export function useCloudProviderCatalog({
       if (!isCatalog(next)) throw new Error('INVALID_CATALOG');
       accept(next);
       setStatus('ready');
+      return next;
     } catch (error) {
       if (seq !== sequence.current || scope.current !== deviceId) return;
       const code = extractIpcError(error)?.code;
@@ -96,6 +100,21 @@ export function useCloudProviderCatalog({
       else setStatus(listRef.current ? 'ready' : 'unavailable');
     }
   }, [deviceId, online, invoke]);
+  /** Rereads the list; resolves with it once accepted (a caller can check a result right away). */
+  const load = useCallback((): Promise<CloudProviderSettingsList | undefined> => {
+    const list = read();
+    const entry = { after: writes.current, list };
+    reading.current = entry;
+    void list.finally(() => {
+      if (reading.current === entry) reading.current = null;
+    });
+    return list;
+  }, [read]);
+  /** A reread that joins one already started after the last write was answered. */
+  const reload = useCallback(
+    () => (reading.current?.after === writes.current ? reading.current.list : load()),
+    [load],
+  );
   useEffect(() => {
     sequence.current++;
     accept(null);
@@ -113,11 +132,17 @@ export function useCloudProviderCatalog({
       const visibility = request.op === 'visibility-set' || request.op === 'visibility-reset';
       if (visibility && (current.visibility.status !== 'ready' || !current.visibility.revision))
         throw new Error('UNAVAILABLE');
-      const receipt = await invoke<CloudProviderSettingsWriteReceipt>({
-        ...request,
-        ownerGeneration: current.ownerGeneration,
-        ...(visibility ? { revision: current.visibility.revision } : {}),
-      } as CloudProviderSettingsRequest);
+      writes.current++;
+      let receipt: CloudProviderSettingsWriteReceipt;
+      try {
+        receipt = await invoke<CloudProviderSettingsWriteReceipt>({
+          ...request,
+          ownerGeneration: current.ownerGeneration,
+          ...(visibility ? { revision: current.visibility.revision } : {}),
+        } as CloudProviderSettingsRequest);
+      } finally {
+        writes.current++;
+      }
       if (receipt?.ok !== true) throw new Error('INVALID_RECEIPT');
       if (receipt.visibility && listRef.current)
         accept({ ...listRef.current, visibility: receipt.visibility });
@@ -250,12 +275,15 @@ export function useCloudProviderCatalog({
 
   return {
     status,
+    /** The instance's settings owner generation the shown list was read under. */
+    ownerGeneration: list?.ownerGeneration ?? null,
     providers: (list?.providers ?? []) as ProviderView[],
     providerOrder: list?.providerOrder ?? [],
     supportedOps: list?.supportedOps ?? [],
     shareActions: list?.shareActions ?? [],
     source,
     load,
+    reload,
     write,
     send,
   };

@@ -109,6 +109,8 @@ export interface PendingLocalAttachmentUpload {
    * 从托盘消失只留一条 toast——弱网下让用户原地重试,不用重新找图重选。
    */
   failed?: boolean;
+  /** True when the failure is a transient/offline network error that durable outbox can retry automatically. */
+  retryableFailure?: boolean;
 }
 
 export interface MobileLocalAttachmentUploadDeps {
@@ -144,6 +146,8 @@ export interface MobileLocalAttachmentUploadDeps {
   ): void | Promise<void>;
   /** 单个失败(宿主展示错误文案);已被移除 / 丢弃的任务不会回调。localId 语义同 onUploaded。 */
   onFailed(error: unknown, localId: string, candidate: MobileLocalAttachmentUploadCandidate): void;
+  /** Classify whether an upload failure is transient/offline so durable outbox handoff can still proceed. */
+  isRetryableError?(error: unknown): boolean;
 }
 
 export interface PreparedOutboxAttachment {
@@ -216,7 +220,7 @@ export interface MobileLocalAttachmentUploadController {
    * 要带走哪些在途上传」。failed = 已失败结算的卡(claim 后随消息进失败态);
    * kind / previewUri 供乐观消息气泡直接渲染本地缩略图(图片 = candidate.uri)。
    */
-  claimableTasks(): Array<{ localId: string; failed: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string; incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'] }>;
+  claimableTasks(): Array<{ localId: string; failed: boolean; retryableFailure?: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string; incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'] }>;
   /** 退屏兜底:全部标记丢弃(不再回调 onUploaded/onFailed,完成后回收 OSS)。 */
   dispose(): void;
 }
@@ -249,6 +253,7 @@ interface UploadTask {
   token: string | Promise<string | null>;
   /** failed = 上传失败但卡片保留在托盘(可 retry / remove),任务已结算不占并发位。 */
   state: 'queued' | 'running' | 'failed';
+  retryableFailure?: boolean;
   discarded: boolean;
   /** 已划归乐观消息(outbox 域):离开托盘 / 限额 / waitForIdle,任务本身照跑。 */
   claimed: boolean;
@@ -294,6 +299,7 @@ export function createMobileLocalAttachmentUploadController(
         size: task.candidate.size,
         sourceId: task.candidate.sourceId,
         failed: task.state === 'failed' || undefined,
+        retryableFailure: task.state === 'failed' && task.retryableFailure ? true : undefined,
       });
     }
     deps.onPendingChange(pending);
@@ -504,6 +510,7 @@ export function createMobileLocalAttachmentUploadController(
       if (task.discarded) {
         outcome = 'discarded';
       } else {
+        task.retryableFailure = deps.isRetryableError?.(err) === true;
         deps.onFailed(err, task.localId, task.candidate);
         outcome = 'failed';
       }
@@ -635,6 +642,7 @@ export function createMobileLocalAttachmentUploadController(
       // token 用调用方给的新鲜值(失败卡可能停留很久,旧凭证大概率已过期)。
       const renewed = createOutcome();
       task.state = 'queued';
+      task.retryableFailure = false;
       task.delivering = false;
       task.token = opts.token;
       task.abort = new AbortController();
@@ -729,6 +737,7 @@ export function createMobileLocalAttachmentUploadController(
       const out: Array<{
         localId: string;
         failed: boolean;
+        retryableFailure?: boolean;
         kind: MobileLocalAttachmentKind;
         previewUri: string;
         name: string;
@@ -739,6 +748,7 @@ export function createMobileLocalAttachmentUploadController(
         out.push({
           localId: task.localId,
           failed: task.state === 'failed',
+          ...(task.state === 'failed' && task.retryableFailure ? { retryableFailure: true } : {}),
           kind: task.candidate.kind,
           previewUri: task.candidate.uri,
           name: task.candidate.name,

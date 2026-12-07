@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内，未公开的模型名、渠道名和服务地址也不会被上传。",
+      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。我们也会汇总插件的安装来源、卸载、停用、启用、使用及调用失败情况，仅用短期账号代号避免重复计数。统计不会上传你的对话、文件、提示词、搜索词、错误详情，也不会上传未公开的模型名、渠道名和服务地址。",
       "analyticsEnabledToast": "已开启使用统计",
       "analyticsDisabledToast": "已关闭使用统计",
       "analyticsSaveFailed": "保存使用统计设置失败",
@@ -4510,7 +4510,8 @@
           "updated": "已更新供应商",
           "saveFailed": "保存失败",
           "deleted": "已删除供应商",
-          "deleteFailed": "删除失败"
+          "deleteFailed": "删除失败",
+          "credentialsNotWritten": "Cindy 桌面端正在使用配置，这个连接没有完整保存，可能缺少密钥。请稍后打开它检查，并重新填写密钥。"
         },
         "deleteConfirm": {
           "title": "删除供应商？",
@@ -10741,27 +10742,7 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
-        "author": {
-          "title": "活跃设备",
-          "average": "近 7 天日均",
-          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐藏",
-          "unavailable": "暂无数据",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "插件页面",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎轮次"
-          }
-        }
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
@@ -12913,7 +12894,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暂无进度详情"
+      "noProgress": "暂无进度详情",
+      "serviceRunning": "长驻服务 · 运行中",
+      "exitCode": "退出码 {{code}}",
+      "duration": "用时 {{duration}}",
+      "startedAt": "开始于",
+      "endedAt": "结束于",
+      "lastOutput": "最近输出",
+      "ago": "{{time}} 前",
+      "outputSize": "输出大小",
+      "runsOn": "在 {{name}} 上运行",
+      "serviceUrlHint": "从输出中识别到的本地地址",
+      "openInSidebar": "在侧栏打开",
+      "command": "命令",
+      "output": "输出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最终结果",
+      "wrap": "自动换行",
+      "revealOutput": "在文件夹中显示完整输出",
+      "truncated": "只显示最后 {{limit}} · 完整输出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在对话中定位",
+      "viewInChat": "在对话中查看",
+      "hintWork": "跑完后 {{appName}} 会自动接着完成任务",
+      "hintService": "服务会一直运行，不会自动结束",
+      "hintEnded": "{{appName}} 已收到这个结果",
+      "outputUnavailableTitle": "暂时看不到输出"
     },
     "resourceUsage": {
       "sections": {
@@ -15706,6 +15712,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "任务"
         },
+        "remoteAgent": {
+          "offlineNamed": "运行 Agent 的电脑「{{device}}」当前离线，这个任务暂时无法继续。",
+          "accessDeniedNamed": "未获准远程访问电脑「{{device}}」，这个任务暂时无法继续。",
+          "unresponsiveNamed": "运行 Agent 的电脑「{{device}}」多次未响应，调用已暂时暂停。",
+          "recoveryModelCommand": "发 /model 为当前任务更换模型，再重发这条消息。",
+          "recoveryOpenTaskOrNew": "在 Cindy 里打开这个任务更换模型，或发 /new 开启新任务。",
+          "recoveryOpenTask": "在 Cindy 里打开这个任务更换模型，再回到这里重发这条消息。"
+        },
         "outputLimit": {
           "usage": "本次模型请求已输出 {{outputTokens}} tokens。",
           "usageWithReasoning": "本次模型请求已输出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思考。",
@@ -16928,6 +16942,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗口暂不支持收回接管。",
+      "desktopOnly": "任务接管和收回仅在桌面运行模式可用。",
+      "bindingUnavailable": "暂时无法获取接管状态。",
       "remoteUser": "远程用户",
       "channels": {
         "feishu": "飞书"
@@ -18163,6 +18180,35 @@
       "remoteStopUnsupported": "远程电脑上的 {{appName}} 版本过旧，暂不支持在这里停止后台任务，请升级后重试",
       "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
     },
+    "backgroundCommands": {
+      "title": "后台命令",
+      "viewTooltip": "查看后台命令",
+      "workingCount_one": "{{count}} 个正在工作",
+      "workingCount_other": "{{count}} 个正在工作",
+      "serviceCount_one": "{{count}} 个服务",
+      "serviceCount_other": "{{count}} 个服务",
+      "openInPanel": "在面板中查看",
+      "groupWork": "正在工作",
+      "groupService": "长驻服务",
+      "service": "长驻服务",
+      "outputAgo": "{{time}} 前有输出",
+      "stalled": "{{time}} 无新输出",
+      "expand": "展开详情",
+      "collapse": "收起详情",
+      "stop": "停止这个命令",
+      "copyCommand": "复制命令",
+      "copyOutput": "复制输出",
+      "copied": "已复制",
+      "openService": "在侧栏浏览器中打开 {{url}}",
+      "serviceOnOtherComputer": "这个地址在运行命令的那台电脑上，在这台电脑上打不开",
+      "footerWork": "命令跑完后，{{appName}} 会自动接着完成这个任务",
+      "footerMixed": "工作类命令跑完后 {{appName}} 会自动继续；服务会一直运行，不用时可以停掉",
+      "footerService": "任务已经做完，服务仍在运行。不用时可以停掉，释放端口和资源",
+      "outputUnavailable": "暂时读不到这个命令的输出",
+      "outputUnavailableRemote": "暂时看不到另一台电脑上的输出，对方的 {{appName}} 版本可能较旧，升级后即可查看",
+      "outputUnavailableEnded": "命令已经结束，这次的输出已无法读取",
+      "outputCleaned": "输出文件已被清理"
+    },
     "interruptedBanner": {
       "text": "任务执行到一半时应用退出，已被中断。",
       "continueAction": "继续任务",
@@ -18216,6 +18262,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
+      "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "该任务的 worktree「{{name}}」有一份未应用的更改快照。",
       "restoreAction": "恢复 worktree",
       "applySnapshotAction": "应用更改",
@@ -18748,13 +18795,6 @@
       "openInCurrentWindow": "在当前窗口打开",
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
-    },
-    "pluginRecommendation": {
-      "title": "推荐插件",
-      "install": "安装 {{name}}",
-      "mute": "不再推荐",
-      "muteNamed": "不再推荐 {{name}}",
-      "installed": "已安装"
     },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
@@ -19475,6 +19515,11 @@
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",
       "markedAsRead_other": "已将 {{count}} 条运行记录标为已读",
       "markAllReadFailed": "全部标记已读失败：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远程连接状态已变化，请重试",
+        "gaveUp": "远程电脑暂时不可达，请检查连接后重试",
+        "revoked": "对这台电脑的访问已撤销"
+      },
       "apiKeyDialog": {
         "title": "需要连接 Cindy AI",
         "description": "发送消息前需要先在「模型供应商」连接 Cindy AI，点击下方前往设置",
@@ -22594,6 +22639,7 @@
       "notFound": "这个 Skill 已不存在，请返回列表刷新",
       "managementApiUnavailable": "Hub 管理接口暂未就绪，请稍后再试",
       "unsupportedCapability": "连接到这台电脑时暂不支持该操作。",
+      "resultUnknown": "操作结果尚未确认，请先刷新确认后再重试。",
       "invalidVisibility": "当前组织暂不支持该可见范围，请选择公开发布",
       "default": "操作失败，请稍后重试"
     },
@@ -23776,9 +23822,42 @@
         "emailSubject": "Cindy 退款申请 - {{orderId}}",
         "sendAction": "发送退款申请",
         "gmailFallbackDescription": "退款申请中包含订单信息。打开 Gmail 会将这些信息分享给 Google，是否继续？",
-        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n（请简单描述您遇到的情况）\n\n谢谢。",
+        "emailBody": "您好，我想申请以下订单的退款，请协助处理。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n支付金额：{{amount}}\n\n遇到的问题：\n{{reason}}\n\n谢谢。",
         "fields": {
           "amount": "支付金额"
+        }
+      },
+      "refundRequest": {
+        "title": "申请退款",
+        "progressTitle": "退款进度",
+        "viewAction": "查看进度",
+        "description": "请简单说明退款原因。核查通过后，款项会原路退回，处理结果会通过邮件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：误购、重复付款、功能不符合预期",
+        "submit": "提交申请",
+        "submitted": "退款申请已提交",
+        "submitFailed": "提交失败，请稍后重试",
+        "notAvailable": "这笔订单暂时无法申请退款",
+        "cancelAction": "撤回申请",
+        "canceled": "已撤回退款申请",
+        "cancelFailed": "撤回失败，请稍后重试",
+        "status": {
+          "SUBMITTED": "退款审核中",
+          "WAITING_INVOICE_VOID": "等待作废发票",
+          "REFUNDING": "退款处理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通过",
+          "ESCALATED": "人工复核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申请，正在核查，结果会通过邮件通知你。",
+          "WAITING_INVOICE_VOID": "这笔订单已开具发票，需先作废发票，完成后会自动退款。",
+          "REFUNDING": "退款已发起，正在等待支付渠道到账。",
+          "REFUNDED": "款项已原路退回。",
+          "REJECTED": "这次申请未通过。如有疑问，可补充说明后再次申请。",
+          "ESCALATED": "需要人工进一步核查，结果会通过邮件通知你。",
+          "CANCELED": "你已撤回这次申请。"
         }
       },
       "invoice": {

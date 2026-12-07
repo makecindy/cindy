@@ -58,7 +58,7 @@ interface ReleaseFile {
 }
 
 export function createProviderGroupBindings(ports: {
-  completeProviderGroupBindingCleanup: typeof import('./store.js').completeProviderGroupBindingCleanup;
+  completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void>;
   listProviderGroupBindingCleanups: typeof import('./store.js').listProviderGroupBindingCleanups;
   readProviderGroup: typeof import('./store.js').readProviderGroup;
 }) {
@@ -182,7 +182,8 @@ function pendingRelease(
 }
 
 /** 组文件里的清理意图先使旧绑定失效，完成本机解除落盘后再逐代确认。 */
-async function finishPendingCleanups(assertCurrent: () => void): Promise<void> {
+async function finishPendingCleanups(assertCurrent: () => void, assertWritable?: () => void): Promise<void> {
+  const lockGuard = assertWritable ? { assertWritable } : undefined;
   for (;;) {
     assertCurrent();
     const cleanups = listProviderGroupBindingCleanups();
@@ -200,10 +201,10 @@ async function finishPendingCleanups(assertCurrent: () => void): Promise<void> {
         changed = true;
       }
       return changed ? { sessions, released: prune(released) } : {};
-    });
+    }, lockGuard);
     assertCurrent();
     for (const [providerId, cleanup] of pending) {
-      await completeProviderGroupBindingCleanup(providerId, cleanup.token);
+      await completeProviderGroupBindingCleanup(providerId, cleanup.token, assertWritable);
       assertCurrent();
     }
   }
@@ -313,10 +314,14 @@ async function writeReleases(
   providerId: string,
   keepMemberKeys: ReadonlySet<string> | null,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void },
 ): Promise<void> {
-  const assertCurrent = captureProviderManagementScope();
+  // The optional write guard (Node Host admission) runs with every owner check and every lock attempt.
+  const ownerScope = captureProviderManagementScope();
+  const guard = options?.assertWritable;
+  const assertCurrent = guard ? () => { ownerScope(); guard(); } : ownerScope;
   await withProviderGroupMutation(async () => {
-    await finishPendingCleanups(assertCurrent);
+    await finishPendingCleanups(assertCurrent, guard);
     assertCurrent();
     // 已提交的移出已由意图回放完成；旧 IPC 请求恢复时，不能按过期快照再解除新分配。
     const stored = readProviderGroup(providerId);
@@ -337,8 +342,8 @@ async function writeReleases(
       }
       // 删除绑定与阻止自动恢复的记录共用一份文件、一把锁；提交后无需再写另一份文件。
       return changed ? { sessions, released: prune(released) } : {};
-    });
-  });
+    }, guard ? { assertWritable: guard } : undefined);
+  }, guard ? { assertWritable: guard } : undefined);
 } const __testing = { normalize, normalizeRemote, normalizeReleased, prune };
 return { MAX_PROVIDER_GROUP_BINDINGS, readProviderGroupBinding, listProviderGroupBindings, listRemoteProviderGroupBindings, writeProviderGroupBinding, isProviderGroupReleased, markProviderGroupReleased, pruneProviderGroupBindings, __testing };
 }

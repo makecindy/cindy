@@ -2,11 +2,14 @@ import { canMentionBotGroupMember, chatGroupMentionRoster } from '@cindy/maker-s
 import { describe, expect, it } from 'vitest';
 import {
   ambiguousBotGroupMentionLabels,
+  botGroupMentionRanges,
   botGroupReplyMention,
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
+  hasLeadingBotGroupMention,
   insertBotGroupMemberMention,
   insertBotGroupMention,
+  prependBotGroupMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   splitBotGroupMentionSegments,
@@ -370,5 +373,53 @@ describe('insertBotGroupMemberMention and canMentionBotGroupMember', () => {
     { label: 'read-only archived group', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: { readOnly: true }, expected: false },
   ])('canMentionBotGroupMember returns $expected for $label', ({ member, opts, expected }) => {
     expect(canMentionBotGroupMember({ avatar: '', avatarColor: '', ...member }, opts)).toBe(expected);
+  });
+});
+
+describe('prependBotGroupMention', () => {
+  it.each([
+    { label: '小满', text: '@小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '@小满，已修复', expected: '@小满，已修复', leading: true },
+    { label: '小满', text: '@小满: 已修复', expected: '@小满: 已修复', leading: true },
+    { label: '小满', text: '@小满\n已修复', expected: '@小满\n已修复', leading: true },
+    { label: '小满', text: '@小满', expected: '@小满', leading: true },
+    { label: '小满', text: '＠小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '  ＠小满，已修复，另见＠阿布', expected: '  @小满，已修复，另见＠阿布', leading: true },
+    { label: '小满', text: '＠小满', expected: '@小满', leading: true },
+    { label: '小满', text: '  @小满 已修复', expected: '  @小满 已修复', leading: true },
+    { label: '小满', text: '@小满满 已修复', expected: '@小满 @小满满 已修复', leading: false },
+    { label: '小满', text: '＠小满满 已修复', expected: '@小满 ＠小满满 已修复', leading: false },
+    { label: 'Alice', text: '@Alice2 done', expected: '@Alice @Alice2 done', leading: false },
+    { label: 'Alice', text: '@Alice_dev done', expected: '@Alice @Alice_dev done', leading: false },
+    { label: 'Alice', text: '@Alice-Wu done', expected: '@Alice @Alice-Wu done', leading: false },
+    { label: 'Alice', text: '@Alice.Smith done', expected: '@Alice @Alice.Smith done', leading: false },
+    { label: 'scope', text: '@scope/pkg updated', expected: '@scope @scope/pkg updated', leading: false },
+    { label: '小满', text: '已修复', expected: '@小满 已修复', leading: false },
+    { label: '小满', text: '已修复，请 @小满 确认', expected: '@小满 已修复，请 @小满 确认', leading: false },
+    { label: '  ', text: '已修复', expected: '已修复', leading: false },
+  ])('handles "$text" for "$label"', ({ label, text, expected, leading }) => {
+    expect(hasLeadingBotGroupMention(text, label)).toBe(leading);
+    expect(prependBotGroupMention(text, label)).toBe(expected);
+  });
+
+  it('keeps the normalized leading mention recognizable by both display parsers', () => {
+    const text = prependBotGroupMention('  ＠小满，已修复', '小满');
+    expect(splitBotGroupMentionSegments(text, ['小满'])).toEqual([
+      { text: '  ', mention: false },
+      { text: '@小满', mention: true },
+      { text: '，已修复', mention: false },
+    ]);
+    expect(botGroupMentionRanges(text, '小满')).toEqual([{ start: 2, end: 5 }]);
+  });
+
+  it.each([
+    ['@Alice Smith 已修复', 'Alice Smith', '@Alice @Alice Smith 已修复'],
+    ['＠Alice Smith 已修复', 'Alice Smith', '@Alice ＠Alice Smith 已修复'],
+    ['@Alice · Org done', 'Alice · Org', '@Alice @Alice · Org done'],
+    ['@Alice (Taylor) done', 'Alice (Taylor)', '@Alice @Alice (Taylor) done'],
+    ['@Alice Smithy done', 'Alice Smith', '@Alice Smithy done'],
+    ['@Alice done', 'Alice Smith', '@Alice done'],
+  ])('compares the complete leading name in %s against %s', (text, other, expected) => {
+    expect(prependBotGroupMention(text, 'Alice', [other])).toBe(expected);
   });
 });

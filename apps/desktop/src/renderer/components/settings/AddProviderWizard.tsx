@@ -35,7 +35,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
-import { providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
+import { customProviderPartialSaveMessage, providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
 import { GEMINI_API_PRESET_ID, newGeminiConnectionId } from '../../../shared/geminiApiConnection';
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import { isWizardOAuthChoice, isWizardApiKeyChoice, presetChoiceMeta, builtinChoiceMeta, type ProviderSearchTarget } from './providerSearch';
@@ -1647,9 +1647,9 @@ export function AddProviderWizard({
         }),
       );
       onDone(id);
-    } catch {
+    } catch (error) {
       if (oauthDraft) oauthDraftRef.current = oauthDraft;
-      toast.error(t('settings.providers.wizard.createFailed'));
+      toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.wizard.createFailed'));
     } finally {
       savingRef.current = false;
       setSaving(false);

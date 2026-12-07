@@ -2572,7 +2572,7 @@ describe('browser · batch, cdp and target-tailored rules', () => {
   it.each([
     [{ commands: [{ method: 'nodes' }, { method: 'Network.getCookies' }] }, {}, 'Cookie'],
     [{ commands: [{ method: 'nodes' }] }, { backendCapabilities: () => ({ rawProtocol: false }) }, '不要自行切换'],
-    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'password'],
+    [{ commands: [{ method: 'nodes' }] }, { pageReadsRestricted: async () => true }, 'sign-in handed to the user'],
   ] as Array<[Record<string, unknown>, Partial<BrowserMcpDeps>, string]>)('refuses cdp without reaching the browser: %j', async (args, deps, reason) => {
     const h = await scripted(() => undefined, deps);
     try {

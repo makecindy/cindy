@@ -121,6 +121,7 @@ import {
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
+  markProviderShareHostActive,
   PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
   providerShareGuestAccess,
   ownedProviderShareGuestAccess,
@@ -2187,5 +2188,96 @@ it('clears standby catalog backoff and bumps reset generation in shared notifyRe
   } finally {
     off();
     resetAllStandbySyncBackoff();
+  }
+});
+
+// 依据：线上远程管理页 / 远程审批监听每 5s 触发 markProviderShareHostActive(60_000)，
+// 旧 schedule(rt) 无条件 clearTimeout 重排 5s 定时，导致健康 Host 超过 120s 不拉取名单并触发 authority grace expired。
+// 最小失败输入（unit）：真实 Host 轮询 + 120s 租约，每 4.5s 调用一次 markProviderShareHostActive 持续 >120s。
+it('does not starve Host polling or expire the 120s authority lease during repeated markProviderShareHostActive calls', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  const ev = events();
+  try {
+    startProviderShareHost(ev);
+    await refreshProviderShareHost('start');
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    list.mockClear();
+    ev.revoked.mockClear();
+
+    for (let i = 0; i < 30; i += 1) {
+      markProviderShareHostActive(60_000);
+      await vi.advanceTimersByTimeAsync(4_500);
+    }
+
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(20);
+    expect(ev.revoked).not.toHaveBeenCalled();
+    expect(providerShareGuestAccess(guest('m1'))).not.toBeNull();
+    expect(ownedProviderShareGuestDenial(guest('m1'))).toBeNull();
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+// 覆盖缺口：禁止 schedule(rt) 推迟已有定时后，仍须保留从 60s 慢轮询切到 5s 快轮询的立即加速语义。
+it('accelerates a pending slow Host poll when markProviderShareHostActive is called', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    authoritySource: () => 'fixture',
+  }));
+  try {
+    startProviderShareHost(events());
+    await refreshProviderShareHost('start');
+    list.mockClear();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(list).not.toHaveBeenCalled();
+
+    markProviderShareHostActive(60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+// 覆盖缺口：上游瞬态故障进入 retryAfterMs 退避（如 20s）期间，高频 markProviderShareHostActive 不得推迟也不得打穿退避。
+it('does not postpone Host failure retry backoff during repeated markProviderShareHostActive calls', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const row = share([member('m1')]);
+  const list = vi.spyOn(providerShareApi, 'listOwned').mockImplementation(async () => Object.assign([row], {
+    authorityIncomplete: true as const,
+    retainedShareIds: [row.shareId],
+    shareBudgets: [{ shareId: row.shareId, remainingMs: 120_000 }],
+    retryAfterMs: 20_000,
+    authoritySource: () => 'fixture',
+  }));
+  try {
+    startProviderShareHost(events());
+    await refreshProviderShareHost('start');
+    list.mockClear();
+
+    for (let i = 0; i < 4; i += 1) {
+      markProviderShareHostActive(60_000);
+      await vi.advanceTimersByTimeAsync(4_500);
+    }
+    expect(list).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(list).toHaveBeenCalledTimes(1);
+  } finally {
+    stopProviderShareHost();
+    list.mockRestore();
+    vi.useRealTimers();
   }
 });

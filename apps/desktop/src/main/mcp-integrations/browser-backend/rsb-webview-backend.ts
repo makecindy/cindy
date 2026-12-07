@@ -27,6 +27,10 @@ import type {
 import { isPublicHttpResourceUrl, RecipeBrowserSessions } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
+import {
+  sanitizeLogicalBrowserTab,
+  type RsbBrowserLogicalTab,
+} from '../../../shared/rsbBrowserBridge.js';
 import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
@@ -502,13 +506,208 @@ export class RsbWebviewBackend implements BrowserBackend {
     });
   }
 
-  private handleTabs(req: BackendRequest): BrowserControlResult {
+  private sanitizeListedTabs(
+    tabs: unknown,
+    allowedTabIds?: ReadonlySet<string>,
+  ): RsbBrowserLogicalTab[] | null {
+    if (!Array.isArray(tabs)) return null;
+    const seen = new Set<string>();
+    const out: RsbBrowserLogicalTab[] = [];
+    for (const item of tabs) {
+      if (!item || typeof item !== 'object') continue;
+      const tabId = (item as { tabId?: unknown }).tabId;
+      if (typeof tabId !== 'string' || tabId === '' || seen.has(tabId)) continue;
+      if (allowedTabIds && !allowedTabIds.has(tabId)) continue;
+      seen.add(tabId);
+      out.push(sanitizeLogicalBrowserTab(tabId, item));
+    }
+    return out;
+  }
+
+  private async handleTabs(req: BackendRequest): Promise<BrowserControlResult> {
     const sessionId = this.resolveSessionId(req);
     if (!sessionId) {
       return actionFailed(req.action, 'no active RSB session');
     }
+    const listOp = { op: 'list' as const, sessionId };
+    const queriedHost = this.opts.bridge.getHostWebContents(listOp);
+    const queriedHostId =
+      queriedHost && !queriedHost.isDestroyed?.() ? queriedHost.id : null;
+
+    // Collect additional live renderer windows hosting tabs of this session
+    // (e.g., popped-out SidebarTabWindows), deduplicated by WebContents id.
+    const additionalHostsById = new Map<
+      number,
+      { webContents: WebContents; tabIdSet: Set<string> }
+    >();
+    const rawAdditionalHosts =
+      this.opts.bridge.getAdditionalListHostsForSession?.(sessionId) ?? [];
+    for (const entry of rawAdditionalHosts) {
+      const wc = entry?.webContents;
+      if (!wc || wc.isDestroyed?.()) continue;
+      if (queriedHostId !== null && wc.id === queriedHostId) continue;
+      const existing = additionalHostsById.get(wc.id);
+      if (existing) {
+        for (const tabId of entry.tabIds) existing.tabIdSet.add(tabId);
+      } else {
+        additionalHostsById.set(wc.id, {
+          webContents: wc,
+          tabIdSet: new Set(entry.tabIds),
+        });
+      }
+    }
+    const additionalHosts = [...additionalHostsById.values()].filter(
+      (entry) => entry.tabIdSet.size > 0,
+    );
+
+    const primaryPromise = dispatchTabOp(
+      listOp,
+      this.opts.bridge,
+      () => this.assertActive(),
+      { ensureHost: false },
+    ).then(
+      (listed) => ({ ok: true as const, listed }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+
+    const additionalPromises = additionalHosts.map((host) =>
+      dispatchTabOp(
+        listOp,
+        this.opts.bridge,
+        () => this.assertActive(),
+        { ensureHost: false, targetWebContents: host.webContents },
+      ).then(
+        (listed) => ({ ok: true as const, host, listed }),
+        (err: unknown) => ({ ok: false as const, host, err }),
+      ),
+    );
+
+    const [primaryOutcome, ...additionalOutcomes] = await Promise.all([
+      primaryPromise,
+      ...additionalPromises,
+    ]);
+    this.assertActive();
+
+    let logicalTabs: RsbBrowserLogicalTab[] | null = null;
+    if (primaryOutcome.ok) {
+      if (primaryOutcome.listed?.ok) {
+        logicalTabs = this.sanitizeListedTabs(primaryOutcome.listed.tabs);
+      }
+    } else {
+      this.opts.logger.warn(
+        'rsb-webview logical tab list unavailable; falling back to TabRegistry',
+        { sessionId, err: primaryOutcome.err },
+      );
+    }
+
+    const popoutLogicalTabs: RsbBrowserLogicalTab[] = [];
+    const seenPopoutTabIds = new Set<string>();
+    const succeededPopoutHosts = new Map<number, Set<string>>();
+    for (const outcome of additionalOutcomes) {
+      if (!outcome.ok) {
+        this.opts.logger.warn(
+          'rsb-webview popped-out logical tab list unavailable; continuing with remaining hosts',
+          { sessionId, hostId: outcome.host.webContents.id, err: outcome.err },
+        );
+        continue;
+      }
+      if (!outcome.listed?.ok) continue;
+      const sanitized = this.sanitizeListedTabs(
+        outcome.listed.tabs,
+        outcome.host.tabIdSet,
+      );
+      if (sanitized === null) continue;
+      succeededPopoutHosts.set(outcome.host.webContents.id, outcome.host.tabIdSet);
+      for (const tab of sanitized) {
+        if (seenPopoutTabIds.has(tab.tabId)) continue;
+        seenPopoutTabIds.add(tab.tabId);
+        popoutLogicalTabs.push(tab);
+      }
+    }
+
     const records = this.opts.registry.listBySession(sessionId);
+    if (logicalTabs !== null) {
+      const mergedLogicalTabs = [...logicalTabs];
+      const logicalIndexById = new Map<string, number>();
+      for (let i = 0; i < mergedLogicalTabs.length; i += 1) {
+        logicalIndexById.set(mergedLogicalTabs[i].tabId, i);
+      }
+      // Merge hosted logical tabs from popped-out windows: override any stale
+      // primary-host copy for the same tabId (e.g., memory-only tab navigated
+      // inside the popped-out window before eviction), or append tabs created
+      // directly inside the popped-out window.
+      for (const popoutTab of popoutLogicalTabs) {
+        const existingIdx = logicalIndexById.get(popoutTab.tabId);
+        if (existingIdx !== undefined) {
+          mergedLogicalTabs[existingIdx] = popoutTab;
+        } else {
+          logicalIndexById.set(popoutTab.tabId, mergedLogicalTabs.length);
+          mergedLogicalTabs.push(popoutTab);
+        }
+      }
+
+      const registryByTabId = new Map(records.map((record) => [record.tabId, record]));
+      const logicalTabIds = new Set<string>();
+      const tabs = mergedLogicalTabs.map((logicalTab) => {
+        logicalTabIds.add(logicalTab.tabId);
+        const record = registryByTabId.get(logicalTab.tabId);
+        const wc = record ? this.opts.registry.getWebContentsByTabId(record.tabId) : null;
+        const liveMeta = wc ? safeTabMeta(wc) : null;
+        const url = liveMeta?.url || logicalTab.url;
+        const title = liveMeta
+          ? liveMeta.title || (!liveMeta.url || liveMeta.url === logicalTab.url ? logicalTab.title : '')
+          : logicalTab.title;
+        return {
+          targetId: logicalTab.tabId,
+          suggestedTargetId: logicalTab.tabId,
+          tabId: logicalTab.tabId,
+          url,
+          title,
+          pinned: this.opts.registry.isPinned(logicalTab.tabId),
+        };
+      });
+      // Preserve live mounted tabs owned by renderer windows not authoritatively
+      // covering this tabId (e.g., warming-up popped-out windows or a brand-new
+      // tab before adoptTab lands), while still dropping tabs omitted by their
+      // authoritative host window (explicit close).
+      if (queriedHostId !== null) {
+        for (const record of records) {
+          if (logicalTabIds.has(record.tabId)) continue;
+          const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
+          if (!wc) continue;
+          const ownerWc = (
+            wc as unknown as {
+              hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+            }
+          ).hostWebContents;
+          if (
+            !ownerWc
+            || (typeof ownerWc.isDestroyed === 'function' && ownerWc.isDestroyed())
+            || ownerWc.id === queriedHostId
+          ) {
+            continue;
+          }
+          const queriedPopoutTabs = succeededPopoutHosts.get(ownerWc.id);
+          if (queriedPopoutTabs?.has(record.tabId)) {
+            continue;
+          }
+          const meta = safeTabMeta(wc);
+          tabs.push({
+            targetId: record.tabId,
+            suggestedTargetId: record.tabId,
+            tabId: record.tabId,
+            url: meta.url,
+            title: meta.title,
+            pinned: this.opts.registry.isPinned(record.tabId),
+          });
+        }
+      }
+      return actionOk(req.action, { tabs });
+    }
+
+    const seenFallbackIds = new Set<string>();
     const tabs = records.map((record) => {
+      seenFallbackIds.add(record.tabId);
       const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
       const meta = wc ? safeTabMeta(wc) : { url: '', title: '' };
       return {
@@ -520,6 +719,18 @@ export class RsbWebviewBackend implements BrowserBackend {
         pinned: this.opts.registry.isPinned(record.tabId),
       };
     });
+    for (const popoutTab of popoutLogicalTabs) {
+      if (seenFallbackIds.has(popoutTab.tabId)) continue;
+      seenFallbackIds.add(popoutTab.tabId);
+      tabs.push({
+        targetId: popoutTab.tabId,
+        suggestedTargetId: popoutTab.tabId,
+        tabId: popoutTab.tabId,
+        url: popoutTab.url,
+        title: popoutTab.title,
+        pinned: this.opts.registry.isPinned(popoutTab.tabId),
+      });
+    }
     return actionOk(req.action, { tabs });
   }
 

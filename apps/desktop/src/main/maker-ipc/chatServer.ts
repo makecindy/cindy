@@ -83,7 +83,7 @@ import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, project
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
-import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
+import { createChatExecutionCore, type Execution, type RoomExecution, type ServerPlan } from './chatExecutionCore.js';
 import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
 import { createChatServerAgentTools, type GroupMessageWriteGuard } from './chatServerAgentTools.js';
@@ -105,7 +105,7 @@ interface DetailMetadata {
   // The persistent history store validates its own pages. Legacy readers may resume
   // this one page only after a fresh authorized snapshot with the same cursor.
   page?: { query: string; messages: Message[] };
-  executions: MetadataRead<Execution>;
+  executions: MetadataRead<RoomExecution>;
   failures: MetadataRead<BotGroupExecutionFailureView>;
   plans: MetadataRead<ServerPlan>;
 }
@@ -2472,7 +2472,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const readMessages = () => history()?.page<Message>(roomId, query) ?? readChatMessages(api, roomId, query);
     const messagesRead = summaryOnly || previous?.page ? undefined : readMessages();
     const request = summaryOnly ? backgroundApi : api;
-    const readExecutions = () => request<Execution[]>(`/conversations/${roomId}/executions`);
+    const readExecutions = () => request<RoomExecution[]>(`/conversations/${roomId}/executions`);
     const executionsRead = direct || previous || knownInactive ? undefined : readExecutions();
     for (const read of [messagesRead, executionsRead]) read?.catch(() => undefined);
     const rawSnapshot = initialSnapshot ?? await snapshotRead;
@@ -2501,7 +2501,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       metadata.executions = {};
       metadata.failures = {};
     }
-    const executionsPromise = direct || inactive ? Promise.resolve([] as Execution[]) : readDetailMetadata(metadata?.executions, roomId, () => executionsRead ?? readExecutions());
+    const executionsPromise = direct || inactive ? Promise.resolve([] as RoomExecution[]) : readDetailMetadata(metadata?.executions, roomId, () => executionsRead ?? readExecutions());
     executionsPromise.catch(() => undefined);
     const sourceIds = [...new Set([...(o.sourceMessageIds ?? []), ...page.map(m => m.id)])];
     // Modern servers read execution failures independently of /executions; start in parallel with /executions
@@ -2546,10 +2546,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const sourceMessages = new Map<string, Message | undefined>([...s.messages, ...page].map(message => [message.id, message]));
     // A group-Cindy request waiting only on one member is not group activity (bot-group-chat.md 第 9 节):
     // other members see nothing of it, and its requester gets a card to choose a computer.
-    const waitInput = (e: Execution) => ({ assistant: isAssistant(s.members.find(m => m.id === e.bot_id) ?? { id: e.bot_id, kind: 'bot' }),
+    const waitInput = (e: RoomExecution) => ({ assistant: isAssistant(s.members.find(m => m.id === e.bot_id) ?? { id: e.bot_id, kind: 'bot' }),
       requesterId: e.requester_id, status: e.status });
     // A turn some computer already took (here, or reported by another) is not waiting for one.
-    const deviceWait = (e: Execution) => !direct && boundAssistantDevice && !executionCore.runLocation(e.id) && !e.executor?.deviceId
+    const deviceWait = (e: RoomExecution) => !direct && boundAssistantDevice && !executionCore.runLocation(e.id) && !e.executor?.deviceId
       && isBotGroupAssistantDeviceWait(waitInput(e), selfId, s.room.assistant_device_id);
     const groupWork = executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId) && !deviceWait(e));
     const assistantDeviceWaits: BotGroupAssistantDeviceWait[] = [];
@@ -2943,7 +2943,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       if (action.type === 'cancelAssistantDeviceWait') {
         if (!boundAssistantDevice) throw new Error('CHAT_UNAVAILABLE');
-        const [snapshot, executions] = await Promise.all([recentSnapshot(target), api<Execution[]>(`/conversations/${target}/executions`)]);
+        const [snapshot, executions] = await Promise.all([recentSnapshot(target), api<RoomExecution[]>(`/conversations/${target}/executions`)]);
         const e = executions.find(candidate => candidate.id === action.executionId);
         // Only this account's own group-Cindy request that has not started; a settled one needs nothing.
         if (!e || !['queued', 'needs_input'].includes(e.status)) return {};

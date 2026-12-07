@@ -334,3 +334,57 @@ it.each(['empty', 'denied'] as const)('removes cached images after a %s refresh'
     await act(async () => root.unmount());
   }
 });
+
+it('rejects non-image icon URIs returned over IPC and falls back to the monogram', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'unsafe-uri' };
+  h.read.mockResolvedValue('javascript:alert(1)');
+  Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'e'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelectorAll('img')).toHaveLength(0);
+    expect(element.querySelectorAll('[data-project-monogram]')).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});
+
+it('accepts host-returned base64 PNG icons up to 300,000 decoded bytes (>300,000 data-URL chars)', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'large-host-png' };
+  const largePng = `data:image/png;base64,${'A'.repeat(320_000)}`; // 240,000 decoded bytes
+  h.read.mockResolvedValue(largePng);
+  Object.assign(window, { electronAPI: { hostClientMode: true, deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'d'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelector('img')?.getAttribute('src')).toBe(largePng);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});

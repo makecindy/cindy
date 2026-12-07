@@ -1917,12 +1917,20 @@ const HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
 const HOST = new RegExp(`^${HOST_LABEL}(?:\\.${HOST_LABEL})+$`);
 const GITHUB_HOST = /^(?:www\.)?github\.com$/i;
 
+function trimBoundarySlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
 function fromHostAndPath(host: string, port: string | undefined, rawPath: string): GroupRepository | null {
   const hostname = host.toLowerCase();
   if (!HOST.test(hostname) || (port !== undefined && !(/^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))) return null;
   // A host the standard URL parser reads differently (`999.999.999.999`, `1.2.3`) never becomes a clone URL.
   try { if (new URL(`https://${hostname}/`).hostname !== hostname) return null; } catch { return null; }
-  const path = rawPath.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  const path = trimBoundarySlashes(rawPath).replace(/\.git$/i, '');
   const parts = path.split('/');
   if (parts.length < 2 || parts.some(part => !SEGMENT.test(part) || part === '.' || part === '..')) return null;
   if (GITHUB_HOST.test(hostname)) {
@@ -1940,17 +1948,25 @@ function fromHostAndPath(host: string, port: string | undefined, rawPath: string
  * SSH port, not the web one, so it is dropped; an HTTPS port is kept.
  */
 export function parseGroupRepository(input: string): GroupRepository | null {
-  const text = input.trim().replace(/[?#].*$/, '');
+  const trimmed = input.trim();
+  const cut = trimmed.search(/[?#]/);
+  const text = cut >= 0 && !/[\r\n]/.test(trimmed.slice(cut)) ? trimmed.slice(0, cut) : trimmed;
   if (!text || /\s/.test(text)) return null;
   if (GITHUB_REPO.test(text)) return { kind: 'github', repo: text };
   let match = /^https?:\/\/(?:[^@/]+@)?([^/:]+)(?::([0-9]+))?\/(.+)$/i.exec(text);
-  if (match) return fromHostAndPath(match[1]!, match[2], match[3]!.replace(/\/-\/.*$/, ''));
+  if (match) {
+    const rawPath = match[3]!;
+    const dashIndex = rawPath.indexOf('/-/');
+    return fromHostAndPath(match[1]!, match[2], dashIndex >= 0 ? rawPath.slice(0, dashIndex) : rawPath);
+  }
   match = /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?\/(.+)$/i.exec(text);
   if (match) return fromHostAndPath(match[1]!, undefined, match[2]!);
   match = /^[^@/\s]+@([^:/]+):(?!\/)(.+)$/.exec(text);
   if (match) return fromHostAndPath(match[1]!, undefined, match[2]!);
-  match = /^([^/:]+\.[^/:]+)(?::([0-9]+))?\/(.+)$/.exec(text);
-  if (match) return fromHostAndPath(match[1]!, match[2], match[3]!);
+  match = /^([^/:]+)(?::([0-9]+))?\/(.+)$/.exec(text);
+  if (match && match[1]!.length >= 3 && match[1]!.slice(1, -1).includes('.')) {
+    return fromHostAndPath(match[1]!, match[2], match[3]!);
+  }
   return null;
 }
 

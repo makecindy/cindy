@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "已闔閒時自裝更新",
       "autoUpdateSaveFailed": "自更新之設未能存",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "啟此項，則以匿名代號代帳號與裝置 ID，察回訪之況，彙模型之用量，以改進本品。君之言談、卷冊與提示詞皆不在統計之列，未公開之模型名、渠道名與服務位址亦不上傳。",
+      "analyticsDescription": "啟此項，則以匿名代號代帳號與裝置 ID，察回訪之況，彙模型之用量，以改進本品。亦彙法器裝入之來源、卸除、停用、啟用、使用與調用失利之數，惟以短期帳號代號去重。言談、卷冊、提示詞、所搜之詞與錯誤詳情皆不上傳，未公開之模型名、渠道名與服務位址亦然。",
       "analyticsEnabledToast": "已啟使用統計",
       "analyticsDisabledToast": "已闔使用統計",
       "analyticsSaveFailed": "使用統計之設未能存",
@@ -4508,7 +4508,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已刪供方",
-          "deleteFailed": "刪之未成"
+          "deleteFailed": "刪之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其設，此連未盡存，或闕其鑰。少頃啟而察之，復填其鑰。"
         },
         "deleteConfirm": {
           "title": "刪供方乎？",
@@ -10727,27 +10728,7 @@
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 日均數",
-          "caption": "以 UTC 計日。一裝置可見於數項，總數每日僅計每裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱",
-          "unavailable": "尚無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "法器頁",
-            "panel": "側欄面板",
-            "task-view": "任務頁",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新處置之果",
@@ -12913,7 +12894,32 @@
       "back": "歸",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "尚無進度詳情"
+      "noProgress": "尚無進度詳情",
+      "serviceRunning": "常役 · 方行",
+      "exitCode": "終碼 {{code}}",
+      "duration": "歷時 {{duration}}",
+      "startedAt": "始於",
+      "endedAt": "終於",
+      "lastOutput": "近出",
+      "ago": "{{time}} 前",
+      "outputSize": "所出之量",
+      "runsOn": "行於 {{name}}",
+      "serviceUrlHint": "自所出中所識之本機址",
+      "openInSidebar": "於側欄啟之",
+      "command": "令",
+      "output": "所出",
+      "outputUpdated": "{{time}} 前更",
+      "finalOutput": "終果",
+      "wrap": "自折行",
+      "revealOutput": "於卷夾中示全出",
+      "truncated": "唯示末 {{limit}} · 全出 {{size}}",
+      "jumpToLatest": "歸於最新",
+      "locateInChat": "於言談中定之",
+      "viewInChat": "於言談中觀之",
+      "hintWork": "畢則 {{appName}} 自續此差事",
+      "hintService": "常役長行，不自止",
+      "hintEnded": "{{appName}} 已得此果",
+      "outputUnavailableTitle": "暫不可見所出"
     },
     "resourceUsage": {
       "sections": {
@@ -15706,6 +15712,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "差事"
         },
+        "remoteAgent": {
+          "offlineNamed": "行 Agent 之機「{{device}}」已離線，此差事暫難續行。",
+          "accessDeniedNamed": "未獲准遠端存取「{{device}}」，此差事暫難續行。",
+          "unresponsiveNamed": "行 Agent 之機「{{device}}」屢未回應，已暫停呼叫。",
+          "recoveryModelCommand": "遣 /model 為此差事易模型，再重發此訊。",
+          "recoveryOpenTaskOrNew": "於 Cindy 啟此差事以易模型，或遣 /new 另起新差。",
+          "recoveryOpenTask": "於 Cindy 啟此差事以易模型，再歸此處重發此訊。"
+        },
         "outputLimit": {
           "usage": "此番模型請求已出 {{outputTokens}} tokens。",
           "usageWithReasoning": "此番模型請求已出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思。",
@@ -16928,6 +16942,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗暫不可收回接管。",
+      "desktopOnly": "接管與收回，惟桌面執行模式可用。",
+      "bindingUnavailable": "暫無法得知接管狀態。",
       "remoteUser": "遠方之人",
       "channels": {
         "feishu": "飛書"
@@ -18154,6 +18171,35 @@
       "remoteStopUnsupported": "遠方之機所裝 {{appName}} 版本過舊，暫不能於此止後臺差事，請升級後再試",
       "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
     },
+    "backgroundCommands": {
+      "title": "後臺指令",
+      "viewTooltip": "觀後臺指令",
+      "workingCount_one": "{{count}} 道方作",
+      "workingCount_other": "{{count}} 道方作",
+      "serviceCount_one": "常役 {{count}} 件",
+      "serviceCount_other": "常役 {{count}} 件",
+      "openInPanel": "於欄中觀之",
+      "groupWork": "方作",
+      "groupService": "常役",
+      "service": "常役",
+      "outputAgo": "{{time}} 前有所出",
+      "stalled": "{{time}} 無新出",
+      "expand": "展其詳",
+      "collapse": "斂其詳",
+      "stop": "止此令",
+      "copyCommand": "錄其令",
+      "copyOutput": "錄其所出",
+      "copied": "已錄",
+      "openService": "於側欄覽器啟 {{url}}",
+      "serviceOnOtherComputer": "此址在行令之機上，此處不可啟",
+      "footerWork": "令畢，{{appName}} 自續此差事",
+      "footerMixed": "作令畢則 {{appName}} 自續；常役長行，不用可止之",
+      "footerService": "差事已畢，常役猶行。不用則止之，以釋其端口與資",
+      "outputUnavailable": "今未能讀此令之所出",
+      "outputUnavailableRemote": "彼機之所出暫不可見，彼處 {{appName}} 或舊，更之則可見",
+      "outputUnavailableEnded": "令已畢，此番所出已不可讀",
+      "outputCleaned": "所出之卷已除"
+    },
     "interruptedBanner": {
       "text": "差事行至半途，應用退出，已被中斷。",
       "continueAction": "續差事",
@@ -18207,6 +18253,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
+      "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
       "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",
       "restoreAction": "復 worktree",
       "applySnapshotAction": "復更改",
@@ -18739,13 +18786,6 @@
       "openInCurrentWindow": "於此視窗開",
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
-    },
-    "pluginRecommendation": {
-      "title": "薦用法器",
-      "install": "置 {{name}}",
-      "mute": "勿復薦",
-      "muteNamed": "勿復薦 {{name}}",
-      "installed": "已置"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -19475,6 +19515,11 @@
       "markedAsRead_one": "已標 {{count}} 次運行為已讀",
       "markedAsRead_other": "已標 {{count}} 次運行為已讀",
       "markAllReadFailed": "盡標已讀未成：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "遠端連繫有變，請再試之",
+        "gaveUp": "遠機暫不可達，請核連繫後再試",
+        "revoked": "此機之存取權柄已撤"
+      },
       "apiKeyDialog": {
         "title": "須連 Cindy AI",
         "description": "遣訊之前，須先於「模型供方」連 Cindy AI，點下方往設之",
@@ -22595,6 +22640,7 @@
       "managementApiUnavailable": "Hub 管理介面尚未就緒，請稍後再試",
       "invalidVisibility": "今之組織暫不支此可見之範圍，請擇公開發布",
       "unsupportedCapability": "連此機時暫不支此操作。",
+      "resultUnknown": "此操之果尚未可驗，請先刷新覆核，然後再試。",
       "default": "操作未成，請稍後再試"
     },
     "installPicker": {
@@ -23776,9 +23822,42 @@
         "emailSubject": "Cindy 退款之請 - {{orderId}}",
         "sendAction": "寄退款之請",
         "gmailFallbackDescription": "退款之請含訂單資訊。開 Gmail 則此資訊將分享予 Google，續乎？",
-        "emailBody": "您好，欲請退還下列訂單款項，煩請協助。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n實付金額：{{amount}}\n\n所遇之事：\n（請略述所遇之情）\n\n謹謝。",
+        "emailBody": "您好，欲請退還下列訂單款項，煩請協助。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n實付金額：{{amount}}\n\n所遇之事：\n{{reason}}\n\n謹謝。",
         "fields": {
           "amount": "實付金額"
+        }
+      },
+      "refundRequest": {
+        "title": "請退款",
+        "progressTitle": "退款之進",
+        "viewAction": "觀其進",
+        "description": "請略陳退款之由。核驗既畢，款循原途而返，其果以書函告之。",
+        "reasonLabel": "退款之由",
+        "reasonPlaceholder": "如：誤購、重付、功用不合所期",
+        "submit": "呈請",
+        "submitted": "退款之請已呈",
+        "submitFailed": "呈請未成，稍後再試",
+        "notAvailable": "此單今不可請退款",
+        "cancelAction": "撤其請",
+        "canceled": "退款之請已撤",
+        "cancelFailed": "撤請未成，稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "待廢發票",
+          "REFUNDING": "退款辦理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未准",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤"
+        },
+        "statusHint": {
+          "SUBMITTED": "請已收，方核驗，其果以書函告之。",
+          "WAITING_INVOICE_VOID": "此單已開發票，須先廢之，事畢自當退款。",
+          "REFUNDING": "退款已發，待付款之途入賬。",
+          "REFUNDED": "款已循原途而返。",
+          "REJECTED": "此請未准。若有疑，可補陳其由再請。",
+          "ESCALATED": "須人工再核，其果以書函告之。",
+          "CANCELED": "此請已撤。"
         }
       },
       "invoice": {

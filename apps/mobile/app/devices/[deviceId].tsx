@@ -90,9 +90,9 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import {
-  getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
+  isCurrentSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
 import { shouldShowCachedHistoryNotice, shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
@@ -236,7 +236,11 @@ function DeviceDetailScreenContent() {
 
   const statusFilter = parseRouteStatusFilter(readRouteString(params.statusFilter));
   const requestedListFilter = automationScopeKey ? 'all' : remoteListStatusFilter(statusFilter);
-  const listQueryScope = useMemo(() => ({ deviceId, filter: requestedListFilter }), [deviceId, requestedListFilter]);
+  const includeScheduleHistory = !!automationScopeKey;
+  const listQueryScope = useMemo(
+    () => ({ deviceId, filter: requestedListFilter, includeScheduleHistory }),
+    [deviceId, requestedListFilter, includeScheduleHistory],
+  );
   const listQueryScopeRef = useRef(listQueryScope);
   listQueryScopeRef.current = listQueryScope;
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
@@ -381,17 +385,13 @@ function DeviceDetailScreenContent() {
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       // 节流缓存与首页共用同一 key(deviceId):两页交替浏览时不重复全量拉取(单飞 + TTL,
       // 拥塞背景见 scheduleIndex 注释)。
-      const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
-      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex)
+      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
         .then((nextIndex) => {
-          if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+          if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
+          if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
           setScheduleIndex(nextIndex);
         })
-        .catch(() => {
-          if (!canLoadScheduleIndex()) return;
-          if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
-          setScheduleIndex(new Map());
-        });
+        .catch(() => undefined);
       setLastSyncedAt(Date.now());
       setSyncedListQueryScope(listQueryScope);
     } catch (err) {
@@ -399,7 +399,7 @@ function DeviceDetailScreenContent() {
     } finally {
       if (isCurrentQuery()) setLoading(false);
     }
-  }, [canLoadScheduleIndex, deviceId, deviceName, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
+  }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
 
   useEffect(() => {
@@ -429,10 +429,11 @@ function DeviceDetailScreenContent() {
       && scheduleEventSnapshot.scheduleListVersion === 0
       && scheduleEventSnapshot.unreadClearVersion === 0
     ) return;
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
-    void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex)
+    const owner = getMobileAuthOwner();
+    void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
       .then((nextIndex) => {
-        if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+        if (listQueryScopeRef.current !== listQueryScope || !isMobileAuthOwnerCurrent(owner) || !canLoadScheduleIndex()) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
         setScheduleIndex(nextIndex);
       })
       .catch(() => {
@@ -442,6 +443,8 @@ function DeviceDetailScreenContent() {
     appStateActive,
     canLoadScheduleIndex,
     deviceId,
+    includeScheduleHistory,
+    listQueryScope,
     maker,
     lastSyncedAt,
     scheduleEventSnapshot.sessionIndexVersion,

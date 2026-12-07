@@ -365,6 +365,33 @@ export interface RemoteNewMakerDefaults {
    * 「新主机未选中(null)」与「旧主机不支持该字段(undefined)」。
    */
   selectedModelGroup?: { type: 'route'; id: string } | null;
+  /**
+   * 被控端新建任务当前选中的插件引擎(vendor 无关根字段,ACP 插件引擎)。
+   * 缓存就绪但未选插件引擎时显式返回 `null`,便于控制端区分「新主机未选中(null)」与
+   * 「旧主机不支持该字段(undefined)」。
+   */
+  selectedPluginEngine?: NewTaskPluginEngineSelection | null;
+}
+
+export function sanitizeRemoteSelectedPluginEngine(
+  raw: unknown,
+): NewTaskPluginEngineSelection | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  const providerId = typeof candidate.providerId === 'string' ? candidate.providerId.trim() : '';
+  const modelId = typeof candidate.modelId === 'string' ? candidate.modelId.trim() : '';
+  if (!pluginEngineKeyFromProviderId(providerId) || !modelId) return null;
+  const effort = isPluginEngineEffort(candidate.effort) ? candidate.effort : undefined;
+  const deviceId =
+    typeof candidate.deviceId === 'string' && candidate.deviceId.trim().length > 0 && candidate.deviceId.trim().length <= 256
+      ? candidate.deviceId.trim()
+      : undefined;
+  return {
+    providerId,
+    modelId,
+    ...(effort ? { effort } : {}),
+    ...(deviceId ? { deviceId } : {}),
+  };
 }
 
 function selectedAgentKindFromRoute(route: ModelRoute | undefined): RemoteNewMakerDefaults['selectedAgentKind'] {
@@ -389,11 +416,15 @@ export function getRemoteNewMakerDefaults(
   const selectedModelGroup = cache
     ? sanitizeLocalCustomModelGroupSelection(cache.selectedModelGroup)
     : undefined;
+  const selectedPluginEngine = cache
+    ? sanitizeRemoteSelectedPluginEngine(cache.selectedPluginEngine)
+    : undefined;
   const base: RemoteNewMakerDefaults = {
     ...(selectedAgentKind ? { selectedAgentKind } : {}),
     ...(providerModelMemory ? { providerModelMemory } : {}),
     ...(cache ? { worktreeEnabled: cache.worktreeEnabled === true } : {}),
     ...(cache ? { selectedModelGroup: selectedModelGroup ?? null } : {}),
+    ...(cache ? { selectedPluginEngine: selectedPluginEngine ?? null } : {}),
     ...(typeof modelChosenByUser === 'boolean' ? { modelChosenByUser } : {}),
   };
   if (!cache) return base;

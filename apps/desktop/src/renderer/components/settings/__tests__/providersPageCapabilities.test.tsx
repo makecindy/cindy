@@ -224,6 +224,7 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useModelAccessCreditUsageResult: vi.fn(() => ({ usage: null, loading: false, refresh: vi.fn() })),
     useClaudeAccountUsageResult: vi.fn(() => ({ usage: null, unlimited: false, loading: false, refresh: vi.fn() })),
     useXdAssetPrimaryAction: vi.fn(() => null),
+    useProviderLoginPrompt: () => null,
   };
   return hooks as unknown as ProvidersPageHooks;
 }
@@ -348,7 +349,8 @@ describe('providers page capabilities', () => {
       const apiCalls: string[] = [];
       const source = renderPage(provider, true, apiCalls);
       await screen.findByTestId('provider-detail-scroll');
-      await waitFor(() => expect(apiCalls).toContain('maker.scanLocalCli'));
+      await waitFor(() => expect(apiCalls).toContain('maker.requestProviderModelsAutoRefresh'));
+      expect(apiCalls).not.toContain('maker.scanLocalCli');
       if (provider === xd) expect(source.hooks.useModelAccessCreditUsageResult).toHaveBeenCalledWith(true);
       reads[name] = [...calledLocalReads(), ...apiCalls.filter((call) => call === 'maker.localModelStatus')];
       expect(screen.getByTestId('provider-routing-bar')).toBeTruthy();

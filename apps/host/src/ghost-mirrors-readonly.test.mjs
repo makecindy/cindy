@@ -92,6 +92,8 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     schemaVersion: 3, minCindyVersion: '0.1.61', id: 'mirror-fixture',
     name: 'Mirror fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
     locales: { en: 'locales/en.json', 'zh-CN': 'locales/zh-CN.json', 'zh-TW': 'locales/zh-TW.json' },
+    settingsHtml: 'settings.html',
+    setup: { requires: [{ anyOf: [{ kv: 'instance', label: 'GitLab instance' }] }] },
     subscribe: { hooks: ['will-start-task'] },
     models: { types: ['route'] },
     routineEvents: { events: [{ type: 'issue.created', name: 'Issue Created', fields: ['id'] }] },
@@ -103,8 +105,9 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   }));
   zip.file('main.js', 'export {};');
   zip.file('ui.html', '<!doctype html><title>Fixture</title>');
+  zip.file('settings.html', '<p>Fixture settings</p>');
   zip.file('locales/en.json', JSON.stringify({ name: 'Mirror fixture' }));
-  zip.file('locales/zh-CN.json', JSON.stringify({ name: '插件名称' }));
+  zip.file('locales/zh-CN.json', JSON.stringify({ name: '插件名称', setup: { kv: { instance: { label: 'GitLab 实例' } } } }));
   zip.file('locales/zh-TW.json', JSON.stringify({ name: '外掛名稱' }));
   const archive = path.join(profile, 'mirror.cindy');
   await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
@@ -246,6 +249,17 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
       }
       assert.deepEqual(await tree(profile), bytes, `${state} ${channel} localization changed held profile`);
     }
+    const setupEntry = findHostIpcEntry('ghosts:setup-status');
+    const setupResult = (label) => ({
+      ready: false, missingGroups: [[{ ref: 'kv:instance', kind: 'kv', label }]], reauth: [],
+    });
+    assert.deepEqual(await proxy.invoke(setupEntry, [instanceKey]), setupResult('GitLab 实例'));
+    for (const headers of [{}, { 'accept-language': 'zh-CN', origin: baseUrl }]) {
+      const response = await call(setupEntry.channel, [instanceKey], headers);
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).result, setupResult('GitLab instance'));
+    }
+    assert.deepEqual(await tree(profile), bytes, `${state} setup label localization changed held profile`);
     const modelEntry = findHostIpcEntry('ghosts:models:list');
     for (const [preference, pluginName, name, description] of [
       ['zh-CN', '插件名称', '合成模型', '合成模型描述'],

@@ -1,3 +1,4 @@
+import { readBindingActionState } from './lib/sessionBindingAction';
 import { SessionProjectMenuButton } from './sidebar/SessionProjectMenuButton';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
@@ -413,14 +414,12 @@ export function SessionContentHeader({
           return;
         }
       }
-      try {
-        const binding = await window.electronAPI.binding.resolveSession(session.id);
-        if (binding.attached) {
-          toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'));
-          return;
-        }
-      } catch {
-        // resolveSession 失败时不阻断移动；它只是 IM 接管保护的额外检查。
+      const bindingState = await readBindingActionState(session.id, session);
+      if (bindingState !== 'unbound') {
+        toast.warning(t(bindingState === 'attached'
+          ? 'ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'
+          : 'newChat.takeoverMask.bindingUnavailable'));
+        return;
       }
 
       if (target.kind === 'newProject') {
@@ -499,13 +498,11 @@ export function SessionContentHeader({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const attached = window.electronAPI.binding
-      .resolveSession(session.id)
-      .then((binding) => binding.attached)
-      .catch(() => false);
+    const bindingState = readBindingActionState(session.id, session);
     const blockedByAttachment = async () => {
-      if (!(await attached)) return false;
-      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+      const state = await bindingState;
+      if (state === 'unbound') return false;
+      toast.warning(t(state === 'attached' ? 'ccAgent.sidebar.archiveBlocked.attached' : 'newChat.takeoverMask.bindingUnavailable'));
       return true;
     };
     if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
