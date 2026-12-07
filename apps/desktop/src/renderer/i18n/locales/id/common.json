@@ -9507,7 +9507,8 @@
         "composer": "Penyusun pesan & model",
         "workspace": "Ruang kerja & panel",
         "document": "Dokumen & penyuntingan",
-        "browser": "Browser bawaan"
+        "browser": "Browser bawaan",
+        "companions": "Rekan"
       },
       "conflictBar": {
         "message": "“{{combo}}” sudah ditetapkan untuk “{{name}}”.",
@@ -9547,6 +9548,30 @@
           "label": "Pintasan kirim pesan",
           "description": "Pilih Enter atau Mod+Enter untuk mengirim pesan di pengaturan umum"
         }
+      },
+      "cheatsheetButton": "Daftar cepat",
+      "clearBinding": "Hapus pintasan",
+      "customizedBadge": "Kustom",
+      "recordingHint": "Esc batal · ⌫ hapus",
+      "recordingHintUnset": "Esc batal",
+      "recordingWaitKey": "Tekan tombol…",
+      "emptyFilterReset": "Hapus filter",
+      "captureSearch": {
+        "enable": "Filter dengan menekan pintasan",
+        "active": "Menunggu pintasan (Esc untuk batal)",
+        "placeholder": "Tekan pintasan apa saja untuk memfilter (Esc untuk batal)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} perintah belum diatur",
+        "collapse": "Sembunyikan perintah belum diatur",
+        "optionalTag": "Opsional"
+      },
+      "jumpNav": {
+        "aria": "Lompat ke grup pintasan"
+      },
+      "resetAllConfirm": {
+        "heading": "Atur ulang semua pintasan ke bawaan?",
+        "message": "Ini mengembalikan {{count}} pintasan kustom ke kombinasi bawaannya."
       }
     },
     "ghosts": {

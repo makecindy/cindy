@@ -304,7 +304,17 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     );
 
     expect(screen.getByText('settings.shortcuts.groups.navigation')).toBeTruthy();
-    expect(screen.getByText('⌘K')).toBeTruthy();
+    const cmdKCombo = screen.getByLabelText('⌘K');
+    expect(Array.from(cmdKCombo.querySelectorAll('kbd')).map((el) => el.textContent)).toEqual([
+      '⌘',
+      'K',
+    ]);
+
+    // macOS modifier alias search matches ⌘K when typing "cmd k".
+    const searchBox = screen.getByLabelText('shortcuts.cheatsheet.searchPlaceholder');
+    fireEvent.change(searchBox, { target: { value: 'cmd k' } });
+    expect(screen.getByLabelText('⌘K')).toBeTruthy();
+    expect(screen.queryByLabelText('⌘B')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'shortcuts.cheatsheet.customize' }));
     expect(onClose).toHaveBeenCalledTimes(1);

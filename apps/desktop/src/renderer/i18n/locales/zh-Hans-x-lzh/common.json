@@ -9460,7 +9460,8 @@
         "composer": "书牍与模型",
         "workspace": "案头与诸栏",
         "document": "文书与编修",
-        "browser": "内置览器"
+        "browser": "内置览器",
+        "companions": "直赴同伴"
       },
       "conflictBar": {
         "message": "「{{combo}}」现已系于「{{name}}」",
@@ -9500,6 +9501,30 @@
           "label": "遣讯捷径",
           "description": "于通例规制中择 Enter 或合键遣讯"
         }
+      },
+      "cheatsheetButton": "捷览表",
+      "clearBinding": "解绑",
+      "customizedBadge": "已自定",
+      "recordingHint": "Esc 止 · ⌫ 除",
+      "recordingHintUnset": "Esc 止",
+      "recordingWaitKey": "续按其键…",
+      "emptyFilterReset": "尽去所筛",
+      "captureSearch": {
+        "enable": "按键以寻：按组合键直筛",
+        "active": "候听按键（按 Esc 止）",
+        "placeholder": "按任意组合键直寻（Esc 止）…"
+      },
+      "unsetGroup": {
+        "expand": "尚有 {{count}} 项未设之令",
+        "collapse": "收起未设之令",
+        "optionalTag": "随需而设"
+      },
+      "jumpNav": {
+        "aria": "速赴各捷径分组"
+      },
+      "resetAllConfirm": {
+        "heading": "尽复常例捷径乎？",
+        "message": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
       }
     },
     "ghosts": {

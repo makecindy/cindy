@@ -9460,7 +9460,8 @@
         "composer": "입력창 및 모델",
         "workspace": "작업 공간 및 패널",
         "document": "문서 및 편집",
-        "browser": "내장 브라우저"
+        "browser": "내장 브라우저",
+        "companions": "동반자 바로가기"
       },
       "conflictBar": {
         "message": "“{{combo}}” 단축키가 이미 “{{name}}”에 할당되어 있습니다.",
@@ -9500,6 +9501,30 @@
           "label": "메시지 전송 단축키",
           "description": "일반 설정에서 Enter 또는 조합 키 전송 방식을 선택합니다"
         }
+      },
+      "cheatsheetButton": "요약표",
+      "clearBinding": "단축키 지우기",
+      "customizedBadge": "사용자 지정",
+      "recordingHint": "Esc 취소 · ⌫ 지우기",
+      "recordingHintUnset": "Esc 취소",
+      "recordingWaitKey": "키 입력…",
+      "emptyFilterReset": "필터 초기화",
+      "captureSearch": {
+        "enable": "키를 눌러 필터링",
+        "active": "단축키 입력 대기 중 (Esc로 종료)",
+        "placeholder": "필터링할 단축키를 누르세요 (Esc로 종료)…"
+      },
+      "unsetGroup": {
+        "expand": "미설정 명령 {{count}}개 더 보기",
+        "collapse": "미설정 명령 접기",
+        "optionalTag": "선택 사항"
+      },
+      "jumpNav": {
+        "aria": "단축키 그룹으로 이동"
+      },
+      "resetAllConfirm": {
+        "heading": "모든 단축키를 기본값으로 재설정할까요?",
+        "message": "사용자 지정한 {{count}}개의 단축키가 기본 조합으로 복원됩니다."
       }
     },
     "ghosts": {

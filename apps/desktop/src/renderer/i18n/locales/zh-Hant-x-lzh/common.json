@@ -9460,7 +9460,8 @@
         "composer": "書牘與模型",
         "workspace": "案頭與諸欄",
         "document": "文書與編修",
-        "browser": "內置覽器"
+        "browser": "內置覽器",
+        "companions": "直赴同伴"
       },
       "conflictBar": {
         "message": "「{{combo}}」現已繫於「{{name}}」",
@@ -9500,6 +9501,30 @@
           "label": "遣訊捷徑",
           "description": "於通例規制中擇 Enter 或合鍵遣訊"
         }
+      },
+      "cheatsheetButton": "捷覽表",
+      "clearBinding": "解綁",
+      "customizedBadge": "已自定",
+      "recordingHint": "Esc 止 · ⌫ 除",
+      "recordingHintUnset": "Esc 止",
+      "recordingWaitKey": "續按其鍵…",
+      "emptyFilterReset": "盡去所篩",
+      "captureSearch": {
+        "enable": "按鍵以尋：按組合鍵直篩",
+        "active": "候聽按鍵（按 Esc 止）",
+        "placeholder": "按任意組合鍵直尋（Esc 止）…"
+      },
+      "unsetGroup": {
+        "expand": "尚有 {{count}} 項未設之令",
+        "collapse": "收起未設之令",
+        "optionalTag": "隨需而設"
+      },
+      "jumpNav": {
+        "aria": "速赴各捷徑分組"
+      },
+      "resetAllConfirm": {
+        "heading": "盡復常例捷徑乎？",
+        "message": "此舉將還原已自定之 {{count}} 項捷徑，悉復初設。"
       }
     },
     "ghosts": {

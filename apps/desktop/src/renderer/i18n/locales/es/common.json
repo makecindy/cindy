@@ -9617,7 +9617,8 @@
         "composer": "Editor y modelo",
         "workspace": "Espacio de trabajo y paneles",
         "document": "Documentos y edición",
-        "browser": "Navegador integrado"
+        "browser": "Navegador integrado",
+        "companions": "Amigos"
       },
       "conflictBar": {
         "message": "«{{combo}}» ya está asignado a «{{name}}».",
@@ -9657,6 +9658,30 @@
           "label": "Atajo para enviar mensajes",
           "description": "Elige entre Enter y Mod+Enter para enviar mensajes en Ajustes generales"
         }
+      },
+      "cheatsheetButton": "Guía rápida",
+      "clearBinding": "Quitar atajo",
+      "customizedBadge": "Personalizado",
+      "recordingHint": "Esc cancelar · ⌫ quitar",
+      "recordingHintUnset": "Esc cancelar",
+      "recordingWaitKey": "Pulsa una tecla…",
+      "emptyFilterReset": "Limpiar filtros",
+      "captureSearch": {
+        "enable": "Filtrar pulsando un atajo",
+        "active": "Esperando atajo (Esc para salir)",
+        "placeholder": "Pulsa cualquier atajo para filtrar (Esc para salir)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} comandos sin asignar",
+        "collapse": "Ocultar comandos sin asignar",
+        "optionalTag": "Opcional"
+      },
+      "jumpNav": {
+        "aria": "Ir al grupo de atajos"
+      },
+      "resetAllConfirm": {
+        "heading": "¿Restablecer todos los atajos predeterminados?",
+        "message": "Se restaurarán {{count}} atajos personalizados a su combinación predeterminada."
       }
     },
     "ghosts": {

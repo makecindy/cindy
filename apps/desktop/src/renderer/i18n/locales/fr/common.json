@@ -9617,7 +9617,8 @@
         "composer": "Zone de saisie et modèle",
         "workspace": "Espace de travail et panneaux",
         "document": "Documents et édition",
-        "browser": "Navigateur intégré"
+        "browser": "Navigateur intégré",
+        "companions": "Amis"
       },
       "conflictBar": {
         "message": "« {{combo}} » est déjà attribué à « {{name}} ».",
@@ -9657,6 +9658,30 @@
           "label": "Raccourci d’envoi de message",
           "description": "Choisir entre Entrée et Mod+Entrée dans les paramètres généraux"
         }
+      },
+      "cheatsheetButton": "Aide-mémoire",
+      "clearBinding": "Effacer le raccourci",
+      "customizedBadge": "Personnalisé",
+      "recordingHint": "Échap annuler · ⌫ effacer",
+      "recordingHintUnset": "Échap annuler",
+      "recordingWaitKey": "Touche…",
+      "emptyFilterReset": "Effacer les filtres",
+      "captureSearch": {
+        "enable": "Filtrer en appuyant sur un raccourci",
+        "active": "Écoute du raccourci (Échap pour annuler)",
+        "placeholder": "Appuyez sur un raccourci pour filtrer (Échap pour annuler)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} commandes non attribuées",
+        "collapse": "Masquer les commandes non attribuées",
+        "optionalTag": "Facultatif"
+      },
+      "jumpNav": {
+        "aria": "Aller au groupe de raccourcis"
+      },
+      "resetAllConfirm": {
+        "heading": "Rétablir tous les raccourcis par défaut ?",
+        "message": "Cela restaure {{count}} raccourcis personnalisés à leur combinaison par défaut."
       }
     },
     "ghosts": {
