@@ -1,4 +1,4 @@
-import { prStatusKey, sessionPrUrl, isPrHost, type PrIdentity } from '@cindy/maker-shared';
+import { cardPrSlotKey, prStatusKey, sessionPrUrl, isPrHost, type PrIdentity } from '@cindy/maker-shared';
 /**
  * prRefExtractor — 从消息文本中确定性提取 GitHub PR 与 GitLab MR 链接(纯函数,零依赖)。
  *
@@ -60,6 +60,26 @@ export function extractPrRefs(text: string): PrRef[] {
     refs.push(ref);
   }
   return refs;
+}
+
+/** 卡片声明 PR 的属性名;库里存的是净化后的 html,只有合格值才会保留。 */
+export const CARD_PR_STATUS_ATTR = 'data-ghost-pr-status';
+const CARD_PR_STATUS_RE = / data-ghost-pr-status="([^"]+)"/g;
+
+/**
+ * 从净化后的插件卡片 html 里取卡片声明的 PR(`data-ghost-pr-status`)。
+ * GitHub 写 `owner/repo#123`,GitLab 写规范化的完整 MR 链接,和卡片状态位同一套校验。
+ * 只认这个声明,不扫卡片正文:正文里可能列着别的 PR,不代表这张卡讲的是它们。
+ */
+export function extractCardPrRefs(html: string): PrRef[] {
+  const urls: string[] = [];
+  for (const m of html.matchAll(CARD_PR_STATUS_RE)) {
+    const value = m[1].trim();
+    if (!cardPrSlotKey(value)) continue;
+    const short = /^([^/#]+)\/([^/#]+)#(\d+)$/.exec(value);
+    urls.push(short ? `https://github.com/${short[1]}/${short[2]}/pull/${short[3]}` : value);
+  }
+  return urls.length > 0 ? extractPrRefs(urls.join('\n')) : [];
 }
 
 /**
