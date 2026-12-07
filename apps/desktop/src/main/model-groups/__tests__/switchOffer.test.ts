@@ -183,7 +183,7 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(auto?.accountId).toBeUndefined();
   });
 
-  // Production entry: computeModelGroupSwitchOffer with locationUnavailable=true.
+  // Production entry: computeModelGroupSwitchOffer excludes the specified unavailable device.
   // Gap: when a remote computer is offline, skipping only one provider still tried other providers on the same dead device. Tier: unit.
   it('skips every candidate on an offline remote location in one hop without affecting local locations', async () => {
     const multiLocationRoute: ModelGroupRoute = {
@@ -205,19 +205,19 @@ describe('computeModelGroupSwitchOffer', () => {
       current: multiLocationRoute.candidates[0],
       visited: new Set(),
       accountUnavailable: true,
-      locationUnavailable: true,
+      unavailableDeviceId: 'offline-mini',
       recordUnavailable: (c) => recorded.push(`${c.agentDeviceId ?? 'local'}:${c.providerId}:${c.model}`),
     });
     expect(offer).toMatchObject({ providerId: 'anthropic', model: 'opus' });
     expect(offer?.agentDeviceId).toBeUndefined();
     expect(recorded).toContain('offline-mini:openai:gpt');
 
-    // Local tasks have no remote location; locationUnavailable must never exclude other local providers.
+    // An offline remote device must never exclude other local providers.
     const localOffer = await computeModelGroupSwitchOffer(deps(), 's1', {
       current: CANDIDATES[0],
       visited: new Set(),
       accountUnavailable: true,
-      locationUnavailable: true,
+      unavailableDeviceId: 'offline-mini',
       recordUnavailable: vi.fn(),
     });
     expect(localOffer).toMatchObject({ providerId: 'acct-b' });

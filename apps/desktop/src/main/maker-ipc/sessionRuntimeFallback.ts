@@ -72,7 +72,13 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     candidate: FallbackRouteProfile | null;
     routeLocked?: boolean;
   }>;
-  readModelGroupFallbackCandidate?(sessionId: string, current: FallbackRouteProfile, visited: readonly string[], recovery: ModelGroupRecovery, generation: number): Promise<{
+  readModelGroupFallbackCandidate?(
+    sessionId: string,
+    current: FallbackRouteProfile,
+    visited: readonly string[],
+    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & { unavailableDeviceId?: string },
+    generation: number,
+  ): Promise<{
     candidate: FallbackRouteProfile | null;
     bindCommittedRoute?(profile: FallbackRouteProfile): void;
     /**
@@ -186,13 +192,17 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       const readGroupCandidate = (
         current: FallbackRouteProfile,
         control: { generation: number; visitedRoutes: readonly string[]; coolingRoutes?: readonly string[] },
-        recovery: ModelGroupRecovery,
+        { locationUnavailable: _locationUnavailable, ...recovery }: ModelGroupRecovery,
       ) => {
         return readModelGroupFallbackCandidate?.(
           sessionId,
           current,
           recovery.manual ? [] : control.visitedRoutes,
-          recovery.manual ? recovery : { ...recovery, coolingRoutes: control.coolingRoutes },
+          {
+            ...recovery,
+            ...(unavailableDeviceId ? { unavailableDeviceId } : {}),
+            ...(!recovery.manual ? { coolingRoutes: control.coolingRoutes } : {}),
+          },
           control.generation,
         );
       };
