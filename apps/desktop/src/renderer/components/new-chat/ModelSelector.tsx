@@ -113,8 +113,10 @@ import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
+  isHostModelXaiSubscription,
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
+  supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
@@ -475,10 +477,19 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  const protocols = engine?.hostModelRouting?.protocols;
-  if (!protocols?.length) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
-  if (!provider) return undefined;
+  if (!provider || !engine || !supportsPluginEngineHostProvider(
+    engine, hostProviderId, id => isHostModelXaiSubscription(id, provider),
+  )) return undefined;
+  if (hostProviderId.startsWith('byok-')) {
+    if (provider.source !== 'organization') return undefined;
+    const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
+    return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
+      ? model.name : undefined;
+  }
+
+  const protocols = engine.hostModelRouting?.protocols;
+  if (!protocols?.length) return undefined;
   const agents = ['codex', 'pi', 'claude-code'] as const;
   const models: Partial<Record<AgentKind, CatalogModel>> = {};
   for (const agent of agents) {

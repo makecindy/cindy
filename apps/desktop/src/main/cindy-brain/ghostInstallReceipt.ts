@@ -200,6 +200,7 @@ export interface GhostInstallReceipt {
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
+  approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1163,6 +1164,14 @@ export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): {
   return approved.length > 0 ? { approvedHarnesses: approved } : {};
 }
 
+export function approvedByokModelRelayField(raw: unknown, manifest: GhostManifest): { approvedByokModelRelay?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHarnesses(manifest)
+    .filter(harness => harness.byokModelRelay && raw.includes(harness.id))
+    .map(harness => harness.id);
+  return approved.length ? { approvedByokModelRelay: approved } : {};
+}
+
 export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { approvedRuntimeDefaultOn?: true } {
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
@@ -1177,6 +1186,7 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
 
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
+  approvedByokModelRelay?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1232,6 +1242,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -1442,6 +1453,7 @@ function validateReceipt(
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),

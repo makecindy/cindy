@@ -1,7 +1,6 @@
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
-import { REMOTE_SSH_REPLY_SCOPE } from '../ipc-bindings/remote-ssh.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
@@ -11,14 +10,15 @@ import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { providerCustomFamily } from './provider-custom.js';
+import { remoteSshAssembly } from './remote-ssh.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
-  ghostsFamily, gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily, providerCustomFamily,
+  ghostsFamily, gitGithubFamily, imBindingsAssembly, makerAuxiliaryModelsFamily, makerGoalAssembly, makerProviderAuthFamily,
+  providerCustomFamily, remoteSshAssembly,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
   BUILTIN_API_KEY_REPLY_SCOPE,
-  REMOTE_SSH_REPLY_SCOPE,
   SKILLHUB_WRITE_REPLY_SCOPE,
 ];
 

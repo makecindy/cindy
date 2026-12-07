@@ -12,11 +12,13 @@ test('building the assembly context reads no source; each port forwards when cal
   const published = [];
   let writable = true;
   let ghostService = null;
+  let sshRuntime = null;
   const sources = {
     profileDir: '/profile',
     get runtime() { reads.push('runtime'); return runtime; },
     get eventHub() { reads.push('eventHub'); return { publish: event => published.push(event) }; },
     get getGhostsIpcService() { reads.push('getGhostsIpcService'); return () => ghostService; },
+    get remoteSsh() { reads.push('sshRuntime'); return { getSshRuntime: () => sshRuntime }; },
     get assertWritable() {
       reads.push('assertWritable');
       return () => { if (!writable) throw new Error('held'); };
@@ -38,6 +40,9 @@ test('building the assembly context reads no source; each port forwards when cal
   assert.equal(ctx.ownerId(), null);
   runtime.owner = 'owner-b';
   assert.equal(ctx.ownerId(), 'owner-b', 'owner read at call time, not at construction');
+  assert.equal(ctx.remoteSsh.getSshRuntime(), null);
+  sshRuntime = { pool: {} };
+  assert.equal(ctx.remoteSsh.getSshRuntime(), sshRuntime);
   ctx.assertWritable();
   writable = false;
   assert.throws(() => ctx.assertWritable(), /held/, 'hold state read at call time');
