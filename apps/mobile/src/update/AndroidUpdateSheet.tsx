@@ -130,18 +130,25 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   }, [i18n.language, noticeVersion, version]);
 
   const inProgressPhase = state.phase === 'downloading' || state.phase === 'installing';
-  const recordPreviewedNoticeIfShown = () => {
-    if (noticeStatus === 'loaded' && structuredNotice?.version) {
-      void writePreviewedNoticeVersion(structuredNotice.version);
+  const persistingPreviewRef = useRef(false);
+  const runAfterPersistingPreview = async (action: () => void | Promise<void>) => {
+    if (persistingPreviewRef.current) return;
+    persistingPreviewRef.current = true;
+    try {
+      if (noticeStatus === 'loaded' && structuredNotice?.version) {
+        // 先等待已预览标记落盘，避免立即拉起安装器/浏览器导致进程被切后台或替换前丢写。
+        await writePreviewedNoticeVersion(structuredNotice.version).catch(() => undefined);
+      }
+    } finally {
+      persistingPreviewRef.current = false;
     }
+    await action();
   };
   const handlePrimaryPress = () => {
-    recordPreviewedNoticeIfShown();
-    androidInstaller.retry();
+    void runAfterPersistingPreview(() => androidInstaller.retry());
   };
   const handleBrowserPress = () => {
-    recordPreviewedNoticeIfShown();
-    void androidInstaller.browser();
+    void runAfterPersistingPreview(() => androidInstaller.browser());
   };
 
   return (

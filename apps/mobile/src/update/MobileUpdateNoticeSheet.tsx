@@ -22,9 +22,7 @@ import { UpdateSheetHeader } from './UpdateSheetHeader';
 
 const SHEET_HORIZONTAL_PADDING = 20;
 
-registerPreviewedNoticeWriter((version) => {
-  void writePreviewedNoticeVersion(version);
-});
+registerPreviewedNoticeWriter((version) => writePreviewedNoticeVersion(version));
 
 /**
  * 方案 A 统一底部更新与公告 Sheet（与 AndroidUpdateSheet 同壳并挂载在根布局外层）：

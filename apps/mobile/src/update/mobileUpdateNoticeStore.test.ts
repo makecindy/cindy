@@ -270,6 +270,71 @@ describe('MobileUpdateNoticeStore', () => {
     fallbackStore.confirmPrimary();
     expect(onPreviewUpdateConfirmed).not.toHaveBeenCalled();
   });
+
+  it('awaits async preview persistence before invoking external update action, and never blocks on persistence error', async () => {
+    const okFake = makeFakeClient({
+      indexResult: { status: 'ok', data: ['0.1.160'] },
+      notices: { '0.1.160': NOTICE_160 },
+    });
+    let resolvePersist!: () => void;
+    const persistPromise = new Promise<void>((resolve) => {
+      resolvePersist = resolve;
+    });
+    const events: string[] = [];
+    const store = new MobileUpdateNoticeStore({
+      client: okFake.client,
+      onPreviewUpdateConfirmed: (ver) => {
+        events.push(`persist-start:${ver}`);
+        return persistPromise.then(() => {
+          events.push(`persist-done:${ver}`);
+        });
+      },
+    });
+
+    store.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: () => events.push('open-store'),
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().noticeStatus).toBe('loaded'));
+
+    store.confirmPrimary();
+    expect(store.getSnapshot().entry).toBeNull();
+    // Must not launch external store before persistence finishes
+    expect(events).toEqual(['persist-start:0.1.160']);
+
+    resolvePersist();
+    await vi.waitFor(() => expect(events).toEqual([
+      'persist-start:0.1.160',
+      'persist-done:0.1.160',
+      'open-store',
+    ]));
+
+    // Persistence rejection must still invoke onUpdate (fail-safe)
+    const onUpdateAfterErr = vi.fn();
+    const failStore = new MobileUpdateNoticeStore({
+      client: okFake.client,
+      onPreviewUpdateConfirmed: async () => {
+        throw new Error('storage write failed');
+      },
+    });
+    failStore.showBundleUpdate({
+      version: '0.1.48',
+      currentVersion: '0.1.47',
+      preferredUrl: 'itms-apps://itunes.apple.com/app/id6788711632',
+      cdnBaseUrl: 'https://cdn.example',
+      currentDesktopVersion: '0.1.159',
+      locale: 'zh-CN',
+      onUpdate: onUpdateAfterErr,
+    });
+    await vi.waitFor(() => expect(failStore.getSnapshot().noticeStatus).toBe('loaded'));
+    failStore.confirmPrimary();
+    await vi.waitFor(() => expect(onUpdateAfterErr).toHaveBeenCalledOnce());
+  });
 });
 
 describe('runAutoMobileReleaseNoticeCheck', () => {

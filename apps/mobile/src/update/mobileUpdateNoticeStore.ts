@@ -95,11 +95,19 @@ export interface MobileUpdateNoticeState {
 export interface MobileUpdateNoticeStoreDeps {
   client?: MobileReleaseNotesClient;
   isAndroidSheetVisible?: () => boolean;
-  onPreviewUpdateConfirmed?: (version: string) => void;
+  onPreviewUpdateConfirmed?: (version: string) => void | Promise<unknown>;
 }
 
 function isPreUpdateMode(mode: MobileUpdateSheetMode): boolean {
   return mode === 'bundle-update' || mode === 'testflight-update';
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return Boolean(
+    value
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as { then?: unknown }).then === 'function',
+  );
 }
 
 export class MobileUpdateNoticeStore {
@@ -114,7 +122,7 @@ export class MobileUpdateNoticeStore {
   private requestEpoch = 0;
   private client: MobileReleaseNotesClient;
   private isAndroidSheetVisible: () => boolean;
-  private onPreviewUpdateConfirmed: (version: string) => void;
+  private onPreviewUpdateConfirmed: (version: string) => void | Promise<unknown>;
 
   constructor(deps: MobileUpdateNoticeStoreDeps = {}) {
     this.client = deps.client ?? mobileReleaseNotesClient;
@@ -415,7 +423,23 @@ export class MobileUpdateNoticeStore {
         notice: null,
       });
       if (previewedVersion) {
-        this.onPreviewUpdateConfirmed(previewedVersion);
+        // 先等待 AsyncStorage 持久化落盘再跳外部商店/安装器，避免 App 立刻切后台或被替换进程导致写入丢失；
+        // 存储异常不得阻断用户的更新跳转。
+        let pending: unknown;
+        try {
+          pending = this.onPreviewUpdateConfirmed(previewedVersion);
+        } catch {
+          action();
+          return;
+        }
+        if (isPromiseLike(pending)) {
+          void Promise.resolve(pending)
+            .catch(() => undefined)
+            .finally(() => {
+              action();
+            });
+          return;
+        }
       }
       action();
       return;
@@ -565,7 +589,7 @@ export class MobileUpdateNoticeStore {
 }
 
 let androidSheetVisibilityReader: () => boolean = () => false;
-let previewedNoticeWriter: (version: string) => void = () => {};
+let previewedNoticeWriter: (version: string) => void | Promise<unknown> = () => {};
 
 /** 由 AndroidUpdateSheet 注册可见性读取函数，避免 store 直接循环依赖 androidInstaller。 */
 export function registerAndroidUpdateSheetVisibilityReader(reader: () => boolean): void {
@@ -573,7 +597,9 @@ export function registerAndroidUpdateSheetVisibilityReader(reader: () => boolean
 }
 
 /** 由 MobileUpdateNoticeSheet 注册已预览版本写入函数，保持本模块零 RN/AsyncStorage 依赖。 */
-export function registerPreviewedNoticeWriter(writer: (version: string) => void): void {
+export function registerPreviewedNoticeWriter(
+  writer: (version: string) => void | Promise<unknown>,
+): void {
   previewedNoticeWriter = writer;
 }
 
