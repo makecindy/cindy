@@ -203,6 +203,9 @@ function isCoalesciblePushEnvelope(env: Envelope): boolean {
 }
 /** 连续握手超时达到该次数后,握手窗口翻倍(见 armHandshakeTimeout)。 */
 const HANDSHAKE_TIMEOUT_WIDEN_AFTER = 2;
+// Includes the existing first confirmation-timeout reset.
+const STALLED_PEER_RESET_LIMIT = 3;
+const STALLED_PEER_BACKOFF_MS = 1_000;
 /** 「link 未就绪收到可靠帧」通知的 per-peer 节流(见 onReliableFrameBeforeLink)。 */
 const STALE_LINK_NOTIFY_THROTTLE_MS = 30_000;
 const SLOW_REQUEST_WARN_MS = 1_000;
@@ -971,6 +974,7 @@ interface PeerTransportState {
   relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
+  stalledRecovery?: { resets: number; timer?: ReturnType<typeof setTimeout> };
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
   pendingLinkConfirmation: PendingLinkConfirmation | null;
   /** 本机已处理出站 accept 后的有界确认 ACK 重发；只由对应确认 ACK 或代际复位撤销。 */
@@ -1304,6 +1308,8 @@ export class DeviceLinkClient {
   private readonly directDiagnostics = new Map<string, {
     logged: Partial<Record<DirectDiagnosticReason, number>>; hash: Promise<string>;
   }>();
+  /** Positive presence in this socket epoch permits targeted stalled-link recovery. */
+  private readonly recoveryPresence = new Map<string, boolean>();
   /** Last explicit same-account control status; blocks new outbound RPCs only. */
   private readonly remoteControlDisabled = new Set<string>();
   private readonly sameAccountDirectGrace = new Map<string, {
@@ -2426,6 +2432,7 @@ export class DeviceLinkClient {
     this.cancelTimeoutCloseNotify(dst);
     this.pendingInboundLinkOffers.delete(dst);
     const peer = this.peerTransport.get(dst);
+    if (peer && reason !== 'transport-timeout') this.clearStalledPeerRecovery(peer);
     // 被控端主动关掉某个控制端（撤销、踢出、关闭远控、退出）：它的增量基准不再需要。
     if (direction === 'inbound' && reason !== 'transport-timeout') this.releaseInboundPeer(dst);
     if (direction === 'inbound') {
@@ -3646,6 +3653,8 @@ export class DeviceLinkClient {
    */
   private resetLinkStateForReconnect(allowOrdinaryDirectGrace = true): void {
     // 新 socket 上旧的离线判断不再成立；hello 后 relay 会重新推送在线对端的 presence。
+    this.recoveryPresence.clear();
+    for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
     this.peerOfflineGate.clear();
     // hello 会从 host 读取完整最新状态；旧连接上尚未发出的覆盖型 patch 不跨世代重放。
     this.clearPendingPresence();
@@ -4401,6 +4410,16 @@ export class DeviceLinkClient {
           this.clearSameAccountDirectGrace(snap.deviceId);
           this.peerOfflineGate.markReachable(snap.deviceId);
         }
+        if (!isScopedPeer(snap.deviceId)) {
+          const peer = this.peerTransport.get(snap.deviceId);
+          if (snap.online && snap.remoteControlEnabled !== false) {
+            this.recoveryPresence.set(snap.deviceId, true);
+            if (peer?.sendPhase === 'down') this.scheduleStalledPeerRecovery(snap.deviceId, peer);
+          } else {
+            this.recoveryPresence.set(snap.deviceId, false);
+            if (peer) this.clearStalledPeerRecovery(peer);
+          }
+        }
         for (const cb of this.presenceHandlers) {
           try {
             cb(snap);
@@ -4530,9 +4549,12 @@ export class DeviceLinkClient {
           && !isScopedPeer(routeDeviceId) && !stalePeerRouteError && this.retainDirectPathOnSignalingLoss(routeDeviceId, true);
         const terminalRouteFailure = payload.code === 'REMOTE_DISABLED'
           || (payload.code === 'DEVICE_OFFLINE' && !retainedDirectRoute);
-        // DEVICE_OFFLINE is a peer route transition, not merely a rejected
-        // request. Emit it before the pending fast path so the host cannot
-        // miss it when the relay error is paired with an in-flight request.
+        if (terminalRouteFailure && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
+          this.recoveryPresence.set(routeDeviceId, false);
+          const peer = this.peerTransport.get(routeDeviceId);
+          if (peer) this.clearStalledPeerRecovery(peer);
+        }
+        // Emit the route transition before the pending-request fast path.
         if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !releasedOrSettledRouteError && !retainedDirectRoute) {
           this.notifyPeerRouteOffline(routeDeviceId, routeLinkGeneration);
         }
@@ -4660,6 +4682,7 @@ export class DeviceLinkClient {
           );
           const peer = this.getPeerTransport(env.src);
           this.markPeerLinkDown(peer);
+          this.clearStalledPeerRecovery(peer);
           peer.explicitlyClosed = true;
           peer.unlinkedLegacyResponseIds.clear();
           // 收到永久关闭同样撤销已排期的 transport-timeout 重试通知(与本地
@@ -5514,6 +5537,9 @@ export class DeviceLinkClient {
       ...(sendGuard ? { sendGuard } : {}),
     };
     peer.pending.set(seq, pending);
+    if (peer.sendPhase === 'down' || (peer.pendingLinkConfirmation && !peer.pendingLinkConfirmation.timer)) {
+      this.scheduleStalledPeerRecovery(env.dst, peer);
+    }
     peer.pendingBytes += reservedBytes;
     peer.nextSeq = seq + 1;
     this.warnSendBacklog(env.dst, peer, 'high');
@@ -7084,7 +7110,10 @@ export class DeviceLinkClient {
   }
 
   private markPeerLinkDown(peer: PeerTransportState): void {
+    if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
+    let dst: string | undefined;
     for (const [id, state] of this.peerTransport) if (state === peer) {
+      dst = id;
       this.clearSameAccountDirectGrace(id);
       this.detachDirectPath(id, 'link-closed');
       this.clearProviderShareDirectLease(id);
@@ -7106,6 +7135,7 @@ export class DeviceLinkClient {
     peer.outboundLinkConfirmationAck = null;
     peer.directBufferWait = undefined;
     peer.lastInboundPath = 'relay';
+    if (dst) this.scheduleStalledPeerRecovery(dst, peer);
   }
 
   private getPeerTransport(dst: string): PeerTransportState {
@@ -7531,6 +7561,7 @@ export class DeviceLinkClient {
       // stale。旧端没有 confirmation 能力时没有这个证据，继续保留原兼容路径。
       this.discardOutboundRouteAttemptsBeforeGeneration(src, peer.linkGeneration);
       this.discardOutboundRouteAttemptsForId(src, confirmation.requestId);
+      this.clearStalledPeerRecovery(peer);
       this.commitReliableSendResume(src, peer, confirmation.resume);
     }
     if (!this.isPeerSendReady(peer)) return;
@@ -7549,6 +7580,9 @@ export class DeviceLinkClient {
     let deliverySampleValid = true;
     for (const [seq, pending] of peer.pending) {
       if (seq > ackSeq) break;
+      if (peer.stalledRecovery && pending.sent && !isTransportSkipPayload(pending.envelope.payload)) {
+        this.clearStalledPeerRecovery(peer);
+      }
       if (pending.envelope.id) {
         this.discardOutboundRouteAttemptsForId(src, pending.envelope.id);
       }
@@ -8133,6 +8167,7 @@ export class DeviceLinkClient {
     requestId: string,
     resume: ReliableResumePlan,
   ): void {
+    this.cancelStalledPeerTimer(peer);
     const previousConfirmation = peer.pendingLinkConfirmation;
     // 同 stream 重复 open：发送方向已经 ready 时绝不能再打回 awaiting-confirm，
     // 否则 ACK/重试被暂停，pending 只涨不消，对端超时后再 open，形成死循环。
@@ -8205,8 +8240,19 @@ export class DeviceLinkClient {
       }
       this.log.warn(
         `device-link link confirmation timeout for ${shortDeviceRef(dst)}`
-        + ` request=${requestId.slice(0, 8)}; resetting peer link`,
+        + ` request=${requestId.slice(0, 8)}`,
       );
+      if (this.recoveryPresence.has(dst) && peer.linkAcceptedInbound && peer.supportsTransportTimeoutClose
+        && !this.isRelayWideReliableStall(dst, peer)) {
+        // Keep the first isolated reset immediate. Subsequent opens from the
+        // same incident share a budget until the current stream proves progress.
+        if (!this.canRecoverStalledPeer(dst, peer)) return;
+        if (peer.stalledRecovery?.resets) {
+          this.scheduleStalledPeerRecovery(dst, peer);
+          return;
+        }
+        peer.stalledRecovery = { resets: 1 };
+      }
       this.handleReliableRetryExhausted(dst, confirmation.minimumAckSeq);
     };
     confirmation.timer = setTimeout(onConfirmationTimeout, confirmationTimeoutMs);
@@ -8224,6 +8270,7 @@ export class DeviceLinkClient {
     if (peer.pendingLinkConfirmation?.timer) {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
+    this.cancelStalledPeerTimer(peer);
     peer.sendPhase = 'ready';
     peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
@@ -8345,6 +8392,67 @@ export class DeviceLinkClient {
       this.dropRelayConnection('reliable transport stalled on all peers');
       return;
     }
+    this.resetReliablePeer(dst, peer, seq);
+  }
+
+  private cancelStalledPeerTimer(peer: PeerTransportState): void {
+    if (peer.stalledRecovery?.timer) {
+      clearTimeout(peer.stalledRecovery.timer);
+      peer.stalledRecovery.timer = undefined;
+    }
+  }
+
+  private clearStalledPeerRecovery(peer: PeerTransportState): void {
+    this.cancelStalledPeerTimer(peer);
+    peer.stalledRecovery = undefined;
+  }
+
+  private canRecoverStalledPeer(dst: string, peer: PeerTransportState): boolean {
+    if (this.stopped || this.status !== 'online' || this.recoveryPresence.get(dst) !== true
+      || !peer.reliable || !peer.linkAcceptedInbound || !peer.supportsTransportTimeoutClose
+      || peer.explicitlyClosed || peer.outboundExplicitlyClosed || this.peerOfflineGate.isGated(dst)
+      || this.remoteControlDisabled.has(dst) || this.opts.transportAllowed?.() === false) return false;
+    const now = this.monotonicNow();
+    for (const pending of peer.pending.values()) {
+      if (!isTransportSkipPayload(pending.envelope.payload)
+        && (pending.expiresAt === undefined || now < pending.expiresAt)) return true;
+    }
+    return this.hasPendingRequestsTo(dst);
+  }
+
+  private scheduleStalledPeerRecovery(dst: string, peer: PeerTransportState): void {
+    if (peer.stalledRecovery?.timer || (peer.stalledRecovery?.resets ?? 0) >= STALLED_PEER_RESET_LIMIT
+      || !this.canRecoverStalledPeer(dst, peer)) return;
+    const recovery = peer.stalledRecovery ??= { resets: 0 };
+    const phase = peer.sendPhase;
+    const confirmation = peer.pendingLinkConfirmation;
+    const epoch = this.connEpoch;
+    const generation = peer.linkGeneration;
+    const delay = phase === 'down' ? this.timing.stalledLinkPendingMaxAgeMs : STALLED_PEER_BACKOFF_MS;
+    recovery.timer = setTimeout(() => {
+      recovery.timer = undefined;
+      if (peer.stalledRecovery !== recovery || this.connEpoch !== epoch || generation !== peer.linkGeneration
+        || peer.sendPhase !== phase || peer.pendingLinkConfirmation !== confirmation || !this.canRecoverStalledPeer(dst, peer)) return;
+      const seq = confirmation?.minimumAckSeq ?? this.getTransportBaseSeq(peer) - 1;
+      if (this.opts.reliablePeerTransport?.() === true && this.peerStillDelivering(dst, peer, seq)) {
+        this.scheduleStalledPeerRecovery(dst, peer);
+        return;
+      }
+      // An existing outbound open owns its eventual accept. Let its normal
+      // request deadline settle instead of resetting underneath it.
+      for (const pending of this.pending.values()) {
+        if (pending.dst === dst && pending.expectKind === 'link-accept') {
+          this.scheduleStalledPeerRecovery(dst, peer);
+          return;
+        }
+      }
+      recovery.resets++;
+      this.log.info(`device-link stalled peer recovery dst=${shortDeviceRef(dst)} phase=${phase} attempt=${recovery.resets}`);
+      this.resetReliablePeer(dst, peer, seq);
+    }, Math.max(1, delay) * 2 ** Math.max(0, recovery.resets - 1));
+  }
+
+  private resetReliablePeer(dst: string, peer: PeerTransportState, seq: number): void {
     this.log.warn(
       `reliable transport ACK timeout; resetting peer link (relay connection kept alive)`
       + ` ${this.describeReliableTimeout(dst, seq, peer)}`,
@@ -8631,6 +8739,8 @@ export class DeviceLinkClient {
   }
 
   private clearPeerTransport(): void {
+    this.recoveryPresence.clear();
+    for (const peer of this.peerTransport.values()) this.clearStalledPeerRecovery(peer);
     this.remoteControlDisabled.clear();
     for (const id of this.sameAccountDirectGrace.keys()) this.clearSameAccountDirectGrace(id);
     this.directNegotiator?.clear();

@@ -15341,6 +15341,126 @@ describe('bounded ordinary direct continuity', () => {
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
 
+  it.each(['healthy', 'confirm', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
+    'bounds pending peer recovery through the public link lifecycle (%s)', async mode => {
+      vi.useFakeTimers();
+      const relay = new MemoryRelay();
+      const sockets = vi.spyOn(relay, 'makeWebSocket');
+      const settings = { ...timing, handshakeTimeoutMs: 100, transportRetryIntervalMs: 100,
+        transportMaxRetryAttempts: 2, stalledLinkPendingMaxAgeMs: 2_500, requestTimeoutMs: 120_000 };
+      const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const mac = makeRelayClient(relay, 'mac', settings, { logger: log });
+      const windows = makeRelayClient(relay, 'windows', settings);
+      const third = makeRelayClient(relay, 'third', settings);
+      const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const advance = async (ms: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 250) { await vi.advanceTimersByTimeAsync(250); await pump(); }
+      };
+      const open = (c: DeviceLinkClient, dst: string) => c.openLink(dst, { controllerName: 'test', appVersion: '1', protocolVersion: 1 });
+      const read = (c: DeviceLinkClient, dst: string) => c.invoke(dst, { channel: 'local-db:history:query', args: [] });
+      const recovery = () => log.info.mock.calls.map(([line]) => String(line)).filter(line => line.includes('stalled peer recovery'));
+      let allowConfirmation = mode === 'healthy';
+      let resets = 0;
+      let firstRequest: string | undefined;
+      let releaseOldAck: (() => void) | undefined;
+      let deliveredOldAck = false;
+      const writes: string[] = [];
+      const route = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((src, ws, env) => {
+        const request = parseTransportAck(env)?.linkRequestId;
+        if (src === 'windows' && env.dst === 'mac' && request && !allowConfirmation) {
+          if (mode === 'permanent' && !firstRequest) {
+            firstRequest = request;
+            releaseOldAck = () => route(src, ws, env);
+          } else if (releaseOldAck && request !== firstRequest) {
+            releaseOldAck();
+            releaseOldAck = undefined;
+            deliveredOldAck = true;
+          }
+          return;
+        }
+        if (mode === 'down' && src === 'mac' && env.kind === 'link-close' && !recovery().length) return;
+        route(src, ws, env);
+      });
+      mac.onPeerTransportReset(() => {
+        resets++;
+        if ((mode === 'confirm' || mode === 'down') && recovery().length) allowConfirmation = true;
+      });
+      for (const [peer, id] of [[mac, 'mac'], [windows, 'windows'], [third, 'third']] as const) {
+        peer.onFrame(env => {
+          if (!env.src) return;
+          if (peer === windows && env.kind === 'link-close' && (env.payload as LinkClosePayload).reason === 'transport-timeout') {
+            void open(windows, 'mac').catch(() => {});
+          }
+          if (!env.id) return;
+          if (env.kind === 'link-open') peer.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+          if (env.kind === 'invoke') {
+            if ((env.payload as InvokePayload).channel === 'maker:send') writes.push(env.id);
+            peer.sendInvokeResult(env.src, env.id, { ok: true, result: id });
+          }
+        });
+        peer.start();
+      }
+      try {
+        await pump();
+        for (const { value: ws } of sockets.mock.results) {
+          for (const id of ['mac', 'windows', 'third']) if (ws.ownerId !== id) ws.push(presence(id, true));
+        }
+        const initial = Promise.all([open(windows, 'mac'), open(windows, 'third')]);
+        await pump(); await initial;
+        if (mode !== 'idle') {
+          void read(windows, 'mac').catch(() => {});
+          if (mode === 'confirm' || mode === 'down') {
+            void windows.invoke('mac', { channel: 'maker:send', args: ['synthetic'] }).catch(() => {});
+          }
+          await pump();
+        }
+        await advance(750);
+        if (mode === 'offline') sockets.mock.results.find(({ value }) => value.ownerId === 'mac')!.value.push(presence('windows', false));
+        if (mode === 'closed') mac.closeLink('windows', 'user');
+        if (mode === 'revoked') mac.closeLink('windows', 'revoked', 'inbound');
+        if (mode === 'reconnect') mac.restartConnection('test');
+        await advance(24_000);
+        const control = read(windows, 'third'); await pump();
+        await expect(control).resolves.toEqual({ ok: true, result: 'third' });
+        if (mode === 'permanent') {
+          expect(deliveredOldAck).toBe(true);
+          expect(resets).toBe(3);
+          expect(recovery()).toHaveLength(2);
+          // Fresh manual intent can finish an exhausted episode. Only its
+          // matching confirmation, not the open itself, clears the budget.
+          allowConfirmation = true;
+          const manual = open(windows, 'mac'); await pump(); await manual;
+          expect(mac.isLinkReady('windows')).toBe(true);
+          // A later, separate outage gets a new budget after that confirmation.
+          windows.closeLink('mac', 'transport-timeout', 'inbound');
+          await pump();
+          allowConfirmation = false;
+          const next = open(windows, 'mac'); await pump(); await next;
+          void read(windows, 'mac').catch(() => {}); await pump();
+          await advance(750);
+          expect(resets).toBe(4);
+          allowConfirmation = true;
+          const finish = open(windows, 'mac'); await pump(); await finish;
+        } else if (mode === 'confirm' || mode === 'down') {
+          expect(writes).toHaveLength(1);
+          expect(resets).toBe(2);
+          expect(recovery()).toHaveLength(1);
+          expect(recovery()[0]).toContain(mode === 'down' ? 'phase=down' : 'phase=awaiting-confirm');
+        } else {
+          expect(recovery()).toHaveLength(0);
+          expect(resets).toBe(mode === 'healthy' || mode === 'idle' ? 0 : 1);
+        }
+        if (mode === 'confirm' || mode === 'down' || mode === 'healthy' || mode === 'permanent') {
+          // Establish the reverse control intent independently after recovery.
+          const reverse = open(mac, 'windows'); await pump(); await reverse;
+          const both = Promise.all([read(windows, 'mac'), read(mac, 'windows')]); await pump();
+          await expect(both).resolves.toEqual([{ ok: true, result: 'mac' }, { ok: true, result: 'windows' }]);
+          expect(sockets).toHaveBeenCalledTimes(3);
+        }
+      } finally { mac.stop(); windows.stop(); third.stop(); vi.useRealTimers(); }
+    });
+
   it.each([
     ['mac', 'channel-closed'], ['windows', 'channel-closed'],
     ['mac', 'ack-timeout'], ['windows', 'ack-timeout'],
@@ -15434,7 +15554,7 @@ describe('bounded ordinary direct continuity', () => {
       let waitingForReset = true;
       let downAtReset: boolean | undefined;
       let recovery: Promise<unknown> | undefined;
-      const requesterSocket = sockets.mock.results.find(({ value }) => value.ownerId === remote)!.value;
+      const requesterSocket: RelayWs = sockets.mock.results.find(({ value }) => value.ownerId === remote)!.value;
       const acceptArrival = new Map<string, boolean>();
       const deliver = requesterSocket.push.bind(requesterSocket);
       vi.spyOn(requesterSocket, 'push').mockImplementation(env => {
@@ -15473,7 +15593,7 @@ describe('bounded ordinary direct continuity', () => {
       expect(resetRequest?.id).toBeTruthy();
       expect(resetRequest?.id).not.toBe(request.id);
       const id = resetRequest!.id!;
-      const sent = (src: string) => sockets.mock.results.find(({ value }) => value.ownerId === src)!.value.sent;
+      const sent = (src: string): Envelope[] => sockets.mock.results.find(({ value }) => value.ownerId === src)!.value.sent;
       expect(sent(remote).some(env => env.kind === 'link-open' && env.id === id && env.dst === closing)).toBe(true);
       expect(sent(closing).some(env => env.kind === 'link-accept' && env.id === id && env.dst === remote)).toBe(true);
       expect(acceptArrival.get(id)).toBe(true);
