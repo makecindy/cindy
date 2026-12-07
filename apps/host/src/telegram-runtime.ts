@@ -4,7 +4,7 @@ import { bindFeishuCardInput } from '../../desktop/src/main/im/feishu/taskCards.
 import path from 'node:path';
 import fs from 'node:fs';
 import { and, eq, isNull } from 'drizzle-orm';
-import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
+import { dataOwnerStorageKey, getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.js';
 import type { Maker } from '@cindy/maker-core';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { captureDataOwnerBroadcastScope } from '../../desktop/src/main/device-link/broadcast-tap.js';
@@ -57,6 +57,7 @@ import type { createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
 import { createHostFeishu, type HostFeishuPorts } from './feishu.js';
+import { subscribeHostImBindingChanges } from './ipc-bindings/im-bindings.js';
 import { createHostDiscord, type HostDiscordPorts } from './discord.js';
 import { createHostOfficialTelegramRuntime } from './official-telegram-runtime.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -398,6 +399,9 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     } catch (error) {
       log.warn('Discord runtime initialization failed', { type: safeInitializationFailure(error) });
     }
+    const bindingChanges = subscribeHostImBindingChanges({
+      store: bindingStore, owner: getActiveDataOwnerPushStamp(), isCurrent: ports.isCurrent, publish: ports.publish,
+    });
     return {
       ...telegram,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),
@@ -447,6 +451,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         discord?.start();
         officialPause = null;
         official?.start();
+        bindingChanges.refresh();
       },
       stopIngress,
       async pause() {
@@ -456,6 +461,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       },
       async close() {
         stopIngress();
+        bindingChanges.close();
         await officialPause;
         try { official?.close(); }
         finally { await Promise.all([telegram.close(), feishu?.close(), discord?.close()]); }

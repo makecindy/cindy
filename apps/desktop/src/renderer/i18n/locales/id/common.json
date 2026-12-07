@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} kredit",
+      "allowanceTokens": "{{remaining}} / {{total}} token",
       "quotaCaption": "Sisa kuota periode ini",
       "apiKey": "API key",
       "subscription": "Langganan",
@@ -16987,6 +16989,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Pengambilalihan kembali tidak tersedia di jendela ini.",
+      "desktopOnly": "Pengambilalihan dan pengembalian tugas tersedia dalam mode desktop.",
+      "bindingUnavailable": "Status pengambilalihan sementara tidak tersedia.",
       "remoteUser": "Pengguna jarak jauh",
       "channels": {
         "feishu": "Feishu"
@@ -23414,7 +23419,10 @@
       "emptyRepo": "Repositori ini belum punya commit, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Perubahan dilakukan langsung di {{project}} pada {{branch}}",
-      "loadFailed": "Tidak bisa membaca direktori proyek."
+      "loadFailed": "Tidak bisa membaca direktori proyek.",
+      "remoteUnsupported": "Dukungan proyek Worker di komputer jarak jauh tidak dapat dikonfirmasi. Worker belum dibuat.",
+      "fallbackDefault": "Worker tetap dapat dibuat di direktori bawaan Lead.",
+      "useDefault": "Gunakan direktori bawaan Lead"
     },
     "editWorker": {
       "title": "Ubah Worker",

@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "余资",
+      "allowanceCredits": "{{remaining}} / {{total}} 积分",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "本期限额所余",
       "apiKey": "API Key",
       "subscription": "订阅",
@@ -16926,6 +16928,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "此窗暂不可收回接管。",
+      "desktopOnly": "接管与收回，惟桌面运行模式可用。",
+      "bindingUnavailable": "暂无法得知接管状态。",
       "remoteUser": "远方之人",
       "channels": {
         "feishu": "飞书"
@@ -23320,7 +23325,10 @@
       "emptyRepo": "仓库尚无任何提交，无从新立 worktree。Worker 将于 {{directory}} 作业。",
       "detachedHead": "分离 HEAD · {{sha}}",
       "directDetached": "将径于 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "无从读案之目录。"
+      "loadFailed": "无从读案之目录。",
+      "remoteUnsupported": "未能核实远机支持 Worker 项目之设，未建 Worker。",
+      "fallbackDefault": "仍可于 Lead 默认目录建 Worker。",
+      "useDefault": "改用 Lead 默认目录"
     },
     "editWorker": {
       "title": "修 Worker",
