@@ -39,6 +39,8 @@ import { isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
  */
 export interface GhostConnectionsVault {
   read(ghostId: string, storageKey: string): string | null;
+  /** Optional live identity of the encrypted record, without decrypting it. */
+  revision?(ghostId: string, storageKey: string): string | null;
   /** 返回 false = 写失败(safeStorage 不可用等),调用方折叠结构化错误。 */
   store(ghostId: string, storageKey: string, value: string): boolean;
   remove(ghostId: string, storageKey: string): void;
@@ -273,11 +275,37 @@ export class GhostConnectionManager {
    * (调用方按"凭证未配置"快速失败)。
    */
   resolveTokenByHost(ghostId: string, declKey: string, hostname: string): string | null {
+    return this.readTokenByHost(ghostId, declKey, hostname)?.token ?? null;
+  }
+
+  private readTokenByHost(ghostId: string, declKey: string, hostname: string) {
     const target = hostname.trim().toLowerCase();
     const manifest = parseManifest(this.deps.vault.read(ghostId, connectionsKey(declKey)));
     const row = manifest.connections.find((c) => c.host === target);
     if (!row) return null;
-    return this.deps.vault.read(ghostId, tokenKey(declKey, row.id));
+    const token = this.deps.vault.read(ghostId, tokenKey(declKey, row.id));
+    return token === null ? null : { id: row.id, token };
+  }
+
+  captureTokenByHost(ghostId: string, declKey: string, hostname: string) {
+    const vault = this.deps.vault;
+    const manifestKey = connectionsKey(declKey);
+    const manifestRevision = vault.revision?.(ghostId, manifestKey);
+    const target = hostname.trim().toLowerCase();
+    const manifest = parseManifest(vault.read(ghostId, manifestKey));
+    const row = manifest.connections.find(connection => connection.host === target);
+    if (!row) return null;
+    const key = tokenKey(declKey, row.id);
+    const tokenRevision = vault.revision?.(ghostId, key);
+    const token = vault.read(ghostId, key);
+    if (!token) return null;
+    const isCurrent = vault.revision ? () =>
+      vault.revision!(ghostId, manifestKey) === manifestRevision && vault.revision!(ghostId, key) === tokenRevision
+      : () => {
+          const latest = this.readTokenByHost(ghostId, declKey, hostname);
+          return latest?.id === row.id && latest.token === token;
+        };
+    return !vault.revision || isCurrent() ? { token, isCurrent } : null;
   }
 
   private toView(

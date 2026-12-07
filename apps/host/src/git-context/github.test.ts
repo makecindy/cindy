@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
@@ -14,7 +15,17 @@ import { githubInstallationAccess } from '../../../desktop/src/main/git-context/
 import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.js';
 import { toolInstallRecordPath } from '../../../desktop/src/main/managed-tools/installed.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureUserDataDir, configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { providerOAuthStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
+import { createHostGhostManager } from '../plugins-installed.js';
+import { createHostPluginRuntime } from '../plugins/runtime.js';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
 import { gitGithubIpcBindings, gitGithubReplyClaim } from '../ipc-bindings/git-github.js';
 import { createHostReplyScopes } from '../assembly/manifest.js';
@@ -51,14 +62,16 @@ async function fixture(t: TestContext, options: {
   onServerToken?: () => void;
   beforeReply?: () => Promise<void>;
   prepareProfile?: (profile: string) => Promise<void>;
+  profile?: string;
+  initialOwner?: typeof ownerA;
   github?: Partial<GithubHostDeps>;
 } = {}) {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-github-'));
+  const profile = options.profile ?? await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-github-'));
   configureUserDataDir(profile);
-  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  if (!options.profile) t.after(() => fs.rm(profile, { recursive: true, force: true }));
   await options.prepareProfile?.(profile);
   let upstream = options.upstream ? await serve(t, createServer(options.upstream)) : null;
-  let owner = ownerA;
+  let owner = options.initialOwner ?? ownerA;
   let hold = false;
   let generation = 0;
   const { assertWritable } = createHostWriteAdmission(() => hold ? 'Profile held by Desktop' : null, () => false);
@@ -857,10 +870,11 @@ test('MR status reads the configured GitLab host without forwarding GitHub crede
 
 test('GitHub PR details use an unexpired owner App grant during hold', deadline, async t => {
   const paths: string[] = [];
+  const stored = JSON.stringify(fixtureGrant());
   const host = await fixture(t, { github: {
     webhookBaseUrl: () => 'https://fixture.invalid',
     credentials: async () => ({
-      read: key => key.startsWith(ownerStoragePrefix(ownerA.dataOwnerId)) ? JSON.stringify(fixtureGrant()) : null,
+      read: key => key.startsWith(ownerStoragePrefix(ownerA.dataOwnerId)) ? stored : null,
       write: () => assert.fail('held PR details wrote a credential'),
       remove: () => assert.fail('held PR details removed a credential'),
     }),
@@ -954,4 +968,170 @@ test('a PR result cannot be delivered after the configured endpoint changes', de
   endpoint = 'https://second.fixture.invalid';
   reply.resolve();
   assert.equal((await pending).status, 409);
+});
+
+// 6G-2 review: a second launcher can replace or unlink an encrypted record
+// during hold. Exercise both HTTP fences with a real file-backed test codec.
+test('App reads fence independent credential replacements at dispatch and HTTP delivery', deadline, async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-github-revision-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  const fixtureCodec = () => createPreparedLinuxCredentialStore({
+    userDataDir: profile, keyPromise: Promise.resolve(Buffer.alloc(16, 1)),
+  });
+  const [reader, writer] = await Promise.all([fixtureCodec(), fixtureCodec()]);
+  const endpoint = 'https://fixture.invalid';
+  const key = ownerStoragePrefix(ownerA.dataOwnerId) + providerOAuthStorageKey(
+    'cindy-github-app-' + createHash('sha256').update(endpoint).digest('hex'),
+  );
+  const grant = fixtureGrant();
+  writer.write(key, JSON.stringify(grant));
+  const delivered: string[] = [];
+  let beforeDispatch = () => {};
+  let beforeReply = () => {};
+  const host = await fixture(t, { profile, beforeReply: async () => beforeReply(), github: {
+    webhookBaseUrl: () => endpoint, credentials: async () => reader, outbound: {
+      ...emptyInstallations,
+      async outboundFetch(_url, init, gate) {
+        beforeDispatch();
+        gate?.();
+        delivered.push(new Headers(init?.headers).get('authorization')!);
+        return Response.json({ title: 'Fixture item', state: 'open' });
+      },
+    },
+  } });
+  host.enterHold();
+  const read = (number: number) => host.invoke('git-context:github-item:resolve', ['fixture/demo', number]);
+  beforeDispatch = () => writer.write(key, JSON.stringify({ ...grant, accessToken: 'fixture-rotated' }));
+  assert.equal((await read(1)).status, 409);
+  assert.deepEqual(delivered, []);
+  beforeDispatch = () => {};
+  beforeReply = () => writer.remove(key);
+  assert.equal((await read(2)).status, 409);
+  assert.deepEqual(delivered, ['Bearer fixture-rotated']);
+  beforeReply = () => {};
+  assert.equal((await read(2)).result.reason, 'not-connected');
+  writer.write(key, JSON.stringify({ ...grant, accessToken: 'fixture-new-account', userId: '2' }));
+  beforeReply = () => { host.releaseHold(); host.enterHold(); };
+  assert.equal((await read(2)).result.ok, true);
+  assert.deepEqual(delivered, ['Bearer fixture-rotated', 'Bearer fixture-new-account']);
+});
+
+test('held PR observations resync across a complete hold cycle', deadline, async t => {
+  const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: 'fixture-gh' }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(_url, init, gate) {
+        gate?.();
+        const query = JSON.parse(String(init?.body)).query;
+        const repository = query.includes('threads:reviewThreads')
+          ? { pullRequest: { threads: empty, comments: empty, reviews: empty }, object: { statusCheckRollup: { contexts: empty } } }
+          : { pullRequest: { state: 'OPEN', title: 'Fixture', headRefName: 'topic', headRefOid: 'fixture-head' } };
+        return Response.json({ data: { repository } });
+      },
+    },
+  } });
+  const read = (after?: string) => host.invoke('git-context:github-read', [{ method: 'get_pr_changes',
+    args: { pr: { repo: 'fixture/demo', number: 1 }, freshness: 'refresh', ...(after ? { after } : {}) } }]);
+  host.enterHold();
+  const baseline = await read();
+  assert.equal(baseline.result.baseline, true);
+  const cursor = baseline.result.next_cursor;
+  assert.equal((await read(cursor)).result.ok, true);
+  host.releaseHold();
+  host.enterHold();
+  assert.equal((await read(cursor)).result.errorCode, 'RESYNC_REQUIRED');
+});
+
+async function profileFingerprint(root: string): Promise<string[]> {
+  const result: string[] = [];
+  for (const relative of (await fs.readdir(root, { recursive: true })).sort()) {
+    const file = path.join(root, relative);
+    const stat = await fs.lstat(file, { bigint: true });
+    result.push(stat.isFile() ? relative + ':' + createHash('sha256').update(await fs.readFile(file)).digest('hex') : relative);
+  }
+  return result;
+}
+
+test('held MR reads preserve the plugin registry and reject a retired connection or plugin', deadline, async t => {
+  const cleanup = lifoCleanup(t);
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-held-gitlab-'));
+  cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: null });
+  commitVolatileAppSession('local', null, true);
+  configureAppDataDir(path.join(profile, 'app-data'));
+  configureGhostSnapshotProcess(createSnapshotProcess);
+  const manager = createHostGhostManager({ userDataDir: profile, ownerId: LOCAL_DATA_OWNER_ID,
+    onUninstallSourceState: async () => true });
+  cleanup.after(() => manager.disposeNotificationIndex());
+  const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
+  const JSZip = require('jszip');
+  const zip = new JSZip();
+  zip.file('ghost.json', JSON.stringify({
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'cindy-gitlab', name: 'Fixture GitLab',
+    kind: 'chip', version: '1.0.0', entry: 'main.js', settingsHtml: 'settings.html',
+    network: { hosts: [], connections: [{ key: 'gitlab_conn', label: 'Fixture', inject: { header: 'PRIVATE-TOKEN', format: '{value}' } }] },
+  }));
+  zip.file('main.js', 'export {};');
+  zip.file('settings.html', '<main>Fixture</main>');
+  const archive = path.join(profile, 'fixture.cindy');
+  await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+  const installed = await manager.install(archive, { namespace: null });
+  assert.ok('ghost' in installed);
+  const { ghost } = installed;
+  const instance = installedGhostStoragePart(ghost);
+  const credentials = await createPreparedLinuxCredentialStore({ userDataDir: profile, keyPromise: Promise.resolve(Buffer.alloc(16, 2)) });
+  const runtime = await createHostPluginRuntime({
+    profileDir: profile, ownerId: LOCAL_DATA_OWNER_ID, manager, credentials,
+    assets: { bridgeSource: Buffer.alloc(0) as Buffer & string, executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
+    isProfileHeld: () => true,
+    getLoginEmail: () => null, getSession: () => undefined,
+    requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
+    publish: () => {},
+  });
+  cleanup.after(() => runtime.close());
+  const address = 'git.fixture.invalid';
+  const save = (token: string) => {
+    assert.equal(runtime.authorization.connections.upsert(instance, 'gitlab_conn', { host: address, token, max: 5 }).ok, true);
+  };
+  save('fixture-original');
+  runtime.pauseForDesktop('Fixture profile held by Desktop');
+  let beforeReply = async () => {};
+  const tokens: string[] = [];
+  const host = await fixture(t, { profile, initialOwner: { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 },
+    beforeReply: () => beforeReply(), github: {
+      readGitlabCredential: runtime.readGitlabCredential,
+      outbound: { ...emptyInstallations, async outboundFetch(url, init, gate) {
+        gate?.();
+        tokens.push(new Headers(init?.headers).get('authorization')!);
+        return Response.json(new URL(String(url)).pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
+      } },
+    } });
+  host.enterHold();
+  const read = () => host.invoke('git-context:mr-status', [[{
+    provider: 'gitlab', host: address, owner: 'group/sub', repo: 'project', prNumber: 2,
+  }], { refresh: true }]);
+  const registry = path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json');
+  const healthy = await fs.readFile(registry);
+  for (const contents of [healthy, null, Buffer.from('{ truncated')]) {
+    if (contents) await fs.writeFile(registry, contents);
+    else await fs.rm(registry);
+    const before = await profileFingerprint(profile);
+    assert.equal((await read()).result[0].ok, true);
+    assert.deepEqual(await profileFingerprint(profile), before);
+  }
+  await fs.writeFile(registry, healthy);
+  beforeReply = async () => save('fixture-replaced');
+  assert.equal((await read()).status, 409);
+  beforeReply = async () => {};
+  assert.equal((await read()).result[0].ok, true);
+  assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
+  // A second launcher may persist only the legacy disabled marker.
+  beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
+  assert.equal((await read()).status, 409);
 });

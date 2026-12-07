@@ -38,6 +38,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -165,7 +166,15 @@ export function createHostIpcRoute(deps) {
     }
     // Names the field, never the value.
     const mismatch = checkHostIpcValue(entry.result, result, 'result');
-    const replyScopeIsCurrent = isReplyCurrent && (() => ownerIsCurrent(ctx.owner) && isReplyCurrent());
+    const replyChecks = getHostIpcReplyChecks(ctx);
+    const replyScopeIsCurrent = (isReplyCurrent || replyChecks) && (() => {
+      try {
+        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
+          && (!replyChecks || [...replyChecks].every(check => check()));
+      } catch {
+        return false;
+      }
+    });
     return { status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent };
   }
 

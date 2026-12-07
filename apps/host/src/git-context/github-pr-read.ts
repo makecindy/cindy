@@ -17,16 +17,20 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { githubObservations } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
+import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
 
 type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
+export type GitlabCredential = { token: string; isCurrent(): boolean };
 export interface PullRequestScope {
   key: string;
   check(): void;
+  checkGithub(): void;
   checkWrite(): void;
   held: boolean;
+  holdGeneration: number;
   readToken(): Promise<GithubTokenReadResult>;
   fetchGithub: typeof fetch;
-  fetchGitlab(origin: string): typeof fetch;
+  fetchGitlab(origin: string, isCurrent?: () => boolean): typeof fetch;
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -36,6 +40,7 @@ type Request = {
   scope: PullRequestScope;
   github: GithubTokenReadResult;
   gitlab: ReadonlyMap<string, GlabTokenResult>;
+  gitlabChecks: ReadonlyMap<string, () => boolean>;
   cacheKey: string;
   refresh: boolean;
 };
@@ -63,6 +68,7 @@ export function createHostPullRequestReader(deps: {
   capture(ctx: Context): PullRequestScope;
   deviceId(): string;
   readGitlabToken?(host: string): string | null;
+  readGitlabCredential?(host: string): GitlabCredential | null;
 }) {
   const requests = new AsyncLocalStorage<Request>();
   function active() {
@@ -73,22 +79,33 @@ export function createHostPullRequestReader(deps: {
   }
   const gitlabTokens = createGitlabTokenChain({
     glab: createGlabCliTokenSource(),
-    pluginToken: deps.readGitlabToken ?? (() => null),
+    pluginToken: () => null,
   });
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
     const scope = deps.capture(ctx);
+    const gitlabChecks = new Map<string, () => boolean>();
+    const readPluginToken = (host: string) => {
+      const credential = deps.readGitlabCredential?.(host);
+      const token = credential?.token ?? deps.readGitlabToken?.(host);
+      if (!token?.trim()) return null;
+      const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === token);
+      gitlabChecks.set(host, isCurrent);
+      addHostIpcReplyCheck(ctx, isCurrent);
+      return token;
+    };
     const [token, gitlab] = await Promise.all([
       github ? scope.readToken() : noGithubToken,
-      Promise.all(hosts.map(async host => [host, await gitlabTokens.readTokenDetailed(host)] as const)),
+      Promise.all(hosts.map(async host => [host, await gitlabTokens.readTokenDetailed(host, readPluginToken)] as const)),
     ]);
     scope.check();
     const cacheKey = digest([scope.key, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
-    return requests.run({ scope, github: token, gitlab: new Map(gitlab), cacheKey, refresh }, async () => {
+    return requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, async () => {
       const result = await work();
-      scope.check();
+      scope.checkGithub();
+      if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
       return result;
     });
   }
@@ -117,7 +134,10 @@ export function createHostPullRequestReader(deps: {
       readToken: async () => active().github,
       readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
       rejectGitlabToken: host => { active(); gitlabTokens.rejectToken(host); },
-      fetchGitlab: (token, q) => fetchGitlabMrStatus(token, q, active().scope.fetchGitlab(`https://${q.host}`)),
+      fetchGitlab: (token, q) => {
+        const { scope, gitlabChecks } = active();
+        return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, gitlabChecks.get(q.host!)));
+      },
       fetchPr: (token, q) => fetchPrRemoteWithFallback(client(token, q), q, { shouldPreferRest: () => preferRest(token) }),
       fetchPrBatch: (token, queries) => fetchPrRemoteBatchWithFallback(queries, {
         executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
@@ -151,7 +171,8 @@ export function createHostPullRequestReader(deps: {
     };
     let prepared: { pages: Record<string, Connection>; observedAt: number } | undefined;
     return {
-      scope: db ? createHash('sha256').update(`${account!.userId}:${token}`).digest('hex') : transportKey,
+      scope: db ? createHash('sha256').update(`${account!.userId}:${token}`).digest('hex')
+        : digest([transportKey, scope.holdGeneration]),
       sourceDevice: deps.deviceId(),
       assertCurrent: async () => check(),
       status: async (pr, refresh) => (await statusService().getStatuses([pr], { refresh, waitForFresh: true }))[0]!,

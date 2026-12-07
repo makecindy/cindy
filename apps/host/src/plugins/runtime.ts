@@ -1324,20 +1324,36 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
   const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
+  const gitlabIdentity = createPluginLogicalIdentity(null, 'cindy-gitlab');
+  const gitlabConnection = 'gitlab_conn';
+  const readGitlabPlugin = () => {
+    if (!current()) return null;
+    const plugin = findInstalledGhostByIdentity(options.manager.listReadOnly(), gitlabIdentity);
+    if (!plugin?.enabled || plugin.approval?.state !== 'approved'
+      || suspended.has(installedGhostStoragePart(plugin))
+      || (!getAppCapabilities().canUseCindyAccountServices && ghostRequiresCindyAccount(plugin.manifest))
+      || !plugin.manifest.network?.connections?.some(declaration => declaration.key === gitlabConnection)) return null;
+    return plugin;
+  };
+  const readGitlabCredential = (host: string) => {
+    const plugin = readGitlabPlugin();
+    if (!plugin) return null;
+    const instance = installedGhostStoragePart(plugin);
+    const approvedRevision = revision(plugin);
+    const credential = authorization.connections.captureTokenByHost(instance, gitlabConnection, host);
+    if (!credential) return null;
+    return {
+      token: credential.token,
+      isCurrent() {
+        const current = readGitlabPlugin();
+        return !!current && installedGhostStoragePart(current) === instance
+          && revision(current) === approvedRevision && credential.isCurrent();
+      },
+    };
+  };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
-    readGitlabToken(host: string): string | null {
-      if (!current()) return null;
-      const identity = createPluginLogicalIdentity(null, 'cindy-gitlab');
-      const installed = findInstalledGhostByIdentity(options.manager.list(), identity);
-      if (!installed) return null;
-      const id = installedGhostStoragePart(installed);
-      const plugin = getGhost(id);
-      if (!plugin?.enabled || plugin.approval?.state !== 'approved'
-        || !identityLookup.isGhostAvailableForActiveSession(id)
-        || !plugin.manifest.network?.connections?.some(declaration => declaration.key === 'gitlab_conn')) return null;
-      return authorization.connections.resolveTokenByHost(id, 'gitlab_conn', host);
-    },
+    readGitlabCredential,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
       ghTokenSource.invalidate();

@@ -24,11 +24,13 @@ import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
+import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
 import { limitHostApiResponse, type createHostServerApi, type GithubRotationReceipt } from '../server-api.js';
 
 type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
 type Stamp = Context['owner'];
-type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'read' | 'write' | 'remove'>;
+type Credentials = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'read' | 'write' | 'remove'>
+  & Partial<Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'revision'>>;
 export interface GithubHostDeps {
   owner(): Stamp;
   isBoundaryPending(): boolean;
@@ -44,6 +46,7 @@ export interface GithubHostDeps {
   changed(owner: Stamp): void;
   deviceId?: () => string;
   readGitlabToken?: (host: string) => string | null;
+  readGitlabCredential?: (host: string) => { token: string; isCurrent(): boolean } | null;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -56,6 +59,17 @@ const githubPlugin = 'cindy-github';
 const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, githubPlugin)));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const sameOwner = (a: Stamp, b: Stamp) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+
+/** Match the bytes selected for this request to a cheap live file revision. */
+function readCredential(store: Credentials, key: string) {
+  const revision = store.revision?.(key);
+  const value = store.read(key);
+  const isCurrent = store.revision
+    ? () => store.revision!(key) === revision
+    : () => store.read(key) === value;
+  if (store.revision && !isCurrent()) throw new HostIpcOwnerScopeChangedError();
+  return { value, isCurrent };
+}
 
 function githubUrl(value: unknown, pathAllowed: RegExp): URL {
   const url = typeof value === 'string' && value.length <= 8192 ? URL.parse(value) : null;
@@ -222,25 +236,37 @@ export function createHostGithubService(deps: GithubHostDeps) {
         changed: () => { appAccessGeneration++; deps.changed(ctx.owner); },
         now: Date.now,
       });
-      return { read, store };
+      return { read, store, credentials, key: secretKey };
     }
 
-    async function readApp() {
+    async function readApp(attest?: (isCurrent: () => boolean) => void) {
       if (!secretKey) return null;
-      const { read, store } = await authorization();
+      const { read, store, credentials, key } = await authorization();
       check();
-      const raw = read();
+      const grant = attest ? readCredential(credentials, key) : undefined;
+      const raw = grant ? grant.value : read();
       if (!raw) return null;
       const value: unknown = JSON.parse(raw);
       if (!isGithubUserGrant(value)) throw new Error('GITHUB_INVALID_USER_GRANT');
-      if (value.expiresAt > Date.now() + 120_000) return value.accessToken;
+      const useGrant = () => {
+        if (grant) attest?.(grant.isCurrent);
+        return value.accessToken;
+      };
+      if (value.expiresAt > Date.now() + 120_000) return useGrant();
       // During hold, use an unexpired grant without touching the lock directory.
       if (deps.held() || hold !== deps.profileHoldGeneration()) {
-        if (value.expiresAt > Date.now()) return value.accessToken;
+        if (value.expiresAt > Date.now()) return useGrant();
         if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
         return null;
       }
-      return store.readToken();
+      const token = await store.readToken();
+      if (attest && token) {
+        const current = readCredential(credentials, key);
+        const row: unknown = current.value ? JSON.parse(current.value) : null;
+        if (!isGithubUserGrant(row) || row.accessToken !== token) throw new HostIpcOwnerScopeChangedError();
+        attest(current.isCurrent);
+      }
+      return token;
     }
 
     async function readGh(fresh = true) {
@@ -254,11 +280,23 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return result;
     }
 
-    async function readFallback() {
+    async function readFallback(attest?: (isCurrent: () => boolean) => void) {
       const credentials = await credentialsForProfile();
       check();
-      return credentials.read(ownerPrefix + ghostSecretStorageKey(githubInstance, 'github_pat'))
-        ?? credentials.read(ownerPrefix + ghostSecretStorageKey(githubPlugin, 'github_pat'));
+      for (const instance of [githubInstance, githubPlugin]) {
+        const key = ownerPrefix + ghostSecretStorageKey(instance, 'github_pat');
+        if (!attest) {
+          const token = credentials.read(key);
+          if (token !== null) return token;
+          continue;
+        }
+        const credential = readCredential(credentials, key);
+        if (credential.value !== null) {
+          attest(credential.isCurrent);
+          return credential.value;
+        }
+      }
+      return null;
     }
 
     const scopedFetch = (origin: string, maxBytes: number, checkAdmission: () => void, redirect: 'manual' | 'error' = 'error'): typeof fetch => async (input, init) => {
@@ -304,6 +342,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
   const pulls = createHostPullRequestReader({
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
+    readGitlabCredential: deps.readGitlabCredential,
     capture(ctx) {
       const op = admit(ctx);
       const generation = appAccessGeneration;
@@ -312,22 +351,40 @@ export function createHostGithubService(deps: GithubHostDeps) {
         if (generation !== appAccessGeneration) throw new HostIpcOwnerScopeChangedError();
       };
       const maxPullResponseBytes = 8 * 1024 * 1024;
+      let githubCredential: (() => boolean) | undefined;
+      const attestGithub = (isCurrent: () => boolean) => {
+        githubCredential = isCurrent;
+        addHostIpcReplyCheck(ctx, isCurrent);
+      };
+      const checkGithub = () => {
+        check();
+        if (githubCredential && !githubCredential()) throw new HostIpcOwnerScopeChangedError();
+      };
+      const unavailable = (error: unknown) => {
+        if (error instanceof HostIpcOwnerScopeChangedError) throw error;
+        return null;
+      };
       return {
         key: JSON.stringify([ctx.owner, op.base, generation]),
         held: deps.held(),
+        holdGeneration: deps.profileHoldGeneration(),
         check,
-        checkWrite() { check(); op.checkWrite(); },
+        checkGithub,
+        checkWrite() { checkGithub(); op.checkWrite(); },
         async readToken() {
           const gh = await op.readGh(false);
           if (gh.ok) return { ...gh, source: 'gh-cli' as const };
-          const app = (await op.readApp().catch(() => null))?.trim();
+          const app = (await op.readApp(attestGithub).catch(unavailable))?.trim();
           if (app) return { ok: true as const, token: app, source: 'github-app' as const };
-          const pat = (await op.readFallback().catch(() => null))?.trim();
+          const pat = (await op.readFallback(attestGithub).catch(unavailable))?.trim();
           return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;
         },
-        fetchGithub: op.scopedFetch(api, maxPullResponseBytes, check),
+        fetchGithub: op.scopedFetch(api, maxPullResponseBytes, checkGithub),
         // The shared GitLab helper follows same-origin redirects one hop at a time.
-        fetchGitlab: origin => op.scopedFetch(origin, maxPullResponseBytes, check, 'manual'),
+        fetchGitlab: (origin, isCurrent) => op.scopedFetch(origin, maxPullResponseBytes, () => {
+          check();
+          if (isCurrent && !isCurrent()) throw new HostIpcOwnerScopeChangedError();
+        }, 'manual'),
       };
     },
   });
