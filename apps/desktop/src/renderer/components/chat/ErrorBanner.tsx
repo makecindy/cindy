@@ -290,10 +290,15 @@ export function ErrorBanner({
   // 时两者会分叉,用当前值会误判来源。来源不明确(null)或非 xd 时不提供 Cindy
   // 充值入口；余额摘要仍可使用供应商通用提示。
   const isQuotaExhausted = isQuotaExhaustedErrorMessage(error);
+  const parsedRemoteError = parseAgentErrorCode(error);
+  const remoteErrorCode = parsedRemoteError?.code;
+  const autoReviewQuotaExhausted = remoteErrorCode === 'AUTO_REVIEW_UNAVAILABLE'
+    && isQuotaExhaustedErrorMessage(parsedRemoteError?.fallback ?? '');
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
-    isQuotaExhausted;
+    isQuotaExhausted &&
+    !autoReviewQuotaExhausted;
   const { providers: errorProviders, refetch: refreshErrorProviders } = useProviders();
   const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === normalizedProviderId);
   const independentOpenAiAccount = selectedOpenAiAccount?.auth.native === 'codex';
@@ -375,13 +380,9 @@ export function ErrorBanner({
         : errorReasonI18nKey
           ? t(errorReasonI18nKey)
           : undefined;
-  const parsedRemoteError = parseAgentErrorCode(error);
-  const remoteErrorCode = parsedRemoteError?.code;
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   // A quota-exhaustion reason must not keep the generic "switch to Full access"
   // guidance: that mode cannot restore the review gateway's quota.
-  const autoReviewQuotaExhausted = remoteErrorCode === 'AUTO_REVIEW_UNAVAILABLE'
-    && isQuotaExhaustedErrorMessage(parsedRemoteError?.fallback ?? '');
   const remoteErrorKey = (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource, autoReviewQuotaExhausted);
   const remoteGuidance = remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined;
   const terminalRateLimitRetryProgress = parseTerminalRateLimitRetryProgress(error, errorReason);
@@ -807,7 +808,7 @@ export function ErrorBanner({
                 : t('chat.errorBanner.switchClaudeSubscription')}
             </Button>
           )}
-          {isGatewayQuotaExhausted && !autoReviewQuotaExhausted && onViewBalance && (
+          {isGatewayQuotaExhausted && onViewBalance && (
             // 与「切换到 Claude.ai 并重试」同一档低打扰内联恢复动作:不弹窗、不抢焦点。
             <Button
               size="sm"
