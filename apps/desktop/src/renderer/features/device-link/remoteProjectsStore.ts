@@ -188,6 +188,7 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
 
 type SnoozeFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'>;
 type SnoozeObservation = SnoozeFields | 'membership-conflict';
+type SnoozeEvidence = SnoozeObservation | 'mixed';
 type SnoozeFence = {
   deviceId: string;
   sessionId: string;
@@ -196,7 +197,8 @@ type SnoozeFence = {
   state: 'pending' | 'conflicted' | 'ready' | 'reconciling' | 'settled' | 'superseded';
   writeFinished: boolean;
   expected?: SnoozeFields;
-  observation?: SnoozeObservation | 'mixed';
+  observation?: SnoozeEvidence;
+  unconfirmedOnFailure?: SnoozeEvidence;
 };
 const snoozeFences = new Set<SnoozeFence>();
 const pendingSnoozeSnapshots = new Set<{
@@ -214,14 +216,18 @@ function sameSnooze(a: SnoozeObservation, b: SnoozeObservation): boolean {
   return a.snoozedUntil === b.snoozedUntil && (a.snoozedAt ?? null) === (b.snoozedAt ?? null);
 }
 
-function recordSnoozeObservation(receipt: SnoozeFence, observed: NonNullable<SnoozeFence['observation']>): void {
-  const previous = receipt.observation;
-  if (previous === 'mixed') return;
-  receipt.observation = !previous || (observed !== 'mixed' && sameSnooze(previous, observed))
-    ? observed : 'mixed';
+function mergeSnoozeEvidence(previous: SnoozeEvidence | undefined, observed: SnoozeEvidence): SnoozeEvidence {
+  if (previous === undefined) return observed;
+  return previous !== 'mixed' && observed !== 'mixed' && sameSnooze(previous, observed)
+    ? previous : 'mixed';
 }
 
-function hasSnoozeConflict(observed: SnoozeFence['observation'], expected: SnoozeFields): boolean {
+function recordSnoozeObservation(receipt: SnoozeFence, observed: SnoozeEvidence): void {
+  receipt.observation = mergeSnoozeEvidence(receipt.observation, observed);
+  receipt.unconfirmedOnFailure = mergeSnoozeEvidence(receipt.unconfirmedOnFailure, observed);
+}
+
+function hasSnoozeConflict(observed: SnoozeEvidence | undefined, expected: SnoozeFields): boolean {
   return observed !== undefined && (observed === 'mixed' || !sameSnooze(observed, expected));
 }
 
@@ -294,11 +300,12 @@ async function reconcileSnooze(fence: SnoozeFence): Promise<void> {
   // Neither dispatch order nor arrival order can date an overlapping observation.
   const { deviceId, sessionId } = fence;
   fence.state = 'reconciling';
-  // This read covers existing observations and supersedes older confirmations.
+  // This read takes over failure cleanup for observations already seen, but
+  // cannot stand in for a read after a still-pending write succeeds.
   for (const receipt of snoozeFences) {
     if (receipt === fence || receipt.deviceId !== deviceId || receipt.sessionId !== sessionId) continue;
     if (receipt.state === 'reconciling') receipt.state = 'superseded';
-    else if (isUnacknowledgedSnooze(receipt, deviceId, sessionId)) receipt.observation = undefined;
+    else if (isUnacknowledgedSnooze(receipt, deviceId, sessionId)) receipt.unconfirmedOnFailure = undefined;
   }
   const channel = 'local-db:sessions:get';
   try {
@@ -1864,7 +1871,7 @@ const actions = {
       release: () => {
         const failed = isUnacknowledgedSnooze(receipt, deviceId, sessionId);
         receipt.writeFinished = true;
-        const observed = receipt.observation;
+        const observed = receipt.unconfirmedOnFailure;
         if (failed && observed) {
           let pending = false;
           for (const next of snoozeFences) {

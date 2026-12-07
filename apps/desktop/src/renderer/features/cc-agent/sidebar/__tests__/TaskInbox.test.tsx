@@ -1273,6 +1273,64 @@ describe('clearing Pending', () => {
     expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(writes.newer);
   });
 
+  it.each([
+    'older GET returns first', 'older GET returns last', 'older GET fails', 'newer reply agrees',
+  ] as const)('keeps list evidence for both overlapping snooze receipts (%s)', async (order) => {
+    const awake = { snoozedUntil: null, snoozedAt: null };
+    const first = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    const second = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
+    const row = task('two-conflicted-receipts', {
+      model: 'test', agentKind: 'cc', workingDir: null,
+      createdAt: first.snoozedAt, updatedAt: first.snoozedAt, ...awake,
+    });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find((session) => session.id === row.id);
+    const header = renderHook(() => useSessionSnooze(mirror()!)).result;
+    const sidebar = renderHook(() => useSessionSnooze(mirror()!)).result;
+    const earlier = Promise.withResolvers<typeof first>();
+    const later = Promise.withResolvers<typeof second>();
+    const list = Promise.withResolvers<Session[]>();
+    const firstDetail = Promise.withResolvers<Session>();
+    const secondDetail = Promise.withResolvers<Session>();
+    const readDetail = vi.fn<() => Promise<Session>>()
+      .mockReturnValueOnce(firstDetail.promise).mockReturnValueOnce(secondDetail.promise);
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get') return readDetail();
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    }) } });
+    patchMeta.mockImplementationOnce(() => earlier.promise).mockImplementationOnce(() => later.promise);
+    try {
+      let firstWrite!: Promise<void>;
+      let secondWrite!: Promise<void>;
+      act(() => {
+        firstWrite = header.current.snooze(first.snoozedUntil);
+        secondWrite = sidebar.current.snooze(second.snoozedUntil);
+      });
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio');
+      const agrees = order === 'newer reply agrees';
+      list.resolve([{ ...row, ...(agrees ? second : awake) }]);
+      expect(await refresh).toBe('ok');
+      expect(readDetail).not.toHaveBeenCalled();
+      await act(async () => { earlier.resolve(first); await firstWrite; });
+      expect(mirror()).toMatchObject(first);
+      expect(readDetail).toHaveBeenCalledTimes(1);
+      const finishOlderRead = () => act(async () => {
+        if (order === 'older GET fails') firstDetail.reject(new Error('NOT_CONNECTED'));
+        else firstDetail.resolve({ ...row, ...first });
+      });
+      if (order === 'older GET returns first' || order === 'older GET fails') await finishOlderRead();
+      await act(async () => { later.resolve(second); await secondWrite; });
+      expect(mirror()).toMatchObject(second);
+      expect(readDetail).toHaveBeenCalledTimes(agrees ? 1 : 2);
+      if (!agrees) await act(async () => { secondDetail.resolve(row); });
+      if (order === 'older GET returns last' || agrees) await finishOlderRead();
+      expect(mirror()).toMatchObject(agrees ? second : awake);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Unit regression (PR #15428, r4819489342): the first write is pushed but
   // the second succeeds without a push. A later wake still wins during the GET.
   it.each([
