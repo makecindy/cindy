@@ -10,7 +10,7 @@ import { extractIpcError } from '../../shared/ipcError.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 import { type AgentPluginUninstallRequest, pluginUninstallConfirmationSchema } from '../cindy-brain/agentPluginUninstall.js';
-import { catalogItem } from '../plugin-market/agentTools.js';
+import { catalogItem } from '../plugin-market/agentCatalogItem.js';
 
 export type PluginAgentTarget = { ghostId: string; namespace: string | null };
 type ConfirmAgentWrite = (signal: AbortSignal, uninstallTarget?: PluginUninstallConfirmation) => Promise<boolean>;
