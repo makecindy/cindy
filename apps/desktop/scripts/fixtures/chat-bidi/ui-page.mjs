@@ -68,9 +68,10 @@ export default {
         { name: 'superpowers:writing-plans', token: '/superpowers:writing-plans', list: false },
         { name: 'hello—world', token: '/hello—world', list: false },
         { name: 'hello?world', token: '/hello?world', list: false },
+        { name: 'build🚀fast', token: '/build🚀fast', list: false },
         { name: 'writing-plans', token: '/skill:writing-plans', list: true },
         { name: '中文(写作)', token: '/中文(写作)', list: true },
-        { name: 'team:review', token: '/team:review', list: false, buddyLabel: 'Alex:review' },
+        { name: 'team:review', token: '/team:review', list: false, buddyLabel: 'Jill Doe:review' },
       ]) {
         const result = await editor.evaluate((root, { name, token, list, buddyLabel }) => {
           const instance = root.editor;
@@ -114,7 +115,7 @@ export default {
             rects, copied: clipboard.getData('text/plain'),
             displayed: pillFragments().map(fragment => fragment.textContent).join('') };
         }, { name, token, list, buddyLabel });
-        if (buddyLabel) assert.equal(result.displayed, `/${buddyLabel}`);
+        if (buddyLabel) assert.equal(result.displayed.replaceAll('\u00a0', ' '), `/${buddyLabel}`);
         assert.ok(result.pillWidth < result.paragraphWidth, `${token} must fit on a fresh line: ${JSON.stringify(result)}`);
         assert.ok(result.rects.length > 0, `${token} must stay visible: ${JSON.stringify(result)}`);
         assert.ok(Math.max(...result.rects.map(rect => rect.top)) < Math.min(...result.rects.map(rect => rect.bottom)),

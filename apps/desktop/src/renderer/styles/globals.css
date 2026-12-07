@@ -986,8 +986,8 @@ html:lang(ko) {
 /* 只连接同一命令的相邻片段，生成字符不进入草稿或复制文本。 */
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start))::after,
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix)::after,
-.ProseMirror .slash-cmd-join-punctuation::before,
-.ProseMirror .slash-cmd-join-punctuation::after {
+.ProseMirror .slash-cmd-join-separator::before,
+.ProseMirror .slash-cmd-join-separator::after {
   content: '\2060';
 }
 .ProseMirror .slash-cmd-pill + .slash-cmd-pill:not(.slash-cmd-start),

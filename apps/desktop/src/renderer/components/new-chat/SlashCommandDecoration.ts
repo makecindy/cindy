@@ -119,6 +119,9 @@ function slashPillAttrs(command: SlashCommandRosterItem): Record<string, string>
   };
 }
 
+// Keep separators and joined emoji sequences together without changing the draft.
+const SLASH_PILL_SEPARATORS = /[\s\p{P}\p{S}][\p{M}\p{Emoji_Modifier}]*(?:\u200d[\p{S}][\p{M}\p{Emoji_Modifier}]*)*/gu;
+
 function buildDecorations(doc: PMNode, commands: SlashCommandRoster): DecorationSet {
   const matches = findSlashCommandMatches(doc, commands);
   if (matches.length === 0) return DecorationSet.empty;
@@ -146,7 +149,16 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
           Decoration.widget(match.from + 1 + buddyPrefixLength, (view) => {
             const label = view.dom.ownerDocument.createElement('span');
             label.className = 'slash-cmd-pill slash-cmd-buddy-label';
-            label.textContent = labelPrefix;
+            let offset = 0;
+            for (const separator of labelPrefix.matchAll(SLASH_PILL_SEPARATORS)) {
+              label.append(labelPrefix.slice(offset, separator.index));
+              const span = label.ownerDocument.createElement('span');
+              span.className = 'slash-cmd-join-separator';
+              span.textContent = separator[0].replaceAll(' ', '\u00a0');
+              label.append(span);
+              offset = separator.index + separator[0].length;
+            }
+            label.append(labelPrefix.slice(offset));
             return label;
           }, { side: -1, ignoreSelection: true, key: labelPrefix }),
         );
@@ -156,14 +168,12 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
     // Other inline decorations can split one command into multiple DOM spans.
     // Mark its first character so CSS can join only fragments of this instance.
     decorations.push(Decoration.inline(match.from, match.from + 1, { class: 'slash-cmd-start' }));
-    // Punctuation can introduce line breaks inside a name. Keep combining
-    // marks with their punctuation while adding only view decorations.
-    for (const punctuation of token.matchAll(/\p{P}\p{M}*/gu)) {
-      const index = punctuation.index;
-      if (index === undefined || index < 1 + prefixLength) continue;
+    for (const separator of token.matchAll(SLASH_PILL_SEPARATORS)) {
+      const index = separator.index;
+      if (index < 1 + prefixLength) continue;
       decorations.push(
-        Decoration.inline(match.from + index, match.from + index + punctuation[0].length, {
-          class: 'slash-cmd-join-punctuation',
+        Decoration.inline(match.from + index, match.from + index + separator[0].length, {
+          class: 'slash-cmd-join-separator',
         }),
       );
     }
