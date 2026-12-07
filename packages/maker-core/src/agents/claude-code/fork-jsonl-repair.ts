@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 
 import { findClaudeSessionJsonl, resolveClaudeProjectsRoot } from './claude-projects-fs.js';
@@ -294,39 +295,43 @@ export function repairForkedClaudeJsonlText(text: string): Omit<RepairForkedClau
   };
 }
 
-function backupTimestamp(): string {
-  return new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', '');
-}
-
-/**
- * 为会话 jsonl 创建 `.bak.<timestamp>` 备份(写不进就换个后缀重试)。
- * fork 修复与 jsonl-tool-id-normalize 共用同一份备份语义。
- */
+/** Publish one complete snapshot per distinct version of this transcript. */
 export async function createClaudeJsonlBackup(
   filePath: string,
-  original: string,
-  mode?: number,
+  original: Buffer,
+  mode: number,
 ): Promise<string> {
+  const digest = createHash('sha256').update(original).digest('hex');
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const suffix = `${backupTimestamp()}${attempt === 0 ? '' : `-${attempt}`}`;
-    const backupPath = `${filePath}.bak.${suffix}`;
+    const backupPath = `${filePath}.bak.${digest}${attempt === 0 ? '' : `-${attempt}`}`;
     try {
-      // mode 沿用源文件权限(转录可能 0600,备份不应变 0644 暴露给同机用户)。
-      await fs.writeFile(backupPath, original, {
-        encoding: 'utf8',
-        flag: 'wx',
-        ...(mode !== undefined ? { mode } : {}),
-      });
-      // writeFile 的 mode 受进程 umask 影响,创建后 chmod 才能真正还原权限
-      // (codex-connector review: Apply chmod after creating transcript copies)。
-      if (mode !== undefined) await fs.chmod(backupPath, mode).catch(() => undefined);
-      return backupPath;
+      const stat = await fs.lstat(backupPath);
+      if (
+        stat.isFile() &&
+        stat.size === original.length &&
+        (stat.mode & 0o777) === mode &&
+        (await fs.readFile(backupPath)).equals(original)
+      ) {
+        return backupPath;
+      }
+      // Preserve an unrelated, damaged or differently permissioned file at this path.
+      continue;
     } catch (error) {
-      if (isRecord(error) && error.code === 'EEXIST') continue;
-      throw error;
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+    }
+
+    const tmpPath = `${filePath}.backup-${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmpPath, original, { flag: 'wx', mode });
+      await fs.chmod(tmpPath, mode);
+      // Concurrent writers for this digest publish identical, complete bytes.
+      await fs.rename(tmpPath, backupPath);
+      return backupPath;
+    } finally {
+      await fs.rm(tmpPath, { force: true });
     }
   }
-  throw new Error(`Unable to create unique Claude JSONL backup for ${filePath}`);
+  throw new Error(`Unable to create Claude JSONL backup for ${filePath}`);
 }
 
 export async function repairForkedClaudeSessionJsonl(
@@ -337,8 +342,8 @@ export async function repairForkedClaudeSessionJsonl(
   if (!filePath) {
     throw new Error(`Claude session JSONL ${options.sessionId} not found under ${projectsRoot}`);
   }
-  const original = await fs.readFile(filePath, 'utf8');
-  const repaired = repairForkedClaudeJsonlText(original);
+  const original = await fs.readFile(filePath);
+  const repaired = repairForkedClaudeJsonlText(original.toString('utf8'));
   let backupPath: string | undefined;
 
   if (repaired.changed) {

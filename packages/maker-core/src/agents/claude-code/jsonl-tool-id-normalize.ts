@@ -624,14 +624,14 @@ export interface NormalizeClaudeSessionJsonlToolIdsResult
 }
 
 /**
- * 文件级归一化:有改动时先备份(`.bak.<timestamp>`)再 tmp+rename 原子替换;
+ * 文件级归一化:有改动时先备份(`.bak.<sha256>`)再 tmp+rename 原子替换;
  * 无改动 / 预扫跳过时不触碰文件(连备份也不留)。
  */
 export async function normalizeClaudeSessionJsonlToolIds(
   filePath: string,
 ): Promise<NormalizeClaudeSessionJsonlToolIdsResult> {
-  const original = await fs.readFile(filePath, 'utf8');
-  const normalized = normalizeClaudeJsonlToolIdsText(original);
+  const original = await fs.readFile(filePath);
+  const normalized = normalizeClaudeJsonlToolIdsText(original.toString('utf8'));
   let backupPath: string | undefined;
   // rename 降级失败时从 .bak 备份恢复成功 → 归一化未生效但转录仍在(见下)。
   let recoveredFromBackup = false;
@@ -682,7 +682,7 @@ export async function normalizeClaudeSessionJsonlToolIds(
           }
           if (!recoveredFromBackup) {
             await fs
-              .writeFile(filePath, original, { encoding: 'utf8', mode: originalMode })
+              .writeFile(filePath, original, { mode: originalMode })
               .catch(() => undefined);
             await fs.chmod(filePath, originalMode).catch(() => undefined);
             throw fallbackErr;
