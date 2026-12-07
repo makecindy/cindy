@@ -29,7 +29,6 @@ import {
 import {
   isProjectImage,
   isProjectImageDraft,
-  parseProjectIconReadOptions,
   resolveProjectIcon,
 } from '@cindy/maker-shared/project-alias-sync';
 import { readProjectIcons, setProjectIcon } from './projectIconStore.js';
@@ -410,10 +409,7 @@ export async function readProjectIconImage(input: unknown): Promise<string | nul
     throwIpcError('INVALID_PARAMS', 'Invalid project identity');
   const icon = resolveProjectIcon(snapshot, body.projectKey);
   if (!isProjectImage(icon)) return null;
-  const iconOptions = parseProjectIconReadOptions(body);
-  const result = iconOptions
-    ? await readProjectIconBytes(icon, iconOptions)
-    : await readProjectIconBytes(icon);
+  const result = await readProjectIconBytes(icon);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||

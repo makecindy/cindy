@@ -59,7 +59,7 @@ test('the Host fetches project icon websites through its own outbound transport'
   assert.equal(decision.upstream, 'https://203.0.113.9');
 });
 
-test('the Host delivers compact WebP project icons on opt-in while preserving default PNG', async t => {
+test('the Host delivers compact automatic project icons on opt-in while preserving manual PNG bytes', async t => {
   t = lifoCleanup(t);
   const { getSharp } = await import('../../desktop/src/main/utils/lazySharp.js');
   const { readProjectIconImage } = await import('../../desktop/src/main/projectInfoCore.js');
@@ -118,15 +118,9 @@ test('the Host delivers compact WebP project icons on opt-in while preserving de
   assert.equal(autoMeta.height, 96);
   assert.ok(autoWebp.image.length < autoPng.image.length, '96px WebP must be smaller than 256px PNG');
 
-  // Manual project icon image: default PNG vs opt-in 96px WebP
   const blobUrl = await importProjectIcon(`data:image/png;base64,${png256.toString('base64')}`, projectKey, () => {});
   await setProjectIcon(projectKey, blobUrl, () => {});
   const manualPng = await readProjectIconImage({ projectKey });
   assert.ok(manualPng?.startsWith('data:image/png;base64,'), 'default icon-image stays PNG');
-  const manualWebp = await readProjectIconImage({ projectKey, format: 'webp', maxSize: 96 });
-  assert.ok(manualWebp?.startsWith('data:image/webp;base64,'), 'opt-in icon-image returns WebP');
-  const manualMeta = await sharp(Buffer.from(manualWebp.slice('data:image/webp;base64,'.length), 'base64')).metadata();
-  assert.equal(manualMeta.format, 'webp');
-  assert.equal(manualMeta.width, 96);
-  assert.equal(manualMeta.height, 96);
+  assert.equal(await readProjectIconImage({ projectKey, format: 'webp', maxSize: 96 }), manualPng);
 });
