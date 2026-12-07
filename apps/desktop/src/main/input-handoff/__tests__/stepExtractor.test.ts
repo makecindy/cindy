@@ -92,6 +92,30 @@ describe('extractStep', () => {
     expect(step.source.warning).toBe(warning);
   });
 
+  // 2026-12-07 owner decision: the card asks for what the window shows. A field scrolled out of view next to a shown
+  // one is the rest of that form; a box of another form out of view (a footer newsletter) is not asked for.
+  it('asks for the fields in view and the rest of their form, not another form out of view', () => {
+    const page = (fields: NativeAxNode[]) => extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      ...fields,
+    ]));
+    const step = page([
+      node('0.1', 'AXTextField', { title: 'Email', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+      node('0.3', 'AXButton', { title: 'Sign in', frame: [100, 900, 120, 0] }),
+      node('0.4', 'AXLink', { title: 'Privacy', frame: [100, 900, 120, 0] }),
+      node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+      node('0.6', 'AXButton', { title: 'Send', frame: [420, 900, 80, 0] }),
+    ]);
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email', 'Password']);
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
+    // Still bound, so a re-read before typing compares the whole page.
+    expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(3);
+    // Nothing in view (the page scrolled past the form): the whole form is asked for.
+    const scrolled = page([node('0.1', 'AXTextField', { title: 'Email', frame: [100, 900, 300, 0] })]);
+    expect(scrolled.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email']);
+  });
+
   it('never exposes a silently truncated form as a complete step', () => {
     const nodes = Array.from({ length: 41 }, (_, i) => node(String(i), 'AXTextField', { title: `Key ${i}` }));
     for (const input of [snapshot(nodes, { bundleId: 'x' }), snapshot(nodes.slice(0, 2), { bundleId: 'x', truncated: true })]) {
@@ -362,7 +386,8 @@ describe('logical field plans', () => {
 
     it('asks only for the planned fields and confirms with that form\'s own button', () => {
       const step = page();
-      expect(step.shown.map((c) => c.kind === 'text' && c.contentType)).toEqual(['username', 'password', 'text']);
+      // The newsletter box is out of view and belongs to another form: never asked for.
+      expect(step.shown.map((c) => c.kind === 'text' && c.contentType)).toEqual(['username', 'password']);
       expect(applyFieldPlan(step, plan)).toBe(true);
       expect(step.shown).toMatchObject([
         { kind: 'text', label: 'Account username', contentType: 'username' },

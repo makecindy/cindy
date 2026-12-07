@@ -196,10 +196,10 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     : result.failure === 'screen_locked'
       ? SCREEN_LOCKED_NEXT
     : result.fieldPlanUnmatched
-      ? 'The fields you named did not match the fields on the window one to one (a label differed, fit two fields, '
-        + 'or left out a field of the same form), so the user was shown a screenshot instead of those fields. '
-        + 'Do not retry automatically: tell the user, and if they want to try again, take a fresh snapshot and name '
-        + 'each field by its exact label, or leave fields out to show the window\'s own fields.'
+      ? 'The fields you named did not match the window one to one (a label fit none or two fields, or a field of the '
+        + 'same form was left out), so the user was shown the window\'s own fields instead. The handoff did not complete. '
+        + 'Do not retry it automatically; check the screen yourself and tell the user what is still needed. If you ask '
+        + 'again, fields are optional: leave them out to show the window\'s own fields.'
     : result.failure === 'timeout'
       ? `The user did not finish before the request timed out${result.shown ? ` (the card offered: ${shownWords[result.shown]})` : ''}. `
         + 'Check the screen yourself before relying on it. Do not retry automatically; tell the user what is still needed.'
@@ -211,7 +211,6 @@ const shownWords: Record<NonNullable<HandoffResult['shown']>, string> = {
   form: 'a form of the fields to fill',
   picture: 'a screenshot of the window to tap and type on',
   qr: 'a QR code to scan',
-  window: 'signing in on the window itself, through a live view from another device',
   code: 'a sign-in code to use on their own device',
   nothing: 'nothing left to type',
 };

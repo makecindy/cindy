@@ -88,9 +88,9 @@ export interface HandoffResult {
   scanned?: true;
   /**
    * What the card last offered the owner while it waited, so an unanswered request says where it stood:
-   * a form of fields, a screenshot, a code to scan, a sign-in on the window itself, a sign-in code, or nothing.
+   * a form of fields, a screenshot, a code to scan, a sign-in code, or nothing.
    */
-  shown?: 'form' | 'picture' | 'qr' | 'window' | 'code' | 'nothing';
+  shown?: 'form' | 'picture' | 'qr' | 'code' | 'nothing';
   /** The agent's fields could not be matched to the page one to one, so the owner got no form of them. */
   fieldPlanUnmatched?: true;
   /** The owner opened the live view of the window from another device. */
@@ -139,7 +139,6 @@ const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 function shownOf(snapshot: InputHandoffSnapshot): NonNullable<HandoffResult['shown']> {
   if (snapshot.qr) return 'qr';
   if (snapshot.picture) return 'picture';
-  if (snapshot.directSignIn && !snapshot.preferRemoteForm) return 'window';
   if (snapshot.deviceCode) return 'code';
   return snapshot.controls.some((control) => control.kind === 'text') ? 'form' : 'nothing';
 }
@@ -447,9 +446,9 @@ export class InputHandoffSession {
       ...(picture ? { picture: true as const } : {}),
       ...(this.liveViewOffered() ? { liveView: true as const } : {}),
       ...(this.directSignInOffered() ? { directSignIn: true as const } : {}),
-      // The agent named the fields: from another device the owner answers in the form, step after step
-      // (a code after the password too), not on a picture of the window.
-      ...(this.directSignInOffered() && this.options.fields?.length ? { preferRemoteForm: true as const } : {}),
+      // From another device the owner answers a sign-in in the form, step after step (a code after the password too);
+      // the live view of the window stays a way in, not the first one.
+      ...(this.directSignInOffered() ? { preferRemoteForm: true as const } : {}),
       ...(!picture && !qr && this.phase === 'ready' && step?.deviceCode ? { deviceCode: { ...step.deviceCode } } : {}),
       ...(qr ? { qr } : {}),
     };
@@ -1512,16 +1511,15 @@ export class InputHandoffSession {
       this.fieldPlanSurface ??= surface;
       if (surface === this.fieldPlanSurface && applyFieldPlan(step, this.options.fields)) {
         // Keep the same logical fields through validation errors and repeated reads.
-      } else if (this.submissions === 0 && !this.directSignInOffered()) {
-        // Rejecting the plan must not discard the page's verified source or
-        // leave picture input unprotected while later AX reads are unavailable.
-        this.fieldPlanUnmatched = true;
-        this.unreadablePage = { source: step.source, url: step.url, signIn: step.signIn };
-        this.guardSignInPage(this.unreadablePage);
-        throw new Error('Field plan no longer matches the screen');
+        this.fieldPlanUnmatched = false;
       } else {
-        // The owner can advance on the original window without submitting our form.
-        this.fieldPlanRetired = true;
+        // The plan only names and joins fields: when it does not fit, the owner gets the window's own fields, as with
+        // no plan, never a screenshot. The agent learns from the result that its names did not fit (only before
+        // anything was answered: a page that moved on is no mismatch).
+        if (this.submissions === 0) this.fieldPlanUnmatched = true;
+        // Until the card has asked, the page may still be drawing its form and a later read may fit. From then on the
+        // plan is retired, so the card's fields cannot switch between the two while the owner answers.
+        if (this.asked || this.submissions > 0) this.fieldPlanRetired = true;
       }
     }
     // A browser builds its page for accessibility only when asked, and the next read sees it.

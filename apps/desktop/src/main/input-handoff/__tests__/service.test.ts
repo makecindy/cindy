@@ -396,7 +396,7 @@ describe('代输入 continuation for the agent', () => {
       status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'picture', fieldPlanUnmatched: true, liveViewOpened: true,
     });
     expect(unmatched).toContain('failure=timeout shown=picture fields=unmatched live_view=opened');
-    expect(unmatched).toContain('did not match the fields on the window one to one');
+    expect(unmatched).toContain('so the user was shown the window\'s own fields instead');
     const waited = buildInputHandoffContinuation({ status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout', shown: 'form' });
     expect(waited).toContain('shown=form');
     expect(waited).toContain('did not finish before the request timed out (the card offered: a form of the fields to fill)');

@@ -119,7 +119,7 @@ function answer(step: InputHandoffSnapshot) {
 describe('代输入 secrets', () => {
   // Unit/security: rejecting a form or field plan must not discard its known URL.
   // Exercise the actual page-read taint before capture and after picture typing.
-  it.each(['capacity', 'truncated', 'plan-mismatch', 'plan-ambiguous'])('protects the page when %s forces picture input', async (reason) => {
+  it.each(['capacity', 'truncated'])('protects the page when %s forces picture input', async (reason) => {
     clearSecretPages();
     const page = loginPage('--remote-debugging-port=9222');
     const url = 'https://login.example.com/signin';
@@ -173,6 +173,39 @@ describe('代输入 secrets', () => {
       // The receipt says the agent's fields were not matched and the owner was answering on a picture.
       expect(finished[0]).toMatchObject({ shown: 'picture' });
       expect(finished[0].fieldPlanUnmatched).toBe(rejectedPlan ? true : undefined);
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
+  // 2026-12-07 owner decision: the agent's field plan only names and joins fields. One that does not fit the page
+  // used to turn the card into a screenshot; the owner now gets the page's own fields, and the agent is told.
+  it.each(['plan-mismatch', 'plan-ambiguous'])('shows the page\'s own fields when a %s plan does not fit', async (reason) => {
+    clearSecretPages();
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if (!('error' in raw) && reason === 'plan-ambiguous') raw.nodes[2].title = 'Email';
+      return raw;
+    };
+    const { session, latest, finished } = start(page.driver, (target) => markSecretEntered(target.url), [
+      { label: 'Account', contentType: 'username', targets: [{ label: reason === 'plan-mismatch' ? 'Missing label' : 'Email' }] },
+      { label: 'Secret', contentType: 'password', targets: [{ label: 'Password' }] },
+    ]);
+    try {
+      await session.start();
+      const step = latest();
+      expect(step).toMatchObject({ phase: 'ready' });
+      expect(step.picture).toBeUndefined();
+      expect(step.controls.filter((c) => c.kind === 'text').map((c) => c.kind === 'text' && c.label)).toEqual(reason === 'plan-mismatch' ? ['Email', 'Password'] : ['Email', 'Email']);
+      // A sign-in page stays covered from the agent's page reads.
+      expect(isSecretPage('https://login.example.com/signin')).toBe(true);
+      await session.submit(answer(step));
+      expect(page.acts.filter((act) => act.kind === 'text')).toHaveLength(2);
+      session.cancel();
+      expect(finished[0]).toMatchObject({ fieldPlanUnmatched: true });
     } finally {
       session.cancel();
       clearSecretPages();
