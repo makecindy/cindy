@@ -29,8 +29,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
-import { observePluginUsageForegroundInput } from './cindy-brain/index.js';
-import { installPluginUsageForegroundInput } from './plugin-usage/foregroundInput.js';
+import { bindPluginUsageForegroundInput } from './cindy-brain/index.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { isAppContentWindow, markAppContentWindow } from './windowFocusClassifier.js';
 import {
@@ -328,7 +327,7 @@ function createSecondaryBrowserWindow(
     },
   });
   markAppContentWindow(win);
-  installPluginUsageForegroundInput(win, observePluginUsageForegroundInput);
+  bindPluginUsageForegroundInput(win);
   installWindowHiddenBroadcast(win);
   installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);

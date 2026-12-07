@@ -794,9 +794,12 @@ import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import {
   capturePluginUsageOperationReporter,
   currentPluginUsageService,
+  initializePluginUsageForegroundAdmission,
   invalidatePluginUsageEnabledSample,
   sampleEnabledPluginsOnForegroundInput,
+  shouldSamplePluginUsageForegroundInput,
 } from '../plugin-usage/current.js';
+import { installPluginUsageForegroundInput } from '../plugin-usage/foregroundInput.js';
 import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { PluginInvocations, type InvocationSource, type PluginInvocationObserver } from '../plugin-usage/invocations.js';
@@ -4621,7 +4624,12 @@ function captureManagedPluginOperation(ghost: InstalledGhost) {
   return (fact: PluginUsageOperationFact) => report(identity, fact);
 }
 
-export function observePluginUsageForegroundInput(): void {
+export function bindPluginUsageForegroundInput(win: BrowserWindow): void {
+  initializePluginUsageForegroundAdmission();
+  installPluginUsageForegroundInput(win, observePluginUsageForegroundInput, shouldSamplePluginUsageForegroundInput);
+}
+
+function observePluginUsageForegroundInput(): void {
   sampleEnabledPluginsOnForegroundInput(async current => {
     const ghosts = await listAvailableGhostsAsync();
     if (!current()) return [];

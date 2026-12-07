@@ -47,7 +47,7 @@ export class PluginUsageOperations {
   private failures = 0;
   private nextSendAt = 0;
   private enabledSampleRevision = 0;
-  private enabledSample?: { day: string; revision: number; admission: number };
+  private enabledSample?: { day: number; revision: number };
 
   constructor(private readonly deps: {
     scope(): string | null;
@@ -77,16 +77,19 @@ export class PluginUsageOperations {
     this.enabledSampleRevision++;
   }
 
+  needsEnabledSample(at = this.deps.now()): boolean {
+    return this.enabledSample?.day !== Math.floor(at / DAY_MS) ||
+      this.enabledSample.revision !== this.enabledSampleRevision;
+  }
+
   /** Only the trusted foreground-input listener calls this. */
-  observeForegroundInput(readEnabled: (current: () => boolean) => Promise<PluginUsageIdentity[]>): void {
+  observeForegroundInput(readEnabled: (current: () => boolean) => Promise<PluginUsageIdentity[]>): boolean {
     const admission = this.admit();
-    if (admission === null) return;
+    if (admission === null) return false;
     const at = this.deps.now();
-    const day = utcDay(at);
+    if (!this.needsEnabledSample(at)) return true;
     const revision = this.enabledSampleRevision;
-    const previous = this.enabledSample;
-    if (previous?.admission === admission && previous.revision === revision && previous.day === day) return;
-    const sample = { day, revision, admission };
+    const sample = { day: Math.floor(at / DAY_MS), revision };
     this.enabledSample = sample;
     const current = () => this.enabledSample === sample && this.enabledSampleRevision === revision && this.admit() === admission;
     void Promise.resolve().then(() => current() ? readEnabled(current) : []).then(identities => {
@@ -95,6 +98,7 @@ export class PluginUsageOperations {
     }).catch(() => {
       if (this.enabledSample === sample) this.enabledSample = undefined;
     });
+    return true;
   }
 
   add(admission: number, target: PluginUsageReportTarget, releaseId: string, at: number, fact: PluginUsageOperationFact): void {

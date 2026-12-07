@@ -26,6 +26,7 @@ interface ReportingOwner {
   ownerKey: string;
   reporting: PluginUsageReporting;
   operations?: PluginUsageOperations;
+  foregroundAdmitted?: boolean;
 }
 let reportingOwner: ReportingOwner | undefined;
 
@@ -34,18 +35,26 @@ function invalidateReporting(): void {
   reportingOwner?.operations?.invalidate();
 }
 
+function registerReportingListeners(): void {
+  if (reportingListenersRegistered) return;
+  reportingListenersRegistered = true;
+  onAnalyticsPermissionChange(allowed => {
+    if (!allowed) {
+      invalidateReporting();
+      if (reportingOwner) reportingOwner.foregroundAdmitted = false;
+    } else refreshForegroundAdmission();
+  });
+  onAppSessionInvalidated(invalidateReporting);
+  onAuthStateChange(() => {
+    current?.service.captureReporting();
+    refreshForegroundAdmission();
+  });
+}
+
 function reportingForOwner(ownerKey: string, ownerId: string): ReportingOwner {
   if (reportingOwner?.ownerKey === ownerKey) return reportingOwner;
   reportingOwner?.operations?.invalidate();
-  if (!reportingListenersRegistered) {
-    onAnalyticsPermissionChange(allowed => { if (!allowed) invalidateReporting(); });
-    onAppSessionInvalidated(invalidateReporting);
-    onAuthStateChange(() => {
-      current?.service.captureReporting();
-      reportingOwner?.operations?.admit();
-    });
-    reportingListenersRegistered = true;
-  }
+  registerReportingListeners();
   const reporting = createPluginUsageReporting(ownerId);
   const owner: ReportingOwner = { ownerKey, reporting };
   if (reporting.operations) {
@@ -67,6 +76,24 @@ function currentPluginUsageOperations(): PluginUsageOperations | undefined {
   const { mode, dataOwnerId } = getActiveAppSession();
   if (quitting || isAppSessionBoundaryPending() || mode !== 'cloud' || !dataOwnerId) return undefined;
   return reportingForOwner(activeOwnerScopeKey(), dataOwnerId).operations;
+}
+
+function refreshForegroundAdmission(): void {
+  const operations = currentPluginUsageOperations();
+  if (operations && reportingOwner) reportingOwner.foregroundAdmitted = operations.admit() != null;
+}
+
+export function initializePluginUsageForegroundAdmission(): void {
+  registerReportingListeners();
+  try { refreshForegroundAdmission(); }
+  catch { /* Opening an app window must not depend on telemetry. */ }
+}
+
+/** The input listener inspects only in-memory state. Sampling still rechecks live admission. */
+export function shouldSamplePluginUsageForegroundInput(): boolean {
+  const owner = reportingOwner;
+  return !quitting && !isAppSessionBoundaryPending() && owner?.foregroundAdmitted === true &&
+    owner.ownerKey === activeOwnerScopeKey() && owner.operations?.needsEnabledSample() === true;
 }
 
 /** A retained DbClient may use global rawDB; epoch checks cannot be replaced by reference capture. */
@@ -124,13 +151,15 @@ export function invalidatePluginUsageEnabledSample(): void {
 export function sampleEnabledPluginsOnForegroundInput(
   readEnabled: Parameters<PluginUsageOperations['observeForegroundInput']>[0],
 ): void {
-  currentPluginUsageOperations()?.observeForegroundInput(readEnabled);
+  const operations = currentPluginUsageOperations();
+  if (operations && reportingOwner) reportingOwner.foregroundAdmitted = operations.observeForegroundInput(readEnabled);
 }
 
 export async function flushPluginUsageLifecycle(options?: { quitting: true }): Promise<void> {
   if (options?.quitting) quitting = true;
   reportingOwner?.operations?.invalidate();
-  reportingOwner = undefined;
+  // A failed owner handoff can reopen the same session after DB teardown.
+  if (quitting) reportingOwner = undefined;
   const closing = current;
   closedEpoch = getCurrentDbClientSnapshot()?.clientEpoch ?? null;
   current = null;

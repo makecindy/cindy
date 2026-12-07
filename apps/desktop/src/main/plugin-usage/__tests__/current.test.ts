@@ -2,7 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { PluginUsageIdentity, PluginUsageTransaction } from '../../../shared/pluginUsage';
 import { applyAdditionalSettings } from '../../host-settings/additionalApplication';
-import { capturePluginUsageOperationReporter, currentPluginUsageService, flushPluginUsageLifecycle } from '../current';
+import {
+  capturePluginUsageOperationReporter, currentPluginUsageService, flushPluginUsageLifecycle,
+  initializePluginUsageForegroundAdmission, sampleEnabledPluginsOnForegroundInput, shouldSamplePluginUsageForegroundInput,
+} from '../current';
 import type { PluginUsageReporting } from '../reporting';
 const state = vi.hoisted(() => ({
   snapshot: null as { client: DbClient; userId: string; clientEpoch: number } | null,
@@ -10,6 +13,9 @@ const state = vi.hoisted(() => ({
   key: 'owner1:1',
   boundary: false,
   analyticsAllowed: true,
+  realm: 'global',
+  authListener: undefined as (() => void) | undefined,
+  reportingScope: vi.fn<PluginUsageReporting['scope']>(),
   send: vi.fn<PluginUsageReporting['send']>(),
   sendOperations: vi.fn<NonNullable<PluginUsageReporting['operations']>['send']>(),
 }));
@@ -24,7 +30,10 @@ vi.mock('../../appSessionState', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => parts.join('/'),
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('../../authManager', () => ({ onAuthStateChange: vi.fn(), isLocalMode: () => false }));
+vi.mock('../../authManager', () => ({
+  onAuthStateChange: (listener: () => void) => { state.authListener = listener; },
+  isLocalMode: () => false,
+}));
 vi.mock('../../analytics-settings-store', () => ({
   isAnalyticsAllowed: () => state.analyticsAllowed,
   isAnalyticsEnabledCustomized: () => true,
@@ -34,7 +43,7 @@ vi.mock('../../legal-terms-store', () => ({ readLegalTermsConsentStatus: () => '
 vi.mock('../../maker-host/index', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../reporting', () => ({
   createPluginUsageReporting: (): PluginUsageReporting => ({
-    scope: () => state.analyticsAllowed ? 'owner1' : null,
+    scope: state.reportingScope,
     target: () => ({
       serverRoot: 'https://plugins.example', ownerId: 'owner1', pluginId: `c${'a'.repeat(24)}`,
       scope: 'public', organizationId: null,
@@ -61,10 +70,39 @@ beforeEach(async () => {
   state.key = 'owner1:1';
   state.boundary = false;
   state.analyticsAllowed = true;
+  state.realm = 'global';
+  state.reportingScope.mockReset().mockImplementation(() => state.analyticsAllowed ? state.realm : null);
   state.send.mockReset();
   state.sendOperations.mockReset();
   state.snapshot = null;
   await flushPluginUsageLifecycle();
+});
+
+it('refreshes the memory-only foreground gate on consent, realm, and owner changes', async () => {
+  const read = async () => [];
+  initializePluginUsageForegroundAdmission();
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(true);
+  sampleEnabledPluginsOnForegroundInput(read);
+  state.reportingScope.mockClear();
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(false);
+  expect(state.reportingScope).not.toHaveBeenCalled();
+
+  state.analyticsAllowed = false;
+  await applyAdditionalSettings('privacy');
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(false);
+  state.analyticsAllowed = true;
+  await applyAdditionalSettings('privacy');
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(true);
+  sampleEnabledPluginsOnForegroundInput(read);
+  state.realm = 'cn';
+  state.authListener?.();
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(true);
+  sampleEnabledPluginsOnForegroundInput(read);
+  state.owner = 'owner2';
+  state.key = 'owner2:2';
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(false);
+  state.authListener?.();
+  expect(shouldSamplePluginUsageForegroundInput()).toBe(true);
 });
 function client() {
   return {
