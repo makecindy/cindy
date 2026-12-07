@@ -15341,6 +15341,65 @@ describe('bounded ordinary direct continuity', () => {
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
 
+  it.each(['after deadline', 'before deadline', 'offline', 'revoked', 'idle'] as const)(
+    'rechecks the original history reply when presence returns (%s)', async mode => {
+      vi.useFakeTimers();
+      const relay = new MemoryRelay();
+      const sockets = vi.spyOn(relay, 'makeWebSocket');
+      const makeClient = (id: string) => new DeviceLinkClient({
+        getWsUrl: () => 'ws://fixture', getToken: async () => 'fixture',
+        getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: '1', busy: false, remoteControlEnabled: true }),
+        createWebSocket: () => relay.makeWebSocket(id),
+      });
+      const host = makeClient('host'), reader = makeClient('reader');
+      const pump = () => relay.settle(() => vi.advanceTimersByTimeAsync(1).then(() => undefined));
+      const open = () => reader.openLink('host', { controllerName: 'reader', protocolVersion: 1, appVersion: '1' });
+      let resets = 0;
+      host.onPeerTransportReset(() => { resets++; });
+      const route = relay.route.bind(relay);
+      vi.spyOn(relay, 'route').mockImplementation((src, socket, env) => {
+        if (!resets && src === 'reader' && parseTransportAck(env)?.linkRequestId) return;
+        route(src, socket, env);
+      });
+      const answer = vi.fn((env: Envelope) => host.sendInvokeResult('reader', env.id!, { ok: true, result: 'history' }));
+      host.onFrame(env => {
+        if (env.kind === 'link-open') host.sendLinkAccept('reader', env.id!, { appVersion: '1', allowlistHash: 'hash' });
+        if (env.kind === 'invoke') answer(env);
+      });
+      reader.onFrame(env => {
+        if (env.kind === 'link-close' && (env.payload as LinkClosePayload).reason === 'transport-timeout') void open();
+      });
+      try {
+        host.start(); reader.start(); await pump();
+        const hostSocket = sockets.mock.results.find(({ value }) => value.ownerId === 'host')!.value;
+        hostSocket.push(presence('reader', true));
+        const opening = open(); await pump(); await opening;
+        await vi.advanceTimersByTimeAsync(12_000);
+        // The best-effort copy misses its destination; the reliable copy keeps the original request ID.
+        relay.dropNext((src, env) => src === 'host' && env.kind === 'invoke-result' && !parseTransportPayload(env.payload));
+        const read = mode === 'idle' ? undefined : reader.invoke('host', { channel: 'local-db:history:query', args: [] })
+          .catch((error: DeviceLinkError) => ({ code: error.code }));
+        await pump();
+        expect(host.getReliableSendQueueDepth('reader')).toBe(mode === 'idle' ? 0 : 1);
+        hostSocket.push(presence('reader', false));
+        if (mode === 'before deadline') hostSocket.push(presence('reader', true));
+        if (mode === 'revoked') host.closeLink('reader', 'revoked', 'inbound');
+        await vi.advanceTimersByTimeAsync(16_000); await pump();
+        expect(resets).toBe(0);
+        await vi.advanceTimersByTimeAsync(4_000); await pump();
+        if (mode !== 'before deadline') expect(resets).toBe(0);
+        if (mode !== 'offline') hostSocket.push(presence('reader', true));
+        await vi.advanceTimersByTimeAsync(2_000); await pump();
+        if (mode === 'after deadline' || mode === 'before deadline') {
+          expect(resets).toBe(1);
+          await expect(read).resolves.toEqual({ ok: true, result: 'history' });
+          expect(answer).toHaveBeenCalledTimes(1);
+        } else {
+          expect(resets).toBe(0);
+        }
+      } finally { host.stop(); reader.stop(); vi.useRealTimers(); }
+    });
+
   it.each(['healthy', 'confirm', 'controller-only', 'outbound-closed', 'missed-online', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
     'bounds pending peer recovery through the public link lifecycle (%s)', async mode => {
       vi.useFakeTimers();
@@ -15448,6 +15507,9 @@ describe('bounded ordinary direct continuity', () => {
         if (mode === 'idle') expect(opensToMac()).toBe(1);
         if (mode === 'permanent') {
           expect(opensToMac()).toBe(4);
+          const hostSocket = sockets.mock.results.find(({ value }) => value.ownerId === 'mac')!.value;
+          hostSocket.push(presence('windows', false));
+          hostSocket.push(presence('windows', true));
           await advance(10_000);
           expect(opensToMac()).toBe(4);
           expect(deliveredOldAck).toBe(true);

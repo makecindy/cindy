@@ -1815,7 +1815,7 @@ export class DeviceLinkClient {
       && (peer.stalledRecovery?.resets ?? 0) < STALLED_PEER_RESET_LIMIT && hasStagedPush()) {
       const recovery = peer.stalledRecovery ??= { resets: 0 };
       recovery.hasStagedPush = hasStagedPush;
-      if (!peer.pendingLinkConfirmation?.timer) this.scheduleStalledPeerRecovery(dst, peer);
+      this.scheduleStalledPeerRecovery(dst, peer);
     }
     return !peer || !peer.reliable || this.isPeerSendReady(peer);
   }
@@ -2891,7 +2891,7 @@ export class DeviceLinkClient {
       this.pendingInboundLinkOffers.delete(dst);
       // A fresh, accepted offer proves this peer returned on the current socket,
       // even if the relay's online presence update was missed.
-      if (this.recoveryPresence.get(dst) === false) this.recoveryPresence.set(dst, true);
+      if (this.recoveryPresence.get(dst) === false) this.updateRecoveryPresence(dst, true);
       this.setPeerCapabilities(
         dst,
         matchingOffer.capabilities,
@@ -4425,14 +4425,7 @@ export class DeviceLinkClient {
           this.peerOfflineGate.markReachable(snap.deviceId);
         }
         if (!isScopedPeer(snap.deviceId)) {
-          const peer = this.peerTransport.get(snap.deviceId);
-          if (snap.online) {
-            this.recoveryPresence.set(snap.deviceId, true);
-            if (peer?.sendPhase === 'down') this.scheduleStalledPeerRecovery(snap.deviceId, peer);
-          } else {
-            this.recoveryPresence.set(snap.deviceId, false);
-            if (peer) this.clearStalledPeerRecovery(peer);
-          }
+          this.updateRecoveryPresence(snap.deviceId, snap.online);
         }
         for (const cb of this.presenceHandlers) {
           try {
@@ -4564,9 +4557,7 @@ export class DeviceLinkClient {
         const terminalRouteFailure = payload.code === 'REMOTE_DISABLED'
           || (payload.code === 'DEVICE_OFFLINE' && !retainedDirectRoute);
         if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
-          this.recoveryPresence.set(routeDeviceId, false);
-          const peer = this.peerTransport.get(routeDeviceId);
-          if (peer) this.clearStalledPeerRecovery(peer);
+          this.updateRecoveryPresence(routeDeviceId, false);
         }
         // Emit the route transition before the pending-request fast path.
         if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !releasedOrSettledRouteError && !retainedDirectRoute) {
@@ -5551,9 +5542,7 @@ export class DeviceLinkClient {
       ...(sendGuard ? { sendGuard } : {}),
     };
     peer.pending.set(seq, pending);
-    if (peer.sendPhase === 'down' || (peer.pendingLinkConfirmation && !peer.pendingLinkConfirmation.timer)) {
-      this.scheduleStalledPeerRecovery(env.dst, peer);
-    }
+    this.scheduleStalledPeerRecovery(env.dst, peer);
     peer.pendingBytes += reservedBytes;
     peer.nextSeq = seq + 1;
     this.warnSendBacklog(env.dst, peer, 'high');
@@ -8442,12 +8431,23 @@ export class DeviceLinkClient {
     return false;
   }
 
+  private updateRecoveryPresence(dst: string, online: boolean): void {
+    this.recoveryPresence.set(dst, online);
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return;
+    // A presence flap pauses the same incident. Only current demand may resume
+    // it, and observing presence alone cannot replenish the peer's reset budget.
+    if (online) this.scheduleStalledPeerRecovery(dst, peer);
+    else this.cancelStalledPeerTimer(peer);
+  }
+
   private scheduleStalledPeerRecovery(dst: string, peer: PeerTransportState): void {
+    const phase = peer.sendPhase;
+    const confirmation = peer.pendingLinkConfirmation;
+    if (phase !== 'down' && !(phase === 'awaiting-confirm' && confirmation && !confirmation.timer)) return;
     if (peer.stalledRecovery?.timer || (peer.stalledRecovery?.resets ?? 0) >= STALLED_PEER_RESET_LIMIT
       || !this.canRecoverStalledPeer(dst, peer)) return;
     const recovery = peer.stalledRecovery ??= { resets: 0 };
-    const phase = peer.sendPhase;
-    const confirmation = peer.pendingLinkConfirmation;
     const epoch = this.connEpoch;
     const generation = peer.linkGeneration;
     const delay = phase === 'down' ? this.timing.stalledLinkPendingMaxAgeMs : STALLED_PEER_BACKOFF_MS;
