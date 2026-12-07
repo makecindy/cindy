@@ -643,13 +643,13 @@ function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
 
 /**
  * Splits multi-pool plugin windows ("Gemini Models · weekly", "Gemini Models · 5h",
- * "Claude and GPT models · weekly", …) into per-pool ring groups once 3+ windows exist.
+ * "Claude and GPT models · weekly", …) into per-pool ring groups whenever 2+ distinct pools exist.
  * Accepts classified plugin windows (`displayLabel` / `family === 'plugin'`) as well as
  * `custom` windows, while leaving built-in harnesses (Claude, Codex, Kimi, …) untouched.
  * Returns null unless every window carries a `<pool> · <period>` label and at least 2 pools appear.
  */
 function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {
-  if (windows.length < 3) return null;
+  if (windows.length < 2) return null;
   const groups = new Map<string, WindowPoolGroup>();
   for (const state of windows) {
     const pluginLabeled = family === 'plugin' || state.window.kind === 'custom' || Boolean(state.window.displayLabel?.trim());

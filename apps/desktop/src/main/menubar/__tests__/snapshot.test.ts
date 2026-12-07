@@ -1173,20 +1173,53 @@ describe('plugin engine menubar and widget projection', () => {
     expect(throttledView.details[throttledAgy.id]?.defaultGroupId).toBe('gemini models');
     expect(throttledView.details[throttledAgy.id]?.bigValue).toBe('0');
 
-    // Antigravity source without any Gemini windows gracefully falls back to surviving windows instead of blanking out.
+    // Antigravity source without any Gemini windows gracefully falls back to surviving windows
+    // across flat sources, routing (Providers tab), and widget snapshots instead of blanking out.
     const claudeOnlyAgy = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
       {
         updatedAt: NOW - 60_000,
         windows: [
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: NOW - 60_000, windowMinutes: 10_080 },
           { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
           { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
         ],
       },
       NOW,
     );
-    const fallbackView = buildMenubarView(input([claudeOnlyAgy], { locale }));
+    const otherRoute: MenubarRouteInput = {
+      kind: 'custom',
+      id: 'daily',
+      name: 'Daily',
+      sources: [{ model: { id: 'codex-1', name: 'Codex' }, name: 'Codex', logoSvg: familyLogo('codex'), members: [{ providerId: 'openai', name: 'Codex', logoSvg: familyLogo('codex') }] }],
+    };
+    const fallbackView = buildMenubarView({ ...input([claudeOnlyAgy, codex('openai', 30, { providerId: 'openai' })], { locale }), routes: [otherRoute] });
     expect(fallbackView.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(fallbackView.routing?.nodes['a:' + claudeOnlyAgy.id]?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(buildUsageWidgetSnapshot(fallbackView, NOW, () => null)?.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+
+    // Even when both pools' 5h windows have expired (leaving only 2 live weekly windows), detail
+    // still groups both pools independently and defaults to Gemini.
+    const twoWeeklyOnlyAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Gemini Models · ${fiveHour}`, remainingPercent: 98, resetsAt: NOW - 60_000, windowMinutes: 300 },
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, resetsAt: NOW - 60_000, windowMinutes: 300 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+        ],
+      },
+      NOW,
+    );
+    const twoWeeklyView = buildMenubarView(input([twoWeeklyOnlyAgy], { locale }));
+    expect(twoWeeklyView.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: geminiWeekReset });
+    expect(twoWeeklyView.details[twoWeeklyOnlyAgy.id]?.defaultGroupId).toBe('gemini models');
+    expect(twoWeeklyView.details[twoWeeklyOnlyAgy.id]?.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '95%'],
+      ['Claude & GPT', '20%'],
+    ]);
   });
 
   // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within

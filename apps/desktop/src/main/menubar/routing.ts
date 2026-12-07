@@ -339,7 +339,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
     if (source.kind !== 'subscription') return [];
     const models = antigravityGeminiModels(source);
-    return models ? [[source.id, models] as const] : [];
+    if (!models) return [];
+    // Only focus standalone tubes onto Gemini when live Gemini windows actually match;
+    // otherwise keep the account's fallback reading so Providers matches flat sources and widgets.
+    return host.read(source, models).cell.fill !== null ? [[source.id, models] as const] : [];
   }));
   if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
@@ -604,8 +607,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         matchedSources.push(source);
         const models = item.models?.length
           ? item.models
-          : options.geminiProvider
-            ? standaloneGeminiModels.get(source.id)
+          : options.geminiProvider && source.kind === 'subscription'
+            ? (antigravityGeminiModels(source) ?? item.models)
             : item.models;
         accounts.push(leaf(`${prefix}/a:${source.id}`, source, models));
       }
