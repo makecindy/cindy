@@ -581,7 +581,12 @@ var cindyMail = (function () {
       } else if (parent || previousQuote) quoteField.label = editor.quoteInBody ? copy.quoteInBody : copy.quoteOmitted;
       else fields = fields.filter(f => f !== quoteField);
       const candidateBase = activeEdit?.error?.stale && !activeEdit.conflictBase ? undefined : (activeEdit?.conflictBase || originalValues);
-      const safeBaseValues = validBaseValues(candidateBase) ? candidateBase : undefined;
+      let safeBaseValues;
+      if (validBaseValues(candidateBase)) safeBaseValues = candidateBase;
+      else if (candidateBase && adapter.richText) {
+        const normalizedBase = formatMailFields(candidateBase, [], 'text').fields;
+        if (validBaseValues(normalizedBase)) safeBaseValues = normalizedBase;
+      }
       var draft = { accountId: account.accountId, draftId: readBack.draftId, key,
         ...(safeBaseValues ? { baseValues: safeBaseValues } : {}),
         from: readBack.headers.from || account.accountEmail, fields,

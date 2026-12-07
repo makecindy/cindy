@@ -1504,11 +1504,7 @@ test('prunes settled and idle records before /kv hits the 64 KiB cap while prese
   assert.ok(typeof after.mailDraftCards[liveKey2].updatedAt === 'number');
 });
 
-// §3.2 boundary regression: formatMailFields can strip a full-document wrapper
-// so fields.bodyHtml fits within 64000 chars while originalValues.bodyHtml still
-// exceeds 64000. Sending originalValues as baseValues caused parseMailCard to
-// silently reject the whole card.
-test('omits oversized originalValues from baseValues when rich formatting shrinks bodyHtml under the 64000 limit', async () => {
+test('restores unsynced edits when a full HTML baseline only fits after formatting', async () => {
   const f = fixture({ richText: true, shape: 'native' });
   const padding = 'x'.repeat(63850);
   const metaHeader = '<meta name="generator" content="' + 'm'.repeat(300) + '">';
@@ -1516,10 +1512,23 @@ test('omits oversized originalValues from baseValues when rich formatting shrink
   assert.ok(fullDoc.length > 64000);
   f.externalEdit({ body: 'Summary', bodyHtml: fullDoc });
 
-  const presented = await f.present();
-  assert.equal(presented, true);
-  const draft = f.cards.at(-1).draft;
-  assert.equal(draft.baseValues, undefined, 'oversized originalValues must be omitted rather than failing parseMailCard');
-  assert.ok(draft.fields.find((field) => field.name === 'bodyHtml').value.length <= 64000);
-  assert.ok(parseMailCard(draft), 'published draft payload must pass real host parseMailCard validation');
+  assert.equal(await f.present(), true);
+  const draft = parseMailCard(f.cards.at(-1).draft);
+  assert.ok(draft);
+  const values = Object.fromEntries(draft.fields.map(field => [field.name, field.value]));
+  const edited = { ...values, subject: 'Local subject', body: 'Local body', bodyHtml: '<p>Local body</p>' };
+  await f.card('change', edited);
+  assert.equal(f.writes.length, 0);
+  const unsynced = parseMailCard(f.cards.at(-1).draft);
+  assert.equal(unsynced?.state, 'draft');
+
+  f.restart();
+  f.externalEdit({ cc: 'copy@example.test' });
+  assert.equal((await f.tool('send')).ok, true);
+  const sent = f.writes.find(write => write.send);
+  assert.equal(sent?.fields.subject, edited.subject);
+  assert.equal(sent.fields.body, edited.body);
+  assert.equal(sent.fields.bodyHtml, edited.bodyHtml);
+  assert.equal(sent.fields.cc, 'copy@example.test');
+  assert.equal(unsynced.baseValues?.bodyHtml, values.bodyHtml);
 });
