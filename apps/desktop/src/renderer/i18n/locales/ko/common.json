@@ -4958,6 +4958,13 @@
         "deviceOAuthDesc": "일회용 기기 코드를 사용해 제공자 인증 페이지에서 인증하세요",
         "authorizeInBrowser": "브라우저에서 인증",
         "authorizeWithDeviceCode": "기기 코드 사용",
+        "copilot": {
+          "hostLabel": "GitHub 계정 유형",
+          "enterpriseDomain": "회사 GitHub Enterprise 도메인",
+          "enterpriseDomainHint": "회사 GitHub 주소입니다(예: company.ghe.com).",
+          "enterpriseDomainInvalid": "GitHub Enterprise 도메인을 입력하세요(예: company.ghe.com).",
+          "notEntitled": "이 GitHub 계정에는 Copilot이 없습니다. Copilot을 구독하거나 조직에 시트 할당을 요청하세요."
+        },
         "preparingDeviceCode": "기기 코드를 준비하는 중…",
         "deviceCodePrompt": "인증 페이지에 다음 일회용 기기 코드를 입력하세요:",
         "deviceCodeWaiting": "인증이 완료될 때까지 이 창을 열어 두세요.",
@@ -14121,6 +14128,9 @@
           "indexEmptySearch": "일치하는 스레드가 없습니다",
           "viewAllThreads": "전체 스레드 보기",
           "syncingHistory": "이전 스레드 불러오는 중…",
+          "loadMore": "스레드 더 불러오기",
+          "loadingMore": "스레드 더 불러오는 중…",
+          "loadFailed": "불러오지 못했습니다. 다시 시도",
           "rootKind": {
             "task": "작업",
             "image": "이미지",
@@ -18731,6 +18741,13 @@
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
     },
+    "pluginRecommendation": {
+      "title": "추천 플러그인",
+      "install": "{{name}} 설치",
+      "mute": "다시 추천하지 않기",
+      "muteNamed": "{{name}} 다시 추천하지 않기",
+      "installed": "설치됨"
+    },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
       "legend": "강조 표시 = 플러그인 매니페스트에서 주입된 값 · 나머지는 시스템 고정 템플릿",
@@ -23186,6 +23203,7 @@
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",
+      "leadComputer": "Lead의 컴퓨터",
       "deviceOnline": "온라인",
       "deviceNeedsUpdate": "업데이트 필요",
       "executionDeviceHint": "같은 계정에서 온라인이고 원격 제어를 켠 컴퓨터만 표시됩니다.",

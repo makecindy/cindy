@@ -5097,6 +5097,13 @@
         "deviceOAuthDesc": "Autorisez l'accès sur la page de vérification du fournisseur avec un code d'appareil à usage unique",
         "authorizeInBrowser": "Autoriser dans le navigateur",
         "authorizeWithDeviceCode": "Utiliser un code d'appareil",
+        "copilot": {
+          "hostLabel": "Type de compte GitHub",
+          "enterpriseDomain": "Domaine GitHub Enterprise de l’entreprise",
+          "enterpriseDomainHint": "L’adresse GitHub de votre entreprise, par exemple company.ghe.com.",
+          "enterpriseDomainInvalid": "Saisissez un domaine GitHub Enterprise, par exemple company.ghe.com.",
+          "notEntitled": "Ce compte GitHub n’a pas Copilot. Abonnez-vous à Copilot ou demandez à votre organisation de vous attribuer une licence."
+        },
         "preparingDeviceCode": "Préparation d'un code d'appareil…",
         "deviceCodePrompt": "Saisissez ce code d'appareil à usage unique sur la page de vérification :",
         "deviceCodeWaiting": "Gardez cette fenêtre ouverte pendant que vous terminez l'autorisation.",
@@ -14320,6 +14327,9 @@
           "indexEmptySearch": "Aucun fil correspondant",
           "viewAllThreads": "Voir tous les fils",
           "syncingHistory": "Chargement des fils précédents…",
+          "loadMore": "Charger plus de fils",
+          "loadingMore": "Chargement d’autres fils…",
+          "loadFailed": "Échec du chargement, réessayer",
           "rootKind": {
             "task": "Tâche",
             "image": "Image",
@@ -18978,6 +18988,13 @@
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
     },
+    "pluginRecommendation": {
+      "title": "Plugins recommandés",
+      "install": "Installer {{name}}",
+      "mute": "Ne plus recommander",
+      "muteNamed": "Ne plus recommander {{name}}",
+      "installed": "Installé"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
       "legend": "En surbrillance = injecté depuis le manifeste du plugin · le reste est le modèle système fixe",
@@ -23577,6 +23594,7 @@
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
+      "leadComputer": "Ordinateur du Lead",
       "deviceOnline": "En ligne",
       "deviceNeedsUpdate": "Mise à jour requise",
       "executionDeviceHint": "Seuls les ordinateurs de ce compte qui sont en ligne et dont le contrôle à distance est activé sont listés.",

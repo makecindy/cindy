@@ -4958,6 +4958,13 @@
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
         "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號類型",
+          "enterpriseDomain": "公司 GitHub Enterprise 網域",
+          "enterpriseDomainHint": "公司 GitHub 的位址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請輸入 GitHub Enterprise 網域，例如 company.ghe.com。",
+          "notEntitled": "這個 GitHub 帳號沒有 Copilot。請先訂閱 Copilot，或請組織為你指派席位。"
+        },
         "preparingDeviceCode": "正在生成裝置碼…",
         "deviceCodePrompt": "請在驗證頁面輸入以下一次性裝置碼：",
         "deviceCodeWaiting": "完成授權前請保持此視窗開啟。",
@@ -14121,6 +14128,9 @@
           "indexEmptySearch": "沒有符合的話題",
           "viewAllThreads": "查看全部話題",
           "syncingHistory": "正在追溯更早話題…",
+          "loadMore": "載入更多話題",
+          "loadingMore": "正在載入更多話題…",
+          "loadFailed": "載入失敗，重試",
           "rootKind": {
             "task": "任務",
             "image": "圖片",
@@ -18730,6 +18740,13 @@
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
     },
+    "pluginRecommendation": {
+      "title": "推薦插件",
+      "install": "安裝 {{name}}",
+      "mute": "不再推薦",
+      "muteNamed": "不再推薦 {{name}}",
+      "installed": "已安裝"
+    },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
       "legend": "高亮 = 插件注入(來自身份卡)· 其餘為系統固定模板",
@@ -23186,6 +23203,7 @@
       "moreSettings": "更多設定",
       "executionDeviceLabel": "執行裝置",
       "thisComputer": "本機",
+      "leadComputer": "Lead 所在電腦",
       "deviceOnline": "線上",
       "deviceNeedsUpdate": "版本過舊，需更新",
       "executionDeviceHint": "只列出同帳號、線上並開啟遠端控制的電腦。",

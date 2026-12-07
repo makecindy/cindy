@@ -887,3 +887,72 @@ it('bounds pre-open device-list wait to 1s while still enforcing a late removal 
     vi.useRealTimers();
   }
 });
+
+// 测试价值（弱网优化 PR-5：移动端中转建连失败节流日志与恢复日志）
+// - 生产入口与可观察结果：`openMobileAgentNetSocket` 向 `AgentNetSocket.openWithBindings` 注册的 `onRelayConnectFailed` /
+//   `onRelayConnected` 回调将中转建连失败（仅脱敏错误码、尝试次数与退避时长）节流写入 `mobileDebugLog`（第 1、3、10、20... 次），
+//   恢复连接时写一条 `agent-net relay connected`，解决弱网全程 0 日志的盲区且避免日志风暴。
+// - Bug／规则依据：2026-12-07 航班弱网 iPhone 3 小时 0 条 agent-net 日志。
+// - 现有覆盖缺口：已有测试未覆盖中转建连失败节流与恢复连接诊断上报。
+// - 最小失败输入：连续触发 10 次 `onRelayConnectFailed` 与 1 次 `onRelayConnected`。tier：unit。
+it('logs throttled agent-net relay connect failures and recovery via mobileDebugLog', async () => {
+  fake.enabled = true;
+  fake.rawFetch.mockResolvedValueOnce({ devices: [{ deviceId: 'phone' }] });
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn(async () => undefined) }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+  let capturedOptions: PortableSocketOptions | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+    relayRoute: () => ({ via: 'websocket' as const, rttMs: null }),
+  });
+  fake.open.mockImplementationOnce(async (opts: PortableSocketOptions) => {
+    capturedOptions = opts;
+    return socket;
+  });
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await expect(openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    })).resolves.toBe(socket);
+
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      capturedOptions?.onRelayConnectFailed?.('AGENT_NET_HANDSHAKE_TIMEOUT', attempt, attempt * 500);
+    }
+    capturedOptions?.onRelayConnected?.(11);
+
+    const failureLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connect failed');
+    expect(failureLogs.map((entry) => entry.args[1])).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 3, retryMs: 1_500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 10, retryMs: 5_000 },
+    ]);
+    const connectedLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connected');
+    expect(connectedLogs).toEqual([
+      {
+        level: 'info',
+        scope: 'device-link',
+        args: ['agent-net relay connected', { attempt: 11, via: 'websocket' }],
+      },
+    ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});

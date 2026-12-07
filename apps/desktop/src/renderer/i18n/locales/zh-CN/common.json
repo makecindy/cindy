@@ -4958,6 +4958,13 @@
         "deviceOAuthDesc": "使用一次性设备码，在供应商验证页面完成授权",
         "authorizeInBrowser": "在浏览器中授权",
         "authorizeWithDeviceCode": "使用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号类型",
+          "enterpriseDomain": "公司 GitHub Enterprise 域名",
+          "enterpriseDomainHint": "公司 GitHub 的地址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请输入 GitHub Enterprise 域名，例如 company.ghe.com。",
+          "notEntitled": "这个 GitHub 账号没有 Copilot。请先订阅 Copilot，或请组织为你分配席位。"
+        },
         "preparingDeviceCode": "正在生成设备码…",
         "deviceCodePrompt": "请在验证页面输入以下一次性设备码：",
         "deviceCodeWaiting": "完成授权前请保持此窗口开启。",
@@ -14121,6 +14128,9 @@
           "indexEmptySearch": "没有匹配的话题",
           "viewAllThreads": "查看全部话题",
           "syncingHistory": "正在追溯更早话题…",
+          "loadMore": "加载更多话题",
+          "loadingMore": "正在加载更多话题…",
+          "loadFailed": "加载失败，重试",
           "rootKind": {
             "task": "任务",
             "image": "图片",
@@ -18731,6 +18741,13 @@
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
     },
+    "pluginRecommendation": {
+      "title": "推荐插件",
+      "install": "安装 {{name}}",
+      "mute": "不再推荐",
+      "muteNamed": "不再推荐 {{name}}",
+      "installed": "已安装"
+    },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
       "legend": "高亮 = 插件注入（来自身份卡）· 其余为系统固定模板",
@@ -23186,6 +23203,7 @@
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行设备",
       "thisComputer": "本机",
+      "leadComputer": "Lead 所在电脑",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "需要更新",
       "executionDeviceHint": "只列出同账号、在线并开启远程控制的电脑。",

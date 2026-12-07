@@ -119,6 +119,16 @@ function mount(
   );
 }
 
+it('retries the saved session directly from the CN identifier page', async () => {
+  const state = await identifierState('providers:both');
+  mount(state);
+  expect(screen.queryByTestId('login-retry-saved-login')).toBeNull();
+  cleanup();
+  mount(state, { loginState: { ...state, canRetrySavedLogin: true } });
+  fireEvent.click(screen.getByTestId('login-retry-saved-login'));
+  expect(loginHook.value.dispatch).toHaveBeenCalledWith({ type: 'reset' });
+});
+
 beforeEach(() => {
   window.localStorage.clear();
   ssoOrgHistoryTesting.reset();

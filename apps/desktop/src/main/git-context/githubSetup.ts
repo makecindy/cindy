@@ -26,7 +26,7 @@ interface SetupDeps {
   resolveBinary(): Promise<string>;
   available(binary: string, signal: AbortSignal): Promise<boolean>;
   authenticated(binary: string, signal: AbortSignal): Promise<boolean>;
-  install(signal: AbortSignal, update: (state: GithubSetupState) => void): Promise<string>;
+  install(signal: AbortSignal, update: (state: GithubSetupState) => void, beforeDispatch?: () => void): Promise<string>;
   login(
     binary: string,
     signal: AbortSignal,
@@ -66,11 +66,13 @@ export class GithubSetup {
       }
     }
   }
-  start(options?: GithubSetupInternalStartOptions): GithubSetupState {
-    this.begin(options);
+  start(options?: GithubSetupInternalStartOptions, signal?: AbortSignal, beforeDispatch?: () => void): GithubSetupState {
+    this.begin(options, signal, beforeDispatch);
     return this.snapshot();
   }
-  private begin(options?: GithubSetupInternalStartOptions, signal?: AbortSignal): AbortController | undefined {
+  private begin(
+    options?: GithubSetupInternalStartOptions, signal?: AbortSignal, beforeDispatch?: () => void,
+  ): AbortController | undefined {
     if (this.controller || signal?.aborted) return undefined;
     const mode: GithubSetupMode = options?.mode === 'refresh' ? 'refresh' : 'login';
     const organization = normalizeGithubOrganization(options?.organization);
@@ -84,7 +86,7 @@ export class GithubSetup {
     signal?.addEventListener('abort', abort, { once: true });
     this.controller = controller;
     this.setState({ phase: 'checking', ...meta });
-    this.operation = this.run(controller, { mode, organization, allowInstall, meta }).finally(() => {
+    this.operation = this.run(controller, { mode, organization, allowInstall, meta }, beforeDispatch).finally(() => {
       signal?.removeEventListener('abort', abort);
     });
     return controller;
@@ -142,6 +144,7 @@ export class GithubSetup {
       allowInstall: boolean;
       meta: Pick<GithubSetupState, 'mode' | 'organization'>;
     },
+    beforeDispatch?: () => void,
   ): Promise<void> {
     const { signal } = controller;
     const { mode, organization, allowInstall, meta } = opts;
@@ -162,7 +165,8 @@ export class GithubSetup {
           finish({ phase: 'idle' });
           return;
         }
-        binary = await this.deps.install(signal, update);
+        beforeDispatch?.();
+        binary = await this.deps.install(signal, update, beforeDispatch);
       }
       signal.throwIfAborted();
       stage = 'login';
@@ -172,6 +176,8 @@ export class GithubSetup {
         signal.throwIfAborted();
         this.setState({ phase: 'authorizing', ...meta });
         const loginMode: GithubSetupMode = mode === 'refresh' && alreadyAuthenticated ? 'refresh' : 'login';
+        // loginWithGh spawns synchronously. Recheck after looking up the active gh account.
+        beforeDispatch?.();
         await this.deps.login(
           binary,
           signal,
@@ -185,6 +191,7 @@ export class GithubSetup {
         if (!(await this.deps.authenticated(binary, signal))) throw new Error('login');
       }
       signal.throwIfAborted();
+      beforeDispatch?.();
       this.deps.connected();
       finish({ phase: 'connected', ...meta });
     } catch (error) {

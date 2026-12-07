@@ -1081,7 +1081,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     Keyboard.dismiss();
     if (filter) setThreadListFilter(filter);
     setThreadsOpen(true);
-    chat.backfillThreads?.(mask.threadMessages);
+    if (!group?.supportsGroupThreadIndex) chat.backfillThreads?.(mask.threadMessages);
   };
   const threadsButton = canBrowseThreads ? (
     <HomeHeaderGlassButton
@@ -1627,10 +1627,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     {canBrowseThreads ? (
       <BotGroupThreadListSheet
         visible={threadsOpen}
+        groupId={group?.id}
+        historyRevision={group?.historyRevision}
+        threadReadSignature={group?.threadReadSignature}
+        threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}
         syncing={chat.threadsSyncing}
+        listThreads={group?.supportsGroupThreadIndex ? chat.listThreads : undefined}
         identityFor={identityFor}
         onSelect={(rootId, focusMessageId) => {
           openThreadAfterIndex.current = { rootId, messageId: focusMessageId };
