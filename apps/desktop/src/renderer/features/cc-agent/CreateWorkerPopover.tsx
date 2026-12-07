@@ -30,6 +30,7 @@ import { Select } from '@/components/ui/select';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRouteDevices';
+import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
 import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -260,7 +261,21 @@ export interface CreateWorkerPopoverProps {
   leadModel?: WorkerLeadModelDefault | null;
 }
 
-export function CreateWorkerPopover({
+export function CreateWorkerPopover(props: CreateWorkerPopoverProps) {
+  // A form belongs to one Lead, even if its parent keeps the popover mounted.
+  // Reset before rendering any model/directory hooks for a different Lead.
+  const key = JSON.stringify([props.deviceId ?? null, props.leadSessionId ?? null]);
+  return props.deviceId
+    ? <ControlledLeadWorkerForm key={key} {...props} />
+    : <CreateWorkerPopoverForm key={key} {...props} />;
+}
+
+function ControlledLeadWorkerForm(props: CreateWorkerPopoverProps) {
+  const { devices } = useSelectableDevices();
+  return <CreateWorkerPopoverForm {...props} controllerDevices={devices} />;
+}
+
+function CreateWorkerPopoverForm({
   leadSessionId,
   open,
   onClose,
@@ -280,7 +295,8 @@ export function CreateWorkerPopover({
   pluginEnginesEnabled = false,
   leadPermissionMode,
   leadModel,
-}: CreateWorkerPopoverProps) {
+  controllerDevices,
+}: CreateWorkerPopoverProps & { controllerDevices?: readonly SelectableDevice[] }) {
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
   const navigate = useNavigate();
@@ -366,6 +382,12 @@ export function CreateWorkerPopover({
   const deviceId = agentDeviceId ?? workerHostDeviceId ?? undefined;
   const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
+  // The Lead supplies the execution candidates, but model and directory reads
+  // come from this controller. A third computer must also be reachable from here.
+  const canReadExecutionDevice = (id: string) =>
+    !leadDeviceId || id === controllerDeviceId || controllerDevices?.some((device) => device.deviceId === id && device.online) === true;
+  const executionDeviceUnavailable = !!executionDeviceId
+    && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
   const agentDevices = executionRunsHere
     ? localExecutionAgentDevices ?? []
     : executionDeviceId
@@ -1554,6 +1576,7 @@ export function CreateWorkerPopover({
     activeRole.length >= 1 &&
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
+    !executionDeviceUnavailable &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
     // 插件引擎不读内置模型目录与来源，仍须确认所选位置可发送。
     (pluginEngine
@@ -1942,7 +1965,7 @@ export function CreateWorkerPopover({
   const moreSettingsNeedsAttention =
     (localProjectEnabled
       && (project.failed === true || (!!project.context && !project.context.selected.exists)))
-    || remoteDirInvalid;
+    || remoteDirInvalid || executionDeviceUnavailable;
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
     localProjectEnabled && project.context
@@ -2341,6 +2364,7 @@ export function CreateWorkerPopover({
                     devices={executionDevices}
                     leadComputerLabel={leadComputerLabel}
                     deviceLabel={executionDeviceLabel}
+                    canReadDevice={canReadExecutionDevice}
                     selectedId={executionDevice?.deviceId ?? null}
                     onSelect={selectExecutionDevice}
                     dirMode={remoteDirMode}
@@ -2426,6 +2450,7 @@ function ExecutionDeviceField({
   devices,
   leadComputerLabel,
   deviceLabel,
+  canReadDevice,
   selectedId,
   onSelect,
   dirMode,
@@ -2439,6 +2464,7 @@ function ExecutionDeviceField({
   devices: ExecutionDeviceOption[];
   leadComputerLabel: string;
   deviceLabel: (device: ExecutionDeviceOption) => string;
+  canReadDevice: (id: string) => boolean;
   selectedId: string | null;
   onSelect: (deviceId: string | null) => void;
   dirMode: 'dialogue' | 'path';
@@ -2465,12 +2491,14 @@ function ExecutionDeviceField({
             ...devices.map((device) => ({
               value: device.deviceId,
               label: deviceLabel(device),
-              disabled: !device.supported,
+              disabled: !device.supported || !canReadDevice(device.deviceId),
               endAdornment: (
                 <span className="text-11 font-normal text-[var(--text-secondary)]">
-                  {device.supported
-                    ? t('orca.createWorker.deviceOnline')
-                    : t('orca.createWorker.deviceNeedsUpdate')}
+                  {!device.supported
+                    ? t('orca.createWorker.deviceNeedsUpdate')
+                    : canReadDevice(device.deviceId)
+                      ? t('orca.createWorker.deviceOnline')
+                      : t('settings.remote.deviceUnavailable')}
                 </span>
               ),
             })),
@@ -2479,7 +2507,9 @@ function ExecutionDeviceField({
         />
         <p className="mt-1.5 text-11 leading-snug text-[var(--text-secondary)]">
           {selected
-            ? t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
+            ? !canReadDevice(selected.deviceId)
+              ? t('settings.remote.deviceUnavailable')
+              : t('orca.createWorker.executionDeviceRemoteHint', { device: selected.name })
             : t('orca.createWorker.executionDeviceHint')}
         </p>
       </div>
