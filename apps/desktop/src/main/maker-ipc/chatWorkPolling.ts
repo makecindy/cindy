@@ -147,7 +147,7 @@ export function createChatWorkPolling<E>(deps: {
     })().catch(error => {
       if (!current()) return;
       if (!deps.canProbe()) return;
-      for (const id of ids) if (state(id).revision === revisions.get(id) && !acting.has(id)) failed(id, error, 'probe');
+      for (const id of ids) if (state(id).revision === revisions.get(id)) failed(id, error, 'probe');
     }).finally(() => { probes--; ids.forEach(id => probing.delete(id)); schedule(); });
   }
   function pump() {

@@ -83,6 +83,17 @@ it('probes a busy actor that asks for it at most every 30 s and reports pending 
   expect(f.unnoticed).toHaveBeenCalledTimes(2);
 });
 
+it('records a failed busy probe while that actor scan is still in flight', async () => {
+  const f = fixture(1);
+  Object.assign(f.actors[0]!, { busy: true, probeWhileBusy: true });
+  f.scan.mockReturnValue(new Promise<void>(() => {}));
+  f.probe.mockRejectedValue({ status: 429, retryAt: Date.now() + 120_000 });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.scan).toHaveBeenCalledOnce();
+  expect(f.failed).toHaveBeenCalledWith(expect.objectContaining({ status: 429 }), 'probe');
+  expect(() => f.gate.check()).toThrow(WorkRequestDeferred);
+});
+
 it('does not let a stale empty probe erase newer hints even after the intervening claim returned empty', async () => {
   const f = fixture(1), read = deferred<WorkAvailability[]>();
   f.probe.mockReturnValueOnce(read.promise);
