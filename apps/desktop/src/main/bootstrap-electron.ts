@@ -7294,9 +7294,13 @@ const registerIpcHandlers = () => {
     });
   }
 
-  ipcMain.handle('profile:choose-avatar', async () => {
+  ipcMain.handle('profile:choose-avatar', async event => {
     requireCloudProfile();
-    return profileEdit.chooseAvatarFile(profileEditDeps);
+    return profileEdit.chooseAvatarFile(profileEditDeps, hostClientMode ? {
+      assertTrustedSender: () => assertTrustedAppRendererEvent(event),
+      readAuth: authManager.getAuthState,
+      isBoundaryPending: isAppSessionBoundaryPending,
+    } : undefined);
   });
 
   let makerIpcsRegistered = false;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHostProfile } from '../ipc-bindings/profile.ts';
 import { createHostAssemblyContext } from '../assembly/context.ts';
 
 let blockedProfileDir;
@@ -39,7 +40,7 @@ export function testAssemblyContext(sources = {}) {
       onHold() {},
       onOwnerStop() {},
     },
-    profile: {
+    get profile() { return createHostProfile({
       account: () => null,
       readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       profileHoldGeneration: () => 0,
@@ -48,7 +49,7 @@ export function testAssemblyContext(sources = {}) {
       fetch() { throw new Error('No profile network fixture configured'); },
       applyMembership() { throw new Error('No profile account configured'); },
       invalidateAccount() {},
-    },
+    }); },
     ...sources,
     profileDir: sources.profileDir ?? unwritableProfileDir(),
   });

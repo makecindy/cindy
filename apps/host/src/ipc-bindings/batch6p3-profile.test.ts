@@ -8,6 +8,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { createEventHub } from '../events.mjs';
+import { createHostProfile } from './profile.js';
 import { ownerLocationIpcBindings } from './owner-location-reads.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -46,6 +47,17 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let holdGeneration = 0;
   let authEpoch = 1;
   let projectionWrites = 0;
+  let remoteName = profile.name;
+  let remoteAvatar = profile.avatar;
+  let incompleteReceipt = false;
+  let unavailableReadback = false;
+  let patchReply: (ReturnType<typeof latch> & { name: string }) | undefined;
+  let queuedIngress: { name: string; reached: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
+  const dispatched: string[] = [];
+  const membership = () => ({
+    id: 'profile-a', kind: 'personal', role: 'owner', email: null, orgId: null, orgName: null,
+    displayName: remoteName, avatarUrl: remoteAvatar,
+  });
   let status: number | undefined;
   let beforePut: ReturnType<typeof latch> | undefined;
   let duringPut: ReturnType<typeof latch> | undefined;
@@ -71,13 +83,21 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       res.end('{}');
       return;
     }
+    if (method === 'GET' && url === '/api/me') {
+      if (unavailableReadback) res.writeHead(503).end('{}');
+      else res.end(JSON.stringify({ membership: membership() }));
+      return;
+    }
     if (method === 'PATCH' && url === '/api/me/profile') {
       const patch = JSON.parse(body.toString());
-      res.end(JSON.stringify({ membership: {
-        id: 'profile-a', kind: 'personal', role: 'owner', email: null,
-        orgId: null, orgName: null, displayName: patch.displayName ?? profile.name,
-        avatarUrl: 'avatarUrl' in patch ? patch.avatarUrl : profile.avatar,
-      } }));
+      remoteName = patch.displayName ?? remoteName;
+      if ('avatarUrl' in patch) remoteAvatar = patch.avatarUrl;
+      const receipt = membership();
+      if (patchReply?.name === receipt.displayName) {
+        patchReply.reached.resolve();
+        await patchReply.release.promise;
+      }
+      res.end(incompleteReceipt ? '{}' : JSON.stringify({ membership: receipt }));
       return;
     }
     res.writeHead(404).end('{}');
@@ -86,35 +106,34 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   const gate = () => {
     if (held) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held');
   };
-  const ctx = testAssemblyContext({
-    assertWritable: gate,
-    profile: {
-      account: () => ({ ...profile, authEpoch, token: 'synthetic-profile-account',
-        authBaseUrl: upstream, ossBaseUrl: upstream }),
-      readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
-      profileHoldGeneration: () => holdGeneration, assertWritable: gate,
-      async fetch(url: string, init: RequestInit, beforeDispatch: () => void) {
-        if (init.method === 'PUT') {
-          beforePut?.reached.resolve();
-          await beforePut?.release.promise;
-        }
-        beforeDispatch();
-        return fetch(url, init);
-      },
-      applyMembership(value: { displayName: string; avatarUrl?: string | null }) {
-        projectionWrites++;
-        profile = { ...profile, name: value.displayName, avatar: value.avatarUrl ?? null };
-      },
-      invalidateAccount() { authEpoch++; },
+  const service = createHostProfile({
+    account: () => ({ ...profile, authEpoch, token: 'synthetic-profile-account',
+      authBaseUrl: upstream, ossBaseUrl: upstream }),
+    readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => holdGeneration, assertWritable: gate,
+    async fetch(url: string, init: RequestInit, beforeDispatch: () => void) {
+      if (init.method === 'PUT') {
+        beforePut?.reached.resolve();
+        await beforePut?.release.promise;
+      }
+      beforeDispatch();
+      if (init.method === 'PATCH') dispatched.push(JSON.parse(String(init.body)).displayName);
+      return fetch(url, init);
     },
+    applyMembership(value: { displayName: string; avatarUrl?: string | null }) {
+      projectionWrites++;
+      profile = { ...profile, name: value.displayName, avatar: value.avatarUrl ?? null };
+    },
+    invalidateAccount() { authEpoch++; },
   });
+  const ctx = testAssemblyContext({ assertWritable: gate, profile: service });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, ctx).profile;
   const route = createHostIpcRoute({
     instanceId,
     entries: [...HOST_IPC_FAMILIES.profile, findHostIpcEntry('profile:get-state')!],
     bindings: { ...bindings, 'profile:get-state': ownerLocationIpcBindings({
       ownerLocations: { profileDir: ctx.profileDir, homeDir: ctx.profileDir, appDataDir: ctx.profileDir,
-        getAccountUser: () => profile },
+        getAccountUser: service.readAccount },
     })['profile:get-state'] },
     readOwnerStamp: () => owner,
     assertWritable: gate,
@@ -124,7 +143,11 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     instanceId, token, probe: () => ({}), webAuth: createWebAuth(), events: createEventHub(),
     readSessionOwnerStamp: () => owner,
     ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
-      const result = await route.handle(request);
+      const pending = route.handle(request);
+      if (request.channel === entry.channel && queuedIngress?.name === request.body?.args?.[0]?.name) {
+        queuedIngress?.reached.resolve();
+      }
+      const result = await pending;
       if (request.channel === entry.channel && afterRoute) {
         afterRoute.reached.resolve();
         await afterRoute.release.promise;
@@ -170,6 +193,14 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     pauseBeforePut: () => beforePut = pause(),
     pauseDuringPut: () => duringPut = pause(),
     pauseAfterRoute: () => afterRoute = pause(),
+    pausePatchReply: (name: string) => patchReply = { name, ...pause() },
+    expectIngress(name: string) {
+      queuedIngress = { name, reached: Promise.withResolvers<void>() };
+      return queuedIngress.reached.promise;
+    },
+    dispatched, remoteName: () => remoteName,
+    incompleteReceipt(value: boolean) { incompleteReceipt = value; },
+    unavailableReadback(value: boolean) { unavailableReadback = value; },
   };
 }
 
@@ -271,4 +302,78 @@ test('profile lost receipt reports RESULT_UNKNOWN and reads back without replayi
   const state = await f.get() as { name: string };
   assert.equal(state.name, 'Updated');
   assert.deepEqual(f.calls, ['POST', 'PUT', 'PATCH']);
+});
+
+const rename = (name: string) => ({ name, avatar: { type: 'keep' } });
+
+test('a second save waits for the first receipt to be applied', async t => {
+  const f = await fixture(t);
+  const gate = f.pausePatchReply('First');
+  const first = f.update(rename('First'));
+  await gate.reached.promise;
+  const reached = f.expectIngress('Second');
+  const second = f.update(rename('Second'));
+  await reached;
+  try {
+    assert.deepEqual(f.dispatched, ['First']);
+    assert.equal(f.remoteName(), 'First');
+  } finally {
+    gate.release.resolve();
+  }
+  assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: true }]);
+  assert.equal(f.remoteName(), 'Second');
+  assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
+  assert.deepEqual(await f.update(rename('Second')), { ok: true });
+  assert.deepEqual(f.dispatched, ['First', 'Second']);
+  assert.deepEqual(await f.update(rename('First')), { ok: true });
+  assert.equal(f.remoteName(), 'First');
+  assert.deepEqual(await f.get(), { name: 'First', avatarUrl: null });
+  assert.deepEqual(f.dispatched, ['First', 'Second', 'First']);
+});
+
+for (const transition of ['holdCycle', 'switchAwayAndBack', 'revoke'] as const) {
+  test(`a queued save rechecks admission after ${transition}`, async t => {
+    const f = await fixture(t);
+    const gate = f.pausePatchReply('First');
+    const first = f.update(rename('First'));
+    const firstResult = transition === 'holdCycle'
+      ? first : assert.rejects(first, { code: 'OWNER_CHANGED' });
+    void firstResult.catch(() => undefined);
+    await gate.reached.promise;
+    const reached = f.expectIngress('Second');
+    const second = assert.rejects(f.update(rename('Second')), {
+      code: transition === 'holdCycle' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED',
+    });
+    void second.catch(() => undefined);
+    await reached;
+    if (transition === 'holdCycle') {
+      f.hold();
+      f.unhold();
+    } else {
+      f[transition]();
+    }
+    gate.release.resolve();
+    await Promise.all([firstResult, second]);
+    assert.deepEqual(f.dispatched, ['First']);
+  });
+}
+
+test('an unverifiable committed PATCH requires authoritative readback before another save', async t => {
+  const f = await fixture(t);
+  f.incompleteReceipt(true);
+  await assert.rejects(f.update(rename('Second')), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.remoteName(), 'Second');
+
+  f.unavailableReadback(true);
+  await assert.rejects(f.get(), { code: 'RESULT_UNKNOWN' });
+  await assert.rejects(f.update(rename('Original')), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(f.calls, ['PATCH', 'GET']);
+  f.unavailableReadback(false);
+  assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
+
+  f.incompleteReceipt(false);
+  assert.deepEqual(await f.update(rename('Original')), { ok: true });
+  assert.equal(f.remoteName(), 'Original');
+  assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
 });

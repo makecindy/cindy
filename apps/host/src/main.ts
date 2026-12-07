@@ -239,6 +239,7 @@ import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
@@ -2869,7 +2870,24 @@ const hostProviderSettings = {
   },
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
-const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user };
+const hostProfile = createHostProfile({
+  ...taskWriteAdmission,
+  account() {
+    if (!account.authenticated || !accountUser || !currentSessionToken || authClosed || shuttingDown) return null;
+    const endpoints = readAuthEndpoints(account.realm === 'cn' ? 'cn' : account.realm === 'global' ? 'global' : resolveHostRegion());
+    return { authEpoch: authRefreshEpoch, id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
+      token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
+  },
+  fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+  applyMembership(membership) {
+    if (!accountUser || accountUser.id !== membership.id) return;
+    accountUser = { ...accountUser, name: membership.displayName || accountUser.name,
+      avatar: membership.avatarUrl ?? null };
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+  },
+  invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },
+});
+const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: hostProfile.readAccount };
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const companionCloudReads = createHostCompanionCloudReadPort({
   runtime: () => companionAssembly?.cloudReads() ?? null,
@@ -2890,23 +2908,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
-  profile: {
-    ...taskWriteAdmission,
-    account() {
-      if (!account.authenticated || !accountUser || !currentSessionToken || authClosed || shuttingDown) return null;
-      const endpoints = readAuthEndpoints(account.realm === 'cn' ? 'cn' : account.realm === 'global' ? 'global' : resolveHostRegion());
-      return { authEpoch: authRefreshEpoch, id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
-        token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
-    },
-    fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
-    applyMembership(membership) {
-      if (!accountUser || accountUser.id !== membership.id) return;
-      accountUser = { ...accountUser, name: membership.displayName || accountUser.name,
-        avatar: membership.avatarUrl ?? null };
-      eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
-    },
-    invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },
-  },
+  profile: hostProfile,
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),

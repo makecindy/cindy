@@ -1,4 +1,4 @@
-import type { HostProfilePorts } from '../ipc-bindings/profile.js';
+import type { createHostProfile } from '../ipc-bindings/profile.js';
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { OwnerLocationResetPorts } from './owner-location-resets.js';
@@ -36,7 +36,7 @@ export interface HostAssemblyContext {
   readonly remoteSsh: RemoteSshDeps;
   readonly canPublishSkillhub: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
-  readonly profile: HostProfilePorts;
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly ownerId: () => string | null;
   readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   readonly assertWritable: () => void;
@@ -62,7 +62,7 @@ export interface HostAssemblySources {
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
   readonly ownerLocationResets?: () => OwnerLocationResetPorts;
-  readonly profile: HostProfilePorts;
+  readonly profile: ReturnType<typeof createHostProfile>;
   readonly runtime: { readonly owner: string | null };
   readonly companionCloudReads?: () => CompanionCloudReadPort | undefined;
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };

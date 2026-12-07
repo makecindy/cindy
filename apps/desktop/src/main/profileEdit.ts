@@ -1,3 +1,5 @@
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { AuthState } from './authManager';
 import { throwIpcError } from './utils/ipcValidate';
 
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
@@ -148,15 +150,44 @@ export function getProfileEditState(deps: ProfileEditDeps): ProfileEditState {
   return { name: profile.name, avatarUrl: profile.avatar };
 }
 
-export async function chooseAvatarFile(deps: ProfileEditDeps): Promise<ChooseAvatarResult> {
-  requireUserId(deps);
-  return chooseAvatarSource(deps);
+type DelegatedAvatarPicker = {
+  readAuth(): Pick<AuthState, 'isAuthenticated' | 'canEnterApp' | 'ownerBoundaryPending' | 'dataOwnerId' | 'ownerGeneration' | 'user'>;
+  isBoundaryPending(): boolean;
+  assertTrustedSender(): void;
+};
+
+export async function chooseAvatarFile(
+  deps: Pick<ProfileEditDeps, 'getCurrentUserId' | 'showAvatarOpenDialog' | 'readFile' | 'toSdrAvatar'>,
+  delegated?: DelegatedAvatarPicker,
+): Promise<ChooseAvatarResult> {
+  if (!delegated) {
+    requireUserId(deps);
+    return chooseAvatarSource(deps);
+  }
+  delegated.assertTrustedSender();
+  const readOwner = () => {
+    const auth = delegated.readAuth();
+    if (!auth.isAuthenticated || !auth.canEnterApp || auth.ownerBoundaryPending || delegated.isBoundaryPending()
+      || !auth.dataOwnerId || auth.user?.id !== auth.dataOwnerId) return null;
+    return { dataOwnerId: auth.dataOwnerId, ownerGeneration: auth.ownerGeneration };
+  };
+  const owner = readOwner();
+  if (!owner) throwIpcError('PRECONDITION_FAILED', 'not logged in');
+  return chooseAvatarSource(deps, () => {
+    delegated.assertTrustedSender();
+    const current = readOwner();
+    if (!current || !matchesHostIpcOwnerStamp(owner, current)) {
+      throwIpcError('OWNER_CHANGED', 'Avatar picker account changed');
+    }
+  });
 }
 
 export async function chooseAvatarSource(
   deps: Pick<ProfileEditDeps, 'showAvatarOpenDialog' | 'readFile' | 'toSdrAvatar'>,
+  assertCurrent?: () => void,
 ): Promise<ChooseAvatarResult> {
   const filePath = await deps.showAvatarOpenDialog();
+  assertCurrent?.();
   if (!filePath) return { canceled: true };
   const mime = avatarMimeForPath(filePath);
   if (!mime) {
@@ -171,7 +202,9 @@ export async function chooseAvatarSource(
   if (buffer.byteLength === 0 || buffer.byteLength > AVATAR_SOURCE_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', `avatar file size out of range: ${buffer.byteLength}`);
   }
+  assertCurrent?.();
   const preview = await deps.toSdrAvatar({ buffer, mimeType: mime });
+  assertCurrent?.();
   if (preview.buffer.byteLength > AVATAR_SOURCE_MAX_BYTES) {
     throwIpcError('INVALID_PARAMS', `avatar file size out of range: ${preview.buffer.byteLength}`);
   }
