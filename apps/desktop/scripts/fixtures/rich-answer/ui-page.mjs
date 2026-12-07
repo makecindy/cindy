@@ -27,7 +27,7 @@ export default {
       const labels = await buttons.evaluateAll(elements => elements.map(button => {
         const box = button.getBoundingClientRect();
         const range = document.createRange();
-        range.selectNodeContents(button.querySelector('.rich-answer-choice-label'));
+        range.selectNodeContents(button.querySelector('.rich-answer-choice-label') ?? button);
         const lines = [...range.getClientRects()].filter(line => line.width > 0);
         return {
           top: box.top,
