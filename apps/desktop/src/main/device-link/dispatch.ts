@@ -2274,9 +2274,25 @@ const SESSION_ACTIVITY_DRAIN_RETRY_MS = 250;
 /** 可靠窗口软上限:活动镜像最多占半窗,剩余留给 invoke-result 与其它推送。 */
 const SESSION_ACTIVITY_WINDOW_SOFT_CAP = Math.floor(MAX_TRANSPORT_REASSEMBLIES / 2);
 
+// Queue maps are authoritative. A delayed check must see every currently
+// owned queue, including replacements that arrived after it was scheduled.
+const canRecoverPushStage = new WeakMap<object, () => boolean>();
+
+function canSendStagedPush(client: PeerLinks, dst: string): boolean {
+  return client.canSendPush?.(dst, () => {
+    if (activeClient !== client || isScopedPeer(dst)) return false;
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(dst)) return false;
+    const link = acceptedLinkControllers.get(dst);
+    const stages = [sessionActivityStages.get(dst), sessionPatchStages.get(dst), scheduleEventPushStages.get(dst),
+      latestStatePushStages.get(dst), link?.pendingCatalog, link?.pendingPluginCatalog, sessionSyncStages.get(dst)];
+    return stages.some(stage => stage !== undefined && canRecoverPushStage.get(stage)?.() === true);
+  }) !== false;
+}
+
 function canSendSessionState(dst: string): boolean {
   return !!activeClient && canUsePeerDataPath(activeClient, dst)
-    && activeClient.canSendPush?.(dst) !== false
+    && canSendStagedPush(activeClient, dst)
     && (typeof activeClient.getReliableSendQueueDepth !== 'function'
       || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
 }
@@ -2417,6 +2433,9 @@ function stageSessionSync(dst: string, sessionId: string, historyRequired = true
   let stage = sessionSyncStages.get(dst);
   if (!stage) {
     stage = { sessions: new Map(), timer: null, ownerStamp: broadcastTap.getSafeDataOwnerPushStamp?.(), startedAt: Date.now() };
+    const current = stage;
+    canRecoverPushStage.set(stage, () => makerEventBatchOwnerStampEquals(current.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())
+      && [...current.sessions.keys()].some(sid => subscriptions.controllerHasTopic(dst, `session:${sid}`)));
     sessionSyncStages.set(dst, stage);
     log.debug(`session sync repair queued to=${shortId(dst)}`
       + ` queueDepth=${activeClient?.getReliableSendQueueDepth?.(dst) ?? 0}`
@@ -2444,7 +2463,7 @@ function stageSessionSync(dst: string, sessionId: string, historyRequired = true
         stage.sessions.delete(sid);
         continue;
       }
-      if (activeClient.canSendPush?.(dst) === false
+      if (!canSendStagedPush(activeClient, dst)
         || (activeClient.getReliableSendQueueDepth?.(dst) ?? 0) >= MAKER_EVENT_WINDOW_SOFT_CAP) break;
       // Enqueue older staged deltas before the captured snapshot, then later deltas.
       // All three use the same per-peer DB authorization queue before wire delivery.
@@ -2915,6 +2934,7 @@ function stageScheduleEventPush(
       (error) => reportPushFailure(dst, 'maker:schedule:event', error),
       () => activeClient?.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
     scheduleEventPushStages.set(dst, stage);
   }
@@ -2963,6 +2983,7 @@ function stageLatestStatePush(
       (item, error) => reportPushFailure(dst, item.channel, error),
       () => activeClient?.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
     latestStatePushStages.set(dst, stage);
   }
@@ -3004,6 +3025,9 @@ function stageSessionPatch(dst: string, payload: unknown, ownerStamp?: PushOwner
         }, (error) => { failure = error; });
         if (failure) throw failure;
       }, (error) => reportPushFailure(dst, 'local-db:sessions:patched', error));
+    const current = stage;
+    canRecoverPushStage.set(stage, () => current.size > 0 && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && subscriptions.getControllersForTopic(subscriptionTopic).includes(dst));
     sessionPatchStages.set(dst, stage);
   }
   stage.enqueue(patch);
@@ -3027,6 +3051,9 @@ function stageSessionActivityPush(
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
     stage = { queue: new Map(), retryTimer: null, draining: false };
+    const current = stage;
+    canRecoverPushStage.set(stage, () => subscriptions.getControllersForTopic('sessions').includes(dst)
+      && [...current.queue.values()].some(item => makerEventBatchOwnerStampEquals(item.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())));
     sessionActivityStages.set(dst, stage);
   }
   stage.queue.delete(key);
@@ -3053,7 +3080,7 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
     // 收尾包会永久卡在内存里不再投递(远端列表行挂死在旧状态)。定时器成本
     // 有界:每控制端至多一个 250ms 定时器,且控制端真正离线时
     // handleControllerOffline 会清空暂存、终止重试。
-    if (!canUsePeerDataPath(activeClient, dst) || activeClient.canSendPush?.(dst) === false) {
+    if (!canUsePeerDataPath(activeClient, dst) || !canSendStagedPush(activeClient, dst)) {
       scheduleSessionActivityRetry(dst, stage);
       return;
     }
@@ -3112,6 +3139,13 @@ function clearSessionActivityStage(dst: string): void {
   if (!stage) return;
   if (stage.retryTimer) clearTimeout(stage.retryTimer);
   sessionActivityStages.delete(dst);
+}
+
+function clearSessionsPushStages(dst: string): void {
+  clearSessionActivityStage(dst);
+  clearSessionPatchStage(dst);
+  clearLatestStatePushStage(dst);
+  clearScheduleEventPushStage(dst);
 }
 
 function clearAllSessionActivityStages(): void {
@@ -3297,6 +3331,7 @@ function sendCatalogInvalidation(
       },
       () => client.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingCatalog = stage;
   }
   // Bounded catalog keys per link. Coalesce only signals that
@@ -3359,6 +3394,7 @@ function sendPluginCatalogInvalidation(
       },
       () => client.hasReliableSendProgress?.(dst) !== false,
     );
+    canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingPluginCatalog = stage;
   }
   // Keep per-link queued keys bounded: if too many distinct routed sources queue up
@@ -4015,10 +4051,7 @@ function deactivateControllerState(
   changed = reportedControllerNameByDevice.has(deviceId) || changed;
   changed = subscriptions.getControllerIds().includes(deviceId) || changed;
   clearReportedControllerName(deviceId);
-  clearSessionActivityStage(deviceId);
-  clearSessionPatchStage(deviceId);
-  clearLatestStatePushStage(deviceId);
-  clearScheduleEventPushStage(deviceId);
+  clearSessionsPushStages(deviceId);
   clearSessionSyncStage(deviceId);
   clearMakerEventBatchStage(deviceId);
   cancelLinkAcceptRetry(deviceId, preservePendingOpen);
@@ -6124,10 +6157,7 @@ function handleSubscriptionFrame(
     subscriptions.unsubscribe(src, topics);
     // 退订 sessions 后暂存里的活动快照不应再投递(含已排期的重试)。
     if (topics.includes('sessions')) {
-      clearSessionActivityStage(src);
-      clearSessionPatchStage(src);
-      clearLatestStatePushStage(src);
-      clearScheduleEventPushStage(src);
+      clearSessionsPushStages(src);
     }
     // 退订 session:<id> 后该会话的待发事件批同样不应再投递(控制端已不要这条流)。
     for (const topic of topics) {
