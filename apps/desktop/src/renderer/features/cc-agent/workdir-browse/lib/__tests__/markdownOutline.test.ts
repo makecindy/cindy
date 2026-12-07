@@ -120,6 +120,35 @@ describe('extractMarkdownHeadings', () => {
     ]);
   });
 
+  it('tracks fences opened on list-item or blockquote lines so subsequent top-level headings are preserved', () => {
+    const md = [
+      '# Guide',
+      '',
+      '- ```sh',
+      '  # shell comment inside list fence',
+      '  echo hi',
+      '  ```',
+      '',
+      '## Installation',
+      '',
+      '1. ```ts',
+      '   // code in ordered list',
+      '   ```',
+      '',
+      '> ```python',
+      '> # comment inside blockquote fence',
+      '> ```',
+      '',
+      '## Usage',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: 'Guide', line: 1 },
+      { id: 'h-8', level: 2, text: 'Installation', line: 8 },
+      { id: 'h-18', level: 2, text: 'Usage', line: 18 },
+    ]);
+  });
+
   it('caps extracted headings at MAX_OUTLINE_HEADINGS', () => {
     const lines = Array.from({ length: MAX_OUTLINE_HEADINGS + 25 }, (_, i) => `## H${i + 1}`);
     const result = extractMarkdownHeadings(lines.join('\n'));

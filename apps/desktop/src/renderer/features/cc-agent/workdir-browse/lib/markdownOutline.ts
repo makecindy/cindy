@@ -34,13 +34,76 @@ export const MAX_OUTLINE_HEADING_RAW_LENGTH = 2048;
 
 const FRONTMATTER_OPEN_RE = /^---\s*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)\s*$/;
+const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>[ \t]?/;
+const LIST_MARKER_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const ATX_HEADING_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]+|[ \t]*$)/;
 const ESCAPABLE_PUNCT = new Set('\\`*_{}[]()#+-.!~|<>');
 
+interface ActiveFence {
+  closeRe: RegExp;
+  blockquoteDepth: number;
+  listContentIndent: number;
+}
+
 function buildFenceCloseRe(opener: string): RegExp {
   const ch = opener[0] === '`' ? '`' : '~';
   return new RegExp(`^ {0,3}${ch}{${opener.length},}[ \\t]*$`);
+}
+
+function stripLeadingColumns(text: string, maxCols: number): { consumed: number; rest: string } {
+  let cols = 0;
+  let idx = 0;
+  while (idx < text.length && cols < maxCols) {
+    const ch = text[idx];
+    if (ch === ' ') {
+      cols += 1;
+      idx += 1;
+    } else if (ch === '\t') {
+      cols += 4 - (cols % 4);
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  return { consumed: cols, rest: text.slice(idx) };
+}
+
+function matchFenceOpen(lineText: string): ActiveFence | null {
+  let rest = lineText;
+  let blockquoteDepth = 0;
+  let listContentIndent = 0;
+
+  while (true) {
+    const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
+    if (bq) {
+      blockquoteDepth++;
+      listContentIndent = 0;
+      rest = rest.slice(bq[0].length);
+      continue;
+    }
+    const list = LIST_MARKER_PREFIX_RE.exec(rest);
+    if (list) {
+      listContentIndent += list[0].length;
+      rest = rest.slice(list[0].length);
+      continue;
+    }
+    break;
+  }
+
+  const fenceOpen = FENCE_OPEN_RE.exec(rest);
+  if (!fenceOpen) return null;
+
+  const opener = fenceOpen[1];
+  const info = fenceOpen[2] ?? '';
+  // CommonMark: 反引号围栏的 info string 不能包含反引号（否则不是围栏，而是行内代码）
+  if (opener[0] === '`' && info.includes('`')) return null;
+
+  return {
+    closeRe: buildFenceCloseRe(opener),
+    blockquoteDepth,
+    listContentIndent,
+  };
 }
 
 function isAsciiSpaceOrTab(ch: string): boolean {
@@ -422,27 +485,54 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
     }
   }
 
-  let activeFenceCloseRe: RegExp | null = null;
+  let activeFence: ActiveFence | null = null;
 
   for (; i < lines.length; i++) {
     const lineText = lines[i];
 
-    if (activeFenceCloseRe) {
-      if (activeFenceCloseRe.test(lineText)) {
-        activeFenceCloseRe = null;
+    if (activeFence) {
+      let rest = lineText;
+      let bqMatched = 0;
+      while (bqMatched < activeFence.blockquoteDepth) {
+        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
+        if (!bq) break;
+        bqMatched++;
+        rest = rest.slice(bq[0].length);
       }
-      continue;
-    }
 
-    const fenceOpen = FENCE_OPEN_RE.exec(lineText);
-    if (fenceOpen) {
-      const opener = fenceOpen[1];
-      const info = fenceOpen[2] ?? '';
-      // CommonMark: 反引号围栏的 info string 不能包含反引号（否则不是围栏，而是行内代码）
-      if (opener[0] !== '`' || !info.includes('`')) {
-        activeFenceCloseRe = buildFenceCloseRe(opener);
+      if (bqMatched < activeFence.blockquoteDepth) {
+        // 离开引用块即结束其中未闭合的围栏，当前行继续按普通行解析。
+        activeFence = null;
+      } else if (activeFence.listContentIndent > 0) {
+        if (rest.trim().length === 0) {
+          continue;
+        }
+        const { consumed, rest: afterIndent } = stripLeadingColumns(
+          rest,
+          activeFence.listContentIndent,
+        );
+        if (consumed < activeFence.listContentIndent) {
+          const isUnindentedCloser = activeFence.closeRe.test(rest);
+          activeFence = null;
+          if (isUnindentedCloser) continue;
+        } else {
+          if (activeFence.closeRe.test(afterIndent)) {
+            activeFence = null;
+          }
+          continue;
+        }
+      } else {
+        if (activeFence.closeRe.test(rest)) {
+          activeFence = null;
+        }
         continue;
       }
+    }
+
+    const openedFence = matchFenceOpen(lineText);
+    if (openedFence) {
+      activeFence = openedFence;
+      continue;
     }
 
     const headingMatch = ATX_HEADING_PREFIX_RE.exec(lineText);
