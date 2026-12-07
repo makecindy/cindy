@@ -395,7 +395,7 @@ import {
 import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
-  isOrcaWorkerSession,
+  shouldRevealOrcaWorkerInLead,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
 } from '@/lib/orcaSessionIdentity';
@@ -1498,12 +1498,13 @@ function CCAgentSessionContent({
   const vendorAuthGate = useVendorAuthGate();
   const { confirm: confirmRebalance } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
+  const revealWorkerInLead = !!session && shouldRevealOrcaWorkerInLead(session, location.state);
 
   useEffect(() => {
     if (!sessionId || !searchJump) return;
     if (ownsWindowRoute && !session) return;
-    if (ownsWindowRoute && !isOrcaMode && !isCompactRail && session
-      && isOrcaWorkerSession(session) && workerRouteChecked !== location.key) return;
+    if (ownsWindowRoute && !isOrcaMode && !isCompactRail && revealWorkerInLead
+      && workerRouteChecked !== location.key) return;
     if (searchJump.sessionId !== sessionId) {
       if (!session) return;
       if (!isOrcaMode && !isOrcaLeadSessionView && ownsWindowRoute) {
@@ -1560,6 +1561,7 @@ function CCAgentSessionContent({
     isCompactRail,
     location.key,
     ownsWindowRoute,
+    revealWorkerInLead,
     requestFocusMessage,
     searchJump,
     session,
@@ -1604,8 +1606,7 @@ function CCAgentSessionContent({
   }, [requestFocusMessage, sessionId, t]);
 
   useEffect(() => {
-    if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail) return;
-    if (!isOrcaWorkerSession(session)) return;
+    if (!ownsWindowRoute || !session || !sessionId || isOrcaMode || isCompactRail || !revealWorkerInLead) return;
     let cancelled = false;
     void orcaWorkflowsFor(session.id)
       .getByWorkerSession(session.id)
@@ -1624,7 +1625,7 @@ function CCAgentSessionContent({
     return () => {
       cancelled = true;
     };
-  }, [isOrcaMode, isCompactRail, location.key, location.search, location.state, navigate, ownsWindowRoute, session, sessionId]);
+  }, [isOrcaMode, isCompactRail, location.key, location.search, location.state, navigate, ownsWindowRoute, revealWorkerInLead, session, sessionId]);
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const projectInfo = useProjectInfo(session?.deviceLinkDeviceId ?? null);

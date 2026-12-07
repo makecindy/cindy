@@ -175,7 +175,7 @@ function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpen
               onPress={open && sessionId ? () => open(sessionId) : undefined}>
               {truncateOrcaDispatchName(title)}
             </Text>
-            {index < visible.length - 1 && ('\u2060' + t('message.botStartedTasks.orcaSeparator'))}
+            {index < visible.length - 1 && t('message.botStartedTasks.orcaSeparator')}
           </Text>;
         })}
         {showUnnamed && <>{visible.length > 0 && t('message.botStartedTasks.orcaAnd')}{t('message.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}

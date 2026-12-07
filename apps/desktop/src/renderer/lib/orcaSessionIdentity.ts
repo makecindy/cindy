@@ -11,6 +11,14 @@ export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): bo
   return session.orcaRole === 'worker';
 }
 
+export function shouldRevealOrcaWorkerInLead(session: Pick<Session, 'id' | 'orcaRole'>, routeState: unknown): boolean {
+  if (!isOrcaWorkerSession(session)) return false;
+  const historySessionId = routeState && typeof routeState === 'object'
+    ? (routeState as { orcaReceiptHistorySessionId?: unknown }).orcaReceiptHistorySessionId
+    : undefined;
+  return historySessionId !== session.id;
+}
+
 export function formatOrcaLeadTitle(title: string | null | undefined): string {
   const t = (title ?? '').trim();
   return t || 'Orca Session';

@@ -144,7 +144,7 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
       return host.querySelector<HTMLElement>('[data-testid="companion.orcaDispatchLine"]')!;
     }
     const few = show(rows.slice(0, 5));
-    const sentence = (node: HTMLElement) => node.textContent!.replaceAll('\u2060', '').replaceAll('\u00a0', ' ');
+    const sentence = (node: HTMLElement) => node.textContent!.replaceAll('\u00a0', ' ');
     expect(sentence(few)).toBe('已交给 tester、' + long.slice(0, 24) + '…');
     expect(few.querySelector('[aria-expanded]')).toBeNull();
     const threeNamed = show([...rows.slice(0, 7), ...rows.slice(-2)]);
@@ -161,6 +161,7 @@ it('keeps dispatch request text separate from a compact, interactive Worker sent
     expect(sentence(toggle)).toBe('等 5 位 Worker ›');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(sentence(line)).toContain('tester、' + long.slice(0, 24) + '…、designer 等 5 位 Worker');
+    expect(line.textContent).not.toContain('\u2060');
     expect(sentence(line)).not.toContain('未命名 Worker');
     expect(line.textContent).not.toContain('id-no-name');
     expect(line.textContent).not.toContain('reviewer');

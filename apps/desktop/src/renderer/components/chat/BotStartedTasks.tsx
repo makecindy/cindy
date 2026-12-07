@@ -1,12 +1,13 @@
-import { useId, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionTitle, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -26,10 +27,11 @@ import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
-import { orcaWorkerSessionRoute } from '@/lib/orcaSessionIdentity';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
-import { useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
 
 export interface BotStartedTask {
@@ -294,6 +296,9 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const navigationMode = useSessionNavigationMode();
   const { workers } = useWorkerProjection(hostSessionId);
   const deviceId = getStickySessionDeviceId(hostSessionId);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const clickVersion = useRef(0);
+  useEffect(() => () => { clickVersion.current += 1; }, [hostSessionId, deviceId]);
   const id = useId();
   const { expanded, setExpanded } = useExpandedBlockMemory(
     `orca-dispatch:${JSON.stringify([deviceId, hostSessionId, messageClientId ?? id])}`,
@@ -304,6 +309,18 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
   const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
   const showUnnamed = unnamed > 0 && (!canExpand || expanded);
+  const historical = visible.filter(target => target.sessionId && !workers.some(worker => worker.sessionId === target.sessionId));
+  const remoteDevice = deviceId && deviceId !== selfDeviceId && deviceId !== 'local' ? deviceId : undefined;
+  const historyAvailable = useSyncExternalStore(
+    historical.length === 0 ? () => () => undefined : remoteDevice ? remoteProjectsStore.subscribe : sessionsStore.subscribe,
+    () => historical.map(target => {
+      const row = remoteDevice
+        ? remoteProjectsStore.getDeviceSessions(remoteDevice).find(item => item.id === target.sessionId)
+        : sessionsStore.findById(target.sessionId!);
+      return row && row.status !== 'deleted' ? '1' : '0';
+    }).join(''),
+  );
+  const knownHistoryIds = new Set(historical.filter((_, index) => historyAvailable[index] === '1').map(target => target.sessionId));
   const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-5 text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
@@ -312,12 +329,41 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
         {t('chat.botStartedTasks.orcaHandedTo')}{' '}
         <span id={id}>
           {visible.map(({ key, title, sessionId }, index) => {
-            const canOpen = hostSessionId && sessionId && navigationMode !== 'sidebar-embedded';
+            const worker = workers.find(item => item.sessionId === sessionId);
+            const knownHistory = knownHistoryIds.has(sessionId);
+            const canOpen = hostSessionId && sessionId && (worker || knownHistory) && navigationMode !== 'sidebar-embedded';
+            const open = () => {
+              if (!hostSessionId || !sessionId) return;
+              const version = ++clickVersion.current;
+              const owner = getDataOwnerGeneration();
+              const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
+              if (!worker) {
+                navigate(standardSessionRoute(sessionId, deviceId), { state: { orcaReceiptHistorySessionId: sessionId } });
+                return;
+              }
+              void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isDone: worker.status === 'done',
+                refresh: async () => {
+                  const result = await revalidateWorkersProjection(hostSessionId);
+                  if (result.status !== 'applied' || !result.workers.some(item => item.workerId === worker.workerId && item.focused)) {
+                    throw new Error(t('chat.markdownRenderer.openLinkFailed'));
+                  }
+                },
+              }).then(() => {
+                if (isCurrent()) {
+                  navigate(standardSessionRoute(hostSessionId, deviceId), {
+                    state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
+                  });
+                }
+              }).catch((err: unknown) => {
+                if (isCurrent()) toast.error(err instanceof Error ? err.message : String(err));
+              });
+            };
             return <span key={key} className="inline-block whitespace-nowrap">
               {canOpen ? <button type="button" data-split-pane-route-action=""
                 className={cn('font-medium text-[var(--text-primary)] hover:underline', CHAT_FOCUS_CLASS)}
                 title={title} aria-label={t('chat.botStartedTasks.open', { title })}
-                onClick={() => navigate(orcaWorkerSessionRoute(hostSessionId, sessionId, deviceId ? new URLSearchParams({ device: deviceId }).toString() : ''))}>
+                onClick={open}>
                 {truncateOrcaDispatchName(title)}
               </button> : <span title={title} className="font-medium text-[var(--text-primary)]">
                 {truncateOrcaDispatchName(title)}
