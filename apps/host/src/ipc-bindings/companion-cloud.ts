@@ -3,6 +3,7 @@ import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnaps
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
@@ -75,7 +76,7 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
         if (status === 403 || status === 404 || (error instanceof Error && error.message === 'COMPANION_NOT_FOUND')) {
           throwIpcError('PERMISSION_DENIED', 'Cloud companion is not available');
         }
-        deps.assertWritable();
+        if (typeof status !== 'number' && !(error instanceof ServerApiError)) deps.assertWritable();
         throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available');
       } finally {
         assertCurrent();

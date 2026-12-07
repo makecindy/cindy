@@ -96,22 +96,41 @@ export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[]
 
 /** Cache a recent full scan for older display pages in the same owner runtime. */
 export function createCompanionTranscriptCache() {
-  const entries = new Map<string, { at: number; messages: CompanionTranscriptMessage[] }>();
+  const entries = new Map<string, {
+    started: number;
+    pending: number;
+    cached?: { order: number; at: number; messages: CompanionTranscriptMessage[] };
+  }>();
   return {
     async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>, authorize?: () => Promise<unknown>) {
-      const cached = entries.get(roomId);
+      let entry = entries.get(roomId);
+      let loading = false;
       try {
+        const cached = entry?.cached;
         if (before && cached && Date.now() - cached.at < 5 * 60_000) {
           await authorize?.();
-          if (entries.get(roomId) === cached) return transcriptPageOf(cached.messages, Number(before));
+          const current = entries.get(roomId);
+          if (current === entry && current?.cached) return transcriptPageOf(current.cached.messages, Number(before));
+          entry = current;
         }
+        if (!entry) {
+          entry = { started: 0, pending: 0 };
+          entries.set(roomId, entry);
+        }
+        const order = ++entry.started;
+        entry.pending++;
+        loading = true;
         const messages = await load();
-        if (entries.get(roomId) === cached) entries.set(roomId, { at: Date.now(), messages });
+        if (entries.get(roomId) === entry && order > (entry.cached?.order ?? 0)) {
+          entry.cached = { order, at: Date.now(), messages };
+        }
         return transcriptPageOf(messages, before ? Number(before) : undefined);
       } catch (error) {
         const status = (error as { status?: number } | null)?.status;
         if (status === 403 || status === 404) entries.delete(roomId);
         throw error;
+      } finally {
+        if (loading && entry && --entry.pending === 0 && !entry.cached && entries.get(roomId) === entry) entries.delete(roomId);
       }
     },
     invalidate(roomId: string) { entries.delete(roomId); },

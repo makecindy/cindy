@@ -287,6 +287,27 @@ test('known transcript is GET-only during hold, while a cold transcript refuses 
   assert.deepEqual(f.fingerprint(), fingerprint);
 });
 
+test('a held known-room GET does not dispatch after the current DB changes during request preparation', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  const gate = f.beforeDispatch();
+  const denied = assert.rejects(f.request('transcript', 'known'), /OWNER_CHANGED/);
+  await gate.entered;
+  f.changeDb();
+  gate.release();
+  await denied;
+  assert.deepEqual(f.cloudTraffic, []);
+});
+
+test('a held known-room read reports a service failure without a false profile hold error', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  f.setMessageStatus(500);
+  await assert.rejects(f.request('transcript', 'known'), /Cloud companion data is not available/);
+  await assert.rejects(f.request('transcript', 'cold'), /Fixture profile held/);
+  assert.deepEqual(f.cloudTraffic, [`GET /conversations/${knownRoom}/messages?limit=100`]);
+});
+
 test('writable cold read uses original ensureRoom once and later reads reuse the known room', async t => {
   const f = await fixture(t);
   await f.request('transcript', 'cold');

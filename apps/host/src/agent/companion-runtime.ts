@@ -796,7 +796,7 @@ export function startHostCompanionRuntime(ports: {
                 gate.check();
                 const denied = scopeRoom(route, read);
                 try {
-                  return await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true);
+                  return await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true, undefined, assertCurrent);
                 } catch (error) {
                   denied?.(error);
                   gate.observe(error);
