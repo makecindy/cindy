@@ -670,11 +670,13 @@ async function handleFilePeerRequest(
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
     );
     try {
-      const stat = await file.stat();
+      let stat = await file.stat();
       touch(r.connection);
-      if (!stat.isFile() || stat.size > (authorized.maxBytes ?? FILE_PEER_MAX_BYTES))
+      const maxBytes = authorized.maxBytes ?? FILE_PEER_MAX_BYTES;
+      if (!stat.isFile() || stat.size > maxBytes)
         throw new Error('FILE_PEER_SIZE');
-      const { version, bytes } = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
+      const identity = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
+      let version = identity.version;
       touch(r.connection);
       if (r.range && (r.range.version !== version || r.range.end >= stat.size))
         throw new Error('FILE_PEER_CHANGED');
@@ -690,52 +692,44 @@ async function handleFilePeerRequest(
         stat.size > FILE_PEER_PREVIEW_MIN_SOURCE_BYTES &&
         stat.size <= THUMB_INPUT_MAX_BYTES
       ) {
-        refreshPreviewCacheOwner();
-        const cacheKey = JSON.stringify([
-          authorized.absPath,
-          stat.size,
-          stat.mtimeMs,
-          version,
-          r.preview.maxWidth,
-          r.preview.format,
-        ]);
-        const cachedPreview = previewCache.get(cacheKey);
-        let previewBytes = cachedPreview;
-        if (!previewBytes) {
-          try {
-            const input = bytes ?? await readFileBytes(file, stat.size);
-            touch(r.connection);
-            const rendered = await withThumbnailRenderTimeout(
+        let previewBytes: Buffer | null | undefined;
+        let uncachedPreviewKey: string | undefined;
+        try {
+          const input = identity.bytes ?? await readFileBytes(file, stat.size);
+          touch(r.connection);
+          refreshPreviewCacheOwner();
+          const cacheKey = JSON.stringify([
+            version,
+            identity.bytes ? null : createHash('sha256').update(input).digest('hex'),
+            mimeType,
+            r.preview.maxWidth,
+            r.preview.format,
+          ]);
+          previewBytes = previewCache.get(cacheKey);
+          if (!previewBytes) {
+            previewBytes = await withThumbnailRenderTimeout(
               previewRenderer(input, { maxEdge: r.preview.maxWidth, mimeType }),
               THUMB_RENDER_TIMEOUT_MS,
             );
-            touch(r.connection);
-            const afterStat = await file.stat();
-            const afterVersion = afterStat.size === stat.size
-              ? (await readFileVersion(file, authorized.absPath, afterStat, authorized.sourceVersion)).version
-              : undefined;
-            if (
-              rendered &&
-              rendered.byteLength > 0 &&
-              rendered.byteLength < stat.size &&
-              afterVersion === version
-            ) {
-              previewBytes = rendered;
-            }
-          } catch (error) {
-            if (error instanceof Error && (error.message === 'FILE_PEER_CLOSED' || error.message === 'FILE_PEER_REVOKED')) {
-              throw error;
-            }
-            log.warn(
-              `preview render failed, falling back to original conn=${short(r.connection)} size=${stat.size} error=${errorText(error)}`,
-            );
+            uncachedPreviewKey = cacheKey;
           }
+        } catch (error) {
+          if (error instanceof Error && (error.message === 'FILE_PEER_CLOSED' || error.message === 'FILE_PEER_REVOKED')) {
+            throw error;
+          }
+          log.warn(
+            `preview render failed, falling back to original conn=${short(r.connection)} size=${stat.size} error=${errorText(error)}`,
+          );
         }
-        if (previewBytes) {
+        touch(r.connection);
+        stat = await file.stat();
+        if (!stat.isFile() || stat.size > maxBytes) throw new Error('FILE_PEER_SIZE');
+        const afterVersion = (await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion)).version;
+        if (previewBytes && previewBytes.byteLength > 0 && previewBytes.byteLength < stat.size && afterVersion === version) {
           await file.close();
           file = null;
           const live = touch(r.connection, true);
-          if (!cachedPreview) previewCache.set(cacheKey, previewBytes);
+          if (uncachedPreviewKey) previewCache.set(uncachedPreviewKey, previewBytes);
           const source: Source = {
             connection: r.connection,
             previewBytes,
@@ -761,6 +755,7 @@ async function handleFilePeerRequest(
             preview: true,
           };
         }
+        version = afterVersion;
       }
       const source: Source = {
         connection: r.connection,

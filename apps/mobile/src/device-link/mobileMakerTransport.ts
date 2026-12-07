@@ -1202,7 +1202,7 @@ export function createMobileMakerTransport({
       : opts?.thumbnail
         ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: "webp" as const }
         : undefined;
-    const fetch = async (prepareOnly: boolean, metadataOnly = false) => {
+    const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -1213,7 +1213,7 @@ export function createMobileMakerTransport({
           // Older shared hosts use a closed request-field allowlist.
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
-          ...(opts?.thumbnail ? { thumbnail: true } : {}),
+          ...(thumbnail ? { thumbnail: true } : {}),
         },
       ]);
     };
@@ -1286,7 +1286,10 @@ export function createMobileMakerTransport({
             return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal);
           } : undefined,
           inline: () => fetch(true),
-          revalidate: () => fetch(true, true),
+          revalidate: () => fetch(true, true, false),
+          isFallbackPreview: opts?.thumbnail && !fallback ? (result) =>
+            !result.ossKey && result.version === undefined && result.mimeType === 'image/webp' &&
+            typeof result.inlineBase64 === 'string' : undefined,
           inlineCache: opts?.thumbnail || peerPreview ? undefined : {
             read: async (metadata) => {
               const cache = await getFileCache();

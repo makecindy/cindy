@@ -7,7 +7,8 @@
  *   按 `docs/dev-rules/protocol-compatibility.md`（filePeer 图片预览缩略图）实现 opt-in 预览与平滑降级。
  * - 现有覆盖缺口：`filePeer.test.ts` 只覆盖原文件与 range 读取，未覆盖 `open.preview` 转码、回退与缓存边界。
  * - 最小失败输入：对同一张需转码的 PNG 发起预览，在渲染完成后变更账号或关闭连接；
- *   旧请求必须失败且不登记缓存或 ticket。
+ *   旧请求必须失败且不登记缓存或 ticket。大图内容变更但 stat 不变时不得命中旧预览；
+ *   渲染期间文件缩小时，原图回退须按新大小和版本可读完。
  * - tier：unit（真实 `sharp` 编码，进程内 mock Electron/IPC，超时与 TTL 用假时钟）。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -377,6 +378,54 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
 
     // Full teardown clears cache.
     stopFilePeers();
+    expect(__filePeerTesting.previewCache.size()).toBe(0);
+  });
+
+  it('invalidates a cached large preview when only its input bytes change', async () => {
+    const frozenStat = await fs.stat(largePngPath);
+    const openFile = fs.open;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await openFile(...args);
+      vi.spyOn(file, 'stat').mockResolvedValue(frozenStat);
+      return file;
+    });
+    const renderer = vi.fn(async (input: Buffer) => Buffer.from([input[input.length - 1]]));
+    __filePeerTesting.setPreviewRenderer(renderer);
+    try {
+      const { connection } = (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as { connection: string };
+      const openPreview = () => requestFilePeer('mobile-1', {
+        action: 'open', connection, url: 'xdt-image://sess/screenshot.png', preview: { maxWidth: 1024 },
+      }) as Promise<{ ticket: string; preview?: boolean }>;
+      const first = await openPreview();
+      expect(first.preview).toBe(true);
+      const firstBytes = await drainAllChunks(connection, first.ticket);
+
+      const updated = Buffer.from(largePngBytes);
+      updated[updated.length - 1] ^= 1;
+      await writeFile(largePngPath, updated);
+      const second = await openPreview();
+      expect(second.preview).toBe(true);
+      expect(await drainAllChunks(connection, second.ticket)).toEqual(Buffer.from([firstBytes[0] ^ 1]));
+      expect(renderer).toHaveBeenCalledTimes(2);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it.each(['rendered', 'failed'])('falls back to a fresh original after a %s preview of a changed file', async (outcome) => {
+    __filePeerTesting.setPreviewRenderer(async () => {
+      await writeFile(largePngPath, tinyPngBytes);
+      if (outcome === 'failed') throw new Error('sharp decode failed');
+      return Buffer.from('webp');
+    });
+    const { connection } = (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as { connection: string };
+    const opened = (await requestFilePeer('mobile-1', {
+      action: 'open', connection, url: 'xdt-image://sess/screenshot.png', preview: { maxWidth: 1024 },
+    })) as { ticket: string; size: number; preview?: boolean; version?: string };
+    expect(opened.preview).toBeUndefined();
+    expect(opened.size).toBe(tinyPngBytes.length);
+    expect(opened.version).toMatch(/^[a-f0-9]{64}$/);
+    expect(await drainAllChunks(connection, opened.ticket)).toEqual(tinyPngBytes);
     expect(__filePeerTesting.previewCache.size()).toBe(0);
   });
 

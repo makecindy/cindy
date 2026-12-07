@@ -14,6 +14,7 @@
  *   `open.preview` 请求参数、预览/原图双层缓存隔离与旧端降级兼容。
  * - 最小失败输入：同一 `xdt-image://` 地址先以 `thumbnail: true` 经 `filePeer` 拿到 WebP 预览，
  *   紧接着以原图（无 `thumbnail`）打开；若缓存未分键会直接命中 WebP 预览而非重新拉取原图 PNG。
+ *   首次渲染失败且无直连时，回退返回的缩略图不应与原图大小比较，原图导出则仍须复核。
  * - tier：unit（进程内内存文件系统 + 假 WebView/RPC 桥，无真实等待或网络）。
  */
 import { createHash } from 'node:crypto';
@@ -435,6 +436,30 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(h.fsFiles.get(fullRes.url)).toEqual(PNG_BYTES);
 
     mediaQueue.releaseAll();
+  });
+
+  it.each(['preview', 'original'] as const)('handles a %s relay fallback after thumbnail prepare returned an original', async (kind) => {
+    const url = 'xdt-image://session-4/relay.png';
+    const metadata = { ossKey: '', size: 128 * 1024, mimeType: 'image/png', version: SOURCE_VERSION, transferRequired: true };
+    const preview = { ossKey: '', size: WEBP_PREVIEW_BYTES.length, mimeType: 'image/webp', inlineBase64: Buffer.from(WEBP_PREVIEW_BYTES).toString('base64') };
+    const original = { ossKey: 'original/relay.png', size: metadata.size, mimeType: 'image/png' };
+    const requests: Array<Record<string, unknown>> = [];
+    h.rpc.mockImplementation(async (_device: string, channel: string, [request]: [Record<string, unknown>]) => {
+      if (channel === FILE_PEER_CHANNEL && request.action === 'caps') return null;
+      if (channel !== DEVICE_LINK_MEDIA_FETCH_CHANNEL) throw new Error(`Unexpected RPC: ${channel}`);
+      requests.push(request);
+      if (requests.length === 1) return metadata;
+      if (request.thumbnail) return kind === 'preview' ? preview : original;
+      return metadata;
+    });
+    const maker = createMobileMakerTransport({ deviceId: 'relay-desktop', invoke: h.rpc as RemoteInvoke });
+    const result = await maker.fetchRemoteMedia(url, { thumbnail: true, stream: false });
+    expect(result).toEqual(kind === 'preview' ? preview : { ...original, version: SOURCE_VERSION });
+    expect(requests).toEqual([
+      { url, thumbnail: true, prepareOnly: true },
+      { url, thumbnail: true, prepareOnly: false },
+      ...(kind === 'original' ? [{ url, prepareOnly: true, metadataOnly: true }] : []),
+    ]);
   });
 
   it('keeps peerFileCache preview entries strictly isolated from original file reads and rejects preview writes to original key', async () => {
