@@ -212,11 +212,13 @@ async function finishPendingCleanups(assertCurrent: () => void): Promise<void> {
   const cleanups = listProviderGroupBindingCleanups();
   const local = readLocalFile().sessions[sessionId];
   if (local) return pendingRelease(local, cleanups) ? null : local;
+  remoteStore.invalidateIfChanged();
   return remoteStore.read().sessions[sessionId] ?? null;
 } function listProviderGroupBindings(): Record<string, ProviderGroupBinding> {
   const cleanups = listProviderGroupBindingCleanups();
   return Object.fromEntries(Object.entries(readLocalFile().sessions).filter(([, binding]) => !pendingRelease(binding, cleanups)));
 } function listRemoteProviderGroupBindings(): Record<string, ProviderGroupBinding> {
+  remoteStore.invalidateIfChanged();
   return remoteStore.read().sessions;
 }
 
