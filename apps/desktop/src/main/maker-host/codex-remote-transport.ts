@@ -180,8 +180,6 @@ DOMAIN="$(lock_domain 9>&- 2>/dev/null)" || exit 75
 
 process_start() {
   if [ "$PLATFORM" = Linux ]; then
-    # /proc field 22 is measured from boot, independently of wall clock edits.
-    # Strip through the final parenthesis because the process name can contain spaces.
     IFS= read -r STAT < "/proc/$1/stat" || return 1
     set -- ${'$'}{STAT##*) }
     [ "$#" -ge 20 ] || return 1
@@ -196,12 +194,9 @@ parse_process_start() {
     local LC_ALL=C TICK
     [[ "$1" =~ ^"$BOOT_ID":(0|[1-9][0-9]{0,19})$ ]] || return 1
     TICK="${'$'}{BASH_REMATCH[1]}"
-    # /proc reports an unsigned 64-bit tick. Compare equal-length decimal
-    # strings to avoid Bash's signed arithmetic limit.
     if [[ ${'$'}{#TICK} -eq 20 && "$TICK" > 18446744073709551615 ]]; then return 1; fi
     printf '%s' "$1"
   else
-    # macOS ps pads lstart with spaces. Compare its canonical C/UTC timestamp.
     local STAMP PARSED FORMAT='%a %b %e %H:%M:%S %Y'
     [[ "$1" =~ ^(.{24})[[:blank:]]*$ ]] || return 1
     STAMP="${'$'}{BASH_REMATCH[1]}"
@@ -211,14 +206,11 @@ parse_process_start() {
   fi
 }
 
-# Keep one stable lock inode. Before exec the kernel serializes contenders;
-# during bootstrap the published owner record is the reservation.
 if [ -e "$LOCK/owner" ] || [ -L "$LOCK/owner" ]; then
   [ -f "$LOCK/owner" ] && [ ! -L "$LOCK/owner" ] || exit 73
   {
     IFS= read -r OWNER_PID && IFS= read -r OWNER_START && IFS= read -r OWNER_DOMAIN
   } < "$LOCK/owner" || exit 75
-  # Local process status cannot establish liveness in another lock domain.
   [ "$OWNER_DOMAIN" = "$DOMAIN" ] || exit 75
   [[ "$OWNER_PID" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$OWNER_PID" -le 2147483647 ] || exit 73
   OWNER_ID="$(parse_process_start "$OWNER_START" 9>&-)" || exit 73
@@ -246,7 +238,6 @@ case "$STATUS" in
   *) exit 74 ;;
 esac
 
-# The CLI must report ENOENT and the control path must be inspectable.
 HOME_DIR="$INSTALL_ROOT/codex-home"
 CONTROL_DIR="$HOME_DIR/app-server-control"
 [ -d "$HOME_DIR" ] || exit 74
@@ -260,8 +251,6 @@ SOCKET="$CONTROL_DIR/app-server-control.sock"
 
 START="$(process_start "$$" 9>&- 2>/dev/null)" || exit 73
 parse_process_start "$START" 9>&- >/dev/null || exit 73
-# Publish a complete record without replacing a reservation won in another
-# lock domain. The kernel guard may only be local to this node.
 STAGED="$(mktemp "$LOCK/owner.XXXXXXXX")" || exit 73
 trap 'rm -f "$STAGED"' EXIT
 printf '%s\\n%s\\n%s\\n' "$$" "$START" "$DOMAIN" > "$STAGED" || exit 73
@@ -270,7 +259,6 @@ ln "$LINK_OPTION" "$STAGED" "$LOCK/owner" 2>/dev/null && [ "$STAGED" -ef "$LOCK/
 rm -f "$STAGED" || exit 73
 trap - EXIT
 printf '%s' ${shellQuote(DAEMON_PREPARE_DISPATCHED)}
-# Preserve the PID across exec and keep the guard FD out of the daemon.
 exec ${command(['app-server', 'daemon', 'bootstrap', '--remote-control'])} 9>&-
 `,
     timeoutMs: 30_000, maxOutputBytes: 128 * 1024, label: 'codex-daemon-prepare',

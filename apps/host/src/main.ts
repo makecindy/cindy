@@ -2863,7 +2863,7 @@ const hostProviderSettings = {
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
-  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
   imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
   remoteSsh: { getSshRuntime: () => hostSsh },
@@ -2954,7 +2954,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    goal: hostGoal,
     getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
