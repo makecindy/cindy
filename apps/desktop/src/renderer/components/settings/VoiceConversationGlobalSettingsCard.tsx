@@ -21,21 +21,20 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
-  getCindyRealtimeTier,
-  resolveCindyRealtimePerMinuteRange,
-  type CindyRealtimeCurrency,
-} from '@cindy/maker-shared';
-import { BILLING_CURRENCY } from '../../../shared/billingCurrency';
-import {
-  CINDY_REALTIME_MODEL_ID,
-  CINDY_REALTIME_PRO_MODEL_ID,
   COMPATIBLE_REALTIME_PROTOCOLS,
   DEFAULT_OPENAI_REALTIME_SPEED,
+  DEFAULT_REALTIME_VOICE_TIER,
+  findRecommendedRealtimeTierModel,
+  guidedRealtimeOutput,
+  legacyCindyRealtimeAliasTier,
   normalizeRealtimeVoiceSelection,
   realtimeSpeedRange,
   realtimeSystemVoices,
+  resolveDefaultRealtimeModel,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreference,
 } from '../../../shared/realtimeVoice';
 import {
   DEFAULT_VOICE_CALL_MODE,
@@ -70,13 +69,23 @@ const SPEECH_PROTOCOL_OPTIONS: ReadonlyArray<{ value: SpeechProtocol; labelKey: 
   { value: 'dashscope-tts', labelKey: 'bots.voiceMode.protocols.dashscope-tts' },
 ];
 
-function resolveDefaultRealtimeModel(
-  models: readonly RealtimeVoiceModel[],
-): RealtimeVoiceModel | undefined {
-  return (
-    models.find((m) => m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID) ??
-    models.find((m) => m.pickerVisible !== false && m.protocol !== undefined)
-  );
+const TIER_STANDARD_VALUE = 'tier:standard';
+const TIER_PRO_VALUE = 'tier:pro';
+const TIER_CUSTOM_VALUE = 'custom';
+
+function buildSelectionForRealtimeModel(model: RealtimeVoiceModel): RealtimeVoiceSelection {
+  const protocol = model.protocol ?? 'openai-realtime';
+  return {
+    mode: 'realtime',
+    providerId: model.providerId,
+    ...(model.agent ? { agent: model.agent } : {}),
+    modelId: model.id,
+    protocol,
+    voice:
+      model.providerId === 'xd'
+        ? (model.realtimeVoice?.defaultVoiceId ?? '')
+        : ((model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? ''),
+  };
 }
 
 /**
@@ -95,6 +104,8 @@ export function VoiceConversationGlobalSettingsCard() {
   const [pref, setPref] = useState<GlobalVoiceConversationPreference>({
     mode: DEFAULT_VOICE_CALL_MODE,
     modeCustomized: false,
+    realtimeTier: DEFAULT_REALTIME_VOICE_TIER,
+    realtimeTierCustomized: false,
     realtimeSelection: null,
     speechSelection: null,
     sentencePlayback: true,
@@ -112,6 +123,7 @@ export function VoiceConversationGlobalSettingsCard() {
 
   // Realtime local drafts (speed slider & unconfirmed custom proxy protocol).
   const [rtDraft, setRtDraft] = useState<RealtimeVoiceSelection | null>(null);
+  const [customTierOpen, setCustomTierOpen] = useState(false);
   const [rtSpeedDraft, setRtSpeedDraft] = useState<number>();
   const manualRealtimeInputRef = useRef<HTMLInputElement>(null);
 
@@ -155,6 +167,8 @@ export function VoiceConversationGlobalSettingsCard() {
             Promise.resolve<GlobalVoiceConversationPreference>({
               mode: DEFAULT_VOICE_CALL_MODE,
               modeCustomized: false,
+              realtimeTier: DEFAULT_REALTIME_VOICE_TIER,
+              realtimeTierCustomized: false,
               realtimeSelection: null,
               speechSelection: null,
               sentencePlayback: true,
@@ -169,6 +183,7 @@ export function VoiceConversationGlobalSettingsCard() {
         setSpeechModels(spList);
         setPref(nextPref);
         setRtDraft(null);
+        setCustomTierOpen(false);
         setRtSpeedDraft(undefined);
         setSpeechModelDraft(null);
         setSpeechVoiceDraft(undefined);
@@ -211,19 +226,56 @@ export function VoiceConversationGlobalSettingsCard() {
   }, [callOpen, preview]);
 
   // ── Effective Realtime state ──────────────────────────────────────────
-  const defaultRealtimeModel = useMemo(
-    () => resolveDefaultRealtimeModel(realtimeModels),
+  const standardTierModel = useMemo(
+    () => findRecommendedRealtimeTierModel(realtimeModels, 'standard'),
     [realtimeModels],
   );
+  const proTierModel = useMemo(
+    () => findRecommendedRealtimeTierModel(realtimeModels, 'pro'),
+    [realtimeModels],
+  );
+  const hasRecommendedTiers = Boolean(standardTierModel || proTierModel);
+  const activeRealtimeTier: RealtimeVoiceTier =
+    (pref.realtimeTier === 'pro' || !standardTierModel) && proTierModel ? 'pro' : 'standard';
+  const hasCustomSelection = Boolean(rtDraft ?? pref.realtimeSelection);
+  const isCustomRealtime = hasCustomSelection || customTierOpen;
+
+  const defaultRealtimeModel = useMemo(
+    () => resolveDefaultRealtimeModel(realtimeModels, activeRealtimeTier),
+    [realtimeModels, activeRealtimeTier],
+  );
   const activeRealtimeSelection = useMemo<RealtimeVoiceSelection | null>(() => {
-    if (rtDraft) return rtDraft;
-    if (pref.realtimeSelection) return pref.realtimeSelection;
+    const saved = rtDraft ?? pref.realtimeSelection;
+    if (saved) {
+      if (saved.providerId !== 'xd') return saved;
+      const model = realtimeModels.find(item => voiceModelKey(item) === voiceModelKey(saved));
+      if (!model) return null;
+      const { voice, speed } = guidedRealtimeOutput(model.realtimeVoice, saved.voice, saved.speed);
+      return { ...saved, voice: voice ?? '', ...(speed !== undefined ? { speed } : {}) };
+    }
     if (!defaultRealtimeModel) return null;
     const protocol = defaultRealtimeModel.protocol ?? 'openai-realtime';
+    if (defaultRealtimeModel.providerId === 'xd') {
+      const effectiveTier = defaultRealtimeModel.recommendedTier ?? activeRealtimeTier;
+      const tierPref = pref.realtimeTierVoicePreferences?.[effectiveTier];
+      const { voice, speed } = guidedRealtimeOutput(
+        defaultRealtimeModel.realtimeVoice,
+        tierPref?.voice ?? '',
+        tierPref?.speed,
+      );
+      return {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: defaultRealtimeModel.id,
+        protocol,
+        voice: voice ?? '',
+        ...(speed !== undefined ? { speed } : {}),
+      };
+    }
     const voice =
       defaultRealtimeModel.systemVoices?.[0]?.id ??
       realtimeSystemVoices(protocol, defaultRealtimeModel.id)[0]?.id ??
-      'marin';
+      '';
     return {
       mode: 'realtime',
       providerId: defaultRealtimeModel.providerId,
@@ -232,7 +284,18 @@ export function VoiceConversationGlobalSettingsCard() {
       protocol,
       voice,
     };
-  }, [rtDraft, pref.realtimeSelection, defaultRealtimeModel]);
+  }, [
+    rtDraft,
+    pref.realtimeSelection,
+    pref.realtimeTierVoicePreferences,
+    defaultRealtimeModel,
+    activeRealtimeTier,
+    realtimeModels,
+  ]);
+
+  const hasRealtime = realtimeModels.length > 0;
+  const mode = !hasRealtime || (pref.realtimeSelection?.providerId === 'xd' && !activeRealtimeSelection)
+    ? 'speech' : pref.mode;
 
   const selectedRealtimeModel = useMemo(
     () =>
@@ -259,62 +322,62 @@ export function VoiceConversationGlobalSettingsCard() {
     return Array.from(map.values());
   }, [realtimeModels, selectedRealtimeModel, activeRealtimeSelection, pref.previousRealtimeSelection]);
 
+  const cindyRealtimeModels = useMemo(
+    () => visibleRealtimeModels.filter((m) => m.providerId === 'xd'),
+    [visibleRealtimeModels],
+  );
+  const byokRealtimeModels = useMemo(
+    () => visibleRealtimeModels.filter((m) => m.providerId !== 'xd'),
+    [visibleRealtimeModels],
+  );
+
   const gatewayRealtimeLabel = useCallback(
-    (modelId: string, fallbackName: string, providerName: string) => {
-      const modelLabel =
-        modelId === CINDY_REALTIME_MODEL_ID
-          ? t('bots.voiceMode.realtime.title')
-          : modelId === CINDY_REALTIME_PRO_MODEL_ID
-            ? t('bots.voiceMode.realtime.proTitle')
-            : fallbackName;
-      return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
-        .filter(Boolean)
-        .join(' · ');
-    },
+    (name: string, providerName: string) =>
+      [name, providerDisplayName({ id: 'xd', name: providerName }, t)].filter(Boolean).join(' · '),
     [t],
   );
 
-  const realtimeSpeedRangeValue = activeRealtimeSelection
-    ? realtimeSpeedRange(activeRealtimeSelection.protocol)
-    : null;
+  const realtimeSpeedRangeValue = activeRealtimeSelection?.providerId === 'xd'
+    ? selectedRealtimeModel?.realtimeVoice?.speed
+    : activeRealtimeSelection ? realtimeSpeedRange(activeRealtimeSelection.protocol) : null;
   const effectiveRealtimeSpeed =
-    rtSpeedDraft ?? activeRealtimeSelection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
-  const billingCurrency: CindyRealtimeCurrency = BILLING_CURRENCY === 'cny' ? 'CNY' : 'USD';
-  const activeRealtimeTier = getCindyRealtimeTier(
-    activeRealtimeSelection?.providerId,
-    activeRealtimeSelection?.modelId,
-  );
-  const realtimeOptionDescription = useCallback(
-    (model: RealtimeVoiceModel): string | undefined => {
-      const tier = getCindyRealtimeTier(model.providerId, model.id);
-      if (tier === 'standard') {
-        return t('bots.voiceMode.realtime.standardOptionHint', {
-          price: resolveCindyRealtimePerMinuteRange(model, 'standard', billingCurrency),
+    rtSpeedDraft ?? activeRealtimeSelection?.speed ?? selectedRealtimeModel?.realtimeVoice?.speed?.default ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const realtimeOptionDescription = (model?: RealtimeVoiceModel) => {
+    const price = model?.estimatedPerMinute?.rangeLabel;
+    return price ? t('bots.voiceMode.realtime.estimatedPerMinute', { price, defaultValue: 'About {{price}} / min' }) : undefined;
+  };
+  const realtimeTierDescription = (model?: RealtimeVoiceModel) => {
+    if (!model) return undefined;
+    const price = model.estimatedPerMinute?.rangeLabel;
+    if (price) {
+      return t('settings.voiceInput.conversation.realtimeModel.tierOptionWithPrice', {
+        model: model.name,
+        price,
+        defaultValue: '{{model}} · About {{price}} / min',
+      });
+    }
+    return model.name;
+  };
+  const realtimeModelHint = useMemo(() => {
+    if (hasRecommendedTiers && !isCustomRealtime && selectedRealtimeModel) {
+      const price = selectedRealtimeModel.estimatedPerMinute?.rangeLabel;
+      if (price) {
+        return t('settings.voiceInput.conversation.realtimeModel.tierActiveHintWithPrice', {
+          model: selectedRealtimeModel.name,
+          price,
+          defaultValue: 'Currently using {{model}} · About {{price}} / min',
         });
       }
-      if (tier === 'pro') {
-        return t('bots.voiceMode.realtime.proOptionHint', {
-          price: resolveCindyRealtimePerMinuteRange(model, 'pro', billingCurrency),
-        });
-      }
-      return undefined;
-    },
-    [billingCurrency, t],
-  );
-  const realtimeModelHint =
-    activeRealtimeTier === 'pro'
-      ? t('bots.voiceMode.realtime.proCostHint', {
-          price: resolveCindyRealtimePerMinuteRange(selectedRealtimeModel, 'pro', billingCurrency),
-        })
-      : activeRealtimeTier === 'standard'
-        ? t('bots.voiceMode.realtime.standardCostHint', {
-            price: resolveCindyRealtimePerMinuteRange(
-              selectedRealtimeModel,
-              'standard',
-              billingCurrency,
-            ),
-          })
-        : t(voiceInputSettings.conversationRealtimeModel.descriptionKey);
+      return t('settings.voiceInput.conversation.realtimeModel.tierActiveHint', {
+        model: selectedRealtimeModel.name,
+        defaultValue: 'Currently using {{model}}',
+      });
+    }
+    return (
+      realtimeOptionDescription(selectedRealtimeModel) ??
+      t(voiceInputSettings.conversationRealtimeModel.descriptionKey)
+    );
+  }, [hasRecommendedTiers, isCustomRealtime, selectedRealtimeModel, t]);
 
   // ── Effective Speech (TTS) state ──────────────────────────────────────
   const speechPreference = speechModelDraft ?? pref.speechSelection;
@@ -350,6 +413,7 @@ export function VoiceConversationGlobalSettingsCard() {
         const updated = await action();
         setPref(updated);
         setRtDraft(null);
+        setCustomTierOpen(false);
         setRtSpeedDraft(undefined);
         if (clearSpeechDraft) {
           setSpeechModelDraft(null);
@@ -385,6 +449,69 @@ export function VoiceConversationGlobalSettingsCard() {
       void runWrite(() => api.setGlobalRealtimePreference!(next));
     },
     [api, preview, runWrite],
+  );
+
+  const handleRealtimeTierSave = useCallback(
+    (tier: RealtimeVoiceTier | null, voicePref?: RealtimeVoiceTierVoicePreference | null) => {
+      void preview.stop();
+      if (api?.setGlobalRealtimeTier) {
+        void runWrite(() => api.setGlobalRealtimeTier!(tier, voicePref));
+        return;
+      }
+      // Fallback for legacy hosts/mocks without tier-pointer IPC.
+      if (tier === null) {
+        void runWrite(() => api.setGlobalRealtimePreference!(null));
+        return;
+      }
+      const targetModel = resolveDefaultRealtimeModel(realtimeModels, tier);
+      if (!targetModel) return;
+      const base = buildSelectionForRealtimeModel(targetModel);
+      const next: RealtimeVoiceSelection = {
+        ...base,
+        ...(voicePref?.voice ? { voice: voicePref.voice } : {}),
+        ...(voicePref?.speed !== undefined ? { speed: voicePref.speed } : {}),
+      };
+      handleRealtimeSave(next);
+    },
+    [api, handleRealtimeSave, preview, realtimeModels, runWrite],
+  );
+
+  const handleRealtimeVoiceChange = useCallback(
+    (voice: string) => {
+      if (!activeRealtimeSelection) return;
+      if (hasRecommendedTiers && !hasCustomSelection) {
+        handleRealtimeTierSave(activeRealtimeTier, { voice });
+        return;
+      }
+      handleRealtimeSave({ ...activeRealtimeSelection, voice });
+    },
+    [
+      activeRealtimeSelection,
+      activeRealtimeTier,
+      handleRealtimeSave,
+      handleRealtimeTierSave,
+      hasCustomSelection,
+      hasRecommendedTiers,
+    ],
+  );
+
+  const handleRealtimeSpeedCommit = useCallback(
+    (speed: number) => {
+      if (!activeRealtimeSelection) return;
+      if (hasRecommendedTiers && !hasCustomSelection) {
+        handleRealtimeTierSave(activeRealtimeTier, { speed });
+        return;
+      }
+      handleRealtimeSave({ ...activeRealtimeSelection, speed });
+    },
+    [
+      activeRealtimeSelection,
+      activeRealtimeTier,
+      handleRealtimeSave,
+      handleRealtimeTierSave,
+      hasCustomSelection,
+      hasRecommendedTiers,
+    ],
   );
 
   const handleSpeechSave = useCallback(
@@ -431,7 +558,11 @@ export function VoiceConversationGlobalSettingsCard() {
     void preview.stop();
     void runWrite(async () => {
       await api.setGlobalMode!(null);
-      await api.setGlobalRealtimePreference!(null);
+      if (api.setGlobalRealtimeTier) {
+        await api.setGlobalRealtimeTier(null);
+      } else {
+        await api.setGlobalRealtimePreference!(null);
+      }
       const updated = await api.setGlobalSpeechPreference!(null, null);
       if (api.setGlobalOpeningGreeting) {
         return api.setGlobalOpeningGreeting(null);
@@ -444,6 +575,73 @@ export function VoiceConversationGlobalSettingsCard() {
 
   const previewDisabled = callOpen || loading || saving;
 
+  const realtimeTopValue = isCustomRealtime
+    ? TIER_CUSTOM_VALUE
+    : activeRealtimeTier === 'pro'
+      ? TIER_PRO_VALUE
+      : TIER_STANDARD_VALUE;
+
+  const customModelGroups = useMemo(() => {
+    const groups: Array<{
+      label?: string;
+      options: Array<{ value: string; label: string; description?: string; disabled?: boolean }>;
+    }> = [];
+    if (cindyRealtimeModels.length > 0) {
+      groups.push({
+        label: providerDisplayName({ id: 'xd', name: 'Cindy AI' }, t),
+        options: cindyRealtimeModels.map((m) => ({
+          value: voiceModelKey(m),
+          label: gatewayRealtimeLabel(m.name, m.providerName),
+          description: realtimeOptionDescription(m),
+        })),
+      });
+    }
+    if (byokRealtimeModels.length > 0) {
+      groups.push({
+        label: t('settings.voiceInput.conversation.realtimeModel.byokGroup'),
+        options: byokRealtimeModels.map((m) => ({
+          value: voiceModelKey(m),
+          label: [m.name, providerDisplayName({ id: m.providerId, name: m.providerName }, t)]
+            .filter(Boolean)
+            .join(' · '),
+          description: realtimeOptionDescription(m),
+        })),
+      });
+    }
+    if (activeRealtimeSelection && !selectedRealtimeModel) {
+      groups.push({
+        options: [
+          {
+            value: voiceModelKey(activeRealtimeSelection),
+            label:
+              activeRealtimeSelection.providerId === 'xd'
+                ? gatewayRealtimeLabel(activeRealtimeSelection.modelId, '')
+                : activeRealtimeSelection.modelId,
+            disabled: true,
+          },
+        ],
+      });
+    }
+    return groups;
+  }, [
+    activeRealtimeSelection,
+    byokRealtimeModels,
+    cindyRealtimeModels,
+    gatewayRealtimeLabel,
+    selectedRealtimeModel,
+    t,
+  ]);
+
+  const selectCustomRealtimeModel = useCallback(
+    (model: RealtimeVoiceModel) => {
+      const next = buildSelectionForRealtimeModel(model);
+      // A Gateway model without a guide uses the server's default voice.
+      if (model.protocol && (model.providerId === 'xd' || next.voice)) handleRealtimeSave(next);
+      else setRtDraft(next);
+    },
+    [handleRealtimeSave],
+  );
+
   const renderRealtimeConfig = () => (
     <>
       <SettingsRow
@@ -453,58 +651,98 @@ export function VoiceConversationGlobalSettingsCard() {
         hint={realtimeModelHint}
         trailing={
           <div className="flex w-[320px] max-w-full items-center gap-2">
-            <Select
-              data-setting-id={voiceInputSettings.conversationRealtimeModel.id}
-              label={t(voiceInputSettings.conversationRealtimeModel.titleKey)}
-              value={activeRealtimeSelection ? voiceModelKey(activeRealtimeSelection) : ''}
-              options={[
-                ...visibleRealtimeModels.map((m) => ({
-                  value: voiceModelKey(m),
-                  label:
-                    m.providerId === 'xd'
-                      ? gatewayRealtimeLabel(m.id, m.name, m.providerName)
-                      : [m.name, providerDisplayName({ id: m.providerId, name: m.providerName }, t)]
-                          .filter(Boolean)
-                          .join(' · '),
-                  description: realtimeOptionDescription(m),
-                })),
-                ...(activeRealtimeSelection && !selectedRealtimeModel
-                  ? [
-                      {
-                        value: voiceModelKey(activeRealtimeSelection),
-                        label:
-                          activeRealtimeSelection.providerId === 'xd'
-                            ? gatewayRealtimeLabel(
-                                activeRealtimeSelection.modelId,
-                                activeRealtimeSelection.modelId,
-                                '',
-                              )
-                            : activeRealtimeSelection.modelId,
-                        disabled: true,
-                      },
-                    ]
-                  : []),
-              ]}
-              placeholder={t('bots.voiceMode.noModels')}
-              disabled={loading || saving || visibleRealtimeModels.length === 0}
-              width="full"
-              truncateOptions
-              onValueChange={(key) => {
-                const model = realtimeModels.find((m) => voiceModelKey(m) === key);
-                if (!model) return;
-                const protocol = model.protocol ?? 'openai-realtime';
-                const next: RealtimeVoiceSelection = {
-                  mode: 'realtime',
-                  providerId: model.providerId,
-                  ...(model.agent ? { agent: model.agent } : {}),
-                  modelId: model.id,
-                  protocol,
-                  voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
-                };
-                if (model.protocol && next.voice) handleRealtimeSave(next);
-                else setRtDraft(next);
-              }}
-            />
+            {hasRecommendedTiers ? (
+              <Select
+                data-setting-id={voiceInputSettings.conversationRealtimeModel.id}
+                label={t(voiceInputSettings.conversationRealtimeModel.titleKey)}
+                value={realtimeTopValue}
+                options={[
+                  ...(standardTierModel
+                    ? [
+                        {
+                          value: TIER_STANDARD_VALUE,
+                          label: t('settings.voiceInput.conversation.realtimeModel.tiers.standard'),
+                          description: realtimeTierDescription(standardTierModel),
+                        },
+                      ]
+                    : []),
+                  ...(proTierModel
+                    ? [
+                        {
+                          value: TIER_PRO_VALUE,
+                          label: t('settings.voiceInput.conversation.realtimeModel.tiers.pro'),
+                          description: realtimeTierDescription(proTierModel),
+                        },
+                      ]
+                    : []),
+                  {
+                    value: TIER_CUSTOM_VALUE,
+                    label: t('settings.voiceInput.conversation.realtimeModel.tiers.custom'),
+                    description: t('settings.voiceInput.conversation.realtimeModel.tiers.customHint'),
+                  },
+                ]}
+                placeholder={t('bots.voiceMode.noModels')}
+                disabled={loading || saving || visibleRealtimeModels.length === 0}
+                width="full"
+                className="shrink"
+                truncateOptions
+                onValueChange={(value) => {
+                  if (value === TIER_STANDARD_VALUE) {
+                    setCustomTierOpen(false);
+                    handleRealtimeTierSave('standard');
+                    return;
+                  }
+                  if (value === TIER_PRO_VALUE) {
+                    setCustomTierOpen(false);
+                    handleRealtimeTierSave('pro');
+                    return;
+                  }
+                  if (value === TIER_CUSTOM_VALUE) {
+                    const prev = pref.previousRealtimeSelection;
+                    const prevValid =
+                      prev &&
+                      !legacyCindyRealtimeAliasTier(prev) &&
+                      realtimeModels.find((m) => voiceModelKey(m) === voiceModelKey(prev));
+                    if (prev && prevValid) {
+                      handleRealtimeSave(prev);
+                      return;
+                    }
+                    const isNonAlias = (model: RealtimeVoiceModel) =>
+                      !legacyCindyRealtimeAliasTier({
+                        providerId: model.providerId,
+                        modelId: model.id,
+                      });
+                    const fallback =
+                      (selectedRealtimeModel && isNonAlias(selectedRealtimeModel)
+                        ? selectedRealtimeModel
+                        : undefined) ?? visibleRealtimeModels.find(isNonAlias);
+                    if (fallback) {
+                      selectCustomRealtimeModel(fallback);
+                    } else {
+                      // Transition catalog with only virtual Cindy aliases: open the
+                      // custom picker locally without bouncing back to tier mode.
+                      setCustomTierOpen(true);
+                    }
+                  }
+                }}
+              />
+            ) : (
+              <Select
+                data-setting-id={voiceInputSettings.conversationRealtimeModel.id}
+                label={t(voiceInputSettings.conversationRealtimeModel.titleKey)}
+                value={activeRealtimeSelection ? voiceModelKey(activeRealtimeSelection) : ''}
+                groups={customModelGroups}
+                placeholder={t('bots.voiceMode.noModels')}
+                disabled={loading || saving || visibleRealtimeModels.length === 0}
+                width="full"
+                className="shrink"
+                truncateOptions
+                onValueChange={(key) => {
+                  const model = realtimeModels.find((m) => voiceModelKey(m) === key);
+                  if (model) selectCustomRealtimeModel(model);
+                }}
+              />
+            )}
             <Button
               data-settings-search-action="Refresh available voice models"
               variant="secondary"
@@ -521,6 +759,33 @@ export function VoiceConversationGlobalSettingsCard() {
           </div>
         }
       />
+
+      {hasRecommendedTiers && isCustomRealtime ? (
+        <SettingsRow
+          id={voiceInputSettings.conversationRealtimeCustomModel.targetId}
+          wrap
+          title={t(voiceInputSettings.conversationRealtimeCustomModel.titleKey)}
+          hint={t(voiceInputSettings.conversationRealtimeCustomModel.descriptionKey)}
+          trailing={
+            <div className="w-[320px] max-w-full">
+              <Select
+                data-setting-id={voiceInputSettings.conversationRealtimeCustomModel.id}
+                label={t(voiceInputSettings.conversationRealtimeCustomModel.titleKey)}
+                value={activeRealtimeSelection ? voiceModelKey(activeRealtimeSelection) : ''}
+                groups={customModelGroups}
+                placeholder={t('bots.voiceMode.noModels')}
+                disabled={loading || saving || visibleRealtimeModels.length === 0}
+                width="full"
+                truncateOptions
+                onValueChange={(key) => {
+                  const model = realtimeModels.find((m) => voiceModelKey(m) === key);
+                  if (model) selectCustomRealtimeModel(model);
+                }}
+              />
+            </div>
+          }
+        />
+      ) : null}
 
       {activeRealtimeSelection && selectedRealtimeModel && !selectedRealtimeModel.protocolLocked ? (
         <SettingsRow
@@ -558,7 +823,7 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {activeRealtimeSelection ? (
-        pref.mode === 'realtime' ? (
+        mode === 'realtime' ? (
           <SettingsBlock id={voiceInputSettings.conversationVoice.targetId}>
             <RealtimeVoicePicker
               key={JSON.stringify([voiceModelKey(activeRealtimeSelection), activeRealtimeSelection.protocol])}
@@ -573,7 +838,7 @@ export function VoiceConversationGlobalSettingsCard() {
               preview={preview}
               previewDisabled={previewDisabled || !selectedRealtimeModel}
               manualInput={manualRealtimeInputRef}
-              onSelect={(voice) => handleRealtimeSave({ ...activeRealtimeSelection, voice })}
+              onSelect={handleRealtimeVoiceChange}
             />
           </SettingsBlock>
         ) : (
@@ -591,7 +856,7 @@ export function VoiceConversationGlobalSettingsCard() {
               preview={preview}
               previewDisabled={previewDisabled || !selectedRealtimeModel}
               manualInput={manualRealtimeInputRef}
-              onSelect={(voice) => handleRealtimeSave({ ...activeRealtimeSelection, voice })}
+              onSelect={handleRealtimeVoiceChange}
             />
           </SettingsBlock>
         )
@@ -617,7 +882,7 @@ export function VoiceConversationGlobalSettingsCard() {
                   setRtSpeedDraft(value);
                 }}
                 onValueCommit={([value]) => {
-                  handleRealtimeSave({ ...activeRealtimeSelection, speed: value });
+                  handleRealtimeSpeedCommit(value);
                 }}
               />
               <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
@@ -658,6 +923,7 @@ export function VoiceConversationGlobalSettingsCard() {
               placeholder={t('bots.voiceMode.noModels')}
               disabled={loading || saving || pickerSpeechModels.length === 0}
               width="full"
+              className="shrink"
               truncateOptions
               onValueChange={(key) => {
                 const model = speechModels.find((item) => voiceModelKey(item) === key);
@@ -712,7 +978,7 @@ export function VoiceConversationGlobalSettingsCard() {
       ) : null}
 
       {speechResolved.selectedModel && speechResolved.protocol ? (
-        <SettingsBlock id={pref.mode === 'speech' ? voiceInputSettings.conversationVoice.targetId : undefined}>
+        <SettingsBlock id={mode === 'speech' ? voiceInputSettings.conversationVoice.targetId : undefined}>
           <SpeechVoicePicker
             label={t(voiceInputSettings.conversationVoice.titleKey)}
             botId="__global__"
@@ -827,14 +1093,14 @@ export function VoiceConversationGlobalSettingsCard() {
             <SegmentedControl
               data-setting-id={voiceInputSettings.conversationMode.id}
               aria-label={t(voiceInputSettings.conversationMode.titleKey)}
-              value={pref.mode}
+              value={mode}
               disabled={loading || saving}
               onValueChange={(value) => handleModeChange(value as VoiceCallMode)}
               options={[
-                {
+                ...(hasRealtime ? [{
                   value: 'realtime',
                   label: t('settings.voiceInput.conversation.mode.realtime'),
-                },
+                }] : []),
                 {
                   value: 'speech',
                   label: t('settings.voiceInput.conversation.mode.speech'),
@@ -844,46 +1110,50 @@ export function VoiceConversationGlobalSettingsCard() {
           }
         />
 
-        {pref.mode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
+        {mode === 'realtime' ? renderRealtimeConfig() : renderSpeechConfig()}
 
-        <SettingsBlock>
-          <button
-            data-settings-search-action="Toggle secondary voice mode settings"
-            type="button"
-            aria-expanded={secondaryOpen}
-            aria-controls={secondaryPanelId}
-            onClick={() => setSecondaryOpen((open) => !open)}
-            className="flex w-full items-center justify-between gap-3 rounded-lg py-1 text-left text-13 font-medium text-[var(--settings-section-title)] transition-colors hover:opacity-85"
-          >
-            <span>
-              {t(
-                pref.mode === 'realtime'
-                  ? 'settings.voiceInput.conversation.secondarySpeechTitle'
-                  : 'settings.voiceInput.conversation.secondaryRealtimeTitle',
-              )}
-            </span>
-            <ChevronDown
-              size={15}
-              aria-hidden="true"
-              className={cn(
-                'shrink-0 text-[var(--settings-section-sublabel)] transition-transform',
-                secondaryOpen && 'rotate-180',
-              )}
-            />
-          </button>
-          <p className={cn('mt-1', SETTINGS_HINT)}>
-            {t(
-              pref.mode === 'realtime'
-                ? 'settings.voiceInput.conversation.secondarySpeechHint'
-                : 'settings.voiceInput.conversation.secondaryRealtimeHint',
-            )}
-          </p>
-        </SettingsBlock>
+        {hasRealtime ? (
+          <>
+            <SettingsBlock>
+              <button
+                data-settings-search-action="Toggle secondary voice mode settings"
+                type="button"
+                aria-expanded={secondaryOpen}
+                aria-controls={secondaryPanelId}
+                onClick={() => setSecondaryOpen((open) => !open)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg py-1 text-left text-13 font-medium text-[var(--settings-section-title)] transition-colors hover:opacity-85"
+              >
+                <span>
+                  {t(
+                    mode === 'realtime'
+                      ? 'settings.voiceInput.conversation.secondarySpeechTitle'
+                      : 'settings.voiceInput.conversation.secondaryRealtimeTitle',
+                  )}
+                </span>
+                <ChevronDown
+                  size={15}
+                  aria-hidden="true"
+                  className={cn(
+                    'shrink-0 text-[var(--settings-section-sublabel)] transition-transform',
+                    secondaryOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+              <p className={cn('mt-1', SETTINGS_HINT)}>
+                {t(
+                  mode === 'realtime'
+                    ? 'settings.voiceInput.conversation.secondarySpeechHint'
+                    : 'settings.voiceInput.conversation.secondaryRealtimeHint',
+                )}
+              </p>
+            </SettingsBlock>
 
-        {secondaryOpen ? (
-          <div id={secondaryPanelId}>
-            {pref.mode === 'realtime' ? renderSpeechConfig() : renderRealtimeConfig()}
-          </div>
+            {secondaryOpen ? (
+              <div id={secondaryPanelId}>
+                {mode === 'realtime' ? renderSpeechConfig() : renderRealtimeConfig()}
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         {api.setGlobalOpeningGreeting ? (

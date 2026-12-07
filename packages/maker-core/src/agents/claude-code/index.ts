@@ -1515,6 +1515,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
+    const readOnlyTools = opts.readOnlyTools === true;
+    const hardReadOnly = reviewMode || readOnlyTools;
     // The routing policy this session actually runs under: user-registered MCP denials
     // (cua-driver → cindy_computer) apply to local runtimes only; see withoutUserMcpRoutes.
     const capabilityRouting = opts.remoteHostId
@@ -1537,9 +1539,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer');
     }
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
       try {
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(
+          opts.workingDir,
+          reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []),
+        );
       } catch (error) {
         // Claude has not spawned a CLI process before review grants are validated.
         throw new AgentStartupStoppedError(error);
@@ -1632,6 +1637,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 必须早于下面的 configuredWindows （窗口表在 buildQuery 之前就要用它，
     // 否则会撞 TDZ）。
     let mutableContextWindowBudget: number | null = opts.contextWindowBudget ?? null;
+    // A native account may execute on the built-in route for a different subscription pool.
+    // Window settings belong to the logical provider selected for this session.
+    const contextProviderFor = (provider: string | null | undefined) =>
+      (provider ?? null) === (opts.providerId ?? null)
+        ? nativeSubscriptionAccount?.contextProviderId ?? provider : provider;
+    const initialContextProvider = contextProviderFor(opts.providerId);
     const binaryPath = opts.remoteHostId ? undefined : this.deps.binaryPath;
     const providerRoutedModels = this.capabilities.availableModels.filter((model) =>
       isProviderRoutedModel(model.id),
@@ -1649,9 +1660,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       contextWindow: number;
       mirrorOneMillionSuffix: false;
     } | null => {
-      if (!opts.providerId) return null;
+      if (!initialContextProvider) return null;
       if (!opts.model.startsWith('claude-')) return null;
-      const verified = this.deps.resolveVerifiedContextWindow?.(opts.providerId, opts.model);
+      const verified = this.deps.resolveVerifiedContextWindow?.(initialContextProvider, opts.model);
       if (typeof verified !== 'number' || verified <= 0) return null;
       return {
         id: sdkModelFor(opts.model),
@@ -1664,8 +1675,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       const normalized = normalizeClaudeSubagentModel(exact);
       try {
         const resolveVerified = this.deps.resolveVerifiedContextWindow;
-        const verified = resolveVerified?.(opts.providerId ?? null, exact, Number.MAX_SAFE_INTEGER)
-          ?? (exact === normalized ? null : resolveVerified?.(opts.providerId ?? null, normalized, Number.MAX_SAFE_INTEGER));
+        const verified = resolveVerified?.(initialContextProvider ?? null, exact, Number.MAX_SAFE_INTEGER)
+          ?? (exact === normalized ? null : resolveVerified?.(initialContextProvider ?? null, normalized, Number.MAX_SAFE_INTEGER));
         if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) return verified;
       } catch {
         // Fall back to catalog metadata when route verification is unavailable.
@@ -1680,7 +1691,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 其余模型条目保持目录/上限口径。
         const limit = model === opts.model && mutableContextWindowBudget !== null
           ? mutableContextWindowBudget
-          : this.deps.resolveModelContextLimit?.(opts.providerId, model);
+          : this.deps.resolveModelContextLimit?.(initialContextProvider, model);
         return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
           ? [{
             id: model === opts.model ? sdkModel : toSdkModelString(model, resolveSubagentModelCapacity(model)),
@@ -1965,7 +1976,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       model = mutableModel,
       provider = mutableProviderId,
     ): number | undefined =>
-      this.deps.resolveModelCompactionPct?.(provider, model)
+      this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
         ?? this.deps.runtimeConfig.autoCompactThresholdPct;
     const autoCompactController =
       getAutoCompactThresholdPct() === undefined
@@ -2017,10 +2028,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const mcpProviders = reviewMode ? [] : this.deps.mcpProviders ?? [];
+    const mcpProviders = hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     // host-owned 只读白名单在 session 启动时快照; 与 hooks / MCP 注册同样保持整条
     // 会话稳定, 避免中途改数组导致 CLI 权限规则与 prompt cache 前缀漂移。
-    const claudeAllowedTools = reviewMode
+    const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
         ? [...this.deps.claudeAllowedTools]
@@ -2357,8 +2368,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
-          permissionDecisionReason:
-            'Cindy Review only permits read-only access to this task and its explicit artifacts.',
+          permissionDecisionReason: reviewMode
+            ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
+            : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -2442,7 +2454,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mcpPolicy === 'prompt-each-time') return decide('ask', 'This tool requires Cindy confirmation.');
       return { continue: true };
     };
-    const localClaudeHooks = reviewMode
+    const localClaudeHooks = hardReadOnly
       ? mergeClaudeHookSets(
           { PreToolUse: [{ hooks: [reviewReadOnlyHook] }] },
           nativeCliAuth ? workspaceSettingsConfigChangeHooks : undefined,
@@ -3097,7 +3109,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mutableContextWindowBudget !== null && Number.isFinite(mutableContextWindowBudget) && mutableContextWindowBudget > 0) {
         return mutableContextWindowBudget;
       }
-      const configured = this.deps.resolveModelContextLimit?.(providerId, model);
+      const source = contextProviderFor(providerId);
+      const configured = this.deps.resolveModelContextLimit?.(source, model);
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
 
       // 核实窗口按会话实际来源取。host 注入了 resolver 时,null = 不要收敛
@@ -3105,7 +3118,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 只有未注入 resolver 的路径(测试 / 无 host)才退回扁平目录。
       const resolveVerified = this.deps.resolveVerifiedContextWindow;
       if (resolveVerified) {
-        const verified = resolveVerified(providerId, model);
+        const verified = resolveVerified(source, model);
         return typeof verified === 'number' && verified > 0 ? verified : undefined;
       }
       const descriptor = this.capabilities.availableModels.find((item) => item.id === model);
@@ -3194,7 +3207,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 受邀者不走订阅直连，env 里有 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST，CLI 会从所有
         // settings 来源的 env 里剥掉 ANTHROPIC_CUSTOM_HEADERS（见 env-builder 第三道防线）。
       }
-      if (!reviewMode) return settings;
+      // Read-only group sessions share Review's tool set and need the same credential filter.
+      if (!hardReadOnly) return settings;
       return {
         ...settings,
         permissions: {
@@ -3412,12 +3426,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     let mutableEffort: Effort = opts.effort ?? 'high';
     let mutablePermissionMode: PermissionMode =
-      reviewMode ? 'ask' : opts.permissionMode ?? 'default';
+      hardReadOnly ? 'ask' : opts.permissionMode ?? 'default';
     // 计划模式(与 permissionMode 正交, **一次性选择**): mutablePlanMode 是 UI 勾选的
     // "武装"态 —— send 消耗它并立即 emit plan_mode_changed(false) 让勾选熄灭;
     // 本轮 plan turn 由 planTurnActive 承载(SDK 保持 plan 档): ExitPlanMode 批准
     // 提前切回底层档, 否则(取消 / 模型没提交计划)在 turn 结束时收尾。
-    let mutablePlanMode = !reviewMode && opts.planMode === true;
+    let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planTurnActive = false;
     // SDK 当前是否处于 plan 档(跟踪我们最后一次 push / buildQuery 的档位)。
     // setPlanMode 在 turn 流式中递延 push(避免改写 in-flight turn 的工具权限),
@@ -8640,10 +8654,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async setPermissionMode(newMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools,
           });
           return;
         }

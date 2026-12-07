@@ -40,6 +40,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       const o = options ?? {};
       const table: Record<string, string> = {
         'modelGroups.picker.mergedLabel': `${o.name} · Route (${o.count})`,
+        'modelGroups.balance.cycleRemaining': `Cycle ${o.percent}%`,
         'newChat.modelSelector.modelListAria': 'Models',
         'newChat.modelSelector.options': 'Options',
         'newChat.modelSelector.search.placeholderAll': 'Search models',
@@ -162,8 +163,9 @@ import {
   usePluginEngineIdentity,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -541,7 +543,7 @@ describe('plugin engines in the new-task picker', () => {
   // 2026-11-22(插件引擎进入「设置 → 模型供应商」)：用户在那里隐藏的引擎不在选择器里占位，已选着它的任务照常显示；
   // 另一台电脑把自己的引擎隐藏，是那台电脑选择器的事，开放给本机任务用的那一份照常列出。
   // 依据：configuration-and-overrides.md「隐藏只改陈列」。最小失败输入：隐藏的引擎仍占一格；当前任务选着的引擎被
-  // 隐藏后从选择器里消失；主人隐藏后借用方也看不到。tier：unit(jsdom)。
+  // 隐藏后从选择器里消失；用户隐藏后借用方也看不到。tier：unit(jsdom)。
   it('keeps an engine the user hid out of the picker, except for the task already on it or a borrowing computer', () => {
     const hiddenDsh = { ...dsh, hidden: true as const };
     const view = renderDraftPicker({ engines: [hiddenDsh, known], active: null, onSelect: vi.fn() });
@@ -982,6 +984,88 @@ describe('agent working modes of a plugin engine', () => {
   });
 });
 
+// 回归：选择器 §2.1 要求触发按钮显示实际选择。现有自有模型测试不覆盖 @供应商、
+// 且引擎不报模型的草稿；unit（jsdom）渲染真实 ModelSelector，核对按钮文字和读屏名称。
+describe('host-routed plugin engine trigger', () => {
+  const grok = engine('grok-plugin:grok', 'Grok', { hostModelRouting: { protocols: ['openai-responses'] } });
+  const grokId = 'grok-4.7';
+  const row = (id: string, name: string): CatalogModel => ({
+    id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,
+  });
+  const source = (id: string, model: CatalogModel, source: ProviderView['source']): ProviderView => ({
+    id, name: id, source, agents: ['codex'], auth: { method: 'oauth' }, connected: true,
+    routing: { codex: { wireProtocol: 'openai-responses', upstream: 'https://fixture.invalid', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [model] },
+  });
+  const xai = source('xai', row(grokId, 'Grok 4.7'), 'builtin');
+  const renderTrigger = (view: PluginEngineView, hostProviderId: string, modelId: string, providers: ProviderView[]) =>
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: '', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: providers,
+      pluginEngines: {
+        engines: [view],
+        active: { providerId: pluginEngineHostRoutedProviderId(view.key, hostProviderId), modelId },
+        onSelect: vi.fn(),
+      },
+    }));
+
+  it('shows the selected model name from the chosen host provider', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated, xai]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' });
+    expect(trigger.textContent).toBe('Grok 4.7');
+  });
+
+  const wireModelId = 'fixture-wire-id';
+  const boundModel = (id: string, name: string): CatalogModel => ({
+    ...row(id, name),
+    selectedInterface: {
+      profileId: 'fixture-interface', providerId: 'custom-host', revision: '1',
+      api: 'openai-responses', wireModelId,
+      route: { baseUrl: 'https://fixture.invalid', wireProtocol: 'openai-responses' },
+      defaults: {}, compatibility: [], preferred: true,
+    },
+  });
+
+  // Codex review #15838, unit/jsdom: the chosen provider's active interface
+  // can use a different ID from the catalog row. The existing cases only
+  // exercise identical IDs. Render the real trigger with a saved wire ID.
+  it('shows the catalog name for the saved wire ID of the host model interface', () => {
+    const provider = source('custom-host', boundModel('fixture-catalog-id', 'Host catalog model'), 'user');
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Host catalog model' });
+    expect(trigger.textContent).toBe('Host catalog model');
+  });
+
+  // Codex #15947, unit/jsdom: the saved wire ID does not identify which runtime
+  // projected this model. Two catalog rows sharing it must not yield the first
+  // runtime's name; two projections of one row must still show the name.
+  it.each([
+    { piId: 'pi-catalog-id', piName: 'Pi catalog model', label: 'Model details unavailable' },
+    { piId: 'fixture-catalog-id', piName: 'Host catalog model', label: 'Host catalog model' },
+  ])('resolves cross-runtime interface bindings to $label', ({ piId, piName, label }) => {
+    const codexModel = boundModel('fixture-catalog-id', 'Host catalog model');
+    const primary = source('custom-host', codexModel, 'user');
+    const provider: ProviderView = {
+      ...primary, agents: ['codex', 'pi'],
+      models: { codex: [codexModel], pi: [boundModel(piId, piName)] },
+    };
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    expect(screen.getByRole('button', { name: `Select model. Current: Grok · ${label}` })).toBeTruthy();
+    if (label === 'Model details unavailable') {
+      expect(screen.queryByText('Host catalog model')).toBeNull();
+      expect(screen.queryByText('Pi catalog model')).toBeNull();
+    }
+  });
+
+  it('keeps the unavailable label when only another source knows the model', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
+    expect(trigger.textContent).not.toContain(grokId);
+  });
+});
+
 describe('a task running on a plugin engine', () => {
   const renderTaskTrigger = (view: PluginEngineView | null, onSelectModel = vi.fn(async () => true)) =>
     render(
@@ -1223,7 +1307,7 @@ describe('a task running on a plugin engine', () => {
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
       showAllModels();
-      // Header focuses on the single active/first visible model's pool (Gemini 89% with 5h low),
+      // Header focuses on the single active/first visible model's pool (Gemini 89% weekly with 5h low note),
       // without surfacing unrelated Claude & GPT balances in the header.
       const quotaHeader = await screen.findByLabelText(/Gemini · 89%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
@@ -1233,15 +1317,16 @@ describe('a task running on a plugin engine', () => {
       expect(groupParts).toHaveLength(1);
       expect(groupParts[0]?.textContent).toContain('Gemini');
       expect(groupParts[0]?.textContent).toContain('89%');
+      expect(groupParts[0]?.textContent).toContain('subscriptionAccounts.quotaFiveHourRemaining');
       expect(groupParts[0]?.textContent).not.toContain('Claude & GPT');
       expect(groupParts[0]?.querySelector('[data-quota-warning]')).toBeTruthy();
 
-      // Each model row shows its own pool's quota on L2, matching built-in ModelSourceDetails.
+      // Each model row shows its own pool's weekly quota on L2 while 5h is healthy, matching built-in ModelSourceDetails.
       const geminiRow = screen.getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = screen.getByRole('option', { name: /Claude Sonnet 5\.5/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('89%');
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('84%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('89%');
 
       // Left rail tab keeps one single 22×3px weekly bar for the tightest available pool (Claude & GPT 84%)
       // and carries the low-5h warning dot for Gemini.
@@ -1406,14 +1491,16 @@ describe('a task running on a plugin engine', () => {
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
       showAllModels();
-      // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
+      // Rail button stays on weekly cycle (Claude & GPT: 60%, no cycle-remaining layer while 5h > 0%)
+      // + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
       expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('60');
+      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-cycle-remaining')).toBeNull();
       expect(railButton.querySelector('[data-quota-warning="low"]')).toBeTruthy();
 
       // Group header uses clickable [data-pool-quota-summary] focused on the single visible/active
-      // pool (Gemini 95%), without pulling unrelated Claude & GPT quota or warning into the header.
+      // pool (Gemini 95% weekly while 5h=80% is healthy), without pulling unrelated Claude & GPT quota or warning into the header.
       const headerQuota = screen.getByLabelText(/Gemini · 95%/);
       expect(headerQuota.tagName).toBe('BUTTON');
       expect(headerQuota.hasAttribute('data-pool-quota-summary')).toBe(true);
@@ -1423,25 +1510,25 @@ describe('a task running on a plugin engine', () => {
       expect(poolParts).toHaveLength(1);
       expect(poolParts[0]?.querySelector('[data-quota-warning]')).toBeNull();
 
-      // In All view, each model row displays its own model group's tightest quota via [data-model-source-details],
+      // In All view, each model row displays its own model group's weekly quota while 5h is healthy,
       // and an unmatched model shows only the engine label without borrowing another group's quota.
       const list = screen.getByRole('listbox', { name: 'Models' });
       const agyGroup = within(list).getByRole('group', { name: 'Antigravity' });
       const geminiRow = within(agyGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const claudeRow = within(agyGroup).getByRole('option', { name: /Claude Opus 4\.7/ });
       const unmatchedRow = within(agyGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
-      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
-      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('8%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
+      expect(geminiRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('60%');
+      expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('60%');
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
-      // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
+      // Favorite rows mirror strict matching: Gemini keeps 95% weekly, unmatched Orchestrator shows only Antigravity.
       showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
       await act(async () => { await Promise.resolve(); });
-      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
+      expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('95%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
       // Single-engine rail tab omits redundant [data-model-source-details] on model rows.

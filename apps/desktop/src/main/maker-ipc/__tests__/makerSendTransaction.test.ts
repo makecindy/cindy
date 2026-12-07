@@ -59,10 +59,13 @@ import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageD
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
+import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
+import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import {
+  attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
@@ -605,7 +608,44 @@ it('keeps the Telegram answer destination across successive question turns', asy
   expect(activate.mock.calls).toEqual([[session], [session]]);
 });
 
-
+// R3 / unit: the fallback Session test did not exercise Desktop admission. A late
+// answer must survive queue stamping and activate the final observer at vendor dispatch.
+it('relays a late Feishu answer through the Desktop input queue and send transaction', async ({ onTestFinished }) => {
+  const listeners = new Set<(e: AgentEvent) => void>();
+  const { session, deps } = createDeps();
+  Object.assign(session, { getTurnGeneration: () => 2, getCurrentTurnOrigin: () => null,
+    onStatusChange: () => () => {}, onEvent(fn: (e: AgentEvent) => void) {
+      listeners.add(fn); return () => listeners.delete(fn);
+    } });
+  onTestFinished(imPorts.bindImRuntimePorts({ maker: () => ({ getSession: () => session }) } as never));
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const dispatch = createAsyncQuestionInputDispatcher({
+    maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, stampOrigin: item => item,
+    buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
+      clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+      chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir },
+    }),
+  });
+  const sent = vi.fn(async (_text: string, _key?: string) => {});
+  const origin = channelQuestionAnswerOrigin({ kind: 'user' }, (instance, key) =>
+    observeOfficialFeishuReply(session.id, text => sent(text, key))(instance));
+  await dispatch(session as Session, 'Answer', new AbortController().signal, 'q', '> Q? Answer', origin);
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  for (const event of [{ type: 'text', data: { text: 'follow-up', isFinal: true } }, { type: 'done', data: {} }]) {
+    for (const listen of listeners) listen(event as AgentEvent);
+  }
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledExactlyOnceWith('follow-up', accepted.mock.calls[0][1].clientId));
+});
 
 // Unit regression: a guest answer in an idle Full Access task must receive the
 // original sealed policy and the same temporary runtime mode as its IM turn.
@@ -1121,6 +1161,19 @@ describe('MCP App message authorization', () => {
     expect(Object.getOwnPropertySymbols(vi.mocked(session.send).mock.calls[0][1]!))
       .not.toContain(MCP_APP_MESSAGE_GUARD);
     expect(JSON.stringify(vi.mocked(session.send).mock.calls[0][0])).not.toContain('MCP_APP_MESSAGE_GUARD');
+  });
+});
+
+describe('late task-link read guidance', () => {
+  it('adds only read guidance and leaves the wire unchanged without usable tools', () => {
+    const message = { type: 'user' as const, content: 'check cindy://session/task' };
+    const sessionReadHint = { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true };
+
+    expect(attachSessionReferenceReadNoteToWireMessage(message, {})).toBe(message);
+    expect(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint, disabled: true })).toBe(message);
+    const projected = JSON.stringify(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint }));
+    expect(projected).toContain('get_task_digest');
+    expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
   });
 });
 
@@ -2382,7 +2435,7 @@ describe('maker SEND transaction', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: () => new Promise(() => {}),
       detectRepoRoot: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
       const vendor = vi.fn();
@@ -2415,7 +2468,7 @@ describe('maker SEND transaction', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt: () => intent,
       readAutoSnapshotEnabled: () => true, getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
-      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(), oneShot: vi.fn(),
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
@@ -6333,6 +6386,7 @@ describe('session-agent-switch handoff injection', () => {
         effort: row.effort, fastMode: false }, hasRuntimeOverride: false }),
       apply: async () => { throw new Error('must not change companion defaults'); } });
     const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
+    const updateRouteEffort = vi.fn(async () => true);
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, getSessionMeta: async () => row },
       agentSwitchPending: pending, agentSwitchDeps: {
@@ -6341,6 +6395,7 @@ describe('session-agent-switch handoff injection', () => {
       log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       assertReviewSettingsUnlocked: vi.fn(), persistSessionFields: persist,
+      updateRouteEffort,
       updateScheduledPreference: vi.fn(), reconcileBotModelRoute: reconcile,
       broadcastSessionPatched: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(),
     } as unknown as Ports));
@@ -6352,6 +6407,12 @@ describe('session-agent-switch handoff injection', () => {
       expect(persist).not.toHaveBeenCalled();
       engine.availability = { state: 'available' };
       await selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' });
+      expect(updateRouteEffort).not.toHaveBeenCalled();
+      await expect(selector(id, 'chosen', row.providerId, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true }, { source: 'user' })).resolves.toMatchObject({ deferred: true });
+      expect(updateRouteEffort).toHaveBeenCalledExactlyOnceWith(id, 'high', expect.any(Function));
+      expect(persist).toHaveBeenCalledOnce();
+      expect(runtime.setModel).toHaveBeenCalledOnce();
       const { deps } = createDeps({ getSession: () => runtime, applyPendingAgentSwitch: id => reconcile(id, true) });
       await expect(createMakerSendTransaction(deps).sendToAgentAccepted(id, 'original input')).resolves.toMatchObject({ accepted: true });
       expect(row).toMatchObject({ model: 'chosen', providerId: engine.providerId, sdkSessionId: 'plugin-history' });

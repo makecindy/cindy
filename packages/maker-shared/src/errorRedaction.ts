@@ -14,6 +14,21 @@ const SAFETY_REFUSAL_CODES = new Set([
   'bio_policy_violation',
   'content_filter',
   'content_filtering',
+  'content_filter_error',
+  'contentfilter',
+  'responsibleaipolicyviolation',
+  'prohibited_content',
+  'image_prohibited_content',
+  'model_armor',
+  'jailbreak',
+  'guardrail_intervened',
+  'datainspectionfailed',
+  'data_inspection_failed',
+  'sensitivecontentdetected',
+  'sensitive_content_detected',
+  'input_sensitive',
+  'output_sensitive',
+  'reasoning_extraction',
 ]);
 
 const SAFETY_REFUSAL_STOP_REASONS = new Set([
@@ -23,17 +38,26 @@ const SAFETY_REFUSAL_STOP_REASONS = new Set([
   'blocklist',
   'spii',
   'image_safety',
+  'image_prohibited_content',
+  'model_armor',
+  'jailbreak',
+  'guardrail_intervened',
+  'sensitive',
   'refusal',
 ]);
 
+export function isSafetyRefusalStopReason(value: unknown): boolean {
+  return typeof value === 'string' && SAFETY_REFUSAL_STOP_REASONS.has(value.trim().toLowerCase());
+}
+
 const UPSTREAM_ERROR_WRAPPER_PREFIX_RE =
-  /^(?:\s*(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|API\s+Error|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*:?\s*\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})\s*(?:\(\s*\d{3}\s*\)|\d{3})?\s*[:·—-]?\s*)+/i;
+  /^(?:\s*(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*:?\s*\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})\s*(?:\(\s*\d{3}\s*\)|\d{3})?\s*[:·—-]?\s*)+/i;
 
 const UPSTREAM_STATUS_SUFFIX_RE =
   /\s*\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)\s*$/i;
 
 const ANCHORED_UPSTREAM_SAFETY_TEXT_RE =
-  /^(?:this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies))(?:\b|$)|openai(?:'s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation)\]?(?:\s*[:—.-]|$)|(?:the )?response was blocked due to (?:safety|prohibited content)(?:\b|$)|FinishReason\.SAFETY(?:\b|$))/i;
+  /^(?:(?:(?:claude|opus|sonnet|haiku)\b[^'\r\n]{0,40}|our|the\s+model(?:'s)?)\s*(?:'s|’s)?\s+safeguards?\s+(?:flagged|blocked|stopped)\s+this\s+(?:message|request|response)(?:\b|$)|this request was blocked as it seems to violate anthropic(?:'s|’s)? terms of service(?:\b|$)|the model provider blocked this response under its safety policy\.?$|this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity|safety) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|your request|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies)|filtered due to the prompt triggering azure openai(?:'s|’s)? content management policy)(?:\b|$)|invalid prompt:\s*we(?:'ve|’ve| have) limited access to this content for safety reasons(?:\b|$)|openai(?:'s|’s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation|responsibleaipolicyviolation|datainspectionfailed|sensitivecontentdetected|reasoning_extraction)\]?(?:\s*[:—.-]|$)|(?:the )?(?:response|candidate|prompt|request|output) was blocked (?:due to|by) (?:FinishReason\.)?(?:safety|prohibited[_ ]content|blocklist|spii|image[_ ]safety|image[_ ]prohibited[_ ]content|model[_ ]armor|jailbreak|safety filters?|safety settings?|content filtering|a guardrail)(?:\b|$)|(?:your )?(?:input|output|request|response) was blocked by a guardrail(?:\b|$)|FinishReason\.(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)(?:\b|$)|content exists risk(?:\b|$)|(?:input|output) data may contain inappropriate content(?:\b|$)|the request was rejected because it was considered high risk(?:\b|$)|the (?:request failed|response was blocked) because the (?:input|output) text may contain sensitive information(?:\b|$)|系统检测到输入或生成内容可能包含不安全或敏感内容)/i;
 
 export const TLS_CERTIFICATE_ERROR_REASON = 'tls-certificate-error';
 
@@ -83,9 +107,25 @@ export function isTlsCertificateError(message: string, reason?: unknown): boolea
   return reason === TLS_CERTIFICATE_ERROR_REASON || CERTIFICATE_ERROR_MESSAGE.test(message);
 }
 
-function unwrapUpstreamErrorBody(sample: string): string {
+export function unwrapUpstreamErrorBody(sample: string): string {
   const withoutSuffix = sample.trim().replace(UPSTREAM_STATUS_SUFFIX_RE, '').trim();
   return withoutSuffix.replace(UPSTREAM_ERROR_WRAPPER_PREFIX_RE, '').trim();
+}
+
+function hasFilteredAzureContentResult(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  for (const entry of Object.values(value as Record<string, unknown>)) {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      if ((entry as { filtered?: unknown }).filtered === true) return true;
+    }
+  }
+  return false;
+}
+
+function isSafetyRefusalStopDetails(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const details = value as Record<string, unknown>;
+  return typeof details.type === 'string' && details.type.trim().toLowerCase() === 'refusal';
 }
 
 function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
@@ -105,6 +145,19 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
   }
   if (typeof value !== 'object' || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
+  if (obj.subtype === 'model_refusal_no_fallback') return true;
+  if (
+    (typeof obj.api_refusal_category === 'string' && obj.api_refusal_category.trim().length > 0) ||
+    (typeof obj.apiRefusalCategory === 'string' && obj.apiRefusalCategory.trim().length > 0)
+  ) {
+    return true;
+  }
+  if (isSafetyRefusalStopDetails(obj.stop_details) || isSafetyRefusalStopDetails(obj.stopDetails)) {
+    return true;
+  }
+  if (hasFilteredAzureContentResult(obj.content_filter_results) || hasFilteredAzureContentResult(obj.content_filter_result)) {
+    return true;
+  }
   for (const key of ['code', 'type', 'decline_code'] as const) {
     const raw = obj[key];
     if (typeof raw === 'string' && SAFETY_REFUSAL_CODES.has(raw.trim().toLowerCase())) {
@@ -120,17 +173,101 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
     'block_reason',
   ] as const) {
     const raw = obj[key];
-    if (typeof raw === 'string' && SAFETY_REFUSAL_STOP_REASONS.has(raw.trim().toLowerCase())) {
+    if (isSafetyRefusalStopReason(raw)) {
       return true;
     }
   }
   if (isParsedSafetyEnvelope(obj.error, depth + 1)) return true;
+  if (isParsedSafetyEnvelope(obj.innererror, depth + 1)) return true;
+  if (isParsedSafetyEnvelope(obj.promptFeedback, depth + 1)) return true;
+  if (isParsedSafetyEnvelope(obj.prompt_feedback, depth + 1)) return true;
+  if (isParsedSafetyEnvelope(obj.data, depth + 1)) return true;
   if (typeof obj.message === 'string' && isParsedSafetyEnvelope(obj.message, depth + 1)) return true;
   if (typeof obj.detail === 'string' && isParsedSafetyEnvelope(obj.detail, depth + 1)) return true;
-  if (Array.isArray(obj.candidates)) {
-    return obj.candidates.some((candidate) => isParsedSafetyEnvelope(candidate, depth + 1));
+  if (Array.isArray(obj.candidates) && obj.candidates.some((candidate) => isParsedSafetyEnvelope(candidate, depth + 1))) {
+    return true;
+  }
+  if (Array.isArray(obj.choices) && obj.choices.some((choice) => isParsedSafetyEnvelope(choice, depth + 1))) {
+    return true;
   }
   return false;
+}
+
+const SAFE_REFUSAL_CATEGORY_RE = /^[a-z0-9_.-]{1,64}$/i;
+const DETAILS_BRACKET_CATEGORY_RE = /\bDetails:\s*`?\[([a-z0-9_.-]{1,64})\]`?/i;
+
+function normalizeRefusalCategory(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  return SAFE_REFUSAL_CATEGORY_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function extractSafetyRefusalCategoryFromValue(value: unknown, depth = 0): string | undefined {
+  if (depth > 10 || value == null) return undefined;
+  if (typeof value === 'string') {
+    const bracketed = DETAILS_BRACKET_CATEGORY_RE.exec(value);
+    if (bracketed) return normalizeRefusalCategory(bracketed[1]);
+    const body = unwrapUpstreamErrorBody(value);
+    if (body.startsWith('{') && body.endsWith('}')) {
+      try {
+        return extractSafetyRefusalCategoryFromValue(JSON.parse(body), depth + 1);
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  for (const key of ['api_refusal_category', 'apiRefusalCategory'] as const) {
+    const cat = normalizeRefusalCategory(obj[key]);
+    if (cat) return cat;
+  }
+  for (const detailsKey of ['stop_details', 'stopDetails'] as const) {
+    const details = obj[detailsKey];
+    if (isSafetyRefusalStopDetails(details)) {
+      const cat = normalizeRefusalCategory((details as Record<string, unknown>).category);
+      if (cat) return cat;
+    }
+  }
+  for (const key of ['code', 'type', 'decline_code'] as const) {
+    const raw = obj[key];
+    if (typeof raw === 'string' && SAFETY_REFUSAL_CODES.has(raw.trim().toLowerCase())) {
+      return raw.trim().toLowerCase();
+    }
+  }
+  for (const key of ['blockReason', 'block_reason', 'finishReason', 'finish_reason', 'stopReason', 'stop_reason'] as const) {
+    const raw = obj[key];
+    if (isSafetyRefusalStopReason(raw)) return (raw as string).trim().toLowerCase();
+  }
+  for (const nested of [obj.error, obj.innererror, obj.promptFeedback, obj.prompt_feedback, obj.data, obj.message, obj.detail]) {
+    const found = extractSafetyRefusalCategoryFromValue(nested, depth + 1);
+    if (found) return found;
+  }
+  if (Array.isArray(obj.candidates)) {
+    for (const candidate of obj.candidates) {
+      const found = extractSafetyRefusalCategoryFromValue(candidate, depth + 1);
+      if (found) return found;
+    }
+  }
+  if (Array.isArray(obj.choices)) {
+    for (const choice of obj.choices) {
+      const found = extractSafetyRefusalCategoryFromValue(choice, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a bounded, non-secret refusal category identifier (such as `reasoning_extraction`,
+ * `cyber`, `prohibited_content`, or `content_policy_violation`) from a provider safety refusal
+ * payload or message when present.
+ */
+export function extractProviderSafetyRefusalCategory(message: string): string | undefined {
+  if (!message) return undefined;
+  const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
+  return extractSafetyRefusalCategoryFromValue(sample, 0);
 }
 
 /**
@@ -276,7 +413,7 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 }
 
 export interface NonSecretErrorSignals {
-  errorStatus?: 401 | 402 | 403 | 404 | 429 | 529;
+  errorStatus?: 400 | 401 | 402 | 403 | 404 | 429 | 529;
   usageLimit: boolean;
 }
 
@@ -394,8 +531,11 @@ export function isAccountUsageLimitReachedText(input: string): boolean {
  */
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
   const statusMatch =
+    // Claude may report a terminal 400 only in this prefix. Keep it so
+    // timeout or capacity wording in the body cannot authorize a replay.
+    /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
     // Pi's OpenAI SDK puts the authentication status before the error body.
-    /^OpenAI API error \((401)\):/.exec(input)
+    ?? /^OpenAI API error \((401)\):/.exec(input)
     ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
     ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|404|429|529)\s*\)/i.exec(input);

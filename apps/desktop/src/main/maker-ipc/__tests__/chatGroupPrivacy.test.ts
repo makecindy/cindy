@@ -7,34 +7,68 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
   return q;
 } } }) }));
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
-import { chatGroupLaneRouteKey, parseBotGroupPlanRouteKey } from '../../../shared/botGroupChat';
+import { chatGroupLaneRouteKey, groupLaneGuestPolicy, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../../shared/botGroupChat';
+import { DEFAULT_GROUP_BOT_SETTINGS } from '../../../shared/groupBotSettings';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 
-it('keeps different group grants in distinct model histories', () => {
+it('keeps different group grants and guest policies in distinct model histories', () => {
   const keys = ['owner', 'chat', 'tools'].flatMap(mode => [1, 2].map(revision => chatGroupLaneRouteKey('group', { mode: mode as 'owner' | 'chat' | 'tools', revision })));
   expect(new Set(keys).size).toBe(6);
   for (const key of keys) expect(parseBotGroupPlanRouteKey(`${key}:plan:arrangement`)).toEqual({ groupId: 'group', planId: 'arrangement' });
   expect(parseBotGroupPlanRouteKey('group:group:plan:legacy')).toEqual({ groupId: 'group', planId: 'legacy' });
+
+  const roKey = chatGroupLaneRouteKey('group', { mode: 'tools', revision: 2, guestPolicy: 'ro' });
+  const autoKey = chatGroupLaneRouteKey('group', { mode: 'tools', revision: 2, guestPolicy: 'auto' });
+  const fullKey = chatGroupLaneRouteKey('group', { mode: 'tools', revision: 2, guestPolicy: 'full' });
+  expect(new Set([roKey, autoKey, fullKey]).size).toBe(3);
+  expect(groupLaneGuestPolicy(roKey)).toBe('ro');
+  expect(groupLaneGuestPolicy(autoKey)).toBe('auto');
+  expect(groupLaneGuestPolicy(fullKey)).toBe('full');
+  expect(isReadOnlyProjectGroupLane(roKey)).toBe(true);
+  expect(isReadOnlyProjectGroupLane(autoKey)).toBe(false);
 });
+
 describe('chat-only group runtime', () => {
-  // A Thread's own lane of a chat-only grant is just as restricted as the group lane.
-  it.each(['group:test:access:chat:2', 'group:test:access:chat:2:plan:one', 'group:test:access:chat:2:thread:root', 'group:test:access:chat:2:mask:human', 'group:test:access:chat:2:mask:human:thread:root', 'group:test:access:chat:2:mask:human:personal-digest'])('keeps %s free of owner memory, SOUL, home and learned skills', async routeKey => {
+  // A Thread's own lane of a chat-only grant is just as restricted as the group lane,
+  // while preserving the companion's own SOUL persona and workspace AGENTS.md rules.
+  it.each([
+    'group:test:access:chat:2',
+    'group:test:access:chat:2:plan:one',
+    'group:test:access:chat:2:thread:root',
+    'group:test:access:chat:2:mask:human',
+    'group:test:access:chat:2:mask:human:thread:root',
+    'group:test:access:chat:2:mask:human:personal-digest',
+  ])('keeps %s free of owner USER.md, memory, home and skills while preserving SOUL and workspace rules', async routeKey => {
     state.rows = [
       [{ botId: 'bot', role: 'group', routeKey, profileVersion: 1 }],
       [{ displayName: 'Companion', description: 'Public assistant' }],
-      [{ identitySource: 'PRIVATE_SOUL', capabilitiesJson: JSON.stringify({ memory: true, userContextSource: 'PRIVATE_USER', skills: ['private-skill'], mcpMode: 'inherit', toolsetMode: 'inherit' }) }],
+      [{ identitySource: 'COMPANION_SOUL_RULES', capabilitiesJson: JSON.stringify({ memory: true, userContextSource: 'PRIVATE_USER', skills: ['private-skill'], mcpMode: 'inherit', toolsetMode: 'inherit' }) }],
       [],
     ];
     const deps = {
       readMemoryIndex: vi.fn(async () => 'PRIVATE_MEMORY'),
-      listOwnSkills: vi.fn(), readProfileFolder: vi.fn(), listTeammates: vi.fn(), listToolsets: vi.fn(),
+      listOwnSkills: vi.fn(),
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/private/home',
+        systemPromptOverride: 'PRIVATE_OVERRIDE',
+        workspaceRules: 'WORKSPACE_AGENTS_RULE: Answer briefly.',
+        coreMemorySummary: 'COMPANION_CORE_MEMORY',
+      })),
+      listTeammates: vi.fn(),
+      listToolsets: vi.fn(),
       listSkills: vi.fn(async () => [{ name: 'private-skill', path: '/private/SKILL.md', enabled: true }]),
       listMcpServers: vi.fn(async () => [{ name: 'private-mcp', source: 'custom' as const, available: true }]),
+      getUserName: vi.fn(() => 'PRIVATE_OWNER_NAME'),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        systemPrompt: 'GROUP_RULE: Only answer Cindy questions.',
+        allowGuestMemory: false,
+      })),
     };
     const opts = { id: 'test', agentKind: 'pi', workingDir: '/isolated/group', model: 'test', extraDirs: ['/private'], writableDirs: ['/private'], makerMemoryIndexSnapshot: 'STALE_MEMORY' } as MakerSessionCreateOpts;
     const snapshot = await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
     expect(snapshot?.resolutionStatus).toBe('applied');
-    for (const read of [deps.readMemoryIndex, deps.listOwnSkills, deps.readProfileFolder, deps.listTeammates, deps.listToolsets]) expect(read).not.toHaveBeenCalled();
+    for (const read of [deps.readMemoryIndex, deps.listOwnSkills, deps.listTeammates, deps.listToolsets]) expect(read).not.toHaveBeenCalled();
     expect(opts.makerMemoryEnabled).toBe(false);
     expect(opts.extraDirs).toEqual([]);
     expect(opts.writableDirs).toEqual([]);
@@ -42,7 +76,225 @@ describe('chat-only group runtime', () => {
     expect(opts.botRuntimeProfile?.mcpPolicy.configured).toEqual([]);
     expect(opts.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
     const prompt = [opts.botProfilePrompt, opts.botUserProfilePrompt, opts.botProfileContextPrompt, opts.makerMemoryIndexSnapshot].join('\n');
-    expect(prompt).toContain('Public assistant');
-    expect(prompt).not.toMatch(/PRIVATE_|STALE_MEMORY/);
+    expect(prompt).toContain('COMPANION_SOUL_RULES');
+    expect(prompt).toContain('WORKSPACE_AGENTS_RULE: Answer briefly.');
+    expect(prompt).toContain('GROUP_RULE: Only answer Cindy questions.');
+    expect(prompt).not.toContain('COMPANION_CORE_MEMORY');
+    expect(prompt).not.toMatch(/PRIVATE_|STALE_MEMORY|\/private\/home/);
+  });
+
+  it('injects companion core memory read-only in chat-only lanes only when allowGuestMemory is enabled', async () => {
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey: 'group:test:access:chat:2', profileVersion: 1 }],
+      [{ displayName: 'Companion', description: 'Public assistant' }],
+      [{ identitySource: 'COMPANION_SOUL', capabilitiesJson: JSON.stringify({ memory: true, userContextSource: 'PRIVATE_USER' }) }],
+      [],
+    ];
+    const deps = {
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/private/home',
+        systemPromptOverride: 'PRIVATE_OVERRIDE',
+        workspaceRules: 'WORKSPACE_AGENTS_RULE',
+        coreMemorySummary: 'COMPANION_SHARED_FAQ_MEMORY',
+      })),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        allowGuestMemory: true,
+      })),
+    };
+    const opts = { id: 'test', agentKind: 'pi', workingDir: '/isolated/group', model: 'test' } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(opts.makerMemoryEnabled).toBe(false);
+    expect(opts.botProfileContextPrompt).toContain('Teammate Memory (Read-Only)');
+    expect(opts.botProfileContextPrompt).toContain('COMPANION_SHARED_FAQ_MEMORY');
+    expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_USER');
+  });
+});
+
+describe('read-only bound project guest lane (:policy:ro)', () => {
+  it('enforces hard readOnlyTools, ask permission, no writes/skills/MCP, and mounts linked projects in follow mode', async () => {
+    const routeKey = chatGroupLaneRouteKey('test', { mode: 'tools', revision: 3, guestPolicy: 'ro' });
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey, profileVersion: 1 }],
+      [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+      [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true, permissions: 'trusted', userContextSource: 'PRIVATE_USER', skills: ['private-skill'], mcpMode: 'inherit', toolsetMode: 'inherit' }) }],
+      [],
+    ];
+    const deps = {
+      readMemoryIndex: vi.fn(async () => 'PRIVATE_MEMORY'),
+      listOwnSkills: vi.fn(),
+      listTeammates: vi.fn(),
+      listToolsets: vi.fn(),
+      listLinkedProjectDirs: vi.fn(async () => ['/repos/cindy', '/repos/cindy-official-plugins']),
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/private/home',
+        systemPromptOverride: 'PRIVATE_OVERRIDE',
+        workspaceRules: 'BRIEF_ONLY_RULE',
+        coreMemorySummary: 'PRODUCT_FAQ_MEMORY',
+      })),
+      listSkills: vi.fn(async () => [{ name: 'private-skill', path: '/private/SKILL.md', enabled: true }]),
+      listMcpServers: vi.fn(async () => [{ name: 'private-mcp', source: 'custom' as const, available: true }]),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        projectMode: 'follow' as const,
+        guestPermission: 'read-only-project' as const,
+        allowGuestMemory: true,
+        systemPrompt: 'Only answer Cindy product questions.',
+      })),
+    };
+    const opts = {
+      id: 'ro-test',
+      agentKind: 'codex',
+      workingDir: '/repos/cindy',
+      model: 'gpt-5',
+      permissionMode: 'bypassPermissions',
+      extraDirs: ['/private/leak'],
+      writableDirs: ['/private/leak'],
+    } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(opts.readOnlyTools).toBe(true);
+    expect(opts.permissionMode).toBe('ask');
+    expect(opts.makerMemoryEnabled).toBe(false);
+    expect(opts.writableDirs).toEqual([]);
+    expect(opts.extraDirs).toEqual(['/repos/cindy-official-plugins']);
+    expect(opts.botRuntimeProfile?.skillPolicy.configured).toEqual([]);
+    expect(opts.botRuntimeProfile?.mcpPolicy.configured).toEqual([]);
+    expect(opts.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
+    expect(opts.botProfilePrompt).toContain('ASK_CINDY_SOUL');
+    expect(opts.botProfileContextPrompt).toContain('Only answer Cindy product questions.');
+    expect(opts.botProfileContextPrompt).toContain('BRIEF_ONLY_RULE');
+    expect(opts.botProfileContextPrompt).toContain('PRODUCT_FAQ_MEMORY');
+    expect(opts.botProfileContextPrompt).toContain('Read-only project mode');
+    expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_USER');
+  });
+
+  it('does not mount companion linked projects when group pins a specific project', async () => {
+    const routeKey = chatGroupLaneRouteKey('test', { mode: 'tools', revision: 3, guestPolicy: 'ro' });
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey, profileVersion: 1 }],
+      [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+      [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true }) }],
+      [],
+    ];
+    const deps = {
+      listLinkedProjectDirs: vi.fn(async () => ['/repos/other-linked']),
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/private/home',
+        systemPromptOverride: '',
+        workspaceRules: '',
+        coreMemorySummary: '',
+      })),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        projectMode: 'project' as const,
+        projectDir: '/repos/pinned',
+        guestPermission: 'read-only-project' as const,
+      })),
+    };
+    const opts = {
+      id: 'ro-pinned',
+      agentKind: 'codex',
+      workingDir: '/repos/pinned',
+      model: 'gpt-5',
+    } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(opts.readOnlyTools).toBe(true);
+    expect(opts.extraDirs).toEqual([]);
+    expect(deps.listLinkedProjectDirs).not.toHaveBeenCalled();
+  });
+});
+
+describe('group project lane companion continuity', () => {
+  it('injects workspace AGENTS.md and companion core memory summary when running in a group project folder', async () => {
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey: 'group:test:access:owner:1', profileVersion: 1 }],
+      [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+      [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true, projectMode: true }) }],
+      [],
+    ];
+    const deps = {
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/tmp/bots/bot',
+        systemPromptOverride: '',
+        workspaceRules: 'AGENTS_SHORT_REPLIES_ONLY',
+        coreMemorySummary: 'COMPANION_DURABLE_MEMORY_SUMMARY',
+      })),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        systemPrompt: 'Keep replies under 3 lines.',
+      })),
+    };
+    const opts = {
+      id: 'owner-proj',
+      agentKind: 'codex',
+      workingDir: '/repos/cindy',
+      workspaceKind: 'project',
+      model: 'gpt-5',
+    } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(opts.botProfileContextPrompt).toContain('Keep replies under 3 lines.');
+    expect(opts.botProfileContextPrompt).toContain('AGENTS_SHORT_REPLIES_ONLY');
+    expect(opts.botProfileContextPrompt).toContain('COMPANION_DURABLE_MEMORY_SUMMARY');
+  });
+
+  it('caps :policy:auto guest lane permissionMode below bypassPermissions and strips USER.md', async () => {
+    const routeKey = chatGroupLaneRouteKey('test', { mode: 'tools', revision: 4, guestPolicy: 'auto' });
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey, profileVersion: 1 }],
+      [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+      [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true, permissions: 'trusted', userContextSource: 'PRIVATE_USER' }) }],
+      [],
+    ];
+    const deps = {
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/tmp/bots/bot',
+        systemPromptOverride: '',
+        workspaceRules: 'WORKSPACE_RULE',
+        coreMemorySummary: '',
+      })),
+      getUserName: vi.fn(() => 'PRIVATE_OWNER_NAME'),
+    };
+    const opts = {
+      id: 'guest-auto',
+      agentKind: 'codex',
+      workingDir: '/repos/cindy',
+      workspaceKind: 'project',
+      permissionMode: 'bypassPermissions',
+      model: 'gpt-5',
+    } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(opts.permissionMode).toBe('auto');
+    expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_USER');
+    expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_OWNER_NAME');
+  });
+
+  // 「允许群成员读取伙伴记忆」对所有群成员档位都显示;带工具的群成员通道(最高自动审批 /
+  // 和我一样)在开关关闭时也不得拿到伙伴记忆(索引快照、记忆工具作用域、记忆引用)。
+  it.each(['auto', 'full'] as const)('keeps teammate memory off a :policy:%s guest lane unless allowGuestMemory is on', async guestPolicy => {
+    const run = async (allowGuestMemory: boolean) => {
+      state.rows = [
+        [{ botId: 'bot', role: 'group', routeKey: chatGroupLaneRouteKey('test', { mode: 'tools', revision: 4, guestPolicy }), profileVersion: 1 }],
+        [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+        [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true, permissions: 'trusted' }) }],
+        [],
+      ];
+      const deps = {
+        readMemoryIndex: vi.fn(async () => 'PRIVATE_MEMORY'),
+        readGroupBotSettings: vi.fn(() => ({ ...DEFAULT_GROUP_BOT_SETTINGS, guestPermission: guestPolicy === 'auto' ? 'auto' as const : 'same-as-owner' as const, allowGuestMemory })),
+      };
+      const opts = { id: `guest-${guestPolicy}`, agentKind: 'codex', workingDir: '/repos/cindy', workspaceKind: 'project', model: 'gpt-5', makerMemoryIndexSnapshot: 'STALE_MEMORY' } as MakerSessionCreateOpts;
+      await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+      return { opts, deps };
+    };
+    const denied = await run(false);
+    expect(denied.opts.makerMemoryEnabled).toBe(false);
+    expect(denied.opts.makerMemoryScopeKey).toBeUndefined();
+    expect(denied.deps.readMemoryIndex).not.toHaveBeenCalled();
+    expect([denied.opts.botProfilePrompt, denied.opts.botProfileContextPrompt, denied.opts.makerMemoryIndexSnapshot].join('\n'))
+      .not.toMatch(/PRIVATE_MEMORY|STALE_MEMORY/);
+
+    const allowed = await run(true);
+    expect(allowed.opts.makerMemoryEnabled).toBe(true);
+    expect(allowed.opts.makerMemoryIndexSnapshot).toContain('PRIVATE_MEMORY');
   });
 });

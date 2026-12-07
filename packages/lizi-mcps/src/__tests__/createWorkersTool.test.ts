@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { XdtHelperToolResult } from '../lizi_xdtHelperToolRegistry.js';
-import { registerCreateWorkersTool } from '../xdt-helper/create_workers.js';
+import { registerListWorkersTool } from '../xdt-helper/list_workers.js';
+import { registerCreateWorkersTool, createWorkerBatchStore } from '../xdt-helper/create_workers.js';
 import type { CreateWorkerDeps, CreateWorkerSpec } from '../xdt-helper/create_worker.js';
 
 function parse(result: XdtHelperToolResult) {
@@ -22,9 +23,9 @@ function worker(index: number): CreateWorkerSpec {
   };
 }
 
-function setup(createWorker: CreateWorkerDeps['createWorker']) {
+function setup(createWorker: CreateWorkerDeps['createWorker'], getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>) {
   const registry = new XdtHelperToolRegistry();
-  registerCreateWorkersTool(registry, { sessionId: 'lead-1', createWorker });
+  registerCreateWorkersTool(registry, { sessionId: 'lead-1', createWorker, getWorkerBatchStore });
   return registry;
 }
 
@@ -33,6 +34,7 @@ function created(index: number, hardLimit: number) {
     ok: true as const,
     workerId: `worker-id-${index}`,
     workerSessionId: `worker-session-${index}`,
+    dispatched: false,
     limit: {
       workerHardLimit: hardLimit,
       occupiedSlots: index,
@@ -55,6 +57,100 @@ function hardLimitFailure(hardLimit: number) {
 }
 
 describe('create_workers tool', () => {
+  // #16178: the caller can lose its reply while the ordered host loop keeps admitting workers.
+  it('recovers a slow batch through list_workers after the caller times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const specs = Array.from({ length: 12 }, (_, i) => worker(i + 1));
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        return { ...created(Number(label.slice(7)), 16), dispatched: true };
+      });
+      const getWorkerBatchStore = createWorkerBatchStore(() => createWorker);
+      const registry = setup(createWorker, getWorkerBatchStore);
+      registerListWorkersTool(registry, { getWorkerBatchStore, sessionId: 'lead-1', listWorkers: async () => ({ ok: true, workers: [] }) });
+      const call = registry.call('create_workers', { workers: specs });
+      // Simulate a caller losing its transport before the receipt reaches it.
+      const caller = Promise.race([call, new Promise(resolve => setTimeout(() => resolve('timeout'), 100))]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await caller).toBe('timeout');
+      await vi.advanceTimersByTimeAsync(14_900);
+      const receipt = parse(await call);
+      expect(receipt).toMatchObject({ status: 'in_progress', batch_id: expect.any(String),
+        results: [{ status: 'creating' }, ...Array(11).fill({ status: 'pending' })] });
+      await vi.advanceTimersByTimeAsync(165_000);
+      const list = async () => parse(await registry.call('list_workers', {})).creation_batches;
+      expect((await list())?.[0]?.results.map((item: {status: string}) => item.status))
+        .toEqual([...Array(9).fill('created'), 'creating', 'pending', 'pending']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await list())[0]).toMatchObject({ batch_id: receipt.batch_id, status: 'completed', success_count: 12,
+        results: specs.map(({ label }) => ({ label, status: 'created', initial_task_state: 'delivered' })) });
+      expect(createWorker.mock.calls.map(([params]) => params.label)).toEqual(specs.map(spec => spec.label));
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(await list()).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #16188: an empty team cannot wake the Lead. Follow the public progress
+  // receipt in the same turn, including a wait that crosses the transport budget.
+  it.each(['all failed', 'partial success', 'interrupted'])('returns the slow %s batch to its waiting Lead', async outcome => {
+    vi.useFakeTimers();
+    try {
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>(async ({ label }) => {
+        await new Promise(resolve => setTimeout(resolve, 21_000));
+        if (label === 'worker_2' && outcome === 'interrupted') throw new Error('host disconnected');
+        if (label === 'worker_1' && outcome === 'partial success') return { ...created(1, 8), dispatched: true };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model unavailable for ' + label };
+      });
+      const store = createWorkerBatchStore(() => createWorker);
+      const registry = setup(createWorker, store);
+      const listWorkers = vi.fn(async () => ({ ok: true as const, workers: [] }));
+      registerListWorkersTool(registry, { sessionId: 'lead-1', getWorkerBatchStore: store, listWorkers });
+      const start = registry.call('create_workers', { workers: [worker(1), worker(2)] });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const receipt = parse(await start);
+      expect(receipt.status).toBe('in_progress');
+      const wait = () => registry.call('list_workers', { wait_for_batch: receipt.batch_id });
+      const first = wait();
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(listWorkers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(parse(await first).creation_batches[0].status).toBe('in_progress');
+      const second = wait();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const final = parse(await second).creation_batches[0];
+      expect(final.batch_id).toBe(receipt.batch_id);
+      expect(final.status).toBe(outcome === 'interrupted' ? 'interrupted' : 'completed');
+      expect(final.results.map((r: {status: string}) => r.status)).toEqual([
+        outcome === 'partial success' ? 'created' : 'failed', outcome === 'interrupted' ? 'unknown' : 'failed',
+      ]);
+      if (outcome === 'all failed') {
+        expect(final.user_report).toContain('创建失败 2 个');
+        expect(final.results.map((r: {hint: string}) => r.hint)).toEqual(['model unavailable for worker_1', 'model unavailable for worker_2']);
+      }
+      expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(listWorkers).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an unacknowledged create separate from failures and admits the next request', async () => {
+    const createWorker = vi.fn<CreateWorkerDeps['createWorker']>()
+      .mockResolvedValueOnce({ ...created(1, 10), dispatched: undefined })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'remote open timed out' })
+      .mockResolvedValueOnce({ ...created(3, 10), dispatched: true });
+    const result = parse(await setup(createWorker).call('create_workers', { workers: [worker(1), worker(2), worker(3)] }));
+    expect(result).toMatchObject({ success_count: 2, unknown_count: 1, not_created_count: 0, results: [
+      { status: 'created', initial_task_state: 'unknown' },
+      { status: 'unknown', initial_task_state: 'unknown' },
+      { status: 'created', initial_task_state: 'delivered' },
+    ] });
+    expect(createWorker.mock.calls.map(([params]) => params.label)).toEqual(['worker_1', 'worker_2', 'worker_3']);
+  });
+
   // PR2 unit: batch results must retain each actual cwd and optional checkout independently.
   it('keeps mixed worktree and existing-directory requests and spawn results distinct', async () => {
     const createWorker = vi.fn<CreateWorkerDeps['createWorker']>()

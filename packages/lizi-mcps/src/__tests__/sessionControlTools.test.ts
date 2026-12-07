@@ -480,6 +480,23 @@ describe('cindy_helper session control tools', () => {
     expect(deps.moveQueuedMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('steers a task that moved to another computer where it continues, and says so', async () => {
+    const { deps, registry } = setup();
+    vi.mocked(deps.steerSession).mockResolvedValueOnce({
+      ok: true, queuedMessageId: 'steer-2', movedTo: { targetSessionId: 'studio::continued', deviceName: 'Studio' },
+    } as never);
+    expect(parse(await registry.call('steer_session', { session_id: 'old-task', message: 'look' }))).toMatchObject({
+      ok: true, session_id: 'studio::continued', steered: true, moved_to: 'studio::continued',
+      moved_note: expect.stringContaining('以后请直接发给 studio::continued'),
+    });
+    vi.mocked(deps.steerSession).mockResolvedValueOnce({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline', movedTo: { targetSessionId: 'studio::continued' },
+    } as never);
+    expect(parse(await registry.call('steer_session', { session_id: 'old-task', message: 'look' }))).toMatchObject({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', data: { moved_to: 'studio::continued' },
+    });
+  });
+
   it('steers, requests graceful stop and projects bounded runtime metadata', async () => {
     const { deps, registry } = setup();
 

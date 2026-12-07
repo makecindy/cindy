@@ -8,17 +8,14 @@
  * - 最小失败输入：Host 换了引用名、换了尝试记录目录，或从新链开始。
  * - tier：git-integration（两轮真实 Git，独立于默认 unit 池；CI 在 Linux 和 Windows 均执行）。
  *   #13540 的 Windows unit 池曾耗时 150s，超过 60s；不扩大预算或削弱链路断言。
- *   停用裁决在两边都按“不可用”，标签走
- *   确定性兜底：桌面这里 mock 掉 live 裁决，只是为了不拉起桌面供应商服务。
+ *   两边均直接生成确定性标签，不触发任何模型请求或桌面供应商服务。
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
-
-vi.mock('../model-route-guard-live.js', () => ({ isAgentOneShotRouteDisabled: async () => true }));
+import { afterAll, describe, expect, it } from 'vitest';
 
 // Keep the existing bound for both real-Git rounds. Resource isolation belongs
 // in the Git integration tier, rather than a larger timeout in the unit pool.
@@ -64,15 +61,15 @@ describe('a savepoint chain the desktop started, continued by the Host', () => {
 
     const meta = { workDir: repo, agentKind: 'claude-code' };
     const desktop = createGitSnapshotCoordinator(
-      { getSessionMeta: async () => meta, oneShot: async () => 'unused' } as never,
-      { getLatestUserMessage: async () => ({ clientId: 'u-desktop', text: 'desktop turn' }) },
+      { getSessionMeta: async () => meta } as never,
+      { getLatestUserMessage: async () => ({ clientId: 'u-desktop' }) },
     );
     await desktop.onTurnStart('task-chain');
     fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
     await desktop.onTurnEnd('task-chain');
 
     const host = createHostGitSnapshot({ getSessionMeta: async () => meta },
-      { getLatestUserMessage: async () => ({ clientId: 'u-host', text: 'host turn' }) });
+      { getLatestUserMessage: async () => ({ clientId: 'u-host' }) });
     await host.onTurnStart('task-chain');
     fs.writeFileSync(path.join(repo, 'a.txt'), 'three\n');
     await host.onTurnEnd('task-chain');

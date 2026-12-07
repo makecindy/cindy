@@ -2,6 +2,7 @@ import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabili
 import { publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
 import {
   resetAllStandbySyncBackoff,
+  resetStandbyCatalogBackoff,
   resetStandbyPublishBackoff,
   resetStandbyUsageBackoff,
 } from './providerShareAvailabilityBackoff.js';
@@ -426,6 +427,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   stopAvailabilityPublisher?.();
   resetAllStandbySyncBackoff();
   const pluginCatalogSnapshots = new Map<string, string>();
+  const receivedStandbyOnline = new Map<string, boolean | undefined>();
   const syncSharedPluginCatalogs = (syncOptions?: { notify?: boolean }) => {
     const notifyChanged = syncOptions?.notify !== false;
     const sharedIds = new Set(
@@ -509,6 +511,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     }
     availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
+    receivedStandbyOnline.clear();
     clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
   };
 
@@ -648,11 +651,22 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   }, { readWatchedShares: readInvoke ? (hostDeviceId) => readProviderManagementShares(readInvoke, hostDeviceId) : undefined });
   startProviderShareGuest({
     catalogChanged(deviceId) {
-      emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
       notifyReceivedShareCatalogChanged(deviceId);
+      emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {
+      for (const share of received) {
+        const previous = receivedStandbyOnline.get(share.shareId);
+        if (share.standbyOnline === true && previous !== true) {
+          resetStandbyCatalogBackoff({ shareId: share.shareId });
+        }
+        receivedStandbyOnline.delete(share.shareId);
+        if (receivedStandbyOnline.size >= MAX_AVAILABILITY_SHARE_SNAPSHOTS) {
+          receivedStandbyOnline.delete(receivedStandbyOnline.keys().next().value!);
+        }
+        receivedStandbyOnline.set(share.shareId, share.standbyOnline);
+      }
       // Local windows re-check stale subscription catalogs on every poll.
       emit(PROVIDER_SHARE_IPC.RECEIVED_CHANGED, received);
       // Pushed to every controlling computer; they re-read capabilities and rosters.

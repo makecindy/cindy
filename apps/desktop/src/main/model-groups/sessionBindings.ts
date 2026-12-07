@@ -314,16 +314,23 @@ export function markModelGroupSessionTaskEffort(sessionId: string, effort?: stri
 }
 
 /** 解除任务的智能路由托管绑定(保留当前模型，不再自动换源)；同时记下解除标记，避免伙伴会话回落主槽重新接管。 */
-export function unbindModelGroupSession(sessionId: string, now: number = Date.now()): boolean {
-  return persistDetachedSession(sessionId, now) === 'removed';
+export function unbindModelGroupSession(
+  sessionId: string,
+  now: number = Date.now(),
+  options?: { pendingChoiceChanged?: boolean },
+): boolean {
+  return persistDetachedSession(sessionId, now, options?.pendingChoiceChanged === true) === 'removed';
 }
 
-function persistDetachedSession(sessionId: string, now: number): 'failed' | 'removed' | 'detached' {
+function persistDetachedSession(sessionId: string, now: number, pendingChoiceChanged = false): 'failed' | 'removed' | 'detached' {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return 'failed';
   const state = readFrom(file);
   const hadBinding = state.bindings.delete(sessionId);
-  if (!hadBinding && state.detached.has(sessionId)) return 'detached';
+  if (!hadBinding && state.detached.has(sessionId)) {
+    if (pendingChoiceChanged) notifyBindingChanged(sessionId);
+    return 'detached';
+  }
   state.detached.set(sessionId, now);
   if (!writeTo(file, state)) return 'failed';
   notifyBindingChanged(sessionId);
@@ -440,8 +447,9 @@ export function projectModelGroupSessionBinding(params: {
   pending?: PendingModelGroupTarget | null;
   deferredRoute?: ModelGroupSelection;
   deferredEffort?: string;
+  deferredFastMode?: boolean | 'ultrafast';
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending, deferredRoute, deferredEffort } = params;
+  const { binding: entry, config, current, pending, deferredRoute, deferredEffort, deferredFastMode } = params;
   const selection = deferredRoute ?? entry?.selection;
   if (!selection) return null;
   const route = findModelGroupRoute(config, selection);
@@ -453,6 +461,7 @@ export function projectModelGroupSessionBinding(params: {
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
+      ...(deferredFastMode === true || deferredFastMode === 'ultrafast' ? { deferredFastMode } : {}),
     };
   }
   if (!entry) return null;

@@ -27,6 +27,7 @@ import {
   useCompanionWallpaperSummary,
 } from '@/theme/wallpaper';
 import { CompanionModelChain, CompanionModelPicker, readCompanionModelChain } from './CompanionModelChain';
+import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { CompanionCreateNativeView } from './CompanionCreateNativeView';
 import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPortraitPicker';
 import { CompanionProfileNativeView } from './CompanionProfileNativeView';
@@ -432,15 +433,23 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
-    modelGroups={hostModelGroups}
-    pushRefreshActive={visible && screenFocused}
-    onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
-    onSelect={route => {
-      const chain = readCompanionModelChain(modelValues.modelChain);
-      if (chain.some((item, index) => index !== modelIndex && item.harness === route.harness && item.model === route.model && item.providerId === route.providerId && (item.agentDeviceId ?? null) === (route.agentDeviceId ?? null)
-        && (item.modelGroup ?? null) === (route.modelGroup ?? null))) return false;
-      chain[modelIndex] = route; setModelSelection(true); changeValues({ ...modelValues, modelChain: serializeModelRoutes(chain), followsDefault: false }); return true; }} />;
+  const modelPicker = (
+    <MountOnFirstOpen open={visible && (modelStage === 'closing-profile' || modelStage === 'picker')}>
+      {() => (
+        <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+          followsDefault={modelValues.followsDefault === true}
+          onFollowDefault={() => { setModelSelection(true); changeValues({ ...modelValues, followsDefault: true }); return true; }}
+          modelGroups={hostModelGroups}
+          pushRefreshActive={visible && screenFocused}
+          onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
+          onSelect={route => {
+            const chain = readCompanionModelChain(modelValues.modelChain);
+            if (chain.some((item, index) => index !== modelIndex && item.harness === route.harness && item.model === route.model && item.providerId === route.providerId && (item.agentDeviceId ?? null) === (route.agentDeviceId ?? null)
+              && (item.modelGroup ?? null) === (route.modelGroup ?? null))) return false;
+            chain[modelIndex] = route; setModelSelection(true); changeValues({ ...modelValues, modelChain: serializeModelRoutes(chain), followsDefault: false }); return true; }} />
+      )}
+    </MountOnFirstOpen>
+  );
 
   if (Platform.OS === 'ios') return <>{modelPicker}{voiceSettingsSheet}<CompanionProfileNativeView models={models}
     visible={visible && modelStage === 'profile'} title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)}
@@ -679,11 +688,19 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
     onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused} /> : null;
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
-    modelGroups={data?.panels[0]?.modelGroups}
-    pushRefreshActive={visible && screenFocused}
-    onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
-    onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />;
+  const modelPicker = (
+    <MountOnFirstOpen open={visible && (modelStage === 'closing-form' || modelStage === 'picker')}>
+      {() => (
+        <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={modelChain[0]}
+          followsDefault={modelValues.followsDefault === true}
+          onFollowDefault={() => { setModelValues({ ...modelValues, followsDefault: true }); return true; }}
+          modelGroups={data?.panels[0]?.modelGroups}
+          pushRefreshActive={visible && screenFocused}
+          onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
+          onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />
+      )}
+    </MountOnFirstOpen>
+  );
   if (importing) return <CompanionImportSheet visible={visible} onClose={onClose} onClosed={onClosed} deviceId={deviceId} deviceName={deviceName} online={online} onCreated={onCreated} />;
   const panel = data?.panels[0];
   const notice = !online ? t('devices.companionProfile.offline', { deviceName }) : error || duplicate ? t(duplicate || nameTaken ? 'devices.companionProfile.nameTaken' : 'devices.companionProfile.createFailed') : null;

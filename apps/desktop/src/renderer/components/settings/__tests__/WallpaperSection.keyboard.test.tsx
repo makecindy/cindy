@@ -74,6 +74,27 @@ async function expectSelected(id: WallpaperId) {
 }
 
 describe('wallpaper keyboard navigation', () => {
+  // #15799: a running local playlist must not masquerade as a single custom file.
+  it.each([false, true])('opens or selects the actual single wallpaper (saved=%s)', async existing => {
+    saved.wallpaperId = 'custom';
+    saved.customWallpaperUrl = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.webp';
+    saved.singleWallpaperUrlDuringPlaylist = existing ? 'cindy-media://client-wallpaper/' + 'b'.repeat(64) + '.webp' : '';
+    saved.customizedKeys = [];
+    const reset = vi.fn(async () => saved);
+    Object.assign(window.electronAPI.appearanceSettings, { resetFields: reset });
+    view();
+    expect(tile('custom').getAttribute('aria-checked')).toBe('false');
+    const restore = screen.getByRole('button', { name: 'settings.appearance.wallpaper.reset' });
+    expect((restore as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(restore);
+    expect(reset).toHaveBeenCalledWith(['wallpaper', 'desktopVisibility']);
+    await userEvent.click(tile('custom'));
+    if (existing) expect(setPatch).toHaveBeenCalledWith({ wallpaperId: 'custom' });
+    else {
+      expect(importWallpaper).toHaveBeenCalledOnce();
+      expect(setPatch).not.toHaveBeenCalled();
+    }
+  });
   it('uses one Tab stop for the whole group and allows Tab / Shift+Tab to leave and re-enter', async () => {
     const user = userEvent.setup();
     view();

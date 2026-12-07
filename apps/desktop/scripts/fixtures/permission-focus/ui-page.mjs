@@ -16,7 +16,7 @@ export default {
     'src/renderer/features/scheduler/lib/scheduleSessionBinding':
       'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
     'src/renderer/features/scheduler/lib/scheduleSidebarIndexRuns':
-      'export const loadScheduleSidebarIndexRuns=async()=>[];export const findLatestSidebarIndexRunForSession=()=>undefined;',
+      'export const loadScheduleSidebarIndexRuns=async()=>[];export const loadScheduleSidebarIndexSnapshot=async()=>({runs:[],inflightRunIds:[],inflightPolicies:[]});export const findLatestSidebarIndexRunForSession=()=>undefined;',
     'src/renderer/components/sidebar/WorktreeBadge': 'export const WorktreeBadge=()=>null;',
     'src/renderer/contexts/WorktreeContext':
       'const noop=()=>{};export const useWorktreeForSession=()=>null;export const useReportWorktreeLiveness=()=>noop;export const useObservedWorktreeForSession=()=>null;export const useRefreshObservedWorktree=()=>noop;',

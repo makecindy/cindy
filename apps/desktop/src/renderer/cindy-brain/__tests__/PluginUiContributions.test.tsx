@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { GhostHostUiContribution } from '@cindy/plugin-protocol';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -552,14 +553,49 @@ it('exposes header controls through the existing actions and removes the empty h
   }
 });
 
-const sidebarGhost: InstalledGhost = { enabled: true, dir: '/fixture',
+const sidebarGhost = { enabled: true, dir: '/fixture',
   approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
     kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
       ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} }, host: {
         views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'global' }],
         contributions: [{ id: 'summary', title: 'Summary', position: 'sidebar.section', view: 'view' }],
       },
-    } } };
+    } } } satisfies InstalledGhost;
+
+// #15790, unit: lifecycle tests do not cover manifest and live titles of collapsed
+// sections sharing a plugin, or their independent installation-source tooltips.
+it('respects each collapsed section’s plugin name preference when its title changes', async () => {
+  setDataOwnerGeneration('sidebar-title-owner');
+  const ghost = { ...structuredClone(sidebarGhost), installationSource: { kind: 'local' as const } };
+  const contributions: GhostHostUiContribution[] = ghost.manifest.mcpApps.host.contributions;
+  const summary = contributions[0]!;
+  contributions.push(
+    { ...summary, id: 'board', title: 'Board', showPluginName: false },
+    { ...summary, id: 'queue', title: 'Queue', showPluginName: true },
+  );
+  installed.ghosts = [ghost];
+  function Sections() {
+    return <aside><PluginUiSidebarSections entries={readPluginUiEntries('sidebar.section')} sessionId={null} /></aside>;
+  }
+  render(<PluginUiProvider><Sections /></PluginUiProvider>);
+  const checkButton = (name: string) => {
+    const button = screen.getByRole('button', { name, expanded: false });
+    expect(button.getAttribute('title')).toBe('Planner · mcpApps.source.local');
+  };
+  checkButton('Board');
+  checkButton('Summary · Planner');
+  checkButton('Queue · Planner');
+  await waitFor(() => expect(host.consumers('planner')).toHaveLength(3));
+  await act(async () => {
+    host.publish('planner', 'board', undefined, () => ({ title: '2 pending · 3 running' }));
+    host.publish('planner', 'summary', undefined, () => ({ title: 'Updated' }));
+    host.publish('planner', 'queue', undefined, () => ({ title: 'Empty' }));
+  });
+  checkButton('2 pending · 3 running');
+  checkButton('Updated · Planner');
+  checkButton('Empty · Planner');
+  expect(page.mounted).not.toHaveBeenCalled();
+});
 
 // Unit, sidebar lifecycle: no page before expansion; close/revoke releases the View.
 // Existing popover tests cannot cover a persistent sidebar section. Empty directory

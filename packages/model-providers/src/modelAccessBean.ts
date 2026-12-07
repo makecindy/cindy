@@ -360,6 +360,11 @@ export interface ModelCatalogEntryV5 extends ModelCatalogEntry {
   silentSwitch?: boolean;
 }
 
+export interface RealtimeVoiceDefaults {
+  standard?: string;
+  pro?: string;
+}
+
 export interface ListModelsResponse {
   schemaVersion:
     | typeof MODEL_ACCESS_CATALOG_LEGACY_SCHEMA_VERSION
@@ -369,6 +374,7 @@ export interface ListModelsResponse {
     | typeof MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION;
   models: ModelCatalogEntry[];
   accountTier?: ModelAccessAccountTier;
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults;
   exchangeRate?: ModelAccessExchangeRate;
 }
 
@@ -408,6 +414,7 @@ export interface ListModelsResponseV5 extends ListModelsResponse {
   schemaVersion: typeof MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION;
   accountTier: ModelAccessAccountTier;
   models: Array<ModelCatalogEntryV5 & { name: string }>;
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults;
 }
 
 /** Result returned by local Model Access boundary parsers. */

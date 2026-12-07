@@ -9,11 +9,11 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { extractIpcError } from '@/utils/ipcError';
 import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { isExplicitBotGroupOutboxSubmission } from '../../../shared/botGroupOutboxStorage';
 import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
@@ -27,6 +27,12 @@ import { toBotGroupAttachmentInputs } from './botGroupAttachments';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
+import {
+  isNonRetryableChatAuthErrorCode,
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 
 export type BotGroupOutboxStatus = 'sending' | 'sent' | 'failed';
 
@@ -83,6 +89,10 @@ export interface BotGroupOutboxEntry extends BotGroupOutboxDraft {
   entryRevision?: number;
   queueOrdinal?: number;
   editHold?: { operationId: string; revision: number };
+  coordinated?: boolean;
+  enqueueOperationId?: string;
+  /** Host projection: legacy rows require an explicit retry/edit submit. */
+  legacyNeedsExplicitSubmit?: boolean;
 }
 
 /** The mounted composer of a group: takes a failed message back into the input when it is empty. */
@@ -174,11 +184,32 @@ const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
 let coordinatorInstance: string | undefined;
 let coordinatorRevision = 0;
+let hostOwnsOutbox = false;
 const retiredInstances = new Set<string>();
 const enqueuing = new Set<string>();
 /** Unknown edit replies retain only an operation identity, never a second copy of the draft. */
 const editOperations = new Map<string, { revision: number; operationId: string }>();
-let wakeCoordinator: (() => void) | undefined;
+type OutboxAuthControl = {
+  pause: (capturedEpoch: number) => 'paused' | 'recovered' | 'inactive';
+  resume: () => void;
+  epoch: () => number;
+};
+const wakeCoordinators = new Set<() => void>();
+const authControls = new Set<OutboxAuthControl>();
+const wakeCoordinator = () => { for (const wake of wakeCoordinators) wake(); };
+const captureAuthEpochs = () => new Map([...authControls].map(control => [control, control.epoch()]));
+const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): boolean => {
+  let retryNeeded = false;
+  for (const control of authControls) {
+    const captured = epochs.get(control) ?? control.epoch();
+    if (control.pause(captured) === 'recovered') retryNeeded = true;
+  }
+  return retryNeeded;
+};
+const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
+
+const waitingForSend = (entry: BotGroupOutboxEntry) =>
+  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
 
 function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
   if (retiredInstances.has(result.instanceId)) return;
@@ -189,13 +220,17 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
   coordinatorInstance = result.instanceId;
   if (result.revision < coordinatorRevision || result.unchanged) return;
   coordinatorRevision = result.revision;
+  hostOwnsOutbox = result.legacyNeedsExplicitSubmit === true;
   const received = new Set(result.entries.map(row => entryKey(row.input.groupId, row.input.clientId)));
   if (full) for (const group of groups.values()) {
     group.entries = group.entries.filter(row => received.has(entryKey(row.input.groupId, row.input.clientId))
       || enqueuing.has(entryKey(row.input.groupId, row.input.clientId)));
   }
   for (const value of result.entries) {
-    const row = value as unknown as BotGroupOutboxEntry;
+    const raw = value as unknown as BotGroupOutboxEntry;
+    const row = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
+      ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
+      : raw;
     const group = groupOf(row.input.groupId);
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId), row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
@@ -222,10 +257,10 @@ function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
   if (coordinator()) return Promise.resolve();
   return durable()?.({ action: 'put', owner: getDataOwnerGeneration(), entry: entry as unknown as BotGroupOutboxStoredEntry }) ?? Promise.resolve();
 }
-function forgetSaved(groupId: string, clientId: string): void {
+function forgetSaved(entry: BotGroupOutboxEntry): void {
+  const { groupId, clientId } = entry.input;
   if (coordinator()) {
-    const entry = groups.get(groupId)?.entries.find(row => row.input.clientId === clientId);
-    if (entry?.entryRevision !== undefined) void coordinate({ action: 'remove', owner: getDataOwnerGeneration(),
+    if (entry.entryRevision !== undefined) void coordinate({ action: 'remove', owner: getDataOwnerGeneration(),
       groupId, clientId, entryRevision: entry.entryRevision }).catch(() => undefined);
     return;
   }
@@ -241,6 +276,9 @@ export function startBotGroupOutbox(): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
   let pollingActive = false;
   let accessDenied = false;
+  let authPaused = false;
+  let authRecoveryEpoch = 0;
+  let reconcileRetryPending = false;
   const current = () => !stopped && isDataOwnerGenerationCurrent(owner);
   const detachBackgroundPolling = () => {
     clearInterval(timer);
@@ -260,16 +298,33 @@ export function startBotGroupOutbox(): () => void {
     window.addEventListener('online', tick);
     window.addEventListener('focus', tick);
   };
+  const pauseForAuth = (capturedEpoch: number): 'paused' | 'recovered' | 'inactive' => {
+    if (!current()) return 'inactive';
+    if (authRecoveryEpoch !== capturedEpoch) return 'recovered';
+    authPaused = true;
+    detachBackgroundPolling();
+    return 'paused';
+  };
+  const resumeFromAuth = () => {
+    if (!current() || !authPaused) return;
+    authPaused = false;
+    attachBackgroundPolling();
+    tick();
+  };
   const run = async () => {
     if (!current() || !owner.dataOwnerId || !coordinator()) return;
+    const requestAuthEpoch = authRecoveryEpoch;
     // A missing/mismatched bridge must not reintroduce a second whole-row writer.
     try {
       await refreshCoordinator();
     } catch (error) {
+      if (!current()) return;
+      const authCode = nonRetryableChatAuthErrorCode(error);
+      if (isRecoverableOnAuthStateChange(authCode)) return pauseForAuth(requestAuthEpoch) === 'recovered';
       // Non-complete or unassigned windows are rejected by Main with PERMISSION_DENIED.
       // Stop background polling immediately instead of hammering Main every 5s; if Main
       // later admits this window and pushes an invalidation, polling resumes cleanly.
-      if (current() && extractIpcError(error)?.code === 'PERMISSION_DENIED') {
+      if (authCode) {
         accessDenied = true;
         detachBackgroundPolling();
       }
@@ -278,11 +333,12 @@ export function startBotGroupOutbox(): () => void {
     if (!current()) return;
     if (accessDenied) {
       accessDenied = false;
-      attachBackgroundPolling();
+      if (!authPaused) attachBackgroundPolling();
     }
+    if (authPaused) return;
     let nextRetryAt = Infinity;
     for (const [groupId, group] of groups) {
-      const first = group.entries.find(entry => entry.status !== 'sent' && !entry.editHold);
+      const first = group.entries.find(waitingForSend);
       if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
         if (first.retryAt === undefined) {
           if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
@@ -299,15 +355,23 @@ export function startBotGroupOutbox(): () => void {
     }
     if (!reconciling) {
       reconciling = true;
-      void reconcileReceipts().catch(() => undefined).finally(() => { reconciling = false; });
+      reconcileRetryPending = false;
+      void reconcileReceipts().catch(() => undefined).finally(() => {
+        reconciling = false;
+        if (reconcileRetryPending && current() && !authPaused) {
+          reconcileRetryPending = false;
+          tick();
+        }
+      });
     }
   };
   // A slow timeline response for one room must not delay a send in another.
   const reconcileReceipts = async () => {
     for (const [groupId, group] of groups) {
-      if (!current()) return;
+      if (!current() || authPaused) return;
       if (group.entries.some(entry => entry.status === 'sent')) {
         const token = beginBotGroupTimelineRead();
+        const requestAuthEpoch = authRecoveryEpoch;
         const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
           ? { conversationKind: 'direct' as const } : undefined;
         let result = options ? await botGroupApi()!.getBotGroup(groupId, options) : await botGroupApi()!.getBotGroup(groupId);
@@ -321,29 +385,62 @@ export function startBotGroupOutbox(): () => void {
             if (!Number.isFinite(before)) break;
             result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
             if (!current()) return;
-            if (!result.ok) break;
+            if (!result.ok) {
+              if (isRecoverableOnAuthStateChange(result.errorCode)) {
+                if (pauseForAuth(requestAuthEpoch) === 'recovered') reconcileRetryPending = true;
+                return;
+              }
+              break;
+            }
             noteBotGroupTimeline(groupId, result.group.messages, token);
             const oldest = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
             if (oldest >= before) break;
           }
         }
         else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') discardBotGroupOutbox(groupId);
+        else if (isRecoverableOnAuthStateChange(result.errorCode)) {
+          if (pauseForAuth(requestAuthEpoch) === 'recovered') reconcileRetryPending = true;
+          return;
+        }
       }
     }
   };
   let reconciling = false;
   let running = false;
-  const tick = () => { if (!running) { running = true; void run().catch(() => undefined).finally(() => { running = false; }); } };
+  const tick = () => {
+    if (running) return;
+    running = true;
+    void run().catch(() => false).then(retryAfterAuth => {
+      running = false;
+      if (retryAfterAuth && current() && !authPaused) tick();
+    });
+  };
   const off = botGroupApi()?.onBotGroupOutboxChanged?.(event => {
     if (event.owner.dataOwnerId === owner.dataOwnerId && event.owner.generation === owner.generation) tick();
   });
-  wakeCoordinator = tick;
+  const offAuth = typeof window !== 'undefined' && typeof window.electronAPI?.onAuthStateChange === 'function'
+    ? window.electronAPI.onAuthStateChange((state) => {
+      if (!current() || !isSameOwnerAuthenticatedState(state, owner)) return;
+      authRecoveryEpoch += 1;
+      resumeFromAuth();
+    })
+    : undefined;
+  const offGroupChanged = botGroupApi()?.onBotGroupChanged?.((_payload, stamp) => {
+    if (!current() || !authPaused) return;
+    if (stamp && (stamp.dataOwnerId !== owner.dataOwnerId || stamp.ownerGeneration !== owner.generation)) return;
+    authRecoveryEpoch += 1;
+    resumeFromAuth();
+  });
+  const localAuthControl: OutboxAuthControl = { pause: pauseForAuth, resume: resumeFromAuth, epoch: () => authRecoveryEpoch };
+  wakeCoordinators.add(tick);
+  authControls.add(localAuthControl);
   attachBackgroundPolling();
   tick();
   return () => {
-    stopped = true; detachBackgroundPolling(); off?.();
+    stopped = true; detachBackgroundPolling(); off?.(); offAuth?.(); offGroupChanged?.();
     if (!accessDenied && isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
-    if (wakeCoordinator === tick) wakeCoordinator = undefined;
+    wakeCoordinators.delete(tick);
+    authControls.delete(localAuthControl);
   };
 }
 
@@ -368,6 +465,7 @@ function ensureOwner(): void {
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hostOwnsOutbox = false;
   retiredInstances.clear();
   protectHeldMedia();
 }
@@ -396,9 +494,10 @@ function update(groupId: string, clientId: string, patch: Partial<BotGroupOutbox
 
 function remove(groupId: string, clientId: string): void {
   const group = groups.get(groupId);
-  if (!group || !group.entries.some((entry) => entry.input.clientId === clientId)) return;
-  group.entries = group.entries.filter((entry) => entry.input.clientId !== clientId);
-  forgetSaved(groupId, clientId);
+  const entry = group?.entries.find(row => row.input.clientId === clientId);
+  if (!group || !entry) return;
+  group.entries = group.entries.filter(row => row !== entry);
+  forgetSaved(entry);
   emit();
 }
 
@@ -495,11 +594,19 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   ensureOwner();
   const entry = groups.get(groupId)?.entries.find((candidate) => candidate.input.clientId === clientId);
   if (!entry || entry.status !== 'failed' || entry.retryable === false || entry.editHold) return;
+  if (entry.legacyNeedsExplicitSubmit) {
+    void enqueueBotGroupSend({
+      input: { ...entry.input }, signature: entry.signature, draft: entry.draft, tracked: [...entry.tracked],
+      quote: entry.quote, files: [...entry.files], attachmentScope: entry.attachmentScope,
+      enqueueOperationId: entry.enqueueOperationId ?? entry.input.clientId,
+    }).catch(() => undefined);
+    return;
+  }
   if (coordinator()) {
     preparing.delete(entryKey(groupId, clientId));
-    if (entry.retryAt !== undefined && entry.entryRevision !== undefined) {
+    if ((hostOwnsOutbox || entry.retryAt !== undefined) && entry.entryRevision !== undefined) {
       void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
-        .then(() => { schedule(groupId, clientId); wakeCoordinator?.(); }).catch(() => undefined);
+        .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
       return;
     }
     schedule(groupId, clientId);
@@ -541,9 +648,17 @@ export async function editBotGroupSend(groupId: string, clientId: string): Promi
   if (!held?.editHold || held.editHold.operationId !== operationId) throw new Error('OUTBOX_EDIT_NOT_COMMITTED');
   if (editOperations.get(key)?.operationId === operationId) editOperations.delete(key);
   preparing.delete(key);
-  wakeCoordinator?.();
+  wakeCoordinator();
   if (!held || composers.get(groupId) !== composer || !isDataOwnerGenerationCurrent(owner) || (canRestore && !canRestore())) return false;
   return composer.restore(held);
+}
+
+/** Discard a failed send after explicit confirmation, using its projected revision. */
+export async function discardFailedBotGroupSend(entry: BotGroupOutboxEntry, owner: ReturnType<typeof getDataOwnerGeneration>): Promise<void> {
+  if (!isDataOwnerGenerationCurrent(owner) || entry.status !== 'failed' || entry.entryRevision === undefined) return;
+  const { groupId, clientId } = entry.input;
+  await coordinate({ action: 'remove', owner, groupId, clientId, entryRevision: entry.entryRevision });
+  wakeCoordinator();
 }
 
 function schedule(groupId: string, clientId: string): void {
@@ -570,22 +685,26 @@ async function submit(
   if (!isCurrent()) return;
   const group = groups.get(groupId);
   const entry = group?.entries.find((candidate) => candidate.input.clientId === clientId);
-  if (!group || !entry || (entry.status !== 'sending' && !(coordinator() && entry.status === 'failed' && entry.retryable !== false))) return;
+  if (!group || !entry || !waitingForSend(entry) || (entry.status === 'failed' && !(coordinator() && entry.retryable !== false))) return;
   if (entry.retryAt !== undefined && (entry.status === 'failed' || entry.retryAt > Date.now())) return;
   // Local scheduling is only an optimization. Main validates the complete cross-window queue.
-  if (durable() && group.entries.slice(0, group.entries.indexOf(entry)).some(row => row.status !== 'sent' && !row.editHold)) return;
+  if (durable() && group.entries.slice(0, group.entries.indexOf(entry)).some(waitingForSend)) return;
   // From here this request owns the files. Still the outbox's message: same account, still listed.
   const owned = () =>
     isCurrent() && (groups.get(groupId)?.entries.some((candidate) => candidate.input.clientId === clientId) ?? false);
   const key = entryKey(groupId, clientId);
   submitting.add(key);
+  let retryAfterAuthRecovery = false;
   try {
-    if (coordinator()) await submitCoordinated(group, entry, owned);
+    if (coordinator()) retryAfterAuthRecovery = await submitCoordinated(group, entry, owned);
     else await submitOwned(group, entry, owned, files);
   } finally {
     submitting.delete(key);
     const current = group.entries.find(row => row.input.clientId === clientId);
-    if (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now()) wakeCoordinator?.();
+    const hasQueuedFollower = current?.status === 'sent' && group.entries.some(waitingForSend);
+    if (retryAfterAuthRecovery || hasQueuedFollower || (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now())) {
+      wakeCoordinator();
+    }
   }
 }
 
@@ -595,38 +714,48 @@ function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: 
   update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
 }
 
-async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<void> {
+async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<boolean> {
   const { groupId, clientId } = entry.input;
-  if (entry.entryRevision === undefined || entry.editHold) return;
+  if (entry.entryRevision === undefined || entry.editHold) return false;
   const owner = getDataOwnerGeneration();
   let execution: BotGroupOutboxExecution | undefined;
   let stage: 'claim' | 'materialize' | 'prepare' | 'send' = 'claim';
+  let retryAfterAuthRecovery = false;
   try {
     const claim = await coordinate({ action: 'claim', owner, groupId, clientId, entryRevision: entry.entryRevision,
     });
     execution = claim.execution;
-    if (!execution || !owned()) return;
+    if (!execution || !owned()) return false;
     update(groupId, clientId, { baseline: group.latestSequence });
     stage = 'materialize';
     const prepared = await prepare(groupId, clientId);
-    if (!owned()) return;
+    if (!owned()) return false;
     stage = 'prepare';
     const saved = await coordinate({ action: 'prepared', owner, execution,
       prepared: [...prepared], attachments: displayAttachments(prepared) });
     execution = saved.execution ?? execution;
-    if (!owned()) return;
+    if (!owned()) return false;
     stage = 'send';
+    const sendAuthEpochs = captureAuthEpochs();
     const result = await botGroupApi()!.sendBotGroupMessage({ ...entry.input,
       ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}) }, execution);
-    if (!owned()) return;
+    if (!owned()) return false;
     const current = group.entries.find(row => row.input.clientId === clientId);
-    if (current?.entryRevision !== execution.entryRevision || current.editHold) return;
+    if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
     if (result.ok) {
       confirmSent(group, entry, result.messageId);
-    } else if (result.retryAt !== undefined) {
+      resumeAuthControls();
+    } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
       // Main committed the cooldown or final failure. Keep the optimistic bubble on that state.
+      resumeAuthControls();
       await refreshCoordinator();
     } else {
+      if (isRecoverableOnAuthStateChange(result.errorCode)) {
+        if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
+      } else if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) {
+        // A transient non-auth failure from a manual retry means cloud auth is reachable again.
+        resumeAuthControls();
+      }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
         errorKey: botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.sendFailed'),
@@ -643,6 +772,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
   } finally {
     if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
   }
+  return retryAfterAuthRecovery;
 }
 
 async function submitOwned(
@@ -745,7 +875,7 @@ export function noteBotGroupTimeline(groupId: string, messages: readonly BotGrou
         continue;
       }
       const sequence = entry.messageId ? byId.get(entry.messageId)?.sequence : undefined;
-      forgetSaved(groupId, entry.input.clientId);
+      forgetSaved(entry);
       if (sequence !== undefined) floor = Math.max(floor, sequence);
     }
     group.entries = kept;
@@ -813,8 +943,12 @@ export function discardBotGroupOutbox(groupId: string): void {
   ensureOwner();
   const group = groups.get(groupId);
   if (!group) return;
-  for (const entry of group.entries) forgetSaved(groupId, entry.input.clientId);
-  groups.delete(groupId);
+  const retained = group.entries.filter(entry => entry.legacyNeedsExplicitSubmit);
+  for (const entry of group.entries) if (!entry.legacyNeedsExplicitSubmit) forgetSaved(entry);
+  if (retained.length) {
+    group.entries = retained;
+    group.previews = NO_PREVIEWS;
+  } else groups.delete(groupId);
   // With a durable coordinator, file ownership ends only when Main confirms the removal.
   if (!coordinator()) releaseUnsubmitted(groupId, group.entries);
   emit();
@@ -857,7 +991,7 @@ function verifyGroupGone(groupId: string, attempt: number): void {
   void (options ? api.getBotGroup(groupId, options) : api.getBotGroup(groupId))
     .then((result) => {
       if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-      definite = result.ok || result.errorCode === 'NOT_FOUND';
+      definite = result.ok || result.errorCode === 'NOT_FOUND' || isNonRetryableChatAuthErrorCode(result.errorCode);
       if (requestGeneration === generation && !result.ok && result.errorCode === 'NOT_FOUND') discardBotGroupOutbox(groupId);
     })
     .catch(() => undefined)
@@ -1017,6 +1151,8 @@ export function resetBotGroupOutboxForTests(): void {
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hostOwnsOutbox = false;
   retiredInstances.clear();
-  wakeCoordinator = undefined;
+  wakeCoordinators.clear();
+  authControls.clear();
 }

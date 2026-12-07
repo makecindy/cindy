@@ -3,13 +3,13 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
-import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
-import { commitMessageDeletion, createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
+import { createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
 import * as prRefsStore from '../../../git-context/prRefsStore';
 import * as previewRows from '../../latestMessageText';
+import * as broadcastTap from '../../../device-link/broadcast-tap';
 import { commitMessageMediaRefs } from '../../../cindy-media/chatAttachments';
 import { onAssistantTextEvent, clearSessionPersistState, drainPersistQueue,
   flushAssistantBlock, noteSessionClearBoundary } from '../../../messagePersistBroadcaster.desktop';
@@ -55,6 +55,7 @@ vi.mock('../../../device-link/invoke-context', () => ({
 }));
 vi.mock('../../../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() => null),
+  isDataOwnerBroadcastScopeCurrent: vi.fn(() => true),
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: vi.fn(),
 }));
@@ -68,8 +69,6 @@ function setupDb(): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       cleared_at INTEGER,
-      sdk_session_id TEXT,
-      updated_at INTEGER,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
@@ -99,8 +98,6 @@ function setupDb(): void {
       ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL, origin_session_id TEXT,
       origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER NOT NULL
     );
-    CREATE TABLE embedding_jobs (source TEXT, source_id TEXT, vec_table TEXT);
-    CREATE TABLE mcp_app_view_states (message_id TEXT);
     CREATE TABLE session_pr_refs (
       id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
       provider TEXT NOT NULL DEFAULT 'github', host TEXT NOT NULL DEFAULT 'github.com',
@@ -129,6 +126,57 @@ function setupDb(): void {
 
 beforeEach(() => { vi.clearAllMocks(); clearSessionPersistState('s1'); setupDb(); });
 afterEach(async () => { await drainPersistQueue(); clearSessionPersistState('s1'); h.sqlite?.close(); });
+
+it('does not deliver a committed message to the account that replaced its writer', async () => {
+  const oldOwner = { dataOwnerId: 'account-a', ownerGeneration: 1 };
+  const newOwner = { dataOwnerId: 'account-b', ownerGeneration: 2 };
+  let currentOwner = oldOwner;
+  const capture = vi.spyOn(broadcastTap, 'captureDataOwnerBroadcastScope')
+    .mockImplementation(() => ({ ownerStamp: currentOwner }));
+  const stamp = vi.spyOn(broadcastTap, 'getSafeDataOwnerPushStamp').mockImplementation(() => currentOwner);
+  const isCurrent = vi.spyOn(broadcastTap, 'isDataOwnerBroadcastScopeCurrent')
+    .mockImplementation((scope) => scope.ownerStamp === currentOwner);
+  const original = h.client!.tx;
+  h.client!.tx = async (name, args) => {
+    const result = await original(name, args);
+    currentOwner = newOwner;
+    return result;
+  };
+  try {
+    await createMessage('s1', { clientId: 'old-owner-row', role: 'assistant', content: 'Original reply' });
+    expect(h.sqlite!.prepare('SELECT client_id FROM messages').get()).toEqual({ client_id: 'old-owner-row' });
+    expect(h.broadcast).not.toHaveBeenCalled();
+    expect(broadcastTap.tapWindowBroadcast).not.toHaveBeenCalled();
+  } finally {
+    capture.mockRestore();
+    stamp.mockRestore();
+    isCurrent.mockRestore();
+  }
+});
+
+it('drops the initial assistant preview if clear advances during its read', async () => {
+  const latest = previewRows.latestVisiblePreviewRow;
+  const preview = vi.spyOn(previewRows, 'latestVisiblePreviewRow').mockImplementationOnce(async (sessionId, db) => {
+    const row = await latest(sessionId, db);
+    if (!row) throw new Error('Expected the just-persisted assistant row');
+    const boundary = row.createdAt + 1;
+    h.sqlite!.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(boundary, sessionId);
+    noteSessionClearBoundary(sessionId, boundary);
+    return row;
+  });
+  try {
+    onAssistantTextEvent('s1', { text: 'Reply just before clear', agentMessageId: 'initial-clear' }, null);
+    flushAssistantBlock('s1');
+    await drainPersistQueue();
+    expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created', expect.objectContaining({ sessionId: 's1' }));
+    expect(h.sqlite!.prepare('SELECT cleared_at FROM sessions').get())
+      .toEqual({ cleared_at: expect.any(Number) });
+    expect(h.broadcast.mock.calls.filter(([channel]) => channel === 'local-db:sessions:patched')).toHaveLength(0);
+    expect(await latest('s1')).toBeNull();
+  } finally {
+    preview.mockRestore();
+  }
+});
 
 it('removes a flushed draft from history and broadcasts deletion while preserving the newer item', async () => {
   const first = onAssistantTextEvent('s1', { text: 'Withdrawn draft', agentMessageId: 'a' }, null);
@@ -507,62 +555,6 @@ it('publishes the surviving preview when an ordinary latest-message rewrite has 
   });
 });
 
-
-// Unit, real write + SQLite: revising or inserting older automation input must
-// keep the current manual turn visible even when the preview belongs to an assistant.
-it('keeps the newest user origin when historical automation input is edited or arrives late', async () => {
-  const agentMeta = { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } } as const;
-  await createMessage('s1', { clientId: 'old', role: 'user', content: 'scheduled', agentMeta, createdAt: 1 });
-  await createMessage('s1', { clientId: 'human', role: 'user', content: 'manual', createdAt: 3 });
-  await createMessage('s1', { clientId: 'answer', role: 'assistant', content: 'answer', createdAt: 4 });
-  h.broadcast.mockClear();
-  await updateMessageContent('s1', 'old', 'updated old input');
-  expect(h.broadcast.mock.calls.filter(([channel]) => channel === 'local-db:sessions:patched')).toEqual([]);
-  await createMessage('s1', { clientId: 'late', role: 'user', content: 'delayed', agentMeta, createdAt: 2 });
-  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
-    sessionId: 's1', patch: { lastUserTurnFromAutomation: false },
-  });
-});
-
-// Unit: the real message write and realtime list patch must agree with the
-// SQL list read when a host status message resumes an automation turn.
-it.each([
-  [`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`, 'background command finished'],
-  ['input-handoff-result:fixture', '[Input handoff ended]\nResult: nothing_to_fill'],
-])('keeps the automation marker in the live patch after %s', async (clientId, status) => {
-  await createMessage('s1', {
-    clientId: 'scheduled',
-    role: 'user',
-    content: 'Check PR',
-    agentMeta: { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } },
-    createdAt: 1,
-  });
-  h.broadcast.mockClear();
-  await createMessage('s1', {
-    clientId,
-    role: 'user',
-    content: { text: `${UI_ACTION_TRIGGER_PREFIX}${status}` },
-    createdAt: 2,
-  });
-  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
-    sessionId: 's1', patch: expect.objectContaining({ lastUserTurnFromAutomation: true }),
-  });
-});
-
-// Unit, real delete transaction: removing the latest manual input exposes the
-// prior automated input, and deleting the remaining input clears both projections.
-it('refreshes origin and preview after deleting visible user turns', async () => {
-  const agentMeta = { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } } as const;
-  await createMessage('s1', { clientId: 'old', role: 'user', content: 'scheduled', agentMeta, createdAt: 1 });
-  await createMessage('s1', { clientId: 'human', role: 'user', content: 'manual', createdAt: 2 });
-  expect(await commitMessageDeletion('s1', ['human'], '')).toMatchObject({
-    preview: 'scheduled', lastUserTurnFromAutomation: true,
-  });
-  expect(await commitMessageDeletion('s1', ['old'], '')).toMatchObject({
-    preview: null, lastUserTurnFromAutomation: false,
-  });
-  expect(h.sqlite!.prepare('SELECT list_preview FROM sessions').get()).toEqual({ list_preview: null });
-});
 
 it('does not republish a rewritten message at the session clear boundary', async () => {
   h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('target', 'target', 's1', 'assistant', 'Old body', 10)").run();

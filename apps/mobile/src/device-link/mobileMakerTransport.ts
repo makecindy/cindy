@@ -423,16 +423,24 @@ export type MobileNewMakerDraftPref =
       markModelChoice: boolean;
       effort?: string;
       fast?: boolean | 'ultrafast';
+      /** 显式选内置模型时一并清除本机自定义路由；null = 清除。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+    }
+  | {
+      active: true;
+      /** 单独同步本机自定义路由新建默认；null = 清除当前自定义路由。 */
+      modelGroup: { type: 'route'; id: string } | null;
     };
 
 /**
  * 工作端 maker:get-new-maker-defaults 回包的手机端消费子集。完整形状是被控端
- * RemoteNewMakerDefaults(model/effort 等手机另有 capabilities / 会话推断读源,暂不消费);
- * 手机当前只取 vendor 无关的 worktreeEnabled 播种新建页 worktree 开关。
- * 旧被控端不回该字段 → undefined → 调用方按未勾选兜底。
+ * RemoteNewMakerDefaults(含 vendor 无关的 worktreeEnabled 与 selectedModelGroup 等);
+ * 旧被控端不回某字段 → undefined → 调用方按旧端降级兜底。
  */
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  /** 本机自定义路由新建默认（null = 新主机当前未选中；undefined = 旧主机不支持该字段）。 */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
 
@@ -504,7 +512,7 @@ export interface MobileMakerTransport {
     turnGen: number;
     completionRevision: number;
     cacheOnly?: boolean;
-  }): Promise<{ prompt: string | null }>;
+  }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   /**
@@ -951,7 +959,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       opts?: { keepQueue?: boolean; pauseQueue?: boolean },
     ): Promise<InputProjection>;
-    resume(sessionId: string): Promise<InputProjection>;
+    resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
     retryLastError(
       sessionId: string,
@@ -969,6 +977,7 @@ export interface MobileMakerTransport {
       sessionRefs?: MobileSessionReference[],
       trustedContexts?: MobileSessionReferenceContext[],
       workingDir?: string,
+      sessionRefDevices?: Readonly<Record<string, string>>,
     ): Promise<InputProjection>;
     /** 整条内容替换(文本+附件),排队消息复用 composer 编辑的保存入口;老桌面端无此通道会抛 CHANNEL_NOT_ALLOWED。 */
     updateContent(
@@ -1743,7 +1752,7 @@ export function createMobileMakerTransport({
         mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
         return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
       },
-      resume: (sessionId) => call("maker:input:resume", [sessionId]),
+      resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId, opts) => {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"
@@ -1770,6 +1779,7 @@ export function createMobileMakerTransport({
         sessionRefs,
         trustedContexts,
         workingDir,
+        sessionRefDevices,
       ) => {
         const text = await expandPluginText(newText, workingDir);
         if (!isCurrent()) throw new Error('Message update superseded');
@@ -1779,7 +1789,9 @@ export function createMobileMakerTransport({
         }
         return call(
           "maker:input:update-text",
-          sessionRefs
+          sessionRefDevices !== undefined
+            ? [sessionId, clientId, text, sessionRefs ?? [], trustedContexts ?? [], { sessionRefDevices }]
+            : sessionRefs
             ? [sessionId, clientId, text, sessionRefs, trustedContexts]
             : [sessionId, clientId, text],
         );

@@ -117,12 +117,12 @@ type BindingRead =
 
 let nativeBindingMutationLockDepth = 0;
 
-function readBindingsOrFail(): BindingRead {
+function readBindingsOrFail(repair = true): BindingRead {
   const file = bindingPath();
   let raw: string;
   try {
-    if (nativeBindingMutationLockDepth > 0) {
-      const restored = readAtomicFileSync(file);
+    if (!repair || nativeBindingMutationLockDepth > 0) {
+      const restored = readAtomicFileSync(file, { repair });
       if (restored === null) return { ok: true, bindings: {} };
       raw = restored;
     } else {
@@ -466,8 +466,8 @@ export function recoverPendingLegacyNativeProviderAuthOwner(
 }
 
 /** Return true only when the native OAuth credential is explicitly bound to this owner. */
-export function isNativeProviderAuthBound(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthBound(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   if (!read.ok) return false;
   const bindings = read.bindings;
   // Revocation describes the credential itself, not the current app owner. It must therefore
@@ -596,8 +596,8 @@ export function bindNativeProviderAuth(
  * 只回 boolean,供用户可见文案取舍(见 `selfAuthorized` 字段注释)。读不出绑定文件时按
  * `true` 保守处理 —— 「说不清来路」时不要声称「已沿用你本机的登录」。
  */
-export function isNativeProviderAuthSelfAuthorized(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthSelfAuthorized(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   if (!read.ok && read.reason === 'unreadable') return true;
   return (
     read.bindings.sources?.[provider] === 'explicit-provider-oauth' ||
@@ -707,8 +707,8 @@ export function markNativeProviderAuthSharedSystemCredential(
 }
 
 /** Whether the current binding carries owner-consistent proof of a previously shared system inode. */
-export function isNativeProviderAuthSharedSystemCredential(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthSharedSystemCredential(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   if (!read.ok) return false;
   const owner = read.bindings[provider]?.trim();
   return Boolean(

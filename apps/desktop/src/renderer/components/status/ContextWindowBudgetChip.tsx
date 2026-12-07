@@ -35,10 +35,9 @@ import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
 import {
-  buildContextWindowBudgetOptions,
   contextWindowBudgetTierPercent,
   normalizeContextWindowBudget,
-  resolveContextWindowBudgetBase,
+  resolveContextWindowBudgetTiers,
 } from '../../../shared/sessionContextWindowBudget';
 import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
 import {
@@ -264,38 +263,6 @@ export function ContextWindowBudgetChip({
       ? modelLimitView.limit
       : null);
 
-  // 有效默认档 = 「跟随默认」在运行期真正得到的窗口。main 的 resolveConfiguredContextWindow 在
-  // **没有任务预算**时用的就是模型级「上下文上限」（它同时是用户强行解开路由配置的逃生口，
-  // 刻意不按目录夹），只有它为空时才落到目录默认窗口。所以这里不能用 min(默认, 上限)：
-  // 自定义连接未声明窗口时目录默认只有 200K 兜底，而会话实际跑在模型级上限 1.05M 上，
-  // 用 min 会让 chip 报 200K、与圆环和运行期打架（用户实测报障）。
-  // 生效窗口以 main / 被控端**申报**的为准（同一套 resolveConfiguredContextWindow 的结果）。
-  //
-  // **老被控端根本不申报这两个字段**（`effectiveWindowsReported === false`）：不能把「缺省」
-  // 读成「无上限」—— 目录没声明 contextWindowMax 时那样会让 modelLimit 顶成物理上限，而被控端
-  // 运行期还会被 `contextWindow` 夹一次（实测：200K 的路由，远程菜单却给出 800K 档）。所以
-  // 老端退回保守口径「只允许收紧」：默认档 = min(目录默认, 模型级上限)，物理上限 = 目录默认。
-  const effectiveWindowsReported = authoritativeBounds?.effectiveWindowsReported === true;
-  const conservativeWindow = defaultWindow !== null && modelLimit !== null
-    ? Math.min(defaultWindow, modelLimit)
-    : (modelLimit ?? defaultWindow);
-  const effectiveMaxWindow = effectiveWindowsReported
-    ? (authoritativeBounds?.maxEffectiveWindow ?? maxWindow)
-    : (maxWindow ?? defaultWindow);
-  // 百分比分母只看**申报的上限**（生效上限 / 目录申报上限）；`maxWindow ?? defaultWindow`
-  // 那个兜底只用来夹已存值 —— 默认窗口不是上限，未核实路由可以真的跑在它之上。
-  const reportedMaxWindow = effectiveWindowsReported
-    ? (authoritativeBounds?.maxEffectiveWindow ?? maxWindow)
-    : maxWindow;
-  const ceiling = [effectiveMaxWindow, modelLimit]
-    .filter((value): value is number => typeof value === 'number' && value > 0)
-    .reduce<number | null>((min, value) => (min === null || value < min ? value : min), null);
-  // 「模型默认」档的真实含义 = 清掉任务预算后跟随默认会得到的窗口，由 main / 被控端算好下发；
-  // 老被控端不申报时取保守值（见上）。
-  const effectiveDefaultWindow = effectiveWindowsReported
-    ? (authoritativeBounds?.defaultEffectiveWindow ?? (modelLimit ?? defaultWindow))
-    : conservativeWindow;
-
   // 已存值可能来自手改偏好文件（写入口拦不住已存在的数据）：先按同一口径归一化，
   // 否则会在选项里补出一个「点了必失败」的档（update 入口对非整数直接拒绝）。
   //
@@ -330,55 +297,25 @@ export function ContextWindowBudgetChip({
     if (boundsFetchedAt >= optimisticBudget.confirmedAt) setOptimisticBudget(undefined);
   }, [optimisticBudget, budgetScopeKey, authoritativeBounds?.budget, boundsFetchedAt]);
 
-  // 每行显示的百分比都按**同一个基准**算（与档位推导同源）：默认档因此显示 `100% · 1.05M`
-  // 而不是「绝对值在前」，旧值补的当前档也有百分比 —— 行的形态与颜色在整列里保持一个样式。
-  const tierBase = useMemo(() => {
-    // 三个上限（生效上限 / 目录申报上限 / 模型级上限）都没有 = 这条路由**没有已知上限**：
-    // 典型是自定义连接未声明窗口，目录只有 200K 兜底，而未核实路由会照单接受更大的预算。
-    // 这时不能拿默认窗口当分母 —— 已存的更大预算会显示成「500%」，还暗示「默认档就是顶格」。
-    // 基准未知就走既有的「只显绝对值」形态（percent === null 分支）。
-    if (reportedMaxWindow === null && modelLimit === null) return null;
-    const base = resolveContextWindowBudgetBase({
-      defaultWindow: effectiveDefaultWindow,
-      maxWindow: reportedMaxWindow,
-      modelLimit,
-    });
-    // 默认档永远不该超过 100%：万一拿到自相矛盾的边界（默认档 > 上限），取两者更大的一个
-    // 当分母 —— 宁可让上限档显示成不到 100%，也不打出 >100% 的行。
-    return base === null || effectiveDefaultWindow === null
-      ? base
-      : Math.max(base, effectiveDefaultWindow);
-  }, [effectiveDefaultWindow, reportedMaxWindow, modelLimit]);
-
-  const options = useMemo(() => {
-    if (effectiveDefaultWindow === null) return [];
-    // 档位表的上限 = main 会对**显式任务预算**夹的那个数：min(申报上限, 模型级上限)。
-    // 刻意不用 tierBase（它含 max(…, 默认档) 的抬升）：未核实路由的默认档可以合法高于
-    // 声明上限（模型级上限是「路由配错了」的逃生口，写 null 就会真的生效），但 main 仍会把
-    // 任何显式预算夹到声明上限 —— 用抬升后的基准出 250K/500K 档，运行期只会得到 200K，
-    // 窗口与输入价带一起说谎（Greptile P1，2026-09-24）。
-    // 默认档高于上限时，只有它那一行的百分比按 max(上限, 默认档) 算（见 tierBase），
-    // 菜单不会出现运行期达不到的档位。
-    // 老被控端维持原口径：只允许收紧，基准就是那个保守上限，不拿默认档去抬。
-    const base = buildContextWindowBudgetOptions(effectiveWindowsReported
-      ? { defaultWindow: effectiveDefaultWindow, maxWindow: reportedMaxWindow, modelLimit }
-      : { defaultWindow: effectiveDefaultWindow, maxWindow: effectiveMaxWindow, modelLimit });
-    // 已保存的预算可能不在当前档位集合里（目录默认值变过、或它来自模型级上限口径）。
-    // 补一条当前档，避免单选组没有匹配项而显示成空；同样按上限夹紧，否则单选组会
-    // 凭空多出比有效值更大的档。
-    // 远程拿不到边界时若已存着一个更大的预算（此前有边界时放大的，或别的控制端写的），
-    // 仍然把它补成当前档：单选组需要一项匹配已存值，否则界面没有选中项；选中它等于无变化、
-    // 不会写库，菜单里的说明针对的是「这里**提供**哪些档」，不是「当前值是多少」。
-    const raw = storedBudget ?? effectiveDefaultWindow;
-    const current = ceiling === null ? raw : Math.min(raw, ceiling);
-    if (base.some((option) => option.tokens === current)) return base;
-    // 已存值可能不在比例档里（旧固定档、或目录上限变过）：只按绝对值补一项，
-    // **不套百分比标签**（避免「显示 50%、实际 48.8%」的误导）。
-    const result = [...base, { tokens: current, kind: 'current' as const }].sort(
-      (a, b) => a.tokens - b.tokens,
-    );
-    return result;
-  }, [storedBudget, effectiveDefaultWindow, effectiveMaxWindow, effectiveWindowsReported, reportedMaxWindow, modelLimit, ceiling]);
+  // 有效默认档、档位表、上限与选中档：与 AI 任务工具共用 `resolveContextWindowBudgetTiers`
+  // 一份推导（口径：申报了生效窗口时按 main 运行期；老被控端不申报时退回「只允许收紧」，
+  // 详见该函数与 `SessionContextWindowBounds` 的注释）。
+  const effectiveWindowsReported = authoritativeBounds?.effectiveWindowsReported === true;
+  const {
+    defaultTokens: effectiveDefaultWindow,
+    percentBase: tierBase,
+    options,
+    selectedTokens,
+  } = useMemo(() => resolveContextWindowBudgetTiers({
+    defaultWindow,
+    maxWindow,
+    modelLimit,
+    effectiveWindowsReported,
+    maxEffectiveWindow: authoritativeBounds?.maxEffectiveWindow ?? null,
+    defaultEffectiveWindow: authoritativeBounds?.defaultEffectiveWindow ?? null,
+    storedBudget,
+  }), [defaultWindow, maxWindow, modelLimit, effectiveWindowsReported,
+    authoritativeBounds?.maxEffectiveWindow, authoritativeBounds?.defaultEffectiveWindow, storedBudget]);
 
   useEffect(() => {
     if (options.length === 0) return;
@@ -389,10 +326,6 @@ export function ContextWindowBudgetChip({
     }
   }, [authoritativeBounds?.budget, options.length]);
 
-  // 当前档位的绝对值（早退之前就算出：Tab 停靠点的 effect 是 hook，必须在早退之前）。
-  const selectedTokens = storedBudget === null
-    ? effectiveDefaultWindow
-    : ceiling === null ? storedBudget : Math.min(storedBudget, ceiling);
   // 单选组的 Tab 停靠点跟着选中档走（首次打开落在当前档上，而不是永远落在第一行）。
   useEffect(() => {
     const checkedIndex = options.findIndex((option) => option.tokens === selectedTokens);

@@ -66,6 +66,7 @@ import { AcpUpdateTranslator } from './translator.js';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
@@ -197,6 +198,41 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
 }
 
 type FakeAgent = ReturnType<typeof createFakeAgent>;
+
+const applicationTools: Partial<OpenAcpSessionOptions> = {
+  hostToolsOnly: { mcpName: 'hhh', storageDirectory: '/app-state' },
+  mcpServers: [{ type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [] }],
+};
+
+describe('ACP application tool restrictions', () => {
+  it('closes an endpoint that did not acknowledge the restricted session', async () => {
+    const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it('denies non-application permissions and stops on a reported native tool', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, events, ended } = await open(endpoint, applicationTools);
+    await session.send({ type: 'user', content: 'App task' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    const permission = await endpoint.requestPermission({
+      toolCall: { toolCallId: 'native', name: 'Bash', title: 'mcp:hhh:look_up' },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+    });
+    expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } });
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'app', name: 'mcp:hhh:look_up', status: 'in_progress' });
+    endpoint.update({ sessionUpdate: 'tool_call_update', toolCallId: 'app', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'native', name: 'Bash', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+    expect(events.some(event => JSON.stringify(event).includes('ACP_HOST_TOOLS_ONLY_VIOLATION'))).toBe(true);
+  });
+});
 
 async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}): Promise<{ session: AcpSession; events: AgentEvent[]; ended: Promise<void> }> {
   const session = await openAcpSession({
@@ -950,6 +986,29 @@ describe('AcpSession turns', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #15870: a sparse update can change only the kind or locations. Each change must
+  // refresh exactly one existing step even when no raw input ever arrives.
+  it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const title = 'File ../../fixtures/example.js';
+    const locations = [{ path: '../../fixtures/example.js' }];
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { locations: [] }, { locations: [] }, { status: 'completed' }]) {
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(events.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+      { toolUseId: 'read', toolName: title },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
+    ]);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -2992,6 +3051,36 @@ describe('AcpAgent (the acp engine)', () => {
     workingDir: '/shadow/p', extraDirs: [], writableDirs: [], platform: 'win32' as const, shell: 'bash', isGitRepo: true,
     tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'tunnel-token', mcpServers: ['cindy', 'cindy_memory'],
   };
+
+  // Restricted application starts use the regular endpoint, with the app MCP as the only tool source.
+  it.each(['session/new', 'session/resume', 'session/load'])('binds only the application server on %s', async method => {
+    const connected = vi.fn();
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, loadSession: true,
+        ...(method === 'session/resume' ? { sessionCapabilities: { resume: {} } } : {}) },
+      handlers: { [method]: () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async (_key, options) => { connected(options); return endpoint.transport; } },
+    });
+    const mcp = { type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [{ name: 'Authorization', value: 'Bearer tunnel-token' }] };
+    const handle = await engine.startSession({
+      workingDir: '/shadow/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh',
+      deviceHosted: { ...hosted, mcpServers: ['hhh'] },
+      [LOCAL_AGENT_CLIENT]: { mcpName: 'hhh', hostToolsOnly: true, storageDirectory: '/app-state', url: mcp.url, token: 'tunnel-token' },
+      ...(method === 'session/new' ? {} : { resumeSessionId: 'sess-1' }),
+    });
+    try {
+      expect(connected).toHaveBeenCalledWith({ remoteWorkspace: true, hostToolsOnly: true });
+      expect(endpoint.sent.find(message => message.method === method)?.params).toMatchObject({
+        mcpServers: [mcp], _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/app-state' } },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('runs a task of another computer with its own tools off and every tool coming through the task tunnel', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
@@ -6167,10 +6256,12 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       getIndex: async () => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically',
     }));
     const getProjectMemoryDirectory = vi.fn(() => undefined as string | undefined);
-    const fakeMemory = { getStore, getProjectMemoryDirectory } as unknown as NonNullable<ConstructorParameters<typeof AcpAgent>[0]['makerMemory']>;
+    const isEnabled = vi.fn(() => true);
+    const fakeMemory = { getStore, getProjectMemoryDirectory, isEnabled } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
 
     // 1. Local ACP task with accepted cindy_memory MCP gets both rules and defused index on first prompt only.
-    const localAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const memoryEndpoint = () => createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let localAgent = memoryEndpoint();
     const localEngine = new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {},
@@ -6179,15 +6270,14 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       clientInfo: { name: 'cindy', version: 'test' },
       makerMemory: fakeMemory,
       endpoints: { connect: async () => localAgent.transport },
-      preparePiExtraSpawnConfig: async () => ({
-        mcpBridge: { token: 't', servers: [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] },
+      preparePiExtraSpawnConfig: async (_providers, ctx) => ({
+        mcpBridge: { token: 't', servers: ctx?.memoryEnabled ? [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] : [] },
       }),
     });
     const localSession = await localEngine.startSession({
       workingDir: '/work/repo',
       model: '',
       providerId: 'acp-plugin:agy:agy',
-      makerMemoryEnabled: true,
     });
     await localSession.send({ type: 'user', content: 'check PR status' });
     await vi.waitFor(() => expect(localAgent.prompts).toHaveLength(1));
@@ -6199,6 +6289,22 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(localUserMsg).toEqual({ type: 'text', text: 'check PR status' });
     localAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await localSession.close();
+
+    // The controller omits its own setting. Read the task computer's current switch on each start.
+    expect(isEnabled).toHaveBeenCalled();
+    getStore.mockClear();
+    isEnabled.mockReturnValue(false);
+    localAgent = memoryEndpoint();
+    const switchedOff = await localEngine.startSession({ workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    expect(getStore).not.toHaveBeenCalled();
+    await switchedOff.close();
+    isEnabled.mockReturnValue(true);
+    localAgent = memoryEndpoint();
+    const optedOut = await localEngine.startSession({
+      workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy', makerMemoryEnabled: false,
+    });
+    expect(getStore).not.toHaveBeenCalled();
+    await optedOut.close();
 
     // 2. When cindy_memory MCP is not accepted, rules referencing MCP tools are omitted while index still reaches the agent.
     const noMcpAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
@@ -6944,6 +7050,59 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  // #16048: drive the host permission gate with a synthetic MCP call and an in-memory
+  // peer. A sibling failure is not another permission denial, and end_turn and cancelled
+  // must retain their own status even if the peer never explains the denial.
+  it.each([
+    { stopReason: 'end_turn', answer: '', userStopped: false },
+    { stopReason: 'cancelled', answer: '', userStopped: false },
+    { stopReason: 'end_turn', answer: 'I can finish the read-only portion.', userStopped: false },
+    { stopReason: 'cancelled', answer: '', userStopped: true },
+    { stopReason: 'end_turn', answer: 'The preview is ready.', userStopped: false, beforePermission: true },
+  ])('ends a rejected ACP prompt with an explanation ($stopReason, "$answer", user stop=$userStopped)', async ({ stopReason, answer, userStopped, beforePermission }) => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: 'Preview the task.' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'parallel-read', status: 'in_progress' });
+      if (beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      const reply = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(review).toHaveBeenCalledTimes(1);
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'parallel-read', status: 'failed' });
+      if (answer && !beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      if (userStopped) await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const results = events.filter(e => e.type === 'tool_result_full').map(e => e.data);
+      expect(results).toEqual([
+        expect.objectContaining({ toolUseId: 'preview', isError: true, fullText: expect.stringContaining(reason) }),
+        expect.objectContaining({ toolUseId: 'parallel-read', isError: true, fullText: expect.not.stringContaining(reason) }),
+      ]);
+      expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
+        .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
+      const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
+      expect.soft(events.at(-1)?.data).toMatchObject({
+        status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+      });
+      expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
+        .toEqual(userStopped ? [] : [expectedText]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([
     {
       name: 'auto-block-model',
@@ -7073,6 +7232,18 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         isError: true,
         fullText: expect.stringContaining(expectResultContains),
       });
+      const finalText = events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal);
+      if (mode === 'auto') {
+        expect(finalText).toHaveLength(1);
+        const summary = String((finalText[0]!.data as AcpRecord).text);
+        expect(summary).toContain('Cindy Auto-review');
+        expect(summary).not.toContain('SECRET_MODEL_NOTE');
+        if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
+        expect(events.at(-1)?.data).toMatchObject({ result: summary });
+      } else {
+        expect(finalText).toEqual([]);
+        expect(events.at(-1)?.data).toMatchObject({ result: '' });
+      }
       const resultSummary = events.find((e) => e.type === 'tool_result');
       expect(resultSummary?.data).toMatchObject({ summary: 'failed', toolUseIds: ['mcp-deny-1'] });
 
@@ -7476,5 +7647,30 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(withScheduler).toContain('cindy_scheduler');
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
+  });
+
+  // Unit: ACP stopReason='refusal' must surface as a terminal provider-safety-refusal error instead of a successful done.
+  it('translates ACP stopReason=refusal into a terminal provider-safety-refusal error', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'analyze request' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'partial',
+      content: { type: 'text', text: 'Starting...' },
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'error')).toBe(true));
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      stopReason: 'refusal',
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    expect(session.isTurnRunning()).toBe(false);
+    await session.close();
   });
 });

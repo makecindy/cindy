@@ -44,6 +44,7 @@ import { LegacyMigrationDialog } from '@/components/auth/LegacyMigrationDialog';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
+import { VimiumHintOverlay } from '@/components/shortcuts/VimiumHintOverlay';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
@@ -57,7 +58,7 @@ import { SetupMigrationHost } from '@/features/setup-migration/SetupMigrationHos
 import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherConfirmHost';
 import { GithubSetupRequestHost } from '@/features/cc-agent/GithubSetupRequestHost';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { schedulePreviewLightboxPreload } from '@/components/chat/lazyPreviewLightboxes';
+import { scheduleBotRoutePreload } from '@/features/bots/botRoutePreload';
 import {
   initializePromptRecommendationStore,
   setPromptRecommendationOwner,
@@ -78,6 +79,7 @@ import {
   getDraft,
   getDraftForOwnerPreferenceSync,
   applyPluginEngineDraftRoute,
+  applyRemoteDraftModelGroupPreference,
   subscribeDraft,
   setEffortForModel,
   setFastModeForModel,
@@ -295,8 +297,11 @@ export function App() {
     return subscribeDraft(syncNewMakerPrefs);
   }, []);
 
-  // 文本／Mermaid 预览弹窗不进首屏;窗口可见、首帧稳定后空闲预取,首次点开不必等加载。
-  useEffect(() => schedulePreviewLightboxPreload(), []);
+  // 轻量伙伴路由不进首屏;窗口可见、首帧稳定后空闲预取。
+  useEffect(() => {
+    if (isSecondaryWindow() || isSidebarWindow()) return;
+    return scheduleBotRoutePreload();
+  }, []);
 
   useModelFavoritesHost();
 
@@ -369,6 +374,7 @@ export function App() {
         selectDraftAgent,
         taskProviderId,
         appDefaultSelection,
+        modelGroup,
       }) => {
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
@@ -376,18 +382,33 @@ export function App() {
           }
           return;
         }
-        if (agent === 'acp') {
-          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
+        if (!agent) {
+          if (active && modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
+          }
           return;
         }
+        const resolvedProviderId = providerId ?? '';
+        const resolvedModelId = modelId ?? '';
+        if (agent === 'acp') {
+          if (active && resolvedProviderId && resolvedModelId) {
+            applyPluginEngineDraftRoute({
+              providerId: resolvedProviderId,
+              modelId: resolvedModelId,
+              effort,
+            });
+          }
+          return;
+        }
+        if (!resolvedModelId) return;
         const vendor = agentKindToVendor(agent);
         if (active && taskProviderId && markModelChoice !== false) {
           // 控制端在本机任务里只换了模型:按本机自己的新建默认判断是否写回(同本机换模)。
           patchVendorPrefsFromTaskModelSwitch(
             vendor,
             {
-              model: modelId,
-              providerId: providerId || null,
+              model: resolvedModelId,
+              providerId: resolvedProviderId || null,
               ...(effort !== undefined ? { effort: effort as Effort } : {}),
             },
             taskProviderId,
@@ -411,26 +432,29 @@ export function App() {
               // pushActiveDraftPref、以及旧控制端换模都走这条 wire。丢掉 model
               // 会让被控端 lastByVendor 停在旧模型。选模标记由 store 的
               // preserving 路径单独守住,这里只负责同步当前活动值。
-              model: modelId,
-              providerId: providerId || null,
+              model: resolvedModelId,
+              providerId: resolvedProviderId || null,
               ...(effort !== undefined ? { effort: effort as Effort } : {}),
             }, { selectVendor: selectDraftAgent });
+          }
+          if (modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
           }
         }
         if (effort !== undefined) {
           if (markModelChoice === true || (active && markModelChoice !== false)) {
-            setProviderModelChoice(agent, providerId, modelId, effort as Effort);
+            setProviderModelChoice(agent, resolvedProviderId, resolvedModelId, effort as Effort);
           } else {
-            setProviderModelEffort(agent, providerId, modelId, effort as Effort);
+            setProviderModelEffort(agent, resolvedProviderId, resolvedModelId, effort as Effort);
           }
-          if (active) setEffortForModel(modelId, effort as Effort); // 旧层兜底保持一致
+          if (active) setEffortForModel(resolvedModelId, effort as Effort); // 旧层兜底保持一致
         }
         if (fast !== undefined) {
-          setProviderModelFast(agent, providerId, modelId, fast);
-          if (active) setFastModeForModel(modelId, fast); // 旧层兜底保持一致
+          setProviderModelFast(agent, resolvedProviderId, resolvedModelId, fast);
+          if (active) setFastModeForModel(resolvedModelId, fast); // 旧层兜底保持一致
         }
         if (thinking !== undefined) {
-          setProviderModelThinking(agent, providerId, modelId, thinking);
+          setProviderModelThinking(agent, resolvedProviderId, resolvedModelId, thinking);
         }
       },
     );
@@ -538,6 +562,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <StartupLogSupport />}
                           </LoginHandoffHost>
                           <FindInPageBar />
+                          <VimiumHintOverlay />
                           <ToastContainer />
                           {/* 首登轻量数据迁移弹窗:只挂主窗(副窗/侧栏窗不重复弹) */}
                           {!isSecondaryWindow() && !isSidebarWindow() && <LegacyMigrationDialog />}

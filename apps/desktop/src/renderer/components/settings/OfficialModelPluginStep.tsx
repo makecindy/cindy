@@ -10,6 +10,7 @@ import { marketItemMatchesInstalledGhost } from '@/features/plugin/lib/pluginMar
 import { pluginMarketErrorKey } from '@/features/plugin/lib/pluginMarketErrorKey';
 import { requestPluginEnginesRefresh, usePluginEngines } from '@/hooks/usePluginEngines';
 import { extractIpcError } from '@/utils/ipcError';
+import { isPureHostRoutedHarnessDecl } from '@cindy/plugin-protocol';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { installedGhostStoragePart, sameDeliveryNamespaceState } from '../../../shared/pluginIdentity';
 import type { OfficialModelPlugin, PluginMarketDetail } from '../../../shared/pluginMarket';
@@ -48,7 +49,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
         if (detail.pluginId !== item.pluginId || detail.ghostId !== item.ghostId || !sameDeliveryNamespaceState(item, detail) ||
             detail.scope !== 'public' || detail.sourceType !== 'server' || detail.publisherKind !== 'official' ||
-            !detail.manifest.harnesses?.some(engine => engine.protocol === 'acp')) {
+            !detail.manifest.harnesses?.some(engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine))) {
           invalidateOfficialModelPlugin(owner, item.pluginId);
           setResult({ error: 'settings.ghosts.market.errors.stateChanged', identity });
           return;
@@ -74,7 +75,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
   const approved = ghost?.approval.state === 'approved' && !ghost.retirement;
   const instance = ghost && installedGhostStoragePart(ghost);
   const needsEngineUpdate = detail?.installState === 'update-available' && approved &&
-    !ghost.manifest.harnesses?.some(engine => engine.protocol === 'acp');
+    !ghost.manifest.harnesses?.some(engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine));
   const configured = approved && ghost.enabled && !needsEngineUpdate;
   const engines = usePluginEngines(Boolean(configured)).filter(engine => engine.ghostId === instance);
   const canInstall = detail?.installState === 'not-installed';

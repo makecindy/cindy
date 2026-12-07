@@ -226,7 +226,7 @@ export interface MobileSourceRouteHit {
 
 export interface MobileSourceRouteProviders {
   providers: ProviderView[];
-  hit(providerId: string | null | undefined, modelId: string): MobileSourceRouteHit | null;
+  hit(providerId: string | null | undefined, modelId: string, agent?: AgentKind): MobileSourceRouteHit | null;
   isModelVisible(
     providerId: string,
     modelId: string,
@@ -255,6 +255,48 @@ const memberKey = (agentDeviceId: string | null | undefined, providerId: string)
   `${agentDeviceId ?? ''}\u0000${providerId}`;
 const isProviderMemberUsable = (provider: ProviderView): boolean =>
   provider.connected !== false && provider.suspended !== true && provider.removed !== true;
+const isProviderRuntimeDisabled = (provider: ProviderView, agent: AgentKind): boolean =>
+  (Array.isArray(provider.agents) && !provider.agents.includes(agent)) || provider.routing?.[agent]?.disabled === true;
+const routeCandidateRank = (provider: ProviderView, agent: AgentKind): number => {
+  if (isProviderRuntimeDisabled(provider, agent)) return 0;
+  if (!isProviderMemberUsable(provider)) return 1;
+  return provider.hidden === true ? 2 : 3;
+};
+const pluginCandidateRank = (engine: MobilePluginEngine): number => {
+  if (!isPluginEngineSelectable(engine)) return 1;
+  return engine.hidden === true ? 2 : 3;
+};
+
+/** 合并成员 routing：仅当存在可用且未禁用该运行时的成员时保留启用描述，否则保留禁用态，不凭模型表强行解禁。 */
+function mergeRouteMemberRouting(
+  members: readonly { provider: ProviderView }[],
+): ProviderView['routing'] {
+  const out: ProviderView['routing'] = {};
+  const usable = members.filter((member) => isProviderMemberUsable(member.provider));
+  const pool = usable.length > 0 ? usable : members;
+  const keys = new Set<AgentKind>();
+  for (const member of members) {
+    if (!member.provider.routing) continue;
+    for (const key of Object.keys(member.provider.routing) as AgentKind[]) keys.add(key);
+  }
+  for (const key of keys) {
+    const enabled = pool.find((member) => {
+      const descriptor = member.provider.routing?.[key];
+      return (!Array.isArray(member.provider.agents) || member.provider.agents.includes(key))
+        && descriptor !== undefined && descriptor.disabled !== true;
+    })?.provider.routing?.[key];
+    if (enabled) {
+      out[key] = enabled;
+      continue;
+    }
+    const fallback = pool.find((member) => member.provider.routing?.[key] !== undefined)?.provider.routing?.[key]
+      ?? members.find((member) => member.provider.routing?.[key] !== undefined)?.provider.routing?.[key];
+    if (fallback) {
+      out[key] = usable.length > 0 && fallback.disabled !== true ? { ...fallback, disabled: true } : fallback;
+    }
+  }
+  return out;
+}
 
 export function withMobileSourceRouteProviders(
   providers: readonly ProviderView[],
@@ -275,6 +317,9 @@ export function withMobileSourceRouteProviders(
   if (!payload || routes.length === 0 || payload.expandedRoutes.length === 0) return none;
   const viewsAt = (agentDeviceId: string | undefined) => (agentDeviceId ? remote?.get(agentDeviceId) ?? [] : providers);
   const hits = new Map<string, MobileSourceRouteHit>();
+  const hitPlainRank = new Map<string, number>();
+  const hitsByAgent = new Map<string, MobileSourceRouteHit>();
+  const hitAgentRank = new Map<string, number>();
   const memberOf = new Map<string, string>();
   const byRoute = new Map<string, string>();
   const routeRepModel = new Map<string, string>();
@@ -294,6 +339,7 @@ export function withMobileSourceRouteProviders(
       );
     const id = `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
     const models: Partial<Record<AgentKind, CatalogModel[]>> = {};
+    const bestModelByKey = new Map<string, { index: number; rank: number }>();
     for (const child of payload.expandedRoutes) {
       if (child.parent.id !== route.id || child.hidden) continue;
       let picked: {
@@ -301,6 +347,7 @@ export function withMobileSourceRouteProviders(
         agent: AgentKind;
         model: CatalogModel;
         member: { provider: ProviderView; agentDeviceId: string | undefined };
+        rank: number;
       } | null = null;
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind === 'acp') continue;
@@ -310,19 +357,36 @@ export function withMobileSourceRouteProviders(
         );
         const model = member?.provider.models?.[agent]?.find((item) => item.id === candidate.model);
         if (!member || !model) continue;
-        const usable = isProviderMemberUsable(member.provider);
+        const rank = routeCandidateRank(member.provider, agent);
+        if (rank === 0) continue;
         const nativeCandidate = candidate as HostExpandedCandidate & { agentKind: 'cc' | 'codex' | 'pi' };
-        if (usable && member.provider.hidden !== true) {
-          picked = { candidate: nativeCandidate, agent, model, member };
-          break;
-        }
-        if (!picked || (usable && !isProviderMemberUsable(picked.member.provider))) {
-          picked = { candidate: nativeCandidate, agent, model, member };
+        if (!picked || rank > picked.rank) {
+          picked = { candidate: nativeCandidate, agent, model, member, rank };
+          if (rank === 3) break;
         }
       }
       if (!picked) continue;
-      (models[picked.agent] ??= []).push({ ...picked.model, name: child.name });
-      hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
+      const modelDedupKey = `${picked.agent}\u0000${picked.model.id}`;
+      const existingModel = bestModelByKey.get(modelDedupKey);
+      const modelEntry = { ...picked.model, name: child.name };
+      if (!existingModel) {
+        const list = (models[picked.agent] ??= []);
+        bestModelByKey.set(modelDedupKey, { index: list.length, rank: picked.rank });
+        list.push(modelEntry);
+      } else if (picked.rank > existingModel.rank) {
+        models[picked.agent]![existingModel.index] = modelEntry;
+        existingModel.rank = picked.rank;
+      }
+      const agentHitKey = `${id}\u0000${picked.agent}\u0000${picked.model.id}`;
+      if (picked.rank > (hitAgentRank.get(agentHitKey) ?? 0)) {
+        hitAgentRank.set(agentHitKey, picked.rank);
+        hitsByAgent.set(agentHitKey, { route: child, candidate: picked.candidate });
+      }
+      const plainHitKey = `${id}\u0000${picked.model.id}`;
+      if (picked.rank > (hitPlainRank.get(plainHitKey) ?? 0)) {
+        hitPlainRank.set(plainHitKey, picked.rank);
+        hits.set(plainHitKey, { route: child, candidate: picked.candidate });
+      }
       byRoute.set(child.id, id);
       routeRepModel.set(child.id, picked.model.id);
       for (const candidate of child.candidates) {
@@ -354,12 +418,13 @@ export function withMobileSourceRouteProviders(
       agents,
       logoKind,
       models: models as ProviderView['models'],
-      routing: Object.assign({}, ...members.map((member) => member.provider.routing)) as ProviderView['routing'],
+      routing: mergeRouteMemberRouting(members),
       connected: usableMembers.length > 0,
       hidden: undefined,
       suspended: undefined,
       removed: undefined,
       subscriptionAccountKeys: undefined,
+      subscriptionPool: undefined,
       subscriptionPoolAlias: undefined,
       subscriptionPoolTarget: undefined,
       subscriptionAccountPool: undefined,
@@ -382,10 +447,18 @@ export function withMobileSourceRouteProviders(
   return {
     // 合并后的条目排在前面(选择器把它们收进「智能路由」那一项)，成员照常各列一项。
     providers: [...virtual, ...providers],
-    hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
+    hit: (providerId, modelId, agent) => {
+      if (!providerId) return null;
+      if (agent) {
+        const exact = hitsByAgent.get(`${providerId}\u0000${agent}\u0000${modelId}`);
+        if (exact) return exact;
+      }
+      return hits.get(`${providerId}\u0000${modelId}`) ?? null;
+    },
     isModelVisible: (providerId, modelId, agent, checkMember) => {
       if (!isMobileSourceRouteProviderId(providerId)) return null;
-      const hit = hits.get(`${providerId}\u0000${modelId}`);
+      const hit = hitsByAgent.get(`${providerId}\u0000${agent}\u0000${modelId}`)
+        ?? hits.get(`${providerId}\u0000${modelId}`);
       const members = routeMembers.get(providerId);
       if (!hit || !members) return null;
       if (hit.route.shown) return true;
@@ -476,43 +549,56 @@ export function withMobileSourceRoutePluginEngines(
     if (members.length === 0) continue;
     const id = `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
     const models: MobilePluginEngineModel[] = [];
+    const bestModelById = new Map<string, { index: number; rank: number }>();
+    const hitRankByKey = new Map<string, number>();
     let allowDefault = false;
     let hasUsableCandidate = false;
     for (const child of payload.expandedRoutes) {
       if (child.parent.id !== route.id || child.hidden) continue;
-      let picked: { candidate: HostExpandedCandidate & { agentKind: 'acp' }; member: MobilePluginEngine; model?: MobilePluginEngineModel } | null = null;
+      let picked: { candidate: HostExpandedCandidate & { agentKind: 'acp' }; member: MobilePluginEngine; model?: MobilePluginEngineModel; rank: number } | null = null;
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind !== 'acp') continue;
         const acpCandidate: HostExpandedCandidate & { agentKind: 'acp' } = { ...candidate, agentKind: 'acp' };
         const member = members.find((engine) =>
           engine.providerId === acpCandidate.providerId && (engine.deviceId ?? null) === (acpCandidate.agentDeviceId ?? null));
         if (!member) continue;
+        const rank = pluginCandidateRank(member);
         if (acpCandidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) {
           if (member.defaultModelAllowed === false) continue;
-          if (isPluginEngineSelectable(member)) {
-            picked = { candidate: acpCandidate, member };
-            break;
+          if (!picked || rank > picked.rank) {
+            picked = { candidate: acpCandidate, member, rank };
+            if (rank === 3) break;
           }
-          picked ??= { candidate: acpCandidate, member };
           continue;
         }
         const model = member.models.find((item) => item.id === acpCandidate.model);
         if (!model) continue;
-        if (isPluginEngineSelectable(member)) {
-          picked = { candidate: acpCandidate, member, model };
-          break;
+        if (!picked || rank > picked.rank) {
+          picked = { candidate: acpCandidate, member, model, rank };
+          if (rank === 3) break;
         }
-        picked ??= { candidate: acpCandidate, member, model };
       }
       if (!picked) continue;
       if (isPluginEngineSelectable(picked.member)) hasUsableCandidate = true;
       const repModelId = picked.model ? picked.model.id : PLUGIN_ENGINE_DEFAULT_MODEL;
       if (picked.model) {
-        models.push({ ...picked.model, displayName: child.name || picked.model.displayName });
+        const existingModel = bestModelById.get(picked.model.id);
+        const modelEntry = { ...picked.model, displayName: child.name || picked.model.displayName };
+        if (!existingModel) {
+          bestModelById.set(picked.model.id, { index: models.length, rank: picked.rank });
+          models.push(modelEntry);
+        } else if (picked.rank > existingModel.rank) {
+          models[existingModel.index] = modelEntry;
+          existingModel.rank = picked.rank;
+        }
       } else {
         allowDefault = true;
       }
-      hits.set(`${id}\u0000${repModelId}`, { route: child, candidate: picked.candidate });
+      const hitKey = `${id}\u0000${repModelId}`;
+      if (picked.rank > (hitRankByKey.get(hitKey) ?? 0)) {
+        hitRankByKey.set(hitKey, picked.rank);
+        hits.set(hitKey, { route: child, candidate: picked.candidate });
+      }
       byRoute.set(child.id, id);
       for (const candidate of child.candidates) {
         if (candidate.off || candidate.agentKind !== 'acp') continue;
@@ -570,11 +656,12 @@ export function resolveMobileSourceRouteStoredIdentity(
   sourceRoutes: Pick<MobileSourceRouteProviders, 'hit'>,
   providerId: string,
   modelId: string,
+  agent?: AgentKind,
 ): { providerId: string; modelId: string; agentDeviceId: string | null } | null {
   if (!isMobileSourceRouteProviderId(providerId)) {
     return { providerId, modelId, agentDeviceId: null };
   }
-  const hit = sourceRoutes.hit(providerId, modelId);
+  const hit = sourceRoutes.hit(providerId, modelId, agent);
   if (!hit) return null;
   return {
     providerId: hit.candidate.providerId,

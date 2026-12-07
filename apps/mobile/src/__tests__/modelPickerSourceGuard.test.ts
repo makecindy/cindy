@@ -19,6 +19,7 @@ const ENTRIES: Record<string, Source> = {
   'src/plugins/PluginModelPicker.tsx': 'remote',
   // 旧版电脑不保存运行位置时 remote 为 undefined，只列那台电脑的模型。
   'src/plugins/PluginTaskSettings.tsx': 'remote',
+  'src/scheduler/AutomationModelPickerSheet.tsx': 'remote',
 };
 
 function sourceFiles(dir: string): string[] {
