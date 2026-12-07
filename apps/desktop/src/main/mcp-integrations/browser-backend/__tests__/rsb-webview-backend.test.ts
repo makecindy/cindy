@@ -308,6 +308,54 @@ describe('RsbWebviewBackend — diagnostic actions', () => {
 });
 
 describe('RsbWebviewBackend — tabs', () => {
+  it('lists and reopens a stored tab whose guest was recycled in the embedded host', async () => {
+    const rows = [
+      { sessionId: 'agent-task', tabId: 'live', webContentsId: 101 },
+      { sessionId: 'focused-task', tabId: 'foreign', webContentsId: 102 },
+    ];
+    const live = fakeWc({ url: 'https://example.com/current', title: 'Live title' });
+    const wcMap = new Map<string, WebContents>([['live', live], ['foreign', fakeWc()]]);
+    const listStoredTabs = vi.fn(async () => [
+      { tabId: 'recycled', url: 'https://example.com/saved', title: 'Saved page' },
+      { tabId: 'live', url: 'https://example.com/stale', title: 'Old title' },
+    ]);
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry(rows, wcMap),
+      getActiveSessionId: () => 'focused-task',
+      listStoredTabs,
+      bridge: { getHostWebContents: () => null, ensureHost: async () => {}, logger: logger() },
+      logger: logger(),
+    });
+    const result = await backend.call({ action: 'tabs', __mcpSessionId: 'agent-task' } as never);
+    expect(listStoredTabs).toHaveBeenCalledExactlyOnceWith('agent-task');
+    expect(result.data).toMatchObject({ tabs: [
+      { targetId: 'recycled', url: 'https://example.com/saved', title: 'Saved page' },
+      { targetId: 'live', url: 'https://example.com/current', title: 'Live title' },
+    ] });
+    const foreign = await backend.call({
+      action: 'navigate', __mcpSessionId: 'agent-task', targetId: 'foreign', url: 'https://example.com/next',
+    } as never);
+    expect(foreign.ok).toBe(false);
+    expect(dispatchTabOpSpy).not.toHaveBeenCalled();
+
+    const recovered = fakeWc();
+    dispatchTabOpSpy.mockImplementationOnce(async () => {
+      rows.push({ sessionId: 'agent-task', tabId: 'recycled', webContentsId: 103 });
+      wcMap.set('recycled', recovered);
+      return { reqId: 'test', ok: true, tabId: 'recycled' };
+    });
+    const navigation = await backend.call({
+      action: 'navigate', __mcpSessionId: 'agent-task', targetId: 'recycled', url: 'https://example.com/next',
+    } as never);
+    expect(navigation.ok).toBe(true);
+    expect(dispatchTabOpSpy).toHaveBeenCalledExactlyOnceWith(
+      { op: 'ensure', sessionId: 'agent-task', tabId: 'recycled' },
+      expect.any(Object),
+      expect.any(Function),
+    );
+    expect(recovered.loadURLMock).toHaveBeenCalledWith('https://example.com/next');
+  });
+
   it('lists tabs for the active session with url / title from WebContents', async () => {
     const wc = fakeWc({ url: 'https://anthropic.com', title: 'Anthropic' });
     const registry = fakeRegistry(

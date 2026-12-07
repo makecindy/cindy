@@ -12,6 +12,8 @@ import * as writer from '../browser-recipes/writer.desktop.js';
 import { RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
 import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { createRightSidebarTabsService } from '../localDb/ipc/rightSidebarTabs.js';
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
 import { requireObject, optionalNullableString } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -24,10 +26,33 @@ let isDetached = () => false;
 export function setMainWindowAccessorForBackend(accessor: typeof mainWindowAccessor) { mainWindowAccessor = accessor; }
 export function setEnsureHostForBackend(impl: typeof ensureHost) { ensureHost = impl; }
 export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = impl; }
+async function listStoredBrowserTabs(sessionId: string) {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot) return [];
+  const service = createRightSidebarTabsService({
+    getDb: () => snapshot.client.drizzle,
+    changed: () => {},
+  });
+  const { tabs } = await service.list({ sessionId });
+  if (getCurrentDbClientSnapshot() !== snapshot) {
+    throw new Error('Account changed while listing browser tabs');
+  }
+  return tabs.flatMap(({ id, kind, state }) => {
+    if (kind !== 'web-browser') return [];
+    const metadata = state as { url?: unknown; title?: unknown } | null;
+    return [{
+      tabId: id,
+      url: typeof metadata?.url === 'string' ? metadata.url : '',
+      title: typeof metadata?.title === 'string' ? metadata.title : '',
+    }];
+  });
+}
+
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
   return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
-    resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
+    listStoredTabs: listStoredBrowserTabs, resolveUploadRoots,
+    bridge: { getHostWebContents: op => mainWindowAccessor(op), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
 }
 const runtime = createBrowserRuntime({ tempDir: () => app.getPath('temp'), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,

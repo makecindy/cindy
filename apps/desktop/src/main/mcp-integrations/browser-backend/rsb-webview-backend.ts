@@ -71,6 +71,7 @@ export interface RsbWebviewBackendOptions {
    * actions will fail with a clear "no active session" message in that case.
    */
   getActiveSessionId: () => string | null;
+  listStoredTabs?: (sessionId: string) => Promise<readonly StoredBrowserTab[]>;
   /** Bridge config — same shape `registerTabOpResultHandler` uses. */
   bridge: RendererBridgeOptions;
   logger: BackendLogger;
@@ -92,6 +93,12 @@ export interface RsbWebviewBackendOptions {
   captureTimeoutMs?: number;
   /** Maximum time to wait for `printToPDF()` before failing and releasing the tab pin. */
   pdfTimeoutMs?: number;
+}
+
+interface StoredBrowserTab {
+  tabId: string;
+  url: string;
+  title: string;
 }
 
 /**
@@ -502,22 +509,33 @@ export class RsbWebviewBackend implements BrowserBackend {
     });
   }
 
-  private handleTabs(req: BackendRequest): BrowserControlResult {
+  private async handleTabs(req: BackendRequest): Promise<BrowserControlResult> {
     const sessionId = this.resolveSessionId(req);
     if (!sessionId) {
       return actionFailed(req.action, 'no active RSB session');
     }
+    // A tab can outlive its WebContents when the sidebar recycles background guests.
+    const stored = await this.opts.listStoredTabs?.(sessionId);
+    this.assertActive();
     const records = this.opts.registry.listBySession(sessionId);
-    const tabs = records.map((record) => {
-      const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
-      const meta = wc ? safeTabMeta(wc) : { url: '', title: '' };
+    const metadata = new Map((stored ?? []).map(({ tabId, url, title }) => [tabId, { url, title }]));
+    for (const { tabId } of records) {
+      const wc = this.opts.registry.getWebContentsByTabId(tabId);
+      const saved = metadata.get(tabId);
+      const live = wc ? safeTabMeta(wc) : undefined;
+      metadata.set(tabId, {
+        url: live?.url || saved?.url || '',
+        title: live?.title || saved?.title || '',
+      });
+    }
+    const tabs = Array.from(metadata, ([tabId, meta]) => {
       return {
-        targetId: record.tabId,
-        suggestedTargetId: record.tabId,
-        tabId: record.tabId,
+        targetId: tabId,
+        suggestedTargetId: tabId,
+        tabId,
         url: meta.url,
         title: meta.title,
-        pinned: this.opts.registry.isPinned(record.tabId),
+        pinned: this.opts.registry.isPinned(tabId),
       };
     });
     return actionOk(req.action, { tabs });
@@ -1289,18 +1307,13 @@ export class RsbWebviewBackend implements BrowserBackend {
    *      TabRegistry pruned their records; without reopening the host there is
    *      no renderer that could ever re-register the tab. No-op when embedded
    *      or the window is already up.
-   *   2. Resolve; on miss — and ONLY in detached mode — dispatch an 'ensure'
+   *   2. Resolve; in detached mode or on a persisted embedded tab miss, dispatch an 'ensure'
    *      tab-op so the renderer hydrates the request session and eagerly
    *      re-materializes this tab's webview (report → registry), then
    *      re-resolve with a bounded poll (`TAB_REATTACH_*`) as safety net.
    *
-   * The poll is gated on `bridge.isDetached`: embedded mode's host is the
-   * always-alive main window, so a resolve miss there is genuinely stale
-   * (user closed the tab / cross-session access) and must fail fast — in
-   * production `ensureHost` is always wired (a no-op when embedded), so its
-   * presence alone can't justify waiting. In detached mode a genuinely stale
-   * tabId does pay the poll timeout before surfacing the same clear error —
-   * an accepted trade: automation favors eventual success over fast failure.
+   * Embedded tabs must still belong to the request session in storage before
+   * attempting recovery. A missing or foreign tab keeps the fast failure path.
    */
   private async resolveTabForDirectAction(
     req: BackendRequest,
@@ -1331,7 +1344,14 @@ export class RsbWebviewBackend implements BrowserBackend {
       }
     }
     let resolved = this.resolveTabInActiveSession(req, tabId);
-    if (resolved.ok || !ensureHost || !this.opts.bridge.isDetached?.()) return resolved;
+    if (resolved.ok || !ensureHost) return resolved;
+    const sessionId = requestSessionId;
+    if (!this.opts.bridge.isDetached?.()) {
+      if (!sessionId) return resolved;
+      const stored = await this.opts.listStoredTabs?.(sessionId);
+      this.assertActive();
+      if (!stored?.some((tab) => tab.tabId === tabId)) return resolved;
+    }
     // Renderer-driven recovery. Passive polling alone is NOT enough: the
     // reopened sidebar window only hydrates the main window's context session,
     // so a cross-session agent tab would never re-register on its own. Ask
@@ -1339,7 +1359,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     // tab's webview ('ensure' op — report lands before the ack). A renderer
     // `ok:false` means the tab is truly gone from the bucket — fail fast with
     // the original clear error instead of burning the poll timeout.
-    const sessionId = this.resolveSessionId(req);
     if (sessionId) {
       try {
         const ensured = await dispatchTabOp(
