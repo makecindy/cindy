@@ -242,6 +242,8 @@ export interface PiNativeModelSpec {
   reasoning?: boolean;
   /** Pi models.json 的 provider-specific thinking level 映射；null 明确禁用该档。 */
   thinkingLevelMap?: Partial<Record<PiNativeThinkingLevel, string | null>>;
+  /** Host-side fallback for a native route that requires an enabled level. */
+  requiredThinkingDefault?: Exclude<PiNativeThinkingLevel, 'off'>;
   contextWindow?: number;
   maxTokens?: number;
   input?: Array<'text' | 'image'>;
