@@ -10,7 +10,7 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -371,7 +371,7 @@ import { readWechatChannelSettings } from './im/wechat/channelSettings.js';
 import { readXCompanionAssignment } from './hook-control/ipc.js';
 import type { BotControlState } from '@cindy/mcps';
 import { configureClientImBindingReader, configureClientImControl, createClientImBindingReader, createClientImControl, createClientImStatusRelay } from './im/clientImControl.js';
-import { HOST_IM_STATUS_INVALIDATED } from '../shared/imClientControl.js';
+import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_CHANGED } from '../shared/imClientControl.js';
 import { setTelegramRemoteSource } from './device-link/telegramRemoteControl';
 import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
@@ -1052,6 +1052,7 @@ import {
 import {
   disposeBrowserRuntime,
   registerBrowserBackendIpc,
+  setAdditionalListHostsAccessorForBackend,
   setBrowserSessionUploadRootResolver,
   setMainWindowAccessorForBackend,
   setEnsureHostForBackend,
@@ -1486,6 +1487,8 @@ import {
 } from './app-shortcuts/index.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { registerLayoutIpc } from './layout/index.js';
+import { filterDeferredPluginUiPrompts } from './cindy-brain/pluginUiPreferences.js';
+import type { GhostUiPromptSummary } from './cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   getGhostCindySlot,
   getGhostManager,
@@ -1495,6 +1498,7 @@ import {
   readGitlabPluginToken,
   refreshGhostLocalization,
   registerGhostIpc,
+  noteHostDelegatedGhostWindowFocus,
   setRemotePluginManagementServices,
   runStableOwnerPostCommitTask,
   setGhostNodeRuntimeStartAttemptContextReader,
@@ -1550,6 +1554,7 @@ import { registerPluginContributionsIpc } from './plugin-contributions/registerI
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
+import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
 import { runComputerUseSmokeIfRequested } from './smoke/computerUseSmoke.js';
@@ -1729,6 +1734,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
+    readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
     token: delegation.token,
     instanceId: delegation.instanceId,
@@ -1760,6 +1766,9 @@ function installHostClientMode(): boolean {
   });
   const routed = registerHostIpcProxies({
     ipcMain,
+    observeEvent: (channel, event, [sessionId]) => {
+      if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
+    },
     trackWebContents(track) {
       // Lifecycle tracking is safe before a window has established sender trust.
       app.on('web-contents-created', (_event, contents) => track(contents));
@@ -1767,6 +1776,10 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'ghosts:ui-prompts') {
+        const result = await ipcProxy.invoke(entry, args, document);
+        return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);
         const owner = projectWindowOwnerStamp();
@@ -1857,7 +1870,18 @@ function installHostClientMode(): boolean {
       notifySkillChange();
       return result;
     },
-    admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
+    admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-shell-renderer': (event) => {
+        assertTrustedAppRendererEvent(event);
+        const isMainShell = BrowserWindow.getAllWindows().some(
+          (window) => !window.isDestroyed() && isMainShellWindowUrl(window.webContents.getURL()) && window.webContents === event.sender,
+        );
+        if (!isMainShell) {
+          throwIpcError('PERMISSION_DENIED', 'Use the main window to choose a browser plugin');
+        }
+      },
+    },
   });
   // Registered outside the runtime block by other modules; drop those so the
   // host stays authoritative instead of throwing on a duplicate handler.
@@ -1965,6 +1989,11 @@ function installHostClientMode(): boolean {
     }
   };
   let hostConnectionState: HostConnectionState | null = null;
+  const refreshWindowBindings = (disconnected = false) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
+    }
+  };
   let platformClient: ReturnType<typeof connectHostPlatformClient> | null = null;
   let platformOwner: string | null = null;
   let platformTransition = Promise.resolve();
@@ -1984,8 +2013,10 @@ function installHostClientMode(): boolean {
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
     eventBridge.refreshOwner();
+    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -2015,8 +2046,10 @@ function installHostClientMode(): boolean {
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
       if (state.status !== 'connected') {
+        if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
+        refreshWindowBindings();
         const owner = readImOwner();
         if (owner?.dataOwnerId) {
           startImConnection();
@@ -2025,6 +2058,12 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === IM_BINDING_CHANGED) {
+        const current = readImOwner();
+        if (current?.dataOwnerId && isDataOwnerPushStamp(ownerStamp) &&
+          matchesHostIpcOwnerStamp(current, ownerStamp)) refreshWindowBindings();
+        return;
+      }
       if (channel === HOST_IM_STATUS_INVALIDATED) {
         notifyImStatus(payload, ownerStamp);
         return;
@@ -2060,6 +2099,16 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
         forwardSkillhubRefresh(channel, ownerStamp);
+        return;
+      }
+      if (channel === 'git-context:github-connected') {
+        const current = projectWindowOwnerStamp();
+        if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
+          && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel);
+          }
+        }
         return;
       }
       if (channel === SKILLHUB_PUBLISH_PROGRESS) {
@@ -2218,8 +2267,8 @@ function installHostClientMode(): boolean {
   return true;
 }
 
-if (hostClientMode) installHostClientMode();
-else if (ipcUsageReportFile) {
+const hostClientIpcInstalled = hostClientMode && installHostClientMode();
+if (!hostClientMode && ipcUsageReportFile) {
   const channelUsage = createIpcChannelUsage({
     mode: 'embedded',
     file: ipcUsageReportFile,
@@ -3747,8 +3796,14 @@ registerTabOpResultHandler({
 setMainWindowAccessorForBackend((op) => {
   const tabId = op && 'tabId' in op && typeof op.tabId === 'string' ? op.tabId : null;
   const popped = tabId ? sidebarTabWindowsController.getWebContentsForTab(tabId) : null;
-  return popped ?? rsbWindowController.getHostWebContents();
+  if (popped) return popped;
+  return op?.op === 'list'
+    ? rsbWindowController.getReadOnlyHostWebContents()
+    : rsbWindowController.getHostWebContents();
 });
+setAdditionalListHostsAccessorForBackend((sessionId) =>
+  sidebarTabWindowsController.getReadOnlyTabHostsForSession(sessionId),
+);
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);
 // 「我的浏览器」后端经 browserExtension 插件槽拿页面控制桥接;槽归 cindy-brain,
@@ -3861,7 +3916,7 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc(() => hostGhostComposerRead);
+registerGhostIpc(() => hostGhostComposerRead, { sessionFocusDelegated: hostClientIpcInstalled, hostClientMode });
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
@@ -5701,6 +5756,7 @@ const createWindow = () => {
     },
   });
   markAppContentWindow(mainWindow);
+  bindPluginUsageForegroundInput(mainWindow);
   if (process.platform === 'win32' && windowTransparent) markWindowsTransparentWindow(mainWindow);
   if (process.platform === 'darwin' && windowTransparent) markMacTransparentWindow(mainWindow);
   installWindowsTransparentTitleBar(mainWindow, () => {
@@ -6551,6 +6607,7 @@ const registerIpcHandlers = () => {
 
   // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
   registerSecondaryWindowIpc({
+    bindForegroundInput: bindPluginUsageForegroundInput,
     getMainWindow: () => mainWindowRef,
     getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
     closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
@@ -13122,7 +13179,7 @@ onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
-  await flushPluginUsageLifecycle();
+  await flushPluginUsageLifecycle({ quitting: true });
   await flushSessionPiTurnUsage();
   await lifecycleDbClientManager.dispose('quit');
 }, 'post-async');

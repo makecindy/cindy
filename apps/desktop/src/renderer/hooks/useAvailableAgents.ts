@@ -238,6 +238,8 @@ function loadAvailableAgents(deviceId?: string | null): Promise<ReadonlySet<Make
   return promise;
 }
 
+const EMPTY_VENDORS: ReadonlySet<MakerVendor> = new Set();
+
 export interface UseAvailableAgentsResult {
   /** runtime 已注册的 vendor 集合(cc/codex/pi);loaded=false 时为空。 */
   availableVendors: ReadonlySet<MakerVendor>;
@@ -249,18 +251,20 @@ export interface UseAvailableAgentsResult {
 
 /**
  * @param deviceId 省略/undefined = 本机;传值 = 该被控端(device-link)。
+ * @param enabled false = 暂停该消费者的读取/订阅，不回退到本机或其他设备。
  */
-export function useAvailableAgents(deviceId?: string | null): UseAvailableAgentsResult {
-  const cached = agentsCache.get(cacheKeyOf(deviceId));
+export function useAvailableAgents(deviceId?: string | null, enabled = true): UseAvailableAgentsResult {
+  const cached = enabled ? agentsCache.get(cacheKeyOf(deviceId)) : undefined;
   // 初值取缓存:同一 deviceId 已经查过时,新实例挂载即出值,不再走一遍「空集合 → loaded」
   // 的闪帧。useState 的 lazy 初值只在首次 render 取一次,后续由下面的 effect 维护。
   const [availableVendors, setAvailableVendors] = useState<ReadonlySet<MakerVendor>>(
     () => cached?.vendors ?? new Set(),
   );
   const [loaded, setLoaded] = useState(() => cached !== undefined);
-  const [loading, setLoading] = useState(() => cached === undefined);
+  const [loading, setLoading] = useState(() => enabled && cached === undefined);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     const hit = agentsCache.get(cacheKeyOf(deviceId));
     setAvailableVendors(hit?.vendors ?? new Set());
@@ -310,9 +314,9 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
       window.removeEventListener('focus', onFocus);
       offRosterChanged();
     };
-  }, [deviceId]);
+  }, [deviceId, enabled]);
 
-  return { availableVendors, loaded, loading };
+  return enabled ? { availableVendors, loaded, loading } : { availableVendors: EMPTY_VENDORS, loaded: false, loading: false };
 }
 
 /** 测试用 —— 清进程内缓存与在途请求(其它代码不应调用)。 */
@@ -330,8 +334,8 @@ export function __resetAvailableAgentsCacheForTest(): void {
 }
 
 /** Model pickers keep the current Harness visible while excluding unregistered runtimes. */
-export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null): readonly RuntimeAgentKind[] | undefined {
-  const { availableVendors, loaded } = useAvailableAgents(deviceId);
+export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null, enabled = true): readonly RuntimeAgentKind[] | undefined {
+  const { availableVendors, loaded } = useAvailableAgents(deviceId, enabled);
   if (!loaded) return undefined;
   return (['claude-code', 'codex', 'pi'] as const).filter(
     (agent) => agent === current || availableVendors.has(toVendor(agent)),

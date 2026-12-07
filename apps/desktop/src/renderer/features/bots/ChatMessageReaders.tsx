@@ -33,7 +33,11 @@ function useMessageReaders(groupId: string | undefined, messageId: string, enabl
     const request = ++latest.current;
     const owner = getDataOwnerGeneration();
     const settle = (next: State) => { if (request === latest.current && isDataOwnerGenerationCurrent(owner)) setState(next); };
-    setState(previous => ({ status: 'loading', readers: previous.status === 'ready' || previous.status === 'loading' ? previous.readers : null }));
+    setState(previous => ({
+      status: 'loading',
+      readers: (previous.status === 'ready' || previous.status === 'loading') && previous.readers?.messageId === messageId
+        ? previous.readers : null,
+    }));
     window.electronAPI.maker.chatServer.readers({ groupId, messageId }).then(
       result => settle(result.ok ? { status: 'ready', readers: result.readers }
         : { status: result.errorCode === 'GROUP_TOO_LARGE' ? 'too-large' : result.errorCode === 'MESSAGE_AUTHOR_REQUIRED' ? 'forbidden' : 'failed' }),
@@ -111,13 +115,15 @@ export function ChatReadReceipt({ groupId, messageId, read, members, interactive
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { state, load, reset } = useMessageReaders(groupId, messageId, interactive);
-  // A message read since the list was fetched: an open list reads again, a closed one forgets what it knew.
-  const lastRead = useRef(read);
+  // A message read (or a merged thread block advancing to a newer reply) since the list was fetched:
+  // an open list reads again, a closed one forgets what it knew.
+  const lastTarget = useRef({ groupId, messageId, read });
   useEffect(() => {
-    if (lastRead.current === read) return;
-    lastRead.current = read;
+    const previous = lastTarget.current;
+    if (previous.groupId === groupId && previous.messageId === messageId && previous.read === read) return;
+    lastTarget.current = { groupId, messageId, read };
     if (open) load(); else reset();
-  }, [read, open, load, reset]);
+  }, [groupId, messageId, read, open, load, reset]);
   const Icon = read ? CheckCheck : Check;
   const inline = placement === 'inline';
   const markClass = inline ? INLINE_MARK_CLASS : MARK_CLASS;

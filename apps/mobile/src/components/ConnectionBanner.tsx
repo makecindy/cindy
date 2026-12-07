@@ -16,15 +16,17 @@ import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { MainWindowActionButton, StatusDot } from '@/components/MobilePrimitives';
 import {
+  isBlockingConnectionIssue,
   resolveConnectionBannerSyncActionVisibility,
   resolveConnectionBannerVisibility,
-  resolveEffectiveConnectionError,
+  resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { fontWeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 /** Eligibility only. ConnectionBanner owns the shared three-second display delay,
- * including screens that mount the component unconditionally. */
+ * including screens that mount the component unconditionally. Phone-side network
+ * outages, reconnects, and unresponsive probes stay optimistic (silent). */
 export function useShowConnectionBanner(
   status: DeviceLinkStatus,
   error: string | null,
@@ -32,17 +34,16 @@ export function useShowConnectionBanner(
   deviceUnresponsive = false,
 ): boolean {
   const network = useLocalNetworkStatus();
+  if (network === 'unavailable') return false;
   const offline = status !== 'online';
-  return network === 'unavailable' || resolveConnectionBannerVisibility({
+  return resolveConnectionBannerVisibility({
     offline,
     connecting: status === 'connecting',
     offlineLongEnough: true,
-    // 熔断已关后屏幕残留的 DEVICE_UNRESPONSIVE 错误按陈旧丢弃(review P1),
-    // 否则恢复后 banner 会带着"自动重试中"文案常驻到用户手动同步。
-    hasError: Boolean(resolveEffectiveConnectionError(error, deviceUnresponsive)),
-    hasIssue: issue !== null,
-    hasUnstableIssue: issue?.kind === 'unstable',
-    deviceUnresponsive,
+    hasError: Boolean(resolveVisibleConnectionError(error, deviceUnresponsive)),
+    hasIssue: isBlockingConnectionIssue(issue),
+    hasUnstableIssue: false,
+    deviceUnresponsive: false,
   });
 }
 
@@ -63,12 +64,12 @@ export function ConnectionBanner({
   status: DeviceLinkStatus;
   loading: boolean;
   density?: 'default' | 'compact';
-  /** 当前关联设备熔断 open(电脑端未响应);relay 可能仍 online,单独入参 */
+  /** 当前关联设备熔断 open(电脑端未响应);仅用于过滤陈旧 error 快照，不单独弹窗打扰用户 */
   deviceUnresponsive?: boolean;
   error: string | null;
   /** Request owners with local retry (e.g. history pagination) can opt out of connection recovery. */
   requestErrorAutoRecovering?: boolean;
-  /** 连接层失败原因(useDeviceLink().connectionIssue);比请求级 error 更根因,优先展示 */
+  /** 连接层失败原因(useDeviceLink().connectionIssue);只有阻塞类问题会展示 */
   issue?: DeviceLinkConnectionIssue | null;
   lastSyncedAt: number | null;
   onSync(): void;
@@ -81,21 +82,14 @@ export function ConnectionBanner({
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
   const active = useShowConnectionBanner(status, error, issue, deviceUnresponsive);
-  const visible = useDelayedConnectionNotice(cachedOnly || active);
-  // 链路已 online 说明普通 issue 已过期;unstable 描述跨连接抖动,online 时仍展示。
-  // issue 优先于请求级 error:链路断因明确时,invoke 失败都是它的下游症状(NOT_CONNECTED)。
-  const activeIssue = status !== 'online' || issue?.kind === 'unstable' ? issue : null;
+  // 只有手机自身有网且链路在线时的 cachedOnly 才代表确认对方电脑离线。
+  const deviceDisconnected = !networkUnavailable && status === 'online' && cachedOnly;
+  const visible = useDelayedConnectionNotice(deviceDisconnected || active);
+  const activeIssue = status !== 'online' && isBlockingConnectionIssue(issue) ? issue : null;
   // This phone was removed on the official network: the action is to rejoin, not to resync.
   const rejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeIssue);
-  // 熔断 open 优先于请求级 error:open 期间的请求失败绝大多数就是熔断快速失败本身,
-  // 状态级提示(未响应 + 自动重试中)比单次请求的错误原文更能解释现状。
-  const showUnresponsive = !cachedOnly && !activeIssue && !networkUnavailable && status === 'online' && deviceUnresponsive;
-  // 熔断已关后残留的 DEVICE_UNRESPONSIVE 错误是陈旧快照,按 null 处理(与
-  // useShowConnectionBanner 同一判定,否则会出现可见但无内容的空壳 banner)。
-  const effectiveError = resolveEffectiveConnectionError(error, deviceUnresponsive);
-  // Request errors can outlive reconnection (e.g. history pagination). Only the
-  // current presence verdict can replace that request's error and retry action.
-  const deviceDisconnected = cachedOnly;
+  const showUnresponsive = false;
+  const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
   const healthCopy = connectionHealthCopy({
     network, status, issue: activeIssue,
     deviceDisconnected,
@@ -103,10 +97,10 @@ export function ConnectionBanner({
   });
   const friendlyError = healthCopy ? null : describeRemoteError(effectiveError);
   const autoRecoveringRequest = requestErrorAutoRecovering ?? isAutoRecoveringRemoteError(effectiveError);
-  const showRecoveryProgress = !networkUnavailable && !deviceDisconnected && (!activeIssue || activeIssue.kind === 'unstable' || activeIssue.kind === 'replaced')
-    && (status === 'connecting' || deviceUnresponsive || recovery === 'syncing'
+  const showRecoveryProgress = !networkUnavailable && !deviceDisconnected && !activeIssue
+    && (status === 'connecting' || recovery === 'syncing'
       || (friendlyError !== null && autoRecoveringRequest));
-  const showSyncAction = !networkUnavailable && !cachedOnly && resolveConnectionBannerSyncActionVisibility({
+  const showSyncAction = !networkUnavailable && !deviceDisconnected && resolveConnectionBannerSyncActionVisibility({
     online: status === 'online',
     hasActiveIssue: activeIssue !== null,
     deviceUnresponsive: showUnresponsive,
@@ -115,9 +109,7 @@ export function ConnectionBanner({
   });
   const tone = networkUnavailable || deviceDisconnected ? 'off' : activeIssue
     ? 'off'
-    : showUnresponsive
-      ? 'busy'
-      : friendlyError ? 'unavailable' : recovery === 'syncing' ? 'busy' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
+    : friendlyError ? 'unavailable' : recovery === 'syncing' ? 'busy' : status === 'online' ? 'ready' : status === 'connecting' ? 'busy' : 'off';
   const compact = density === 'compact';
   const title = healthCopy?.title ?? (friendlyError ? t('deviceLink.syncFailed') : status === 'online' && recovery
     ? t(`deviceLink.recovery.${recovery}`) : relayStatusLabel(status));
@@ -131,11 +123,11 @@ export function ConnectionBanner({
         styles.root,
         compact && styles.rootCompact,
         variant === 'inline' && styles.rootInline,
-        (friendlyError || activeIssue || showUnresponsive) && styles.rootError,
+        (friendlyError || activeIssue) && styles.rootError,
       ]}
       testID="connection.banner"
     >
-      <StatusDot tone={tone} pulsing={!networkUnavailable && !cachedOnly && !activeIssue && (status === 'connecting' || showUnresponsive || recovery === 'syncing')} />
+      <StatusDot tone={tone} pulsing={!networkUnavailable && !deviceDisconnected && !activeIssue && (status === 'connecting' || recovery === 'syncing')} />
       <View style={[styles.textBlock, compact && styles.textBlockCompact]}>
         <Text
           ellipsizeMode="tail"
@@ -148,7 +140,7 @@ export function ConnectionBanner({
         {!compact ? (
           <Text
             ellipsizeMode="tail"
-            numberOfLines={friendlyError || activeIssue || showUnresponsive ? 2 : 1}
+            numberOfLines={friendlyError || activeIssue ? 2 : 1}
             style={styles.copy}
             testID="connection.copy"
           >

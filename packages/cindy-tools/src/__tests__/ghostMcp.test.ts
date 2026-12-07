@@ -1243,6 +1243,26 @@ describe("cindy_ghosts · ghost_call(args 兼容桥接层字符串化入参)", (
     );
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：真实 MCP SDK（InMemoryTransport）调 ghost_call，观察插件收到的 args。
+  // - Bug 或规则依据：issue #16235 —— 桥接层把空对象 args 变成 JSON null 时，record 层
+  //   以 -32602 expected record 拒收；null 与省略对消费方同义，应归一成 {}。
+  // - 现有覆盖缺口：上面只测了字符串 "null"（仍应报错），未测真正的 JSON null。
+  // - 最小失败输入与 tier：unit；arguments.args = null，断言 isError 为假且插件收到 {}。
+  it("args 为 JSON null 时归一成空对象，不派发 -32602", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+
+    const result = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool", args: null },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args: {} }),
+    );
+  });
+
   it("坏 JSON、数组、null 与标量文本都在入参校验处报错，不派发给插件", async () => {
     const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
     const client = await connectGhostCallClient(callGhostTool);
@@ -2466,6 +2486,34 @@ it('routes plugin management with an exact device and namespace through the MCP 
     }, choice, expect.any(AbortSignal));
     await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
     expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
+});
+
+it('advertises uninstall as destructive and forwards only the selected instance and device', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const uninstallPlugin = vi.fn(async () => ({ ok: false, errorCode: 'GHOST_AMBIGUOUS', candidates: [
+    { ghost_id: 'weather', namespace: null, instance_id: 'weather' },
+    { ghost_id: 'weather', namespace: 'local', instance_id: '_ns__local__weather' },
+  ] }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ uninstallPlugin }));
+  const client = new Client({ name: 'uninstall-plugin', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    expect((await client.listTools()).tools.find(tool => tool.name === 'ghost_plugin_uninstall'))
+      .toMatchObject({ annotations: { destructiveHint: true } });
+    const result = await client.callTool({ name: 'ghost_plugin_uninstall', arguments: {
+      ghost_id: 'weather', namespace: null, instance_id: 'weather', device: 'desktop-b',
+    } });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+      errorCode: 'GHOST_AMBIGUOUS', candidates: [{ namespace: null }, { namespace: 'local' }],
+    });
+    expect(uninstallPlugin).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, instanceId: 'weather', device: 'desktop-b',
+    }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });
 

@@ -295,12 +295,17 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
     // 注意这**不是**原子快照:两次读之间隔着 DB 查询的 await,run 恰好在那个窗口内结束时
     // 会出现「行还是 running、controller 已注销」。消费方(reconcileRunMarkers)能识别这种
     // 不一致并安排一次重查,所以这里不为它忙等重采样。
-    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async () =>
-      withScheduler(async ({ storage, scheduler }) => ({
-        runs: await storage.listSidebarIndexRuns(),
-        inflightRunIds: scheduler.listInflightRunIds(),
+    [MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]: async (optionsRaw?: unknown) => {
+      const compact = Boolean(
+        optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
+        && (optionsRaw as { compact?: unknown }).compact === true,
+      );
+      return withScheduler(async ({ storage, scheduler }) => ({
+        runs: await storage.listSidebarIndexRuns(compact ? { compact: true } : undefined),
+        inflightRunIds: compact ? [] : scheduler.listInflightRunIds(),
         inflightPolicies: scheduler.listInflightRunPolicies(),
-      })),
+      }));
+    },
 
     // Renderer 在 delete/pause 前查 in-flight 数量 —— >0 时弹合并文案的二次确认
     // ("该自动化有 N 次执行正在进行,...是否继续?")。本接口同步返回内存 Map 大小,

@@ -82,10 +82,15 @@ describe('projectGhostMainViews', () => {
         ghost('helper', {
           dir: '/plugins/_ns/acme/helper',
           namespace: 'acme',
+          defaultSidebarPlacement: 'top',
         }),
       ],
       { locale: 'en', isSidebarVisible: () => true },
     );
+    // Unit: Host placement follows the physical instance, never its shared ghostId.
+    // The existing routing fixture is the smallest root/org coexistence input.
+    expect(projection.routeCapable.filter(item => item.defaultAtTop).map(item => item.instanceId))
+      .toEqual(['_ns__acme__helper']);
     expect(projection.routeCapable.map((item) => item.instanceId).sort()).toEqual([
       '_ns__acme__helper',
       'helper',

@@ -302,7 +302,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasReliableSendProgress: (dst) => (links.ownsInbound(dst)
       ? links.hasReliableSendProgress(dst)
       : (target.hasReliableSendProgress?.(dst) ?? true)),
-    canSendPush: (dst) => (links.ownsInbound(dst) ? links.canSendPush(dst) : target.canSendPush(dst)),
+    canSendPush: (dst, hasStagedPush) => (links.ownsInbound(dst) ? links.canSendPush(dst) : target.canSendPush(dst, hasStagedPush)),
     sendLinkAccept: (dst, requestId, payload) => {
       if (links.ownsLinkOpen(dst, requestId)) return links.sendLinkAccept(dst, requestId, payload);
       links.noteDeviceLinkLink(dst, 'inbound');

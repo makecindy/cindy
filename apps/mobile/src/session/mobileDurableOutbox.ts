@@ -213,6 +213,9 @@ async function tryRetractSubmittedDialogueOnce(
   if (!current) return true;
   try {
     await store.remove(current);
+    if (current.uploads.length > 0) {
+      void removeOutboxFiles(current).catch(() => undefined);
+    }
     return true;
   } catch {
     // Physical removal failed (or the record changed concurrently). Fall back to

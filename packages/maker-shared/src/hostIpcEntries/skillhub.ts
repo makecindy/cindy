@@ -90,7 +90,10 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:compare-published', params: [object({ ...entity, includeDiff: optional(boolean) })],
     result: object({ status: choice('same', 'different', 'not-owner', 'unavailable'), reason: optional(choice('service')),
       version: optional(text), pending: optional(boolean), localChanges: optional(text), changes: optional(array(fileChange)) }) },
-  { ...write, channel: 'skillhub:delete-published', params: [object(publishedWrite)], result: cloudWriteResult },
+  // Both commands mutate the Hub and keep a receipt when the answer is lost, so a
+  // dropped reply is an unknown outcome rather than a connection failure.
+  { ...write, channel: 'skillhub:delete-published', awaitsAcceptedWork: true,
+    params: [object(publishedWrite)], result: cloudWriteResult },
   { ...read, channel: 'skillhub:get-folder-hash', params: [object({ absolutePath })],
     result: result({ folderHash: optional(text), manifest: optional(array(object({ path: text, sha256: text }))) }) },
   { ...read, channel: 'skillhub:get-my-depts', params: [], result: result({ ids: array(text), names: array(text) }) },
@@ -156,9 +159,10 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     result: result({ skills: optional(array(skill)), sources: optional(array(source)),
       pendingCleanups: optional(array(object({ token: text, name: text }))), learnSkillEnabled: optional(boolean) }) },
   { ...read, channel: 'skillhub:set-enabled', access: 'write', params: [object({ ...entity, enabled: boolean })], result: object({ cindyEnabled: boolean }) },
-  { ...write, channel: 'skillhub:set-published-visibility', params: [object({ ...publishedWrite, visibility,
-    previousCatalogScope: optional(json), teamSlug: optional(bounded(128)), visibleSlugs: optional(slugs),
-  })], result: cloudWriteResult },
+  { ...write, channel: 'skillhub:set-published-visibility', awaitsAcceptedWork: true,
+    params: [object({ ...publishedWrite, visibility,
+      previousCatalogScope: optional(json), teamSlug: optional(bounded(128)), visibleSlugs: optional(slugs),
+    })], result: cloudWriteResult },
   { ...write, channel: 'skillhub:start-scan-poll', params: [object({ slug: hubSlug, version: bounded(128) })], result: result({}) },
   { ...write, channel: 'skillhub:stop-scan-poll', params: [], result: result({}) },
   { ...read, channel: 'skillhub:sync', params: [optional(object({

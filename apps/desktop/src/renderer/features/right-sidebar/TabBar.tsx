@@ -493,8 +493,9 @@ export function TabStrip({
           getId={(tab) => tab.id}
           onReorder={onReorder}
           reducedMotion={reducedMotion}
-          // 整个 tab 标题区都可拖,靠 fallbackTolerance 区分普通 click 与拖动;
-          // 只有关闭按钮显式 data-no-drag,避免用户想关 tab 时误起拖拽。
+          // Tabs are both navigation and drag handles. Allow more pointer
+          // movement than a sidebar row before claiming the gesture as a drag.
+          fallbackTolerance={8}
           filter="input, textarea, select, a, [data-no-drag]"
           className={cn('flex w-max gap-1', pillVariant === 'chip' ? 'items-center' : 'items-end')}
           rowClassName="right-sidebar-tab-sortable-row shrink-0"

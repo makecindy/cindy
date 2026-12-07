@@ -160,12 +160,12 @@ interface SshConfigValueToken { val?: unknown }
 const SSH_CONFIG_DIRECTIVE_TYPE = 1;
 const SSH_CONFIG_COMMENT_TYPE = 2;
 
-export function defaultSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'config');
+export function defaultSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'config');
 }
 
-export function defaultManagedSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'cindy.conf');
+export function defaultManagedSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'cindy.conf');
 }
 
 export function expandHome(value: string): string {

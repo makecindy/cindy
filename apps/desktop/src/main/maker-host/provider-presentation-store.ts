@@ -80,13 +80,14 @@ export async function setProviderConnectionIcon(
   icon: ConnectionArtwork | null,
   options?: { assertWritable?: () => void },
 ): Promise<void> {
+  // The guard also runs before each lock attempt and under the lock right before the write.
   await store.updateAtomic(({ value }) => {
     options?.assertWritable?.();
     if (icon !== null) return { connectionIcons: { ...value.connectionIcons, [providerId]: icon } };
     if (!value.connectionIcons || !Object.hasOwn(value.connectionIcons, providerId)) return null;
     const { [providerId]: _removed, ...remaining } = value.connectionIcons;
     return { connectionIcons: remaining };
-  });
+  }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
 }
 
 export function readProviderPresentation(providerId: string, options?: { allowSideEffects?: boolean }): ProviderPresentation {

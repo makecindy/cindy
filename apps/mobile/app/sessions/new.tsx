@@ -1,5 +1,7 @@
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
@@ -30,7 +32,11 @@ import {
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
-import { buildOutboxItem, createOutboxClientId, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
+import { buildOutboxItem, createOutboxClientId, outboxItemAttachments, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
+import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreationDraft';
+import { noteLocalSend } from '@/session/localSendMotion';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -62,7 +68,7 @@ import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { mergeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { modelNeedsReselection } from '@/session/modelReselection';
 
-import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
+import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 
 import {
   mobileDurableOutbox,
@@ -73,7 +79,12 @@ import {
 } from '@/session/mobileDurableOutbox';
 import { seedOutboxSessionHandoff } from '@/session/mobileOutboxSessionAdapter';
 
-import { needsHostCreation, type DurableOutboxRecord } from '@/session/durableOutbox';
+import {
+  needsHostCreation,
+  type DurableCreationModelRouteIntent,
+  type DurableCreationWorktreeIntent,
+  type DurableOutboxRecord,
+} from '@/session/durableOutbox';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { workspacePathsEqual } from '@/session/workspaceSelection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -130,7 +141,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronsUpDown,
   Folder,
   FolderPlus,
   GitBranch,
@@ -300,7 +310,7 @@ import {
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
 } from '@/session/newSession';
-import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { DEFAULT_DRAFT_SESSION_TITLE, isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { newSessionText } from '@/session/newSessionMessages';
 
 import { i18n } from '@/i18n';
@@ -314,6 +324,7 @@ import {
   createNewSessionId,
   drainStashedNewSessionDraft,
   hasLiveNewSessionCreation,
+  holdNewSessionCreationDraft,
   startNewSessionCreation,
   type NewSessionCreationParams,
 } from '@/session/newSessionCreation';
@@ -322,7 +333,6 @@ import {
   holdPrecreatedWorktreeRegistration,
   isPrecreatedWorktreeRegistrationInFlight,
   parseDiscardPrecreatedAck,
-  recoverPendingPrecreatedWorktrees,
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
@@ -583,9 +593,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
-  const { selected: wallpaper } = useWallpaper();
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
-  const wallpaperUnderHeader = Platform.OS === 'ios' && !paneLayout.persistent && wallpaper !== 'none';
+  const wallpaperUnderHeader = Platform.OS === 'ios' && !paneLayout.persistent && wallpaper.selected !== 'none';
   const systemBack = useSystemNavigationBack();
   const paneHeader = Platform.OS === 'ios' && paneLayout.persistent && !systemBack;
   // Dev-only:把构建信息从全局浮层挪到这里的顶部展示(试 Fast Refresh)。
@@ -1782,6 +1793,54 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => ({ attachmentCount: attachments.length + pendingUploads.length }),
     [attachments.length, pendingUploads.length],
   );
+  const localNetworkStatus = useLocalNetworkStatus();
+  const unresponsiveDevices = useUnresponsiveDevices();
+  const selectedDeviceOfflineOrUnreachable =
+    localNetworkStatus === 'unavailable'
+    || deviceLinkStatus !== 'online'
+    || (!!selectedDeviceId && getPresenceAvailability(selectedDeviceId) === false)
+    || (!!selectedDeviceId && unresponsiveDevices.has(selectedDeviceId));
+
+  // Long offline fallback: when live provider catalog/defaults cannot load (e.g. cold-start cache expired on a flight),
+  // restore the account-scoped last-used built-in runtime for this device so offline creation stays unblocked.
+  // Live catalog reconciliation still runs automatically once back online.
+  useEffect(() => {
+    if (
+      !newSessionPreferencesLoaded
+      || !selectedDeviceId
+      || !selectedDeviceOfflineOrUnreachable
+      || userTouchedRuntimeRef.current
+      || runtimeSettledDeviceId === selectedDeviceId
+      || deviceProviders.ready
+      || pluginEnginePick
+      || remoteAgentPick
+    ) return;
+    const remembered = newSessionPreferences?.runtimeByDevice?.[selectedDeviceId];
+    if (!remembered?.model?.trim()) return;
+    setDraft((current) => {
+      if (current.model.trim()) return current;
+      return {
+        ...current,
+        agentKind: remembered.agentKind,
+        model: remembered.model,
+        effort: remembered.effort,
+        providerId: remembered.providerId,
+        fastMode: remembered.fastMode ?? false,
+      };
+    });
+    settleRuntime('offline-preference', selectedDeviceId);
+  }, [
+    deviceProviders.ready,
+    newSessionPreferences?.runtimeByDevice,
+    newSessionPreferencesLoaded,
+    pluginEnginePick,
+    remoteAgentPick,
+    runtimeSettledDeviceId,
+    selectedDeviceId,
+    selectedDeviceOfflineOrUnreachable,
+    settleRuntime,
+  ]);
+
   const runtimePending = !pluginEnginePick && !effectiveModelGroupId && isNewSessionRuntimePending({
     settled: !!selectedDeviceId && runtimeSettledDeviceId === selectedDeviceId,
     userTouched: userTouchedRuntimeRef.current,
@@ -2057,6 +2116,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchTargetRef,
     worktreeEligibilityRef,
     worktreeSourceBranchRef,
+    allowDeferred: draft.permissionMode !== 'plan' && !outboxRecoveryRef.current,
   });
   const worktreeRowVisible = shouldShowWorktreeToggle({
     workspaceKind: draft.workspaceKind,
@@ -5528,7 +5588,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const legacyPlan = effectiveDraft.permissionMode === 'plan';
       const validation = validateNewSessionDraft(effectiveDraft, {
         attachmentCount: sendAttachments.length + uploadPreview.length,
-        failedAttachmentName: uploadPreview.find(upload => upload.failed)?.name,
+        failedAttachmentName: uploadPreview.find(upload => upload.failed && !upload.retryableFailure)?.name,
       });
       if (validation) {
         setError(validation);
@@ -5551,7 +5611,256 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           deviceId: selectedDeviceId,
           name: deviceDisplayName(selectedDeviceId, selectedDeviceName),
         },
+        ...(!effectiveDraft.pluginEngine && !effectiveDraft.agentDeviceId && effectiveDraft.model.trim()
+          ? {
+              runtimeForDevice: {
+                deviceId: selectedDeviceId,
+                runtime: {
+                  agentKind: effectiveDraft.agentKind,
+                  model: effectiveDraft.model.trim(),
+                  effort: effectiveDraft.effort,
+                  providerId: effectiveDraft.providerId,
+                  fastMode: effectiveDraft.fastMode,
+                },
+              },
+            }
+          : {}),
       });
+      // Zero-RPC durable creation fast path: persist the creation intent + local attachment bytes
+      // straight into mobileDurableOutbox, upsert the optimistic session row, and navigate immediately.
+      // Model route resolution, fresh auth/catalog validation, deferred worktree creation, attachment
+      // uploads, host createSession, and first-message enqueue all run in MobileOutboxBridge once online.
+      if (!legacyPlan && !editingRecovery) {
+        const fastSessionId = createNewSessionId();
+        const fastClientId = createOutboxClientId();
+        const wantsDeferredWorktree =
+          worktreeIntent.applicable
+          && worktreeIntent.enabled
+          && worktreeIntent.eligibility.status !== 'ineligible'
+          && worktreeIntent.eligibility.status !== 'unsupported'
+          && worktreeIntent.eligibility.status !== 'detect-failed';
+        if (wantsDeferredWorktree && !worktreeAccountId) {
+          setError(t('session.new.worktreeRecoveryStateFailed'));
+          return;
+        }
+        const worktreeCreationIntent: DurableCreationWorktreeIntent | undefined = wantsDeferredWorktree
+          ? {
+              workingDir: effectiveDraft.workingDir,
+              ...(worktreeIntent.eligibility.status === 'eligible'
+                ? { baseRepo: worktreeIntent.eligibility.baseRepo }
+                : {}),
+              ...(worktreeIntent.sourceBranch ? { sourceBranch: worktreeIntent.sourceBranch } : {}),
+              recoveryKey: createNewSessionId(),
+              worktreeAccountId,
+            }
+          : undefined;
+        const explicitOrImplicitRouteId =
+          effectiveModelGroupId
+          ?? activeAttachedSourceRouteId
+          ?? (sourcePinned
+            ? null
+            : implicitMobileSourceRouteSelection(
+                hostModelGroupsPayload,
+                effectiveDraft.pluginEngine
+                  ? {
+                      providerId: effectiveDraft.pluginEngine.providerId,
+                      model: effectiveDraft.pluginEngine.model,
+                      agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
+                    }
+                  : {
+                      providerId: effectiveDraft.providerId,
+                      model: effectiveDraft.model,
+                      agentDeviceId: effectiveDraft.agentDeviceId ?? null,
+                    },
+              )?.id)
+          ?? null;
+        const isSourceRouteAtSend = !effectiveModelGroupId && Boolean(explicitOrImplicitRouteId);
+        const customRouteTaskEffortAtSend = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
+        const modelRouteIntent: DurableCreationModelRouteIntent | undefined = explicitOrImplicitRouteId
+          ? {
+              routeId: explicitOrImplicitRouteId,
+              isSourceRoute: isSourceRouteAtSend,
+              ...(customRouteTaskEffortAtSend ? { taskEffort: customRouteTaskEffortAtSend } : {}),
+              keptModelName: basePillModelSummary,
+            }
+          : undefined;
+        const orcaEnable = collabDraft
+          ? buildOrcaEnableOptions(
+              narrowOrcaWorkerProvider(
+                collabDraft,
+                collabDraft.executionDeviceId
+                  ? collabDraft.executionDeviceId === collabWorkerDeviceId && collabDeviceProviders.ready
+                    ? collabDeviceProviders.providers
+                    : null
+                  : deviceProviders.ready
+                    ? deviceProviders.providers
+                    : null,
+              ),
+              buildDraftWorkerInitialTask(collabDraft.initialTask, effectiveDraft.firstMessage),
+            )
+          : undefined;
+        // Synchronous cached catalog guard (zero network await); MobileOutboxBridge runs live validation online.
+        if (!effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine && !modelRouteIntent) {
+          const cachedCatalog = getCachedDeviceProviders(deviceAtCreate);
+          if (cachedCatalog) {
+            const cachedRows = flattenProviderSections(buildMobileModelSections({
+              providers: cachedCatalog.providers,
+              agentKind: effectiveDraft.agentKind,
+              visibilityOverrides: cachedCatalog.modelVisibilityOverrides,
+              selectedModelId: effectiveDraft.model,
+              selectedProviderId: effectiveDraft.providerId,
+            }).sections);
+            effectiveDraft = reconcileNewSessionSubmitDraft(
+              effectiveDraft,
+              {
+                rows: cachedRows,
+                providers: cachedCatalog.providers,
+                catalogKnown: true,
+                genAt: getDeviceProvidersGen(deviceAtCreate),
+              },
+              () => targetAgentHasFast(deviceAtCreate, effectiveDraft.agentKind),
+              t,
+            );
+          }
+        }
+        if (!isCurrentOwner() || !ensureDeviceAlive()) return;
+        creationLeases.durable = holdNewSessionCreationDraft(fastSessionId);
+        const initialOrder = incomingShareSlotOrder([
+          ...sendAttachments.map((a) => getUploadedSource(a.id)?.incomingShareOrder),
+          ...uploadPreview.map((u) => u.incomingShareOrder),
+        ]);
+        const fastSessionRefs = extractMobileSessionReferences(
+          effectiveDraft.firstMessage,
+          remoteSessionStore.getSessionDeviceId,
+        );
+        const handoffAbort = new AbortController();
+        const savedRecord = await handoffNewSessionAttachments(
+          beginOutboxAttachmentHandoff,
+          handoffAbort.signal,
+          async (pendingSources) => {
+            if (!isCurrentOwner() || !ensureDeviceAlive()) throw new Error('OUTBOX_OWNER_CHANGED');
+            const latestReady = [...attachmentsRef.current];
+            const ids = [...latestReady.map((a) => a.id), ...pendingSources.map((u) => u.localId)];
+            const ordered = [
+              ...sendAttachments.map((a) => a.id),
+              ...uploadPreview.map((u) => getUploadedAttachmentId(u.localId) ?? u.localId),
+            ];
+            const mappedOrder = initialOrder.map((i) => ids.indexOf(ordered[i]!));
+            const attachmentOrder =
+              mappedOrder.length === ids.length
+              && mappedOrder.every((i) => i >= 0)
+              && new Set(mappedOrder).size === ids.length
+                ? mappedOrder
+                : incomingShareSlotOrder([
+                    ...latestReady.map((a) => getUploadedSource(a.id)?.incomingShareOrder),
+                    ...pendingSources.map(({ source }) => source.incomingShareOrder),
+                  ]);
+            const fastRecord: DurableOutboxRecord = {
+              version: 1,
+              accountId: authOwnerAtCreate.accountKey,
+              deviceId: deviceAtCreate,
+              createdAt: startedAt,
+              state: 'queued',
+              uploads: [],
+              creation: {
+                draft: effectiveDraft,
+                needsHostCreation: true,
+                deviceName: selectedDeviceName,
+                planModeArm: planModeCapability && planModeDraftOn,
+                restorePermissionMode: null,
+                ...(worktreeCreationIntent
+                  ? { originalWorkingDir: effectiveDraft.workingDir, worktree: worktreeCreationIntent }
+                  : {}),
+                ...(modelRouteIntent ? { modelRoute: modelRouteIntent } : {}),
+                ...(orcaEnable ? { orcaEnable } : {}),
+              },
+              item: buildOutboxItem({
+                clientId: fastClientId,
+                sessionId: fastSessionId,
+                text: effectiveDraft.firstMessage,
+                sessionRefs: fastSessionRefs,
+                quotesEncoded: false,
+                agentReferences: [],
+                pastedTextRanges: [],
+                slashCommandRanges: [],
+                permissionModeAtSend: effectiveDraft.permissionMode,
+                planModeAtSend: planModeCapability ? planModeDraftOn : undefined,
+                readyAttachments: latestReady,
+                readyPreviews: latestReady.map((a) => attachmentPreviews[a.id] ?? null),
+                attachmentOrder,
+                claimedUploads: pendingSources.map(({ localId, source }) => ({
+                  localId,
+                  kind: source.kind,
+                  previewUri: source.uri,
+                  name: source.name,
+                  failed: false,
+                })),
+              }),
+            };
+            const saved = await persistNewSessionCreationDraft({
+              record: fastRecord,
+              recovering: null,
+              getUploadedSource,
+              pendingSources,
+              isCurrent: () => isCurrentOwner() && ensureDeviceAlive(),
+            });
+            if (!saved) return null;
+            submittedDialogueRef.current = {
+              accountId: saved.accountId,
+              deviceId: saved.deviceId,
+              sessionId: saved.item.sessionId,
+              clientId: saved.item.clientId,
+            };
+            if (!isCurrentOwner() || !ensureDeviceAlive()) return null;
+            releaseUploadedSources(latestReady.map((a) => a.id));
+            return saved;
+          },
+        );
+        if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
+        const optimisticSession = {
+          ...sessionFromCreateResult({ sessionId: fastSessionId }, {
+            ...effectiveDraft,
+            attachments: outboxItemAttachments(savedRecord.item),
+          }),
+          ...(worktreeCreationIntent ? { projectDir: worktreeCreationIntent.workingDir } : {}),
+          pendingLocalCreation: true,
+          creationPreviewOnly: true,
+        };
+        remoteSessionStore.upsertDeviceSession(deviceAtCreate, selectedDeviceName, optimisticSession);
+        if (optimisticSession.title && optimisticSession.title !== DEFAULT_DRAFT_SESSION_TITLE) {
+          remoteSessionStore.setPendingTitlePreview(fastSessionId, optimisticSession.title);
+        }
+        noteLocalSend(fastClientId);
+        endBackgroundDelivery = beginNewSessionBackgroundDelivery(
+          authOwnerAtCreate,
+          deviceAtCreate,
+          fastSessionId,
+          fastClientId,
+          holdBackgroundConnection,
+        );
+        if (planModeCapability) setPlanModeDraftOn(false);
+        setCollabDraft(null);
+        voiceDictionaryLearningTrackerRef.current?.flush();
+        composerAnnotationsRef.current?.forgetAllAttachments();
+        handedOff = true;
+        creationLeases.durable?.();
+        creationLeases.durable = null;
+        setComposerVoiceHoldArmed(false);
+        firstMessageInputRef.current?.blur();
+        Keyboard.dismiss();
+        mobileDebugLog('debug', 'new-session', 'creation handed off', {
+          client: fastClientId.slice(-8),
+          elapsedMs: Date.now() - startedAt,
+          deferredWorktree: Boolean(worktreeCreationIntent),
+        });
+        if (navigation.isFocused()) {
+          router.replace({
+            pathname: '/sessions/[sessionId]',
+            params: { sessionId: fastSessionId, deviceId: deviceAtCreate, deviceName: selectedDeviceName },
+          });
+        }
+        return;
+      }
       const creatingWorktree = worktreeIntent.applicable
         && worktreeIntent.enabled
         && worktreeIntent.eligibility.status === 'eligible';
@@ -5694,14 +6003,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           // 本设备上一次未完成的 obligation 先恢复。其它设备记录、仍被正常创建
           // task 认领的记录不参与本次阻塞；只有无 owner 且无法回收/确认的旧目录
           // 会阻止继续创建第二份。
-          const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {
+          const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {
             openLink,
             discardPrecreated: async (_deviceId, input) =>
                 submissionMaker.worktree.discardPrecreated(input),
             cancelPrecreated: submissionMaker.worktree.cancelPrecreated
               ? async (_deviceId, input) => submissionMaker.worktree.cancelPrecreated!(input)
               : undefined,
-            onDiscarded: completePrecreatedWorktreeRecovery,
             isSessionClaimed: async (_deviceId, pendingSessionId) =>
                 isExactRemoteSessionClaimed(
                 pendingSessionId,
@@ -6212,7 +6520,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setModelSheetOpen(true);
       return;
     }
-    const worktreeIntent = prepareWorktreeCreateIntent((key) => setGoalError(t(key)));
+    const worktreeIntent = prepareWorktreeCreateIntent((key) => setGoalError(t(key)), false);
     if (!worktreeIntent) return;
     // ㉙ 设备守卫入口(独立 review P1-1 + busy 泄漏):快照取自闭包 selectedDeviceId,
     // 入口与 ref 核对必须发生在**加锁之前**——加锁后 return 会绕过 finally,busy
@@ -6387,14 +6695,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const sessionIsClaimed = (pendingSessionId: string) =>
             hasLiveNewSessionCreation(pendingSessionId)
           || isPrecreatedWorktreeRegistrationInFlight(pendingSessionId);
-        const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {
+        const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {
           openLink,
           discardPrecreated: async (_deviceId, recoveryInput) =>
                 maker.worktree.discardPrecreated(recoveryInput),
           cancelPrecreated: maker.worktree.cancelPrecreated
             ? async (_deviceId, input) => maker.worktree.cancelPrecreated!(input)
             : undefined,
-          onDiscarded: completePrecreatedWorktreeRecovery,
           isSessionClaimed: async (_deviceId, pendingSessionId) =>
                 isExactRemoteSessionClaimed(
               pendingSessionId,
@@ -7101,15 +7408,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 <ScreenBackButton
               hitSlop={12}
               onPress={handleBack}
-              style={styles.backButton}
+              style={[styles.backButton, readingSurface]}
               testID="newSession.backButton"
             />
               ) : null}
             {buildLabel ? (
-              <Text numberOfLines={1} style={styles.buildLabel}>{buildLabel}</Text>
+              <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
             {creating ? (
-                <ActivityIndicator color={colors.textSecondary} />
+                <ActivityIndicator color={colors.textSecondary} style={readingSurface} />
               ) : null}
           </View>
           ) : null}
@@ -7120,7 +7427,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View style={styles.selectorStack}>
               <View style={styles.deviceSelectorWrap}>
-              <Pressable
+              <NewSessionSelector
                 accessibilityLabel={t('session.new.selectControlledDevice')}
                 accessibilityRole="button"
                 accessibilityState={{
@@ -7134,15 +7441,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   setAgentPickerOpen(false);
                   setDevicePickerOpen((value) => !value);
                 }}
-                style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                 testID="newSession.deviceSelector"
-              >
-                <Laptop color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-                <Text style={styles.selectorText} numberOfLines={1}>{selectedDeviceLabel}</Text>
-                {deviceHasChoices ? (
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                ) : null}
-              </Pressable>
+                label={selectedDeviceLabel}
+                disclosure={deviceHasChoices}
+              />
               {!nativeSelectionSheet && devicePickerOpen && deviceHasChoices ? (
                 <View style={styles.devicePickerPanel} testID="newSession.devicePickerPanel">
                   {deviceOptions.map((option) => {
@@ -7175,7 +7477,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               </View>
               {deviceProviders.unsupported ? (
               <View style={styles.agentSelectorWrap}>
-                <Pressable
+                <NewSessionSelector
                   accessibilityLabel={t('session.new.selectAgent')}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: agentPickerOpen || undefined }}
@@ -7186,13 +7488,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     setModelSheetOpen(false);
                     setAgentPickerOpen((value) => !value);
                   }}
-                  style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                   testID="newSession.agentSelector"
-                >
-                  <MobileVendorIcon vendor={mobileAgentVendor(draft.agentKind)} size={iconSize.lg} />
-                  <Text style={styles.selectorText} numberOfLines={1}>{agentLabel}</Text>
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                </Pressable>
+                  label={agentLabel}
+                  icon={
+                    <MobileVendorIcon vendor={mobileAgentVendor(draft.agentKind)} size={iconSize.lg} />
+                  }
+                />
                 {agentPickerOpen ? (
                   <View style={styles.agentPickerPanel} testID="newSession.agentPickerPanel">
                     {availableNewSessionAgentOptions(availableAgentKinds).map((option) => {
@@ -7224,7 +7525,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               </View>
               ) : null}
               <View ref={workspacePickerAnchorRef} collapsable={false} onLayout={measureWorkspacePicker} style={styles.workspaceSelectorWrap}>
-                <Pressable
+                <NewSessionSelector
                   accessibilityLabel={t('session.new.selectWorkspace')}
                   accessibilityRole="button"
                   accessibilityState={{ expanded: workspacePickerOpen || undefined }}
@@ -7235,13 +7536,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     setAgentPickerOpen(false);
                     setWorkspacePickerOpen((value) => !value);
                   }}
-                  style={({ pressed }) => [styles.selectorRow, pressed && styles.pressed]}
                   testID="newSession.workspaceSelector"
-                >
-                  {draft.workspaceKind === 'project' && draft.workingDir && selectedDeviceId ? <ProjectPickerIcon deviceId={selectedDeviceId} workingDir={draft.workingDir} title={workspaceLabel} size={iconSize.action} /> : <WorkspaceIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />}
-                  <Text style={styles.selectorText} numberOfLines={1}>{workspaceLabel}</Text>
-                  <ChevronsUpDown color={colors.borderStrong} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                </Pressable>
+                  label={workspaceLabel}
+                  icon={
+                    draft.workspaceKind === 'project' && draft.workingDir && selectedDeviceId
+                      ? <ProjectPickerIcon deviceId={selectedDeviceId} workingDir={draft.workingDir} title={workspaceLabel} size={iconSize.action} />
+                      : <WorkspaceIcon color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
+                  }
+                />
               </View>
               {worktreeRowVisible ? (
                 <View style={styles.worktreeToggleWrap}>
@@ -7327,20 +7629,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     </View>
                   </View>
                   {worktreeControlCaptionKey ? (
-                    <Text style={styles.worktreeCaption} testID="newSession.worktreeCaption">
+                    <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
                     </Text>
                   ) : null}
                   {!worktreeChecked && worktreeCheckout.errorMessage ? (
                     <Text
                       accessibilityLiveRegion="polite"
-                      style={styles.worktreeCheckoutErrorCaption}
+                      style={[styles.worktreeCheckoutErrorCaption, readingSurface]}
                       testID="newSession.checkoutErrorCaption"
                     >
                       {worktreeCheckout.errorMessage}
                     </Text>
                   ) : !worktreeChecked && worktreeCheckout.notice ? (
-                    <View style={styles.worktreeCheckoutNoticeCard} testID="newSession.checkoutNoticeRow">
+                    <View style={[styles.worktreeCheckoutNoticeCard, readingSurface]} testID="newSession.checkoutNoticeRow">
                       <View style={styles.worktreeCheckoutNoticeTop}>
                         <Text
                           accessibilityLiveRegion="polite"
@@ -7548,7 +7850,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             {/* 发送前鉴权提示:选中 agent 在被控端无已连接供应商时提前告知;
                 error 已展示(含被门禁拦截的同款文案)时不重复出现。 */}
             {!error && agentAuthVerdict === 'unauthenticated' ? (
-              <Text style={styles.errorText} testID="newSession.agentAuthGateHint">
+              <Text style={[styles.errorText, readingSurface]} testID="newSession.agentAuthGateHint">
                 {agentAuthGateHint(draft.agentKind)}
               </Text>
             ) : null}
@@ -8417,20 +8719,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   selectorStack: {
     gap: spacing.lg,
     paddingHorizontal: spacing.sm,
-  },
-  selectorRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.md,
-    minHeight: 42,
-  },
-  selectorText: {
-    color: colors.textSecondary,
-    flexShrink: 1,
-    fontSize: typeScale.body,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.body,
-    minWidth: 0,
   },
   deviceSelectorWrap: {
     position: 'relative',

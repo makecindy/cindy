@@ -649,8 +649,10 @@ export class DesktopInputHost {
       // Native text is paced for Wayland clients/IMEs. Bound each acknowledged
       // command so long phone pastes cannot exceed the helper heartbeat timeout.
       let pending: DesktopInput[] = [];
+      let delivered: Promise<boolean> | undefined;
       const flush = () => {
-        if (pending.length && this.child) this.write(pending, this.activity!.begin(pending));
+        if (pending.length && this.child)
+          delivered = this.write(pending, this.activity!.begin(pending));
         pending = [];
       };
       for (const event of events) {
@@ -677,12 +679,14 @@ export class DesktopInputHost {
         }
       }
       flush();
-      return; // Wayland's virtual pointer maps normalized coordinates to the output layout.
+      // Wayland's virtual pointer maps normalized coordinates to the output layout.
+      // Writes run in order, so the last one settles after the whole batch.
+      return delivered;
     }
     if (this.window) {
       // The helper places fractions on the window's live frame and drops what falls outside.
       if (!this.child) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
-      if (events.length) this.write(events, this.activity!.begin(events));
+      if (events.length) return this.write(events, this.activity!.begin(events));
       return;
     }
     const display = screen.getAllDisplays().find((item) => String(item.id) === this.displayId);

@@ -100,7 +100,7 @@ type ReportRound = (round: number, elapsedMs: number, result: StartupScanResult)
  * treats it). Throws when the registry exists but cannot be read, as the desktop's scan does.
  */
 export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts = nodeProfileScanPorts,
-  clock: StartupScanClock = startupClock) {
+  clock: StartupScanClock = startupClock, { includeClients = false } = {}) {
   const identities = new Map<string, ProcessIdentitySnapshot>();
 
   // Capture only the provenance the shared scanner actually read. Its canonical/backup
@@ -136,7 +136,7 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       },
       readProcessIdentity: pid => identityFor(pid, registrations.get(pid)),
     }), profileDir);
-    return new Map(live.filter(pid => !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
+    return new Map(live.filter(pid => includeClients || !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
   }
 
   async function scanRound(previous?: Map<number, Registration>) {

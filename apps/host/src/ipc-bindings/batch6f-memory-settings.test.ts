@@ -158,7 +158,13 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
       handlers.set(channel, handler as (...args: unknown[]) => unknown);
     },
   };
-  registerHostIpcProxies({ ipcMain, proxy: f.proxy, entries: f.entries, admit: { 'trusted-app-renderer'() {} } });
+  registerHostIpcProxies({
+    ipcMain, proxy: f.proxy, entries: f.entries,
+    admit: {
+      'trusted-app-renderer'() {},
+      'trusted-main-shell-renderer'() { assert.fail('Memory settings must not require the main shell'); },
+    },
+  });
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode: true, getMakerIfReady: () => null });
   const sender = new EventEmitter();
   const windowInvoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender }, ...args);
@@ -181,6 +187,31 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
   assert.equal((await f.invoke(GET)).body.result.maker, true);
   assert.equal(f.outcomes.includes('result_mismatch'), false);
   assert.equal(f.totalChanges(), 0);
+});
+
+/*
+ * 测试价值：经生产 Host HTTP 通道与真实设置文件，验证已显式落盘 `maker` 的云账号
+ * 在迁移标记缺失时也按文件值读取并可开启，而不是被盖成关闭。
+ * Bug 依据：#16186 —— 迁移本身（preserveLegacyMakerMemoryDisabled 与 migrate 分支）
+ * 都不改写已存在的显式 maker，但待迁移期间读取却把它压成 false 并拒绝开启。
+ * 现有覆盖缺口：原用例只覆盖「文件里没有 maker」的默认值情形。
+ * 最小失败输入：临时 owner 目录里预写 {"maker": true}，无 legacyMakerMigrationOwner。
+ * tier: 无窗口联调（真实回环 HTTP、真实锁内提交）。实测耗时：见 PR 附条。
+ */
+test('an explicit saved maker value is honored and openable before the migration receipt exists', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(f.settingsFile, JSON.stringify({ maker: true }));
+  const read = (await f.invoke(GET)).body.result;
+  assert.equal(read.maker, true, 'explicit maker:true was masked as off while migration is pending');
+  assert.equal(read.legacyMigrationPending, true);
+
+  const enabled = await f.invoke(MAKER, true);
+  assert.equal(enabled.status, 200, 'shutting off the only recovery path by refusing to open');
+  assert.equal((await f.invoke(GET)).body.result.maker, true);
+  // The real release/boot path re-projects the saved value onto the live manager.
+  refreshHostMakerMemorySettings(f.manager, f.profileDir, OWNER);
+  assert.equal(f.manager.isEnabled(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.settingsFile, 'utf8')), { maker: true });
 });
 
 test('early migration is reflected by the same owner runtime when its graph becomes ready', async t => {

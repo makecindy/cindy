@@ -829,6 +829,7 @@ describe('AddProviderWizard — preset 直达', () => {
     await waitFor(() => expect(install).toHaveBeenCalledWith('official-engine', {
       ...(installState === 'update-available' ? { expectedInstalledApproval: 'approved:previous' } : {}),
       expectedReleaseId: 'r1', expectedManifest: { harnesses: [{ protocol: 'acp' }] }, allowSourceReplacement: false,
+      installSource: 'official_model_setup',
     }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'harness');
@@ -3222,6 +3223,7 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
     expect(install).toHaveBeenCalledWith('market-agy-1', {
       expectedReleaseId: 'rel-0.7.2',
+      installSource: 'gemini_subscription_setup',
       expectedManifest: expect.objectContaining({ id: 'cindy-antigravity-acp' }),
       allowSourceReplacement: false,
     });

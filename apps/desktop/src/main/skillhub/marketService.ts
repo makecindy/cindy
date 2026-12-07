@@ -189,10 +189,10 @@ export class SkillhubMarketService {
   }
 
   async info(name: string, catalogScope?: SkillhubCatalogScope) {
-    const hub = await this.fetch<HubSkillInfoForDesktop | { deleted: true }>(
+    const hub = await this.fetch<(HubSkillInfoForDesktop & { deleted?: false }) | { deleted: true }>(
       withSkillhubCatalogScope(`/api/skills-hub/skills/${encodeURIComponent(name)}`, catalogScope),
     );
-    if ('deleted' in hub) {
+    if (hub.deleted === true) {
       return { success: true as const, deleted: true as const };
     }
     const info = mapHubSkillInfoToDesktopInfo(hub, { catalogScope });
@@ -260,7 +260,10 @@ export class SkillhubMarketService {
     return { success: true as const, result };
   }
 
-  async setPublishedVisibility({ name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams) {
+  async setPublishedVisibility(
+    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams,
+    { strictCatalogScope = false } = {},
+  ) {
     await this.assertWriteAllowed();
     await this.assertVisibilityAllowed(visibility);
     const result = await this.fetch<SkillVisibilityUpdateResult>(
@@ -274,13 +277,22 @@ export class SkillhubMarketService {
         },
       },
     );
-    // A public-review request has already moved the user's management view to
-    // the native record even while the old catalog visibility remains active.
-    const targetVisibility = result.requestedVisibility ?? result.visibility;
-    const catalogScope = targetVisibility === 'shared' ? 'team' as const : undefined;
-    await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope).catch((err) => {
-      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, err);
-    });
+    // An acknowledgement can confirm the requested tier or a pending public
+    // review while the old catalog visibility is still effective.
+    const effective = result?.visibility;
+    const hasEffectiveVisibility = effective === 'private' || effective === 'shared' || effective === 'public';
+    const pending = visibility === 'public' && result?.requestedVisibility === 'public' && result.reviewStatus === 'pending';
+    const applied = effective === visibility && result?.requestedVisibility === undefined && result?.reviewStatus === undefined;
+    if (!hasEffectiveVisibility || (!applied && !pending) || (result.slug !== undefined && result.slug !== name)) {
+      throw new ServerApiError('REMOTE_RESULT_UNKNOWN', 200, 'The visibility response did not confirm the requested state');
+    }
+    const catalogScope = visibility === 'shared' ? 'team' as const : undefined;
+    try {
+      await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope);
+    } catch (error) {
+      if (strictCatalogScope) throw error;
+      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, error);
+    }
     return { success: true as const, result };
   }
 

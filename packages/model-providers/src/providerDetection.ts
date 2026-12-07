@@ -168,7 +168,7 @@ export function bindDetectedProvider(preset: ProviderPreset, agent: AgentKind, i
     const source = Object.values(preset.runtimes).find(rt => rt && providerEndpointBindings(rt.baseUrl, input));
     const bindings = source && providerEndpointBindings(source.baseUrl, input);
     const target = original.baseUrl.includes('{') && bindings
-      ? original.baseUrl.replace(/\{([^}]+)\}/g, (token, key: string) => bindings[key] ?? token) : original.baseUrl;
+      ? original.baseUrl.replace(/\{([^{}]+)\}/g, (token, key: string) => bindings[key] ?? token) : original.baseUrl;
     runtime = bindProviderPresetRuntime(original, original.baseUrl.includes('{') && providerEndpointBindings(original.baseUrl, input) ? input : target);
     const resolved = providerInterfaceDefaultRoute(preset.id, agent, input);
     if (resolved) runtime = { ...runtime, ...resolved };
