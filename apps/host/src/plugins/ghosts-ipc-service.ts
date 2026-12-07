@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type {
   GhostControlPointCandidate,
   GhostControlPointId,
@@ -137,22 +138,26 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
   setPluginTaskConfigValidator((config, previous) => deps.validateTaskConfig(config, previous));
 
-  let focus: {
+  type WindowFocus = {
     runtime: PluginRuntime;
     current(): boolean;
     tracker: ReturnType<typeof createGhostPrimarySessionFocusTracker>;
-  } | null = null;
+    generation: number;
+    prepared?: { ticket: string; sessionId: string | null; commit(signal: AbortSignal): Promise<boolean> };
+  };
+  const focus = new Map<string, WindowFocus>();
 
   function resetFocusTracker(): void {
-    focus = null;
+    focus.clear();
   }
 
-  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp) {
-    if (focus?.runtime === runtime && focus.current()) return focus.tracker;
+  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string): WindowFocus {
+    const existing = focus.get(document);
+    if (existing?.runtime === runtime && existing.current()) return existing;
     const assertRunEpoch = runtime.captureManagementMutation();
     const database = getCurrentDbClientSnapshot();
     const current = (): boolean => {
-      if (focus?.current !== current || getCurrentDbClientSnapshot() !== database
+      if (focus.get(document)?.current !== current || getCurrentDbClientSnapshot() !== database
         || !database || database.userId !== owner.dataOwnerId) return false;
       try {
         assertMutationStillValid(runtime, owner);
@@ -198,8 +203,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         });
       },
     );
-    focus = { runtime, current, tracker };
-    return tracker;
+    const state = { runtime, current, tracker, generation: 0 };
+    // Documents are ephemeral. Bound retained trackers and one-shot callbacks
+    // for clients that close or decline a proposal without another report.
+    if (!existing && focus.size >= 128) focus.delete(focus.keys().next().value!);
+    focus.set(document, state);
+    return state;
   }
 
   function requireRuntime(): PluginRuntime {
@@ -616,7 +625,8 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return result;
     },
 
-    async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal): Promise<void> {
+    async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal,
+      document = '', request?: HostIpcFocusRequest): Promise<string | undefined> {
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
       const normalized =
@@ -624,7 +634,25 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           ? sessionId.trim()
           : null;
       signal.throwIfAborted();
-      await ensureFocusTracker(runtime, owner).note(normalized, signal);
+      const state = ensureFocusTracker(runtime, owner, document);
+      if (request?.ticket) {
+        const prepared = state.prepared;
+        if (request.generation !== state.generation || prepared?.ticket !== request.ticket
+          || prepared.sessionId !== normalized) return;
+        state.prepared = undefined;
+        await prepared.commit(signal);
+        return;
+      }
+      if (request && request.generation <= state.generation) return;
+      const generation = state.generation = request?.generation ?? state.generation + 1;
+      state.prepared = undefined;
+      let ticket: string | undefined;
+      await state.tracker.note(normalized, signal, request && (commit => {
+        if (!state.current() || state.generation !== generation) return;
+        ticket = randomUUID();
+        state.prepared = { ticket, sessionId: normalized, commit };
+      }));
+      return ticket;
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {

@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { HOST_IPC_FAMILIES, findHostIpcEntry, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, HOST_IPC_FOCUS_HEADER, HOST_INSTANCE_HEADER, findHostIpcEntry, hostIpcFingerprint, hostIpcPath, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
@@ -61,11 +61,19 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   let cancelled = Promise.withResolvers<void>();
   let drained = Promise.withResolvers<void>();
   let pausedFocus: unknown;
+  let pauseReport: ((session: unknown, committing: boolean) => Promise<void>) | undefined;
+  let pauseResolve: (() => Promise<void>) | undefined;
+  let legacyHost = false;
   const receivedFocus: unknown[] = [];
   const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
 
   const client = { drizzle: {
-    select: () => ({ from: () => ({ where: () => ({ limit: () => [{ orcaRole: null }] }) }) }),
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => {
+      const pause = pauseResolve;
+      pauseResolve = undefined;
+      await pause?.();
+      return [{ orcaRole: null }];
+    } }) }) }),
   } } as unknown as DbClient;
   setCurrentDbClient(client, ownerId);
   t.after(() => clearCurrentDbClient(client));
@@ -139,12 +147,17 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
     getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
     ipcRoute: {
       ...route,
+      manifest() {
+        const manifest = route.manifest();
+        return legacyHost ? { ...manifest, focusConfirmation: undefined } : manifest;
+      },
       async handle(request: Parameters<typeof route.handle>[0]) {
         const onCancel = () => cancelled.resolve();
         const isFocus = request.channel === focus;
         const session = isFocus ? request.body?.args?.[0] : undefined;
         const paused = isFocus && session === pausedFocus;
-        if (isFocus) receivedFocus.push(session);
+        const committing = String(request.headers[HOST_IPC_FOCUS_HEADER] ?? '').includes(':');
+        if (isFocus && !committing) receivedFocus.push(session);
         if (paused) request.signal?.addEventListener('abort', onCancel, { once: true });
         try {
           const result = await route.handle(request);
@@ -162,10 +175,15 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const proxy = createHostIpcProxy({
-    token, instanceId: 'fixture-host', baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,
+    token, instanceId: 'fixture-host', baseUrl,
     readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
     async fetch(input, init) {
+      if (decodeURIComponent(String(input)).endsWith('/' + focus)) {
+        const header = new Headers(init?.headers).get(HOST_IPC_FOCUS_HEADER);
+        await pauseReport?.(JSON.parse(String(init?.body)).args[0], header?.includes(':') === true);
+      }
       const response = await fetch(input, init);
       if (String(input).includes('/api/ipc/')) {
         const { error } = await response.clone().json();
@@ -176,6 +194,32 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   });
   return {
     published, statuses, profileDir, proxy, receivedFocus,
+    useLegacyHost() { legacyHost = true; },
+    pauseReport(focus: unknown, committing = false) {
+      const gate = latch(t);
+      pauseReport = (session, isCommit) => session === focus && committing === isCommit ? gate.pause() : Promise.resolve();
+      return gate;
+    },
+    pauseResolve() {
+      const gate = latch(t);
+      pauseResolve = gate.pause;
+      return gate;
+    },
+    async focusRequest(sessionId: string | null, header: string) {
+      const response = await fetch(baseUrl + hostIpcPath(focus), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', authorization: 'Bearer ' + token,
+          [HOST_INSTANCE_HEADER]: 'fixture-host',
+          [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(focus)!),
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'direct-document',
+          [HOST_IPC_FOCUS_HEADER]: header,
+        },
+        body: JSON.stringify({ args: [sessionId], owner }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).result;
+    },
     invoke(channel: string, args: unknown[] = [], signal = new AbortController().signal) {
       return proxy.invoke(findHostIpcEntry(channel)!, args, { id: 'fixture-document', signal });
     },
@@ -247,32 +291,95 @@ function windowFocus(proxy: ReturnType<typeof createHostIpcProxy>) {
       },
     },
   });
-  return (value: string | null) => {
-    listener({ sender } as Event, value);
-    return request;
+  return {
+    report(value: string | null) {
+      listener({ sender } as Event, value);
+      return request;
+    },
+    destroy() { (sender as unknown as EventEmitter).emit('destroyed'); },
   };
 }
 
 for (const next of [[null], ['task-b'], ['task-b', null]] as const) {
-  test('window supersedes a pending focus with ' + next.map(String).join(' → '), { timeout: 10_000 }, async t => {
+  test('window declines old focus before Host receives ' + next.map(String).join(' → '), { timeout: 10_000 }, async t => {
     const f = await fixture(t);
-    const report = windowFocus(f.proxy);
+    const window = windowFocus(f.proxy);
     const gate = f.pauseDiscovery('task-a');
-    const a = report('task-a');
+    const a = window.report('task-a');
     await gate.started;
-    const reports = next.map(report);
     const final = next.at(-1)!;
-    assert.equal(a.signal.aborted, true, 'the new focus invalidates the old request at capture');
-    await gate.cancelled;
-    await Promise.all([a.done, ...reports.map(request => request.done)]);
-    assert.deepEqual(f.receivedFocus, ['task-a', final], 'the latest focus reaches Host before discovery resumes');
-    assert.deepEqual(f.published, final === null ? [] : [final]);
+    const blocked = f.pauseReport(final);
+    const reports = next.map(value => window.report(value));
     gate.release();
-    await gate.drained;
+    await Promise.all([a.done, blocked.started]);
+    assert.deepEqual(f.receivedFocus, ['task-a']);
+    assert.deepEqual(f.published, []);
+    blocked.release();
+    await Promise.all(reports.map(request => request.done));
+    assert.deepEqual(f.receivedFocus, ['task-a', final]);
     assert.deepEqual(f.published, final === null ? [] : [final]);
-    assert.equal(f.statuses.at(-1)?.status, 200);
   });
 }
+
+test('a later focus waits behind a confirmed focus', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const window = windowFocus(f.proxy);
+  const commit = f.pauseReport('task-a', true);
+  const a = window.report('task-a');
+  await commit.started;
+  const b = window.report('task-b');
+  commit.release();
+  await Promise.all([a.done, b.done]);
+  assert.deepEqual(f.published, ['task-a', 'task-b']);
+});
+
+test('a destroyed window cannot confirm a prepared focus', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const window = windowFocus(f.proxy);
+  const reply = f.pauseReply();
+  const a = window.report('task-a');
+  await reply.started;
+  window.destroy();
+  reply.release();
+  await a.done;
+  assert.deepEqual(f.published, []);
+});
+
+test('legacy desktop reports invalidate an older Host discovery before its HTTP reply', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseDiscovery('task-a');
+  const a = f.invoke(focus, ['task-a']);
+  await gate.started;
+  const newReply = f.pauseReply();
+  const latest = f.invoke(focus, [null]);
+  await newReply.started;
+  gate.release();
+  await a;
+  assert.deepEqual(f.published, []);
+  newReply.release();
+  await latest;
+});
+
+test('new desktop sends a single legacy report to an older Host', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.useLegacyHost();
+  await windowFocus(f.proxy).report('task-a').done;
+  assert.deepEqual(f.receivedFocus, ['task-a']);
+  assert.deepEqual(f.published, ['task-a']);
+});
+
+test('Host rejects a confirmed old generation when it has already accepted a newer focus', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const ticket = await f.focusRequest('task-a', '1');
+  assert.equal(typeof ticket, 'string');
+  const gate = f.pauseResolve();
+  const old = f.focusRequest('task-a', '1:' + ticket);
+  await gate.started;
+  await f.focusRequest(null, '2');
+  gate.release();
+  await old;
+  assert.deepEqual(f.published, []);
+});
 
 for (const boundary of ['hold', 'db', 'owner'] as const) test('focus discovery drops a report across ' + boundary,
   { timeout: 10_000 }, async t => {

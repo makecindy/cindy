@@ -967,14 +967,15 @@ export function createGhostPrimarySessionFocusTracker(
     releaseRaw: (resetPrimary?: boolean) => void,
     isCurrent: () => boolean,
   ) => void | Promise<void>,
-): { note(sessionId: string | null, signal?: AbortSignal): Promise<void> } {
-  let lastRawSessionId: string | null = null;
+): { note(sessionId: string | null, signal?: AbortSignal,
+  deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void): Promise<void> } {
+  let lastRawSessionId: string | null | undefined = null;
   let lastPrimarySessionId: string | null = null;
   let generation = 0;
   let lastSignal: AbortSignal | undefined;
 
   return {
-    async note(sessionId, signal) {
+    async note(sessionId, signal, deferDelivery) {
       if (signal?.aborted || (sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
       lastRawSessionId = sessionId;
       lastSignal = signal;
@@ -990,36 +991,45 @@ export function createGhostPrimarySessionFocusTracker(
         .then((primarySessionId) => {
           if (!isCurrent()) return;
           if (primarySessionId === null) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
             return;
           }
           return notify(primarySessionId, async (deliver) => {
+            const commit = async (commitSignal?: AbortSignal) => {
+              const mayCommit = () => isCurrent() && !commitSignal?.aborted;
+              if (!mayCommit()) return false;
+              let recheckedPrimarySessionId: string | null;
+              try {
+                recheckedPrimarySessionId = await resolve(sessionId, mayCommit);
+              } catch {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (recheckedPrimarySessionId !== primarySessionId) {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (!mayCommit()) return false;
+              if (primarySessionId === lastPrimarySessionId) return false;
+              if (deliver && !deliver()) return false;
+              lastRawSessionId = sessionId;
+              lastPrimarySessionId = primarySessionId;
+              return true;
+            };
+            if (!deferDelivery || !deliver || primarySessionId === lastPrimarySessionId) return commit();
             if (!isCurrent()) return false;
-            let recheckedPrimarySessionId: string | null;
-            try {
-              recheckedPrimarySessionId = await resolve(sessionId, isCurrent);
-            } catch {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (recheckedPrimarySessionId !== primarySessionId) {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (!isCurrent()) return false;
-            if (primarySessionId === lastPrimarySessionId) return false;
-            if (deliver && !deliver()) return false;
-            lastPrimarySessionId = primarySessionId;
-            return true;
+            lastRawSessionId = undefined;
+            deferDelivery(commit);
+            return false;
           }, (resetPrimary = false) => {
             if (!isCurrent()) return;
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
             if (resetPrimary) lastPrimarySessionId = null;
           }, isCurrent);
         })
         .catch(() => {
           if (currentGeneration === generation) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
           }
         });
     },
