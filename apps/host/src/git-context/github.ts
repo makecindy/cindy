@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { createHostPullRequestReader } from './github-pr-read.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -41,6 +42,8 @@ export interface GithubHostDeps {
   openExternal(url: string): Promise<void>;
   profileDir: string;
   changed(owner: Stamp): void;
+  deviceId?: () => string;
+  readGitlabToken?: (host: string) => string | null;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -240,10 +243,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return store.readToken();
     }
 
-    async function readGh() {
+    async function readGh(fresh = true) {
       const read = deps.readGhToken ?? (() => {
         const source = getSharedGhCliTokenSource();
-        source.invalidate();
+        if (fresh) source.invalidate();
         return source.readTokenDetailed();
       });
       const result = await read();
@@ -258,16 +261,17 @@ export function createHostGithubService(deps: GithubHostDeps) {
         ?? credentials.read(ownerPrefix + ghostSecretStorageKey(githubPlugin, 'github_pat'));
     }
 
-    const fetchGithub: typeof fetch = async (input, init) => {
-      const url = new URL(String(input), api);
-      if (url.origin !== api || url.username || url.password) throw new Error('INVALID_GITHUB_ORIGIN');
+    const scopedFetch = (origin: string, maxBytes: number, checkAdmission: () => void, redirect: 'manual' | 'error' = 'error'): typeof fetch => async (input, init) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, origin);
+      if (url.origin !== origin || url.username || url.password) throw new Error('INVALID_GIT_ORIGIN');
       const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(requestTimeout), ...(init?.signal ? [init.signal] : [])]);
-      const response = await outbound.outboundFetch(url, { ...init, signal, redirect: 'error' }, () => {
+      const response = await outbound.outboundFetch(url, { ...init, signal, redirect }, () => {
         signal.throwIfAborted();
-        ready();
+        checkAdmission();
       });
-      return limitHostApiResponse(response, maxResponseBytes);
+      return limitHostApiResponse(response, maxBytes);
     };
+    const fetchGithub = scopedFetch(api, maxResponseBytes, ready);
     const status = async () => {
       if (!base) return { available: false };
       try { return publicStatus(await webhook('GET', '/github')); }
@@ -276,7 +280,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         throw error;
       }
     };
-    return { check, checkWrite, webhook, authorization, readApp, readGh, readFallback, fetchGithub, status };
+    return { base, check, checkWrite, webhook, authorization, readApp, readGh, readFallback, fetchGithub, scopedFetch, status };
   }
 
   async function star(ctx: Context, write: boolean) {
@@ -297,14 +301,49 @@ export function createHostGithubService(deps: GithubHostDeps) {
     return result;
   }
 
+  const pulls = createHostPullRequestReader({
+    deviceId: deps.deviceId ?? (() => 'local'),
+    readGitlabToken: deps.readGitlabToken,
+    capture(ctx) {
+      const op = admit(ctx);
+      const generation = appAccessGeneration;
+      const check = () => {
+        op.check();
+        if (generation !== appAccessGeneration) throw new HostIpcOwnerScopeChangedError();
+      };
+      const maxPullResponseBytes = 8 * 1024 * 1024;
+      return {
+        key: JSON.stringify([ctx.owner, op.base, generation]),
+        held: deps.held(),
+        check,
+        checkWrite() { check(); op.checkWrite(); },
+        async readToken() {
+          const gh = await op.readGh(false);
+          if (gh.ok) return { ...gh, source: 'gh-cli' as const };
+          const app = (await op.readApp().catch(() => null))?.trim();
+          if (app) return { ok: true as const, token: app, source: 'github-app' as const };
+          const pat = (await op.readFallback().catch(() => null))?.trim();
+          return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;
+        },
+        fetchGithub: op.scopedFetch(api, maxPullResponseBytes, check),
+        // The shared GitLab helper follows same-origin redirects one hop at a time.
+        fetchGitlab: origin => op.scopedFetch(origin, maxPullResponseBytes, check, 'manual'),
+      };
+    },
+  });
+
   return {
     managedGhReady,
+    pulls,
     // The generic route supplies the owner check when it finalizes the HTTP reply.
     captureReplyScope(channel: string) {
       const base = webhookBaseUrl();
       const generation = appAccessGeneration;
-      return () => webhookBaseUrl() === base
-        && (channel !== 'git-context:github-app:access' || appAccessGeneration === generation);
+      const credentialScoped = [
+        'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
+        'git-context:pr-status', 'git-context:mr-status',
+      ].includes(channel);
+      return () => webhookBaseUrl() === base && (!credentialScoped || appAccessGeneration === generation);
     },
     cancelBackground() {
       pending?.close();

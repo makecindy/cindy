@@ -56,7 +56,7 @@ import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/reside
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
-import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -1326,6 +1326,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    readGitlabToken(host: string): string | null {
+      if (!current()) return null;
+      const identity = createPluginLogicalIdentity(null, 'cindy-gitlab');
+      const installed = findInstalledGhostByIdentity(options.manager.list(), identity);
+      if (!installed) return null;
+      const id = installedGhostStoragePart(installed);
+      const plugin = getGhost(id);
+      if (!plugin?.enabled || plugin.approval?.state !== 'approved'
+        || !identityLookup.isGhostAvailableForActiveSession(id)
+        || !plugin.manifest.network?.connections?.some(declaration => declaration.key === 'gitlab_conn')) return null;
+      return authorization.connections.resolveTokenByHost(id, 'gitlab_conn', host);
+    },
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
       ghTokenSource.invalidate();
