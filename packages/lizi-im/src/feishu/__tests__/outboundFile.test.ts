@@ -287,6 +287,41 @@ describe('Feishu parent-chat file reuse', () => {
     expect(mocks.getMessage).toHaveBeenCalledTimes(4);
   });
 
+  it('recovers a renewed explicit resend after its old pending snapshot expired', async () => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('renewed.md', '# Renewed attachment');
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_renewed', appSecret: 'test', service: 'feishu' });
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    const send = () => outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true);
+    mocks.createFile.mockRejectedValue(new Error('upload offline'));
+    await enter(async () => { expect(await send()).toMatchObject({ reason: 'UPLOAD_FAIL' }); });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
+    try {
+      await enter(async () => {
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createFile).toHaveBeenCalledTimes(1);
+        expect(await send()).toMatchObject({ reason: 'UPLOAD_FAIL' });
+      });
+      mocks.createFile.mockImplementation(async ({ data }) => {
+        expect(data.file.toString()).toBe('# Renewed attachment');
+        return { file_key: 'renewed-key' };
+      });
+      await enter(async () => {
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createFile).toHaveBeenCalledTimes(3);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(mocks.createFile).toHaveBeenCalledTimes(3);
+      });
+    } finally { clock.mockRestore(); }
+  });
+
   it.each(['file', 'image'])('recovers pending %s uploads after restart and does not retry uncertain POSTs', async (kind) => {
     const secrets = new Map<string, string>();
     const host = { secrets: {

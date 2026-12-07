@@ -136,14 +136,18 @@ export class FileDeliveryLedger {
         entry.state = 'uncertain'; save();
         return { ok: false, reason: 'DELIVERY_UNKNOWN' };
       }
+      const refreshPayload = payload && !entry?.payload?.base64;
+      if (refreshPayload && (payload.base64.length > 42 * 1024 * 1024 ||
+        ledger.entries.reduce((n, e) => n + (e.payload?.base64.length ?? 0), 0) + payload.base64.length > 64 * 1024 * 1024)) {
+        throw new Error('DELIVERY_STORAGE_FULL');
+      }
       if (!entry) {
         if (ledger.entries.length >= 4096) throw new Error('DELIVERY_STORAGE_FULL');
-        if (payload && (payload.base64.length > 42 * 1024 * 1024 ||
-          ledger.entries.reduce((n, e) => n + (e.payload?.base64.length ?? 0), 0) + payload.base64.length > 64 * 1024 * 1024)) {
-          throw new Error('DELIVERY_STORAGE_FULL');
-        }
         entry = { key, state: 'pending', ...(payload ? { payload } : {}) };
         ledger.entries.push(entry); save();
+      } else if (refreshPayload) {
+        entry.payload = payload;
+        save();
       }
       entry.state = 'sending'; save();
       let receipt: FileDeliveryReceipt;

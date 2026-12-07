@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FileDeliveryLedger, UnknownTopicReceipts } from '../fileDeliveryLedger.js';
+import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload } from '../fileDeliveryLedger.js';
+
+function snapshot(): FileDeliveryPayload {
+  return { sessionId: 'task', lane: 'original', root: '/work', name: 'report.txt', filePath: '/work/report.txt',
+    identity: 'account', digest: 'digest', base64: 'c25hcHNob3Q=', createdAt: Date.now() };
+}
 
 function fixture() {
   let raw: string | null = null;
@@ -7,6 +12,32 @@ function fixture() {
   return { storage, ledger: new FileDeliveryLedger(storage), state: () => JSON.parse(raw!).entries[0] };
 }
 describe('attachment delivery receipts', () => {
+  it.each(['pending', 'sent', 'uncertain', 'sending'] as const)('refreshes missing snapshots only for %s', async state => {
+    const h = fixture();
+    h.storage.write(JSON.stringify({ version: 1, entries: [{ key: 'key', state,
+      ...(state === 'sent' ? { messageId: 'receipt' } : {}) }] }));
+    const payload = snapshot();
+    const send = vi.fn(async () => {
+      expect(h.state().payload).toEqual(payload);
+      return { ok: false, reason: 'UPLOAD_FAIL' };
+    });
+    await h.ledger.deliver('key', () => {}, send, payload);
+    expect(send).toHaveBeenCalledTimes(state === 'pending' ? 1 : 0);
+    if (state !== 'pending') expect(h.state().payload).toBeUndefined();
+  });
+  it.each(['authorization', 'storage', 'capacity'])('does not send when refreshing fails at %s', async failure => {
+    const h = fixture();
+    h.storage.write(JSON.stringify({ version: 1, entries: [{ key: 'key', state: 'pending' }] }));
+    const payload = snapshot();
+    if (failure === 'capacity') payload.base64 = 'a'.repeat(42 * 1024 * 1024 + 1);
+    if (failure === 'storage') h.storage.write.mockImplementationOnce(() => { throw new Error('storage'); });
+    const send = vi.fn();
+    await expect(h.ledger.deliver('key', () => {
+      if (failure === 'authorization') throw new Error('revoked');
+    }, send, payload)).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+    expect(h.state()).toEqual({ key: 'key', state: 'pending' });
+  });
   it('compacts confirmed receipts without resending them after reconstruction', async () => {
     const h = fixture();
     const receipts = new Map<string, string>();
