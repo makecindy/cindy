@@ -12,7 +12,13 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
+  isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
+  isSupportedHostModelProxyProvider,
+  matchingHostRoutedPluginHarnesses,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginHarnessModelId,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionMode,
@@ -21,9 +27,17 @@ import {
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
-export { PLUGIN_ENGINE_DEFAULT_MODEL };
+export {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
+  isSupportedHostModelProxyProvider,
+  matchingHostRoutedPluginHarnesses,
+  resolveHostRoutedPluginHarnessModelId,
+};
 
 /**
  * An engine a picker offers. `deviceId` is set for an engine that belongs to another computer of
@@ -50,6 +64,18 @@ export function isSamePluginEngineChoice(
   return !!a && !!b && a.providerId === b.providerId && (a.deviceId ?? null) === (b.deviceId ?? null);
 }
 
+/** Finds the catalog entry for a label without changing strict picker equality. */
+export function findPluginEngineForDisplay(
+  engines: readonly PluginEngineChoice[] | undefined,
+  selection: { providerId: string; deviceId?: string | null },
+): PluginEngineChoice | undefined {
+  if (!pluginEngineHostProviderIdFromProviderId(selection.providerId)) {
+    return engines?.find(item => isSamePluginEngineChoice(item, selection));
+  }
+  const key = pluginEngineKeyFromProviderId(selection.providerId);
+  return engines?.find(item => item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+}
+
 /** What the new-task draft remembers: which engine, which of its models and its permission mode. */
 export type PluginEngineSelection = import('../../shared/pluginEngines').NewTaskPluginEngineSelection;
 
@@ -72,11 +98,6 @@ export interface PluginEngineModelRow {
   /** Levels the engine offers for this model, low → high; empty = none to choose. */
   efforts: readonly PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
-}
-
-export function isPluginEngineSelectable(engine: PluginEngineView): boolean {
-  // 'unknown' = the plugin never published a status: allowed, the entry process reports failures.
-  return engine.availability.state !== 'unavailable';
 }
 
 /**
@@ -129,8 +150,26 @@ export function sameInstalledPluginHarness(
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
+  draftPermissionMode?: PermissionMode | null,
 ): ActivePluginEngine | null {
-  if (!selection || !pluginEngineKeyFromProviderId(selection.providerId)) return null;
+  const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
+  if (!selection || !key) return null;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(selection.providerId);
+  if (hostProviderId) {
+    const engine = engines.find((item) =>
+      item.key === key && (item.deviceId ?? null) === (selection.deviceId ?? null));
+    if (!engine || !isPluginEngineSelectable(engine) || !engine.hostModelRouting?.protocols.length) {
+      return null;
+    }
+    const modelId = selection.modelId?.trim();
+    if (!modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+    return {
+      engine: { ...engine, providerId: selection.providerId },
+      modelId,
+      permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
+      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+    };
+  }
   // An engine of another computer never falls back to this computer's engine of the same plugin.
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine)) return null;
@@ -140,7 +179,7 @@ export function resolveActivePluginEngine(
   return {
     engine,
     modelId,
-    permissionMode: pluginEnginePermissionMode(selection.permissionMode, engine),
+    permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
 }
@@ -222,26 +261,31 @@ export function pluginEngineModelName(
 }
 
 /**
- * Cindy's two modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
+ * Cindy's generic modes for plugin engines (main's ACP_PERMISSION_MODES), used when a task's engine
  * is no longer listed. The picker localizes them through `newChat.permissionSelector.modes.acp.*`.
  */
 export const PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES: readonly PluginEnginePermissionMode[] = [
-  { id: 'ask', displayName: 'Ask' },
-  { id: 'bypassPermissions', displayName: 'Allow all' },
+  { id: 'ask', displayName: 'Default permissions' },
+  { id: 'auto', displayName: 'Auto-review' },
+  { id: 'bypassPermissions', displayName: 'Full access' },
 ];
 
 /**
  * The permission mode a plugin engine task uses: the requested one when the engine offers it (its
- * own modes or Cindy's two), else the engine's default. Without the engine (plugin removed) only
- * Full access is kept; anything else asks for each request.
+ * own modes or Cindy's two, treating `ask` and `default` as equivalent), else the engine's safe
+ * default. Without the engine (plugin removed) only Full access is kept; anything else asks for
+ * each request.
  */
 export function pluginEnginePermissionMode(
   mode: PermissionMode | string | null | undefined,
   engine?: Pick<PluginEngineView, 'permissionModes' | 'defaultPermissionMode'> | null,
 ): PluginEnginePermissionMode['id'] {
   if (engine) {
-    const offered = engine.permissionModes.find((option) => option.id === mode);
-    return offered ? offered.id : engine.defaultPermissionMode;
+    return resolvePermissionModeForOptions(
+      mode,
+      engine.permissionModes.map((option) => option.id),
+      engine.defaultPermissionMode,
+    ) as PluginEnginePermissionMode['id'];
   }
   return mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
 }
@@ -305,6 +349,11 @@ export function controlledPluginEngineSources(
   });
 }
 
+export interface RemotePluginEngineDisableState {
+  isDisabled(deviceId: string, providerId: string): boolean;
+  isHidden(deviceId: string, providerId: string): boolean;
+}
+
 /**
  * The engines other computers of this account or received provider shares offer, as picker choices.
  * `catalogues` holds what each computer/share last answered (null = not read yet or unreachable: it
@@ -316,6 +365,7 @@ export function remotePluginEngineChoices(
   catalogues: ReadonlyMap<string, readonly PluginEngineView[] | null>,
   displayName: (deviceId: string, name?: string | null) => string,
   _installedEngines?: readonly Pick<PluginEngineView, 'providerId'>[],
+  remoteDisable?: RemotePluginEngineDisableState,
 ): PluginEngineChoice[] {
   return devices.flatMap((device) =>
     (catalogues.get(device.catalogueKey ?? device.deviceId) ?? [])
@@ -328,8 +378,13 @@ export function remotePluginEngineChoices(
           ...engine, deviceId: device.deviceId, deviceName: displayName(device.deviceId, device.name),
         };
         // Hiding an engine is its owner's choice for the pickers of tasks on that computer; an
-        // engine offered to this computer's tasks is listed here either way.
+        // engine offered to this computer's tasks follows this computer's own remote disable / hide
+        // overrides instead.
         delete choice.hidden;
+        if (remoteDisable && !device.catalogueKey && !isProviderShareAgentDeviceId(device.deviceId)) {
+          if (remoteDisable.isDisabled(device.deviceId, engine.providerId)) choice.suspended = true;
+          if (remoteDisable.isHidden(device.deviceId, engine.providerId)) choice.hidden = true;
+        }
         return choice;
       }));
 }

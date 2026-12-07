@@ -1,4 +1,6 @@
 import type { ProviderShareReceived } from '@cindy/device-link';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
 import { parseProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput } from './snapshot.js';
@@ -7,14 +9,23 @@ import type { MenubarSubscriptionInput } from './snapshot.js';
 export function sharedSubscription(share: ProviderShareReceived, raw: unknown, nowMs: number): MenubarSubscriptionInput | null {
   const view = parseProviderShareInsights(raw);
   if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) return null;
+  const isAntigravity = isAntigravityProviderId(share.providerId, share.providerLabel);
   // Pick one whole readable account, rather than adding percentages or mixing windows.
   const candidates = view.quota.accounts.flatMap(account => {
     if (account.state !== 'ready' || account.balance) return [];
-    const week = account.windows.find(window => window.kind === 'week');
-    if (!week || (week.resetsAt !== null && week.resetsAt <= nowMs)) return [];
-    return [{ account, remaining: week.remainingPercent }];
+    const liveWeeks = account.windows.filter(
+      window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
+    );
+    const geminiWeek = isAntigravity
+      ? liveWeeks.find(window => /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? ''))
+      : undefined;
+    const week = geminiWeek ?? liveWeeks[0];
+    if (!week) return [];
+    return [{ account, remaining: week.remainingPercent, hasGemini: Boolean(geminiWeek) }];
   });
-  const best = candidates.reduce<(typeof candidates)[number] | null>((best, candidate) =>
+  const geminiCandidates = isAntigravity ? candidates.filter(candidate => candidate.hasGemini) : [];
+  const pool = geminiCandidates.length > 0 ? geminiCandidates : candidates;
+  const best = pool.reduce<(typeof candidates)[number] | null>((best, candidate) =>
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
@@ -23,7 +34,9 @@ export function sharedSubscription(share: ProviderShareReceived, raw: unknown, n
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
     windows: account.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
-      kind: window.kind, label: window.label, usedPercent: 100 - window.remainingPercent,
+      kind: window.kind, label: window.label,
+      ...(isAntigravity && window.label ? { displayLabel: window.label } : {}),
+      usedPercent: 100 - window.remainingPercent,
       resetsAtMs: window.resetsAt, windowMinutes: window.windowMinutes && window.windowMinutes > 0
         ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,
     })),
@@ -66,6 +79,7 @@ export class SharedQuotaReader {
   private pending: Promise<void> | null = null;
   private readings: SharedQuotaReading[] = [];
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastReadAtMs: number | null = null;
   constructor(private readonly deps: SharedQuotaDeps) {}
 
   private currentIdentity(): string {
@@ -124,6 +138,7 @@ export class SharedQuotaReader {
 
   private clear(): void {
     this.invalidateRead();
+    this.lastReadAtMs = null;
     this.clearReadings();
   }
 
@@ -160,6 +175,14 @@ export class SharedQuotaReader {
       this.timer = null;
       this.startRead(revision);
     }, this.deps.pollMs());
+  }
+
+  /** True when active online received shares have not been read within `maxAgeMs`. */
+  isStale(maxAgeMs: number): boolean {
+    if (!this.open || maxAgeMs <= 0) return false;
+    const hasTargets = this.deps.shares().some((share) => share.status === 'active' && share.hostOnline && share.hostCapable);
+    if (!hasTargets) return false;
+    return this.lastReadAtMs === null || Date.now() - this.lastReadAtMs >= maxAgeMs;
   }
 
   /** Resolves when the batch now being read has been published; at once when none is. */
@@ -204,6 +227,7 @@ export class SharedQuotaReader {
       }));
     }
     if (!current()) return;
+    this.lastReadAtMs = Date.now();
     this.readings = results.filter(reading => this.isCurrentReading(reading));
     this.publishReadings();
     if (!current()) return;

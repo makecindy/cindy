@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
 
+/** 账号区读到之后默认收成一行(每个账号的余量写在这一行)；这里检查的是账号列表本身，先点开。 */
+async function expandAccounts(page) {
+  await page.locator('[data-testid="subscription-accounts-summary"], [data-testid="subscription-accounts-body"]:not(.hidden)').first().waitFor({ state: 'attached' });
+  const summary = page.getByTestId('subscription-accounts-summary');
+  if (await summary.count()) await summary.first().click();
+}
+
 export default {
   name: 'provider-share-sources',
   entry: './fixture.tsx',
@@ -19,6 +26,7 @@ export default {
     'src/renderer/features/provider-share/providerShareStore': { partial: 'export const useProviderShareReceived = () => window.providerSourcesFixture.received;' },
   },
   cases: {
+    'received-note': { about: 'Edit the second received share and reopen its details with the private note saved' },
     'slow-group': { about: 'Fast member status, then the slow member, then confirmed quota exhaustion in the remote provider detail' },
     'legacy-upgrade': { about: 'Old connection IDs remain in the host snapshot, while the actual settings rail shows one OpenAI supplier and both migrated accounts' },
     'legacy-upgrade-shared': { about: 'A migrated connection with an existing share keeps its selective revocation entry even when disconnected and paused, without duplicating unshared connections' },
@@ -41,6 +49,21 @@ export default {
     await page.getByTestId('provider-share-received').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'received-note') {
+      const row = page.getByTestId('provider-share-received-row').nth(1);
+      await row.click();
+      const detail = page.getByTestId('provider-share-received-detail');
+      await detail.getByRole('button', { name: await ui.t('providerShare.manage.memberNote.add') }).click();
+      await page.getByRole('textbox', { name: await ui.t('providerShare.manage.memberNote.label') }).fill('夜间测试');
+      await ui.capture('edit-note');
+      await page.getByRole('button', { name: await ui.t('providerShare.manage.memberNote.save') }).click();
+      await row.getByText('夜间测试', { exact: true }).waitFor();
+      await page.getByTestId('provider-share-received-row').first().click();
+      await row.click();
+      await detail.getByText('夜间测试', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Private second computer', { exact: true }).count(), 0);
+      return;
+    }
     if (ui.case === 'slow-group') {
       await page.locator('[data-listed-source="fixture-host:anthropic"]').click();
       const rows = page.getByTestId('remote-provider-group-member');
@@ -58,7 +81,8 @@ export default {
     if (ui.case.startsWith('legacy-upgrade')) {
       await page.getByRole('button', { name: /^OpenAI/ }).first().click();
       const accounts = page.getByTestId('subscription-accounts');
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      await accounts.getByText('alex@example.com', { exact: true }).first().waitFor();
+      await expandAccounts(page);
       await accounts.getByText('work@example.com', { exact: true }).waitFor();
       const shared = ui.case === 'legacy-upgrade-shared';
       assert.equal(await page.getByText('Old login one', { exact: true }).count(), shared ? 1 : 0);
@@ -101,7 +125,7 @@ export default {
         await dialog.getByRole('button', { name: await ui.t('settings.providers.wizard.cancel'), exact: true }).last().click();
         await page.waitForFunction(() => window.providerSourcesFixture.subscriptionControl.commands.some(c => c.action === 'cancel'));
       } else {
-        await page.getByTestId('subscription-accounts').getByText('alex@example.com', { exact: true }).waitFor();
+        await page.getByTestId('subscription-accounts').getByText('alex@example.com', { exact: true }).first().waitFor();
       }
       await dialog.waitFor({ state: 'hidden' });
       assert.equal(await page.evaluate(() => window.providerSourcesFixture.snapshot.providers.filter(p => p.id.startsWith('openai')).length), 1);
@@ -110,7 +134,8 @@ export default {
     }
     if (ui.case === 'subscription-pool') {
       const accounts = page.getByTestId('subscription-accounts');
-      await accounts.getByText('alex@example.com', { exact: true }).waitFor();
+      await accounts.getByText('alex@example.com', { exact: true }).first().waitFor();
+      await expandAccounts(page);
       assert.equal(await accounts.getByText('work@example.com', { exact: true }).count(), 1);
       assert.equal(await accounts.getByRole('switch').count(), 2);
       // Each account shows every window of its own quota once; no provider-level copy repeats one account.

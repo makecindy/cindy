@@ -241,7 +241,7 @@ describe('directory HTML preview', () => {
     expect((await load('/other.txt')).status).toBe(404);
     expect(read).not.toHaveBeenCalled();
   });
-  it('keeps Windows remote roots separate from the controller OS and confines SSH', () => {
+  it('keeps Windows remote roots separate from the controller OS and supports POSIX SSH outside workdir', () => {
     expect(
       previewLocation({
         origin: { kind: 'device', deviceId: 'device' },
@@ -249,13 +249,20 @@ describe('directory HTML preview', () => {
         absPath: 'C:\\repo\\out\\index.html',
       }),
     ).toEqual({ root: 'C:\\repo\\out', entry: 'index.html' });
-    expect(() =>
+    expect(
       previewLocation({
         origin: { kind: 'ssh', remoteHostId: 'ssh' },
         workdir: '/repo',
         absPath: '/outside/index.html',
       }),
-    ).toThrow('OUTSIDE_WORKDIR');
+    ).toEqual({ root: '/outside', entry: 'index.html' });
+    expect(() =>
+      previewLocation({
+        origin: { kind: 'ssh', remoteHostId: 'ssh' },
+        workdir: '/repo',
+        absPath: 'C:\\outside\\index.html',
+      }),
+    ).toThrow('BAD_ARGS');
   });
 });
 

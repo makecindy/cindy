@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  askQuestionOptions,
   splitQuestionReferences,
+  answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
+  placeAnsweredAsyncQuestionsAtReplies,
+  parseAsyncQuestionReplyWireText,
   withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
   buildAskQuestionReviewPresentation,
+  buildAskUserFollowUpIndex,
   buildAskUserQuestionDecision,
+  classifyAskUserCard,
+  findAskQuestionContextTarget,
+  normalizeAndStampAskUserDecision,
+  parseAskUserFollowUpClientId,
   buildIssueConfirmDecision,
   buildIssueConfirmDecisionSummary,
   buildIssueConfirmReviewPresentation,
@@ -31,6 +40,7 @@ import {
   pendingInteractionsBlockRemoteComposer,
   isFreeTextAskOptionLabel,
   normalizeAskQuestions,
+  parseRecommendedOptionLabel,
   normalizeIssueConfirm,
   permissionRiskSummary,
   permissionTitle,
@@ -52,6 +62,58 @@ it('restores the composer for collapsed questions while another approval still b
 });
 
 describe('interaction shared model', () => {
+  // P3-3: labels used to be rendered verbatim. Exercise the public display parser,
+  // including literal code and prose that must never turn into a recommendation. Tier: unit.
+  it.each<[string, string, boolean]>([
+    ['Recommended: Use SQLite', 'Use SQLite', true],
+    ['推薦：採用甲案', '採用甲案', true],
+    ['(Recommended) Phase 1 完整对齐（推荐）：域名迁移', 'Phase 1 完整对齐：域名迁移', true],
+    ['[推荐] 使用补丁', '使用补丁', true],
+    ['保留现状(推荐)', '保留现状', true],
+    ['保留現狀（推薦）', '保留現狀', true],
+    ['Keep — Recommended', 'Keep', true],
+    ['Use (Recommended: custom (local) mode)', 'Use (custom (local) mode)', true],
+    ['Missing (Recommended, close with `)`', 'Missing (Recommended, close with `)`', false],
+    ['Small[recommended]diff', 'Small diff', true],
+    ['Alt + 1..9（推荐，改动最小）', 'Alt + 1..9（改动最小）', true],
+    ['Patch (Recommended — minimal diff)', 'Patch (minimal diff)', true],
+    ['Use (Recommended, keep `a  (Recommended).ts`)', 'Use (keep `a  (Recommended).ts`)', true],
+    ['Keep `draft (Recommended).md` and `（推荐）`', 'Keep `draft (Recommended).md` and `（推荐）`', false],
+    ['``keep ` (Recommended)   intact`` [Recommended]', '``keep ` (Recommended)   intact``', true],
+    ['Recommended practices', 'Recommended practices', false],
+    ['recommended-config.json', 'recommended-config.json', false],
+    ['不推荐自动重启', '不推荐自动重启', false],
+    ['  [Recommended]  ', '  [Recommended]  ', true],
+    ['(not recommended)', '(not recommended)', false],
+  ])('projects %s to its display label', (raw, displayLabel, recommended) => {
+    expect(parseRecommendedOptionLabel(raw)).toEqual({ displayLabel, recommended });
+  });
+
+  it('honors an explicit recommendation on an otherwise literal option', () => {
+    const raw = ' Keep `(Recommended)` ';
+    const questions = normalizeAskQuestions([{ question: 'Keep?', options: [{ label: raw, recommended: true }] }]);
+    const [option] = questions[0].options!;
+    expect(parseRecommendedOptionLabel(option.label, option.recommended)).toEqual({
+      displayLabel: raw, recommended: true,
+    });
+    expect(formatAsyncQuestionSupplement(questions, { 'Keep?': raw })).toBe(`> Keep?\n\n${raw}`);
+  });
+
+  // P3-3: a literal JSON answer in single-select history must not be decoded and
+  // mistaken for a selected recommendation. Keep support for choice + note. Tier: unit.
+  it('distinguishes a JSON label and typed JSON from an encoded choice with a note', () => {
+    const label = '["1"] (Recommended)';
+    const jsonLabel = '["2"]';
+    const question = { question: 'Choose?', options: [{ label }, { label: jsonLabel }] };
+    const items = (answer: string) => classifyAskUserCard({
+      questions: [question], answers: { 'Choose?': answer },
+    }).items[0].answerItems;
+    expect(items(jsonLabel)).toEqual([jsonLabel]);
+    const custom = JSON.stringify([label]);
+    expect(items(custom)).toEqual([custom]);
+    expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.
@@ -139,6 +201,32 @@ describe('interaction shared model', () => {
       .toBe('> Q?\n\nA');
     const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+    expect(parseAsyncQuestionReplyWireText(unreadable)).toBeNull();
+    expect(parseAsyncQuestionReplyWireText('> Q?\n\nA')).toBeNull();
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers)))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers, { late: true })))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([{ question: 'Q?' }], { 'Q?': 'A' }, { late: true })))
+      .toEqual({ displayText: '> Q?\n\nA', hasAuthoredAnswer: true, isNativeFormat: false });
+  });
+
+  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
+  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
+  it('formats pure-image async answers with question context and no fabricated path text', () => {
+    const plain = { question: 'Which layout looks right?' };
+    const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
+    expect(formatAsyncQuestionSupplement([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    expect(formatAsyncQuestionReplyDisplay([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    const nativePure = formatAsyncQuestionSupplement([native], {}, { late: true, hasAttachments: true });
+    expect(nativePure).toContain('<send_user_message_question_reply>');
+    expect(nativePure).toContain('"answer":""');
+    expect(nativePure).toContain('<cindy_question_context>');
+    expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
+    expect(parseAsyncQuestionReplyWireText(nativePure))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([plain], {}, { late: true, hasAttachments: true })))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -538,14 +626,19 @@ describe('interaction shared model', () => {
         header: '选择',
         multiSelect: true,
         options: [
-          { label: 'React Native', description: '原生端' },
-          { label: 'Expo' },
+          { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+          { label: 'Expo', preview: '   \n  ' },
         ],
       },
       { question: 123 },
     ]);
 
     expect(questions).toHaveLength(1);
+    expect(questions[0].options).toEqual([
+      { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+      { label: 'Expo' },
+    ]);
+    expect(askQuestionOptions(questions[0])).toEqual(questions[0].options);
     const answer = encodeMultiSelectAnswer(
       questions[0].options ?? [],
       new Set(['Expo']),
@@ -787,7 +880,7 @@ describe('interaction shared model', () => {
     ]);
   });
 
-  it('normalizes issue confirmation and builds bridge-compatible decisions', () => {
+  it.each(['Claude Code', 'ACP'])('normalizes issue confirmation for %s and builds bridge-compatible decisions', (harness) => {
     const payload = normalizeIssueConfirm({
       kind: 'issue_confirm',
       requestId: 'i1',
@@ -796,7 +889,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: ' custom\nmodel ',
       },
     });
@@ -807,7 +900,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: 'custom model',
       },
     });
@@ -852,6 +945,17 @@ describe('interaction shared model', () => {
     expect(remoteInteractionHandling(feedback)).toBe('resolvable');
     expect(pendingInteractionsBlockRemoteComposer([feedback])).toBe(false);
     expect(pendingInteractionsBlockRemoteComposer([feedback,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
+
+    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
+    const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
+    const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
+    expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
+    expect(remoteInteractionHandling(legacyGrant)).toBe('desktop-only');
+    expect(interactionBlocksRemoteComposer(remoteGrant)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant,
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
   });
@@ -1095,5 +1199,244 @@ describe('interaction shared model', () => {
       stepCount: 0,
       terminal: false,
     });
+  });
+
+  // Unit regression (async question reply parsing & relocation):
+  // Root cause: async requestIds contain colons (e.g. async-question:<uuid>:0), so parsing
+  // question-reply:answered:<requestId>:<digest> must split at the last colon; relocation
+  // moves only paired answered ask_user rows (or optimistic async tails) while leaving sync
+  // questions and unmatched rows untouched.
+  it('parses colon-bearing async requestIds and places answered async questions after their replies', () => {
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:async-question:abc-1:0:deadbeef')).toBe('async-question:abc-1:0');
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:q1:digest')).toBe('q1');
+    expect(answeredAsyncQuestionRequestId('question-reply:q1:digest')).toBeNull();
+    expect(answeredAsyncQuestionRequestId('user-1')).toBeNull();
+
+    type Row = { id: string; role: 'user' | 'ask' | 'assistant'; reqId?: string; optimisticTail?: boolean };
+    const rows: Row[] = [
+      { id: 'u1', role: 'user' },
+      { id: 'ask-async', role: 'ask', reqId: 'async-question:abc-1:0' },
+      { id: 'ask-sync', role: 'ask', reqId: 'sync-1' },
+      { id: 'proposal', role: 'assistant' },
+      { id: 'question-reply:answered:async-question:abc-1:0:deadbeef', role: 'user' },
+      { id: 'final', role: 'assistant' },
+    ];
+    const placed = placeAnsweredAsyncQuestionsAtReplies(rows, (row) => {
+      if (row.role === 'ask' && row.reqId) return { kind: 'answered-ask', requestId: row.reqId, optimisticTail: row.optimisticTail };
+      if (row.role === 'user') {
+        const reqId = answeredAsyncQuestionRequestId(row.id);
+        return reqId ? { kind: 'answer-reply', requestId: reqId } : null;
+      }
+      return null;
+    });
+    expect(placed.map((row) => row.id)).toEqual([
+      'u1',
+      'ask-sync',
+      'proposal',
+      'question-reply:answered:async-question:abc-1:0:deadbeef',
+      'ask-async',
+      'final',
+    ]);
+  });
+
+  // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.
+  // Entry: classifyAskUserCard (single source of truth for Desktop and Mobile history cards).
+  // Minimum: 4-question partial card, explicit skip, legacy "", empty close, withdrawal, collaborator; tier: unit.
+  it('classifies answered, partial, skipped, unanswered, withdrawn, and collaborator states accurately', () => {
+    const fourQuestions = [
+      { id: 'q1', question: 'Q1?' },
+      { id: 'q2', question: 'Q2?' },
+      { id: 'q3', question: 'Q3?' },
+      { id: 'q4', question: 'Q4?' },
+    ];
+    const partial = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions,
+      answers: { q1: 'A' },
+      answeredBy: { kind: 'shared_member', displayName: 'Alice' },
+    });
+    expect(partial.kind).toBe('partial');
+    expect(partial.answeredCount).toBe(1);
+    expect(partial.unansweredCount).toBe(3);
+    expect(partial.skippedCount).toBe(0);
+    expect(partial.canFollowUp).toBe(true);
+    expect(partial.answeredBy).toEqual({ kind: 'shared_member', displayName: 'Alice' });
+    expect(partial.items.map((item) => item.status)).toEqual([
+      'answered',
+      'unanswered',
+      'unanswered',
+      'unanswered',
+    ]);
+    expect(partial.unansweredQuestions.map((q) => q.id)).toEqual(['q2', 'q3', 'q4']);
+
+    const explicitSkip = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions.slice(0, 2),
+      answers: { q1: 'A' },
+      skippedKeys: ['q2'],
+    });
+    expect(explicitSkip.kind).toBe('answered');
+    expect(explicitSkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+    expect(explicitSkip.canFollowUp).toBe(false);
+
+    const legacySkip = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Deploy?' }, { question: 'Notify?' }],
+      answers: { 'Deploy?': 'yes', 'Notify?': '' },
+    });
+    expect(legacySkip.kind).toBe('answered');
+    expect(legacySkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+
+    const emptyClose = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Pick one?' }],
+      answers: {},
+    });
+    expect(emptyClose.kind).toBe('unanswered');
+    expect(emptyClose.items[0]?.status).toBe('unanswered');
+    expect(emptyClose.canFollowUp).toBe(true);
+
+    const withdrawn = classifyAskUserCard({
+      status: 'cancelled',
+      questions: [{ question: 'Logged in?' }],
+      withdrawalReason: 'Already verified in logs',
+    });
+    expect(withdrawn.kind).toBe('withdrawn');
+    expect(withdrawn.items[0]?.status).toBe('withdrawn');
+    expect(withdrawn.canFollowUp).toBe(false);
+  });
+
+  // Regression: PR #12995 option preview must stay intact, responder attribution must strip
+  // client-forged answeredBy, follow-up detection must handle colons in requestId while rejecting
+  // the keyless 'history' fallback, and context jump links must target same-turn or explicitly
+  // referenced images without crossing turns into unrelated screenshots.
+  // Entry: normalizeAskQuestions + normalizeAndStampAskUserDecision + buildAskUserFollowUpIndex + findAskQuestionContextTarget; tier: unit.
+  it('preserves option preview, stamps verified responders, indexes follow-ups, and resolves lightweight context jump targets', () => {
+    const normalized = normalizeAskQuestions([
+      {
+        question: 'Select layout',
+        options: [{ label: 'A', preview: '  +---+\n  | A |\n  +---+' }],
+      },
+    ]);
+    expect(normalized[0]?.options?.[0]?.preview).toBe('  +---+\n  | A |\n  +---+');
+
+    // Responder spoofing stripped & empty {} marked dismissed.
+    const stamped = normalizeAndStampAskUserDecision(
+      {
+        kind: 'ask_user_question',
+        answers: { q1: 'A' },
+        answeredBy: { kind: 'owner', displayName: 'Spoof' },
+      },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+    );
+    expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
+    expect(stamped.dismissed).toBeUndefined();
+
+    const emptyClose = normalizeAndStampAskUserDecision(
+      { kind: 'ask_user_question', answers: {} },
+      { isSharedTaskActive: true },
+    );
+    expect(emptyClose.dismissed).toBe(true);
+    expect(emptyClose.answeredBy).toBeUndefined();
+
+    // Follow-up clientId parsing handles colons in requestId and excludes keyless 'history'.
+    expect(parseAskUserFollowUpClientId('question-reply:followup:async-question:abc-123:0:deadbeef')).toBe(
+      'async-question:abc-123:0',
+    );
+    expect(parseAskUserFollowUpClientId('question-reply:followup:history:deadbeef')).toBeNull();
+
+    const followUps = buildAskUserFollowUpIndex(
+      [{ role: 'user', clientId: 'question-reply:followup:async-question:abc:0:1111' }],
+      ['question-reply:followup:async-question:abc:1:2222', 'question-reply:followup:history:3333'],
+    );
+    expect(followUps.get('async-question:abc:0')).toEqual({
+      status: 'sent',
+      clientId: 'question-reply:followup:async-question:abc:0:1111',
+    });
+    expect(followUps.get('async-question:abc:1')).toEqual({
+      status: 'sending',
+      clientId: 'question-reply:followup:async-question:abc:1:2222',
+    });
+    expect(followUps.has('history')).toBe(false);
+
+    // Lightweight jump targets: paired tool_result -> tool_use image in same turn, explicit
+    // filename across turns, never crossing user boundary for plain text questions, and pending scrolled context.
+    const blobA = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    const timeline = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'tu-old', role: 'tool_use', toolUseId: 'call-old' },
+      { clientId: 'tr-old', role: 'tool_result', toolUseId: 'call-old', hasImage: true, imageRefs: ['old-cover.png'] },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-text', role: 'assistant', text: 'Let us pick a database.' },
+      { clientId: 'ask-text', role: 'ask_user', askUserRequestId: 'req-text' },
+      { clientId: 'u-3', role: 'user' },
+      { clientId: 'tu-new', role: 'tool_use', toolUseId: 'call-new' },
+      { clientId: 'tr-new', role: 'tool_result', toolUseId: 'call-new', hasImage: true, imageRefs: [blobA] },
+      { clientId: 'ask-img', role: 'ask_user', askUserRequestId: 'req-img' },
+      { clientId: 'u-4', role: 'user' },
+    ];
+
+    // Text question in turn 2 must NOT link back to turn 1's unrelated image.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+        isPending: false,
+      }),
+    ).toBeNull();
+
+    // Pending text question with newer messages after it offers a scrolled-context jump link.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'asst-text', kind: 'context' });
+
+    // Same-turn tool_result image links to its paired tool_use clientId.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-img',
+        requestId: 'req-img',
+        questions: [{ question: 'Which cover do you prefer?' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'tu-new', kind: 'image' });
+
+    // Explicit filename reference can jump directly to an earlier session turn's image message.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Should we reuse old-cover.png?' }],
+        isPending: false,
+      }),
+    ).toEqual({ clientId: 'tu-old', kind: 'image' });
+  });
+
+  // CodeQL #578/#579: the context jump must still recognize Markdown destinations
+  // that filename and managed-URL detection cannot see. Simplifying the regex
+  // dropped ![](preview(v2)). Entry: findAskQuestionContextTarget (unit, 1.25s file run).
+  it.each([
+    ['plain', '![](https://example.test/preview)'],
+    ['parentheses', '![](https://example.test/preview(v2))'],
+    ['angle brackets', '![](<https://example.test/preview (v2)>)'],
+    ['multiline label', '![first\nsecond](https://example.test/preview)'],
+    ['after an incomplete destination', '![unfinished](\n![](https://example.test/preview)'],
+  ])('resolves Markdown image context: %s', (_, markdown) => {
+    const assistant = { role: 'assistant', clientId: 'preview', text: markdown };
+    const question = { role: 'ask_user', clientId: 'ask' };
+    const target = { clientId: 'preview', kind: 'image' };
+
+    expect(findAskQuestionContextTarget([assistant, question], {
+      messageClientId: 'ask',
+    })).toEqual(target);
+    expect(findAskQuestionContextTarget([assistant, { role: 'user' }, question], {
+      messageClientId: 'ask',
+      questions: [{ question: markdown }],
+    })).toEqual(target);
   });
 });

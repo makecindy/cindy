@@ -6,7 +6,10 @@
 import { isLocalePreference, LOCALE_STORAGE_KEY } from '../../../shared/locale';
 import { writeStoredLocale } from '@/lib/localePreference';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { isPortableRendererPrefKey } from '../../../shared/setupMigration';
+import {
+  isPortableRendererPrefKey,
+  type SetupMigrationRendererPrefsItem,
+} from '../../../shared/setupMigration';
 
 const MAX_VALUE_LENGTH = 32 * 1024;
 const USER_PROMPT_KEY_PREFIX = 'userPrompt.value.';
@@ -59,4 +62,42 @@ export async function applyPortableRendererPrefs(
   }
   if (isLocalePreference(language) && await writeStoredLocale(language, storage, true)) changed += 1;
   return changed;
+}
+
+/**
+ * Compares the source computer's portable interface preferences against this window's storage:
+ * unset keys will be applied; already-set keys are kept (and counted separately when identical).
+ */
+export function diffPortableRendererPrefs(
+  values: Record<string, string>,
+  storage: Storage = window.localStorage,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): { applyCount: number; keptCount: number; sameCount: number } {
+  let applyCount = 0;
+  let keptCount = 0;
+  let sameCount = 0;
+  for (const [key, value] of Object.entries(values)) {
+    if (!isMovablePrefKey(key, ownerId) || typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) continue;
+    const current = storage.getItem(key);
+    if (current === null) {
+      applyCount += 1;
+    } else if (current === value) {
+      sameCount += 1;
+    } else {
+      keptCount += 1;
+    }
+  }
+  return { applyCount, keptCount, sameCount };
+}
+
+/** Refines Main's `rendererPrefs` plan item against this window's localStorage before review. */
+export function resolveRendererPrefsItem(
+  item: SetupMigrationRendererPrefsItem,
+  storage: Storage = window.localStorage,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): SetupMigrationRendererPrefsItem {
+  if (item.state !== 'ready') return item;
+  const { applyCount, keptCount } = diffPortableRendererPrefs(item.values, storage, ownerId);
+  const state = applyCount > 0 ? 'ready' : keptCount > 0 ? 'kept' : 'present';
+  return state === item.state ? item : { ...item, state };
 }

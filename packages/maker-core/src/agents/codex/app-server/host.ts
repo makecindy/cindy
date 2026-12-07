@@ -26,7 +26,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
 import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
@@ -283,6 +283,8 @@ export interface ThreadSubscription {
 }
 
 export interface AppServerHostOptions {
+  /** Prepare the catalog immediately before each concrete local launch. */
+  prepareNativeRequestCatalog?: () => Promise<CodexNativeRequestCatalog>;
   /** Applied before the host becomes ready, and reapplied after every transport restart. */
   externalAuth?: CodexExternalAuth;
   /** Required for every cross-home runtime, including gateway-only routes. */
@@ -292,7 +294,7 @@ export interface AppServerHostOptions {
    * 本地 codex 用 `createStdioTransport({binaryPath, cwd, env, extraArgs})`,
    * 远端 codex 用 `createSshDaemonTransport({remoteHost, ...})` (P2)。
    */
-  createTransport: (modelProvider?: string) => Transport;
+  createTransport: (modelProvider?: string, catalogArgs?: string[]) => Transport;
   /** Local proxy hosts can align the process default with their task's provider. */
   supportsModelProviderSelection?: boolean;
   defaultModelProviderId?: string;
@@ -413,6 +415,7 @@ export class AppServerHost {
   /** 同次 ensureStarted 并发调用共享一个 init Promise (避免重复 spawn)。 */
   private startPromise: Promise<InitializeResponse> | null = null;
   private modelProvider: string | undefined;
+  private nativeRequestCatalog?: { client: AppServerClient; catalog: CodexNativeRequestCatalog };
   private nativeInitializationEpoch = 0;
 
   private readonly subscribers = new Map<string, ThreadEventHandlers>();
@@ -474,6 +477,12 @@ export class AppServerHost {
 
   isCodexProxyActive(): boolean {
     return this.opts.codexProxyActive === true;
+  }
+
+  getNativeRequestCatalog(): CodexNativeRequestCatalog {
+    const binding = this.nativeRequestCatalog;
+    return binding && binding.client === this.client && !this.shuttingDown
+      ? binding.catalog : { kind: 'unconfirmed' };
   }
 
   getDefaultModelProviderId(): string | undefined {
@@ -740,8 +749,11 @@ export class AppServerHost {
     nativeAttempt = 0,
     nativeEpoch = this.nativeInitializationEpoch,
   ): Promise<InitializeResponse> {
+    let catalog: CodexNativeRequestCatalog = { kind: 'unconfirmed' };
     const client = new AppServerClient({
-      createTransport: () => this.opts.createTransport(this.modelProvider),
+      createTransport: () => catalog.kind === 'pinned'
+        ? this.opts.createTransport(this.modelProvider, catalog.extraArgs)
+        : this.opts.createTransport(this.modelProvider),
       logger: this.opts.logger,
       onTransportError: (err) => {
         // Keep the shared startPromise while recovering this one pre-protocol
@@ -760,6 +772,7 @@ export class AppServerHost {
       captureCredentialGeneration: this.opts.captureCredentialGeneration,
     });
     this.client = client;
+    this.nativeRequestCatalog = undefined;
 
     if (this.externalAuth) {
       client.setRequestHandler(CODEX_EXTERNAL_AUTH_REFRESH, async (params) => {
@@ -941,6 +954,17 @@ export class AppServerHost {
       }
     });
 
+    if (this.opts.prepareNativeRequestCatalog) {
+      try {
+        catalog = await this.opts.prepareNativeRequestCatalog() ?? { kind: 'unconfirmed' };
+      } catch {
+        // Catalog evidence is optional for ordinary native startup.
+      }
+      if (this.client !== client || this.retired || this.shuttingDown) {
+        throw new Error('Codex catalog preparation finished after app-server shutdown');
+      }
+    }
+
     // start() = create transport + wire onLine/onStderr/onClose. 必须在所有
     // onNotification/setRequestHandler 之后, 在 initialize() 之前。等价于原版
     // 的 client.spawnProcess()。
@@ -977,6 +1001,22 @@ export class AppServerHost {
         throw new Error('Codex account authentication host has retired');
       }
     }
+    if (catalog.kind !== 'unconfirmed') {
+      try {
+        // Check native configuration once at startup. A later config/read
+        // cannot turn missing launch evidence into an attested default.
+        const { config } = await client.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false }, { timeoutMs: 5_000 },
+        );
+        const expectedPath = catalog.kind === 'pinned' ? catalog.catalogPath : null;
+        if (config?.model_catalog_json === expectedPath
+          && this.client === client && !this.shuttingDown && !this.retired) {
+          this.nativeRequestCatalog = { client, catalog };
+        }
+      } catch {
+        // Leave the startup catalog unconfirmed.
+      }
+    }
     this.logger.info('shared app-server up', {
       userAgent: resp.userAgent,
       codexHome: resp.codexHome,
@@ -997,7 +1037,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -1006,8 +1046,8 @@ export class AppServerHost {
       this.beginThreadOwnerAcquisition(owner);
       let dispatched = false;
       try {
-        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: () => {
-          opts?.beforeDispatch?.();
+        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: process => {
+          opts?.beforeDispatch?.(process);
           this.beginThreadOwnerAcquisition(owner);
           dispatched = true;
         } });
@@ -1039,8 +1079,8 @@ export class AppServerHost {
       const remaining = opts?.timeoutMs == null ? undefined : opts.timeoutMs - (Date.now() - beganAt);
       if (remaining !== undefined && remaining <= 0) throw new Error('Codex thread cleanup consumed the resume timeout budget');
       claim.phase = 'pending';
-      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: () => {
-        opts?.beforeDispatch?.();
+      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: process => {
+        opts?.beforeDispatch?.(process);
         if (this.threadResumeOwners.get(threadId) !== claim) throw new Error('Codex thread resume was superseded before dispatch');
         this.beginThreadOwnerAcquisition(claim.owner);
         dispatched = true;
@@ -1074,7 +1114,7 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; extendWhileProgress?: RequestProgressDeadline },
   ): Promise<R> {
     // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 (远端 daemon
     // bootstrap 挂死 / SSH 通道无响应) — 调用方显式给 timeoutMs 时同样给它
@@ -1109,16 +1149,18 @@ export class AppServerHost {
       if (remaining <= 0) {
         throw new Error(`app-server startup (for ${method}) consumed the entire ${opts.timeoutMs}ms timeout budget`);
       }
-      if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-      opts?.beforeDispatch?.();
-      if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
-      return this.client.request<R>(method, params, { ...opts, timeoutMs: remaining });
+      const client = this.client;
+      if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+      opts?.beforeDispatch?.(client);
+      if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
+      return client.request<R>(method, params, { ...opts, timeoutMs: remaining });
     }
     await started;
-    if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
-    opts?.beforeDispatch?.();
-    if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
-    return this.client.request<R>(method, params, opts);
+    const client = this.client;
+    if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+    opts?.beforeDispatch?.(client);
+    if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
+    return client.request<R>(method, params, opts);
   }
 
   /** Release one thread's live runtime without archiving or deleting its history. */

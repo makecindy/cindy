@@ -18,12 +18,15 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  probeWaitingHostConnectivity,
+  readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
   isSessionInTurn,
   ensureGoalInputReady,
   isGoalInputBlocked,
   resolveSessionRuntimeRoute,
   stopActiveGoalTurnForClear,
+  tryGoalModelGroupRecovery,
 } from '../maker-ipc/register.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { createMessage } from '../localDb/ipc/messages.js';
@@ -41,6 +44,8 @@ import { createMakerStartupGate } from '../maker-host/startup-gate.js';
 import { readTurnUsageResetAt } from './usageLimit.js';
 import { restoreSessionForGoal } from './sessionRestore.js';
 import { GoalStorage, type GoalDrizzleDb } from './storage';
+import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
+import { onUiSessionIntervention } from '../maker-ipc/uiContinuationSignal.js';
 import type { GoalStatusUpdate, SessionLike } from './types';
 
 export interface StartGoalControllerDeps {
@@ -72,6 +77,8 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
     storage,
+    pendingHandoff: agentHandoffPending,
+    onIntervention: onUiSessionIntervention,
     // 插件引擎任务同样能设目标(2026-11-25)：每轮按与用户发送相同的路径交给它自己的引擎。
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
     // 确保会话活着:已活直接返回;未活按存档 SessionMeta resume(spawn agent),
@@ -164,9 +171,17 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       // 那台的独立账号本机目录认不出(上面判不出订阅家族)时也到这里,同样不读。
       // SSH 沿用原有的网关预算回落。
       if (row?.agentDeviceId && !row.remoteHostId) return null;
-      const subscription = await readAccountUsageLimit(agentKind, providerId, modelId).catch(
-        () => null,
-      );
+      const subscription = await (async () => {
+        if (family === 'claude' || family === 'codex') {
+          const pooled = await readLocalSubscriptionTaskUsageLimit(
+            family,
+            { sessionId, nativeSessionId: row?.sdkSessionId, providerId, agentKind, modelId },
+            { fresh: turnError !== undefined },
+          );
+          if (pooled !== undefined) return pooled;
+        }
+        return readAccountUsageLimit(agentKind, providerId, modelId);
+      })().catch(() => null);
       if (subscription !== undefined) return subscription;
       // 非订阅的 Claude Code 会话(Cindy 网关):读 LiteLLM 预算周期。
       if (agentKind === 'claude-code') {
@@ -182,6 +197,8 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     },
     // usageLimited 到点自动续跑时,落一条"用量已恢复,继续目标"提示(渲染成 system card)。
     isSessionShared: (sessionId) => isSessionSharedTaskActive(sessionId),
+    tryModelGroupRecovery: (sessionId, signals) => tryGoalModelGroupRecovery(sessionId, signals),
+    probeConnectivity: probeWaitingHostConnectivity,
     persistGoalNotice: async (sessionId, kind) => {
       await createMessage(sessionId, {
         clientId: randomUUID(),
@@ -213,6 +230,11 @@ export async function waitForGoalController(): Promise<GoalController | null> {
   const ready = await _controllerReady.wait(30_000);
   if (generation !== _teardownGeneration) throw new GoalControllerDisposedError();
   return ready ? _controller : null;
+}
+
+/** Wake network-waiting Goals immediately when connectivity recovers. */
+export function notifyGoalConnectivityRecovered(): void {
+  void _controller?.notifyConnectivityRecovered().catch(() => undefined);
 }
 
 /** 切账号 / 登出时调(与 resetScheduler 对齐;当前 bootstrap 不联动)。 */

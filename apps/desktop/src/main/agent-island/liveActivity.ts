@@ -229,6 +229,7 @@ export class AgentIslandLiveActivity {
   private readonly deps: AgentIslandLiveActivityDeps;
   private native: NativeAgentActivity | null | undefined;
   private enabled = true;
+  private suppressed = false;
   private desired: AgentIslandLiveActivityState | null = null;
   /** What ActivityKit shows now; `undefined` until the first native call. */
   private applied: AgentIslandLiveActivityState | null | undefined;
@@ -264,6 +265,28 @@ export class AgentIslandLiveActivity {
     this.schedule();
   }
 
+  /**
+   * Suppresses the Live Activity while a local privacy screen covers this Mac
+   * so Cindy's own task status and alert pop-ups never show above the cover.
+   * Ends any running Live Activity immediately and resumes syncing once lifted.
+   */
+  setSuppressed(suppressed: boolean): void {
+    if (this.suppressed === suppressed) return;
+    this.suppressed = suppressed;
+    if (suppressed) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      if (this.loadNative() && (this.active || this.applied === undefined)) {
+        this.flush();
+      }
+      return;
+    }
+    this.retryAfter = 0;
+    this.schedule();
+  }
+
   sync(state: AgentIslandLiveActivityState | null): void {
     if (sameState(this.desired, state)) return;
     this.desired = state;
@@ -278,7 +301,7 @@ export class AgentIslandLiveActivity {
    */
   ownsAlerts(): boolean {
     const native = this.loadNative();
-    if (!native || !this.enabled || this.startBlocked) return false;
+    if (!native || !this.enabled || this.suppressed || this.startBlocked) return false;
     const now = this.deps.now();
     if (now - this.systemCheckedAt >= SYSTEM_STATUS_TTL_MS) {
       this.systemCheckedAt = now;
@@ -295,7 +318,7 @@ export class AgentIslandLiveActivity {
 
   /** A Cindy window became visible: a start refused for `visibility` can succeed now. */
   notifyWindowVisible(): void {
-    if (this.active || this.retryAfter === 0) return;
+    if (this.active || this.suppressed || this.retryAfter === 0) return;
     this.retryAfter = 0;
     // Replace the pending back-off timer so the retry happens now.
     if (this.timer) clearTimeout(this.timer);
@@ -312,7 +335,7 @@ export class AgentIslandLiveActivity {
   }
 
   private target(): AgentIslandLiveActivityState | null {
-    return this.enabled ? this.desired : null;
+    return this.enabled && !this.suppressed ? this.desired : null;
   }
 
   private loadNative(): NativeAgentActivity | null {

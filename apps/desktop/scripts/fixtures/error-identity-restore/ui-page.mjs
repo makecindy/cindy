@@ -14,6 +14,9 @@ export default {
   cases: {
     default: { about: 'Snapshot-only restore with a later system row and an unrelated historical error' },
     narrow: { about: 'Same restore at 320 px', viewport: { width: 320, height: 640 } },
+    'engine-retry': { about: 'Unknown engine retry with and without a reported count', data: { engineRetry: true }, viewport: { width: 320, height: 160 } },
+    'routed-capacity': { about: 'Capacity retries, smart route takeover and final recovery actions at 320 px', data: { routedCapacity: true }, viewport: { width: 320, height: 220 } },
+    'automatic-reconnect': { about: 'A scheduled continuation shows its own attempt count after the model connection times out', data: { autoResume: true }, viewport: { width: 360, height: 200 } },
     terminal: { about: '#10744: zero assistant output, reconnect timeout, then a restored-location card', data: { terminal: true } },
     'terminal-dismiss': { about: 'Dismissed timeout stays dismissed across later location records', data: { terminal: true, action: 'dismiss' } },
     'terminal-retry': { about: 'Accepted recovery input retires the old timeout banner', data: { terminal: true, action: 'retry' } },
@@ -23,12 +26,58 @@ export default {
     'terminal-pending': { about: 'A queued continuation hides the recovery banner, not the historical failure', data: { terminal: true, mode: 'pending' } },
   },
   async ready(page) {
-    await page.getByTestId('tail-error').or(page.getByTestId('restore')).waitFor();
+    await page.getByTestId('tail-error').or(page.getByTestId('restore')).or(page.getByTestId('auto-resume')).waitFor();
   },
   async check(page, ui) {
+    if (ui.data.engineRetry) {
+      const subject = page.getByTestId('auto-resume');
+      if (ui.role === 'after') {
+        await subject.getByText(await ui.t('chat.routeRecovery.retrying'), { exact: true }).waitFor();
+      }
+      await ui.capture('uncounted-retry');
+      await page.getByTestId('counted').click();
+      if (ui.role === 'after') {
+        await subject.getByText(`${await ui.t('chat.routeRecovery.retrying')} · 2/3`, { exact: true }).waitFor();
+      }
+      await ui.capture('counted-retry');
+      return;
+    }
+    if (ui.data.routedCapacity) {
+      const subject = page.getByTestId('auto-resume');
+      const retry = subject.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true });
+      if (ui.role === 'after') {
+        await subject.getByRole('status').getByText(await ui.t('chat.errorBanner.overloadRetryingNoCountWithProvider', { provider: 'OpenAI' })).waitFor();
+        assert.equal(await retry.count(), 0);
+      }
+      await ui.capture('native-retry');
+      await page.getByTestId('same-source').click();
+      if (ui.role === 'after') {
+        await subject.getByText(`${await ui.t('chat.routeRecovery.retryCurrentSource')} · 1/2`, { exact: true }).waitFor();
+      }
+      await ui.capture('retry-current-source');
+      await page.getByTestId('switch').click();
+      if (ui.role === 'after') {
+        await subject.getByText(await ui.t('chat.routeRecovery.tryAnotherSource'), { exact: true }).waitFor();
+      }
+      await ui.capture('trying-another-source');
+      await page.getByTestId('continued').click();
+      await subject.getByText(await ui.t('chat.systemCard.autoResume.agentSwitch.overload', { from: 'Model A', to: 'Model B' }), { exact: true }).waitFor();
+      await ui.capture('continued-on-another-source');
+      await page.getByTestId('failed').click();
+      await retry.waitFor();
+      assert.equal(await subject.getByRole('status').count(), 0);
+      await ui.capture('capacity-exhausted');
+      return;
+    }
+    if (ui.data.autoResume) {
+      const card = page.getByTestId('auto-resume');
+      await card.getByText(await ui.t('chat.systemCard.autoResumePending.continuingWithProgress', { attempt: 1, total: 5 })).waitFor();
+      await card.getByText(await ui.t('logic.errors.codexReconnectStalled')).waitFor();
+      return;
+    }
     if (ui.data.terminal) {
       const banner = page.getByTestId('tail-error');
-      const timeout = await ui.t('logic.errors.upstreamResponseIdleTimeout');
+      const timeout = await ui.t('logic.errors.codexReconnectStalled');
       if (['readonly', 'standalone', 'pending'].includes(ui.data.mode)) {
         const historyError = page.locator('[data-message-client-id="timeout"]');
         await historyError.getByText(timeout, { exact: true }).waitFor();
@@ -40,7 +89,7 @@ export default {
       await banner.getByText(timeout, { exact: true }).waitFor();
       assert.equal(await page.getByText(timeout, { exact: true }).count(), 1, 'the timeout must have one actionable owner');
       assert.equal(await page.locator('[data-message-client-id="location"]').count(), 1);
-      await banner.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).waitFor();
+      await banner.getByRole('button', { name: await ui.t('chat.errorBanner.silentStopContinueTitle'), exact: true }).waitFor();
       await ui.capture('terminal-error');
       if (ui.data.mode === 'live') {
         await page.getByTestId('disconnect').click();
@@ -54,7 +103,7 @@ export default {
         return;
       }
       if (ui.data.action) {
-        const key = ui.data.action === 'dismiss' ? 'chat.errorBanner.cancelTitle' : 'chat.errorBanner.retry';
+        const key = ui.data.action === 'dismiss' ? 'chat.errorBanner.cancelTitle' : 'chat.errorBanner.silentStopContinueTitle';
         await banner.getByRole('button', { name: await ui.t(key), exact: true }).click();
         await banner.getByText(timeout, { exact: true }).waitFor({ state: 'hidden' });
         await page.getByTestId('boundary').click();

@@ -114,14 +114,17 @@ describe('worktree removal preflight — prefetch cache', () => {
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledTimes(2);
   });
 
-  it('does not cache unknown — retries instead of pinning the conservative branch', async () => {
+  it('does not cache unknown or timed-out — retries instead of pinning the conservative branch', async () => {
     mocks.worktreeRemovalPreview.mockRejectedValueOnce(new Error('transient'));
     await settledPrefetch('session-1');
+
+    mocks.worktreeRemovalPreview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' });
+    await expect(resolveWorktreeRemovalPreflight('session-1')).resolves.toBe('timed-out');
 
     mocks.worktreeRemovalPreview.mockResolvedValue({ hasWorktree: false, dirty: false });
     await expect(resolveWorktreeRemovalPreflight('session-1')).resolves.toBe('clean');
 
-    expect(mocks.worktreeRemovalPreview).toHaveBeenCalledTimes(2);
+    expect(mocks.worktreeRemovalPreview).toHaveBeenCalledTimes(3);
   });
 
   it('does not reuse a non-dirty result even while the prefetch is still in flight', async () => {

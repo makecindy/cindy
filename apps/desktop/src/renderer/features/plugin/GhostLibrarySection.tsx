@@ -1,5 +1,5 @@
 /**
- * GhostLibrarySection — 插件详情页的「持久作品库」设置区(2026-08-20)。
+ * GhostLibrarySection — 插件资料中的存储管理行。
  * ---------------------------------------------------------------------------
  * 只在 manifest 声明 library 能力时渲染。职责:
  *   - 展示位置(默认/自定义)、占用、磁盘余量、状态横幅(漂移/只读/orphaned);
@@ -11,17 +11,16 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Library as LibraryIcon, Loader2, RefreshCw } from 'lucide-react';
+import { HardDrive, Loader2, RefreshCw } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
 import type { GhostLibraryOverview } from '../../../shared/ghost';
+import { PluginDetailRecordRow } from './PluginDetailRecord';
 
-const SECTION_CLASS = 'mt-10';
-const SURFACE_CLASS =
-  'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
-const ROW_CLASS = 'flex items-center justify-between gap-4 text-13 leading-5';
+const ROW_CLASS = 'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-13 leading-5';
 const ACTION_BUTTON_CLASS =
   'text-13 font-medium text-[var(--text-primary)] transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50';
 const DANGER_BUTTON_CLASS =
@@ -35,35 +34,27 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-/**
- * 外层:未声明 library 能力直接不挂载内层(内层用了 useConfirmDialog,测试环境
- * 无 Provider——不声明就不进 hook,老用例零影响)。
- */
-export function GhostLibrarySection({ ghostId, enabled }: { ghostId: string; enabled: boolean }) {
-  if (!enabled) return null;
-  return <GhostLibrarySectionInner ghostId={ghostId} />;
-}
-
-function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
+export function GhostLibrarySection({ ghostId }: { ghostId: string }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const [open, setOpen] = useState(false);
   const [overview, setOverview] = useState<GhostLibraryOverview | null>(null);
   const [busy, setBusy] = useState<'relocate' | 'delete' | 'reattach' | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const next = await window.electronAPI.ghosts.libraryOverview(ghostId);
       setOverview(next);
-      setLoadError(null);
+      setLoadError(false);
     } catch {
-      setLoadError(t('settings.ghosts.library.loadFailed'));
+      setLoadError(true);
     }
-  }, [ghostId, t]);
+  }, [ghostId]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (open) void refresh();
+  }, [open, refresh]);
 
   const drifted = overview !== null && overview.state === 'unavailable';
 
@@ -171,25 +162,15 @@ function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
   };
 
   return (
-    <section className={SECTION_CLASS} aria-labelledby="ghost-library-title">
-      <div className="flex items-center justify-between">
-        <h3 id="ghost-library-title" className="flex items-center gap-2 text-18 font-medium leading-[1.444] text-[var(--text-primary)]">
-          <LibraryIcon size={18} className="shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
-          {t('settings.ghosts.library.title')}
-        </h3>
-        <button
-          type="button"
-          className={ACTION_BUTTON_CLASS}
-          onClick={() => void refresh()}
-          aria-label={t('settings.ghosts.library.refresh')}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className={cn(SURFACE_CLASS, 'mt-5 max-w-[760px] rounded-xl p-4')}>
+    <PluginDetailRecordRow icon={HardDrive} title={t('settings.ghosts.library.title')} open={open} onOpenChange={setOpen}>
+      {open && <div>
         {loadError ? (
-          <p className="text-13 text-[var(--warning-fg)]">{loadError}</p>
+          <div className={ROW_CLASS}>
+            <p className="text-[var(--warning-fg)]" role="status">{t('settings.ghosts.library.loadFailed')}</p>
+            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => void refresh()}>
+              {t('settings.ghosts.library.refresh')}
+            </button>
+          </div>
         ) : overview === null ? (
           <p className="text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.library.loading')}</p>
         ) : (
@@ -236,16 +217,35 @@ function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
             <div className="space-y-2">
               <div className={ROW_CLASS}>
                 <span className="text-[var(--text-secondary)]">{t('settings.ghosts.library.locationLabel')}</span>
-                <span className="min-w-0 break-all text-right text-[var(--text-primary)]">
-                  {overview.location === 'custom' && overview.customCandidate
-                    ? `${t('settings.ghosts.library.locationCustomPrefix')} ${overview.customCandidate}`
-                    : t('settings.ghosts.library.locationDefault')}
-                </span>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="min-w-0 break-all text-[var(--text-primary)]">
+                    {overview.location === 'custom' && overview.customCandidate
+                      ? overview.customCandidate
+                      : t('settings.ghosts.library.locationDefault')}
+                  </span>
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleChangeLocation()}>
+                    {t('settings.ghosts.library.changeLocation')}
+                  </button>
+                </div>
               </div>
               <div className={ROW_CLASS}>
                 <span className="text-[var(--text-secondary)]">{t('settings.ghosts.library.usageLabel')}</span>
-                <span className="text-[var(--text-primary)]">
+                <span className="inline-flex items-center gap-2 text-[var(--text-primary)]">
                   {formatBytes(overview.usedBytes)} · {overview.fileCount} {t('settings.ghosts.library.filesUnit')}
+                  <Tip text={t('settings.ghosts.library.refresh')}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      className="w-7 p-0"
+                      disabled={busy !== null}
+                      onClick={() => void refresh()}
+                      aria-label={t('settings.ghosts.library.refresh')}
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                    </Button>
+                  </Tip>
                 </span>
               </div>
               {overview.diskFreeBytes !== null ? (
@@ -260,7 +260,7 @@ function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
                 {t('settings.ghosts.library.softLimitWarning', { limit: formatBytes(overview.softLimitBytes) })}
               </p>
             ) : null}
-            <div className="mt-4 flex flex-wrap items-center gap-4">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] pt-3">
               {busy === 'relocate' ? (
                 <span className="inline-flex items-center gap-1.5 text-13 text-[var(--text-secondary)]">
                   <span className="inline-flex animate-spin">
@@ -269,25 +269,19 @@ function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
                   {t('settings.ghosts.library.relocateBusy')}
                 </span>
               ) : (
-                <>
-                  <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => void handleChangeLocation()}>
-                    {t('settings.ghosts.library.changeLocation')}
+                drifted ? (
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleUnbind()}>
+                    {t('settings.ghosts.library.unbind')}
                   </button>
-                  {drifted ? (
-                    <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => void handleUnbind()}>
-                      {t('settings.ghosts.library.unbind')}
-                    </button>
-                  ) : overview.location === 'custom' ? (
-                    <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => void handleRevertDefault()}>
-                      {t('settings.ghosts.library.revertDefault')}
-                    </button>
-                  ) : null}
-                </>
+                ) : overview.location === 'custom' ? (
+                  <button type="button" className={ACTION_BUTTON_CLASS} disabled={busy !== null} onClick={() => void handleRevertDefault()}>
+                    {t('settings.ghosts.library.revertDefault')}
+                  </button>
+                ) : null
               )}
-              <span className="flex-1" />
               <button
                 type="button"
-                className={DANGER_BUTTON_CLASS}
+                className={`ml-auto ${DANGER_BUTTON_CLASS}`}
                 disabled={busy !== null}
                 onClick={() => void handleDelete()}
               >
@@ -296,7 +290,7 @@ function GhostLibrarySectionInner({ ghostId }: { ghostId: string }) {
             </div>
           </>
         )}
-      </div>
-    </section>
+      </div>}
+    </PluginDetailRecordRow>
   );
 }

@@ -5,20 +5,18 @@ import type { ProviderRuntimeModelConfig, ProviderView } from '@cindy/model-prov
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import {
-  providerViewToCustomProviderConfig,
-  readCustomProviderKey,
-  updateCustomProvider,
-} from '@/lib/customProviders';
+import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import {
   providerSpeechSetup,
   speechReferenceModels,
+  realtimeReferenceModels,
   isSpeechModel,
   isRealtimeModel,
   providerRealtimeSetup,
 } from '../../../shared/speechProviderSetup';
 import { SpeechModelChoices, type SpeechModelChoice } from './SpeechModelChoices';
+import { useProvidersPageSource } from './providersPageSource';
 
 type Choice = SpeechModelChoice & { model: ProviderRuntimeModelConfig };
 
@@ -34,6 +32,7 @@ export function AddSpeechModelsDialog({
   onSaved: () => void;
   mode?: 'audio_speech' | 'realtime';
 }) {
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const dialog = useDialogExit();
   // Keep one connection snapshot for this dialog; a late provider refresh cannot reset choices.
@@ -46,15 +45,16 @@ export function AddSpeechModelsDialog({
         (runtime) => runtime?.models.map((model) => [model.id, model] as const) ?? [],
       ),
     );
+    const baseUrl = config.runtimes[target.agent]?.baseUrl ?? '';
     const referenceModels = mode === 'audio_speech'
-      ? speechReferenceModels(config.runtimes[target.agent]?.baseUrl ?? '')
-      : [];
+      ? speechReferenceModels(baseUrl)
+      : realtimeReferenceModels(baseUrl);
     const references = referenceModels.map(
       (model) => ({
         id: model.id,
         name: saved.get(model.id)?.name ?? model.name,
-        checked: !saved.has(model.id) && model.defaultEnabled !== false,
-        recommended: model.defaultEnabled !== false,
+        checked: mode === 'audio_speech' && !saved.has(model.id) && model.defaultEnabled !== false,
+        recommended: mode === 'audio_speech' && model.defaultEnabled !== false,
         reference: true,
         saved: saved.has(model.id),
         model,
@@ -90,10 +90,10 @@ export function AddSpeechModelsDialog({
       const runtime = config.runtimes[target.agent];
       if (!runtime) return;
       try {
-        const apiKey = await readCustomProviderKey(config.id, target.agent);
+        const apiKey = await pageApi.customProviders.readKey(config.id, target.agent);
         if (cancelled) return;
         const [result, catalog] = await Promise.all([
-          window.electronAPI.maker.fetchProviderModels({
+          pageApi.maker.fetchProviderModels({
             savedProviderId: config.id,
             agent: target.agent,
             authMethod: 'apiKey',
@@ -102,7 +102,7 @@ export function AddSpeechModelsDialog({
             modelsUrl: runtime.modelsUrl,
             apiKey,
           }),
-          mode === 'realtime' ? window.electronAPI.maker.listProviderPresets().catch(() => undefined) : undefined,
+          mode === 'realtime' ? pageApi.maker.listProviderPresets().catch(() => undefined) : undefined,
         ]);
         if (cancelled) return;
         setFailed(!result.ok);
@@ -114,6 +114,7 @@ export function AddSpeechModelsDialog({
                 (value) => value?.models.map((model) => model.id) ?? [],
               ),
             );
+            let liveRealtimeDiscovered = false;
             for (const model of result.models ?? []) {
               const old = next.get(model.id);
               if (!(mode === 'realtime' ? isRealtimeModel(model, catalog?.modelRegistry) : isSpeechModel(model))) {
@@ -122,6 +123,7 @@ export function AddSpeechModelsDialog({
                   next.delete(model.id);
                 continue;
               }
+              if (mode === 'realtime') liveRealtimeDiscovered = true;
               next.set(model.id, {
                 id: model.id,
                 name: old?.saved ? old.name : model.name,
@@ -135,6 +137,11 @@ export function AddSpeechModelsDialog({
                   discoveredMetadata: model.discoveredMetadata,
                 },
               });
+            }
+            if (mode === 'realtime' && liveRealtimeDiscovered) {
+              for (const [id, choice] of next) {
+                if (choice.reference && !choice.saved) next.delete(id);
+              }
             }
             return [...next.values()];
           });
@@ -160,7 +167,7 @@ export function AddSpeechModelsDialog({
     savingRef.current = true;
     setSaving(true);
     try {
-      const result = await updateCustomProvider(
+      const result = await pageApi.customProviders.update(
         {
           ...config,
           runtimes: {

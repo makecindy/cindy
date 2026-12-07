@@ -38,6 +38,16 @@ function withCopilotCarbon(models) {
  * confined to execution.pi. Never copy credentials or arbitrary headers into a public catalog. */
 export function toCindyProviderModel(row) {
   row = correctCopilotAstraApi(row);
+  // Pi 1.7.0, earendil-works/pi#12110. Correct the stale Chat records when
+  // importing older bundles, including the Carbon fallback synthesized above.
+  if (row.provider === 'github-copilot' && row.baseUrl === 'https://api.individual.githubcopilot.com' &&
+      row.api === 'openai-completions' && row.compat?.supportsReasoningEffort === false &&
+      ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'kimi-k3'].includes(row.id)) {
+    const kimi = row.id === 'kimi-k3';
+    row = { ...row, reasoning: true, compat: { ...row.compat, supportsReasoningEffort: true },
+      thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: kimi ? null : 'medium',
+        high: 'high', xhigh: null, max: kimi ? 'max' : null } };
+  }
   // Exact known routes only: Gemini 3.8 Flash rejects minimal. Keep the correction
   // in the import path so both online refreshes and bundle imports retain it.
   // https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash

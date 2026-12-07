@@ -529,8 +529,9 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
 export async function restoreLocalProjectVisibility(
   workingDir: string,
   ownerStamp: DataOwnerPushStamp,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
-  return setLocalProjectHidden(workingDir, false, ownerStamp);
+  return setLocalProjectHidden(workingDir, false, ownerStamp, assertCurrent);
 }
 
 /** Host project tools share the sidebar's owner-scoped visibility mutation. */
@@ -538,11 +539,12 @@ export async function setLocalProjectHidden(
   workingDir: string,
   hidden: boolean,
   ownerStamp: DataOwnerPushStamp,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
-  return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden });
+  return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown): Promise<boolean> {
+export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () => void): Promise<boolean> {
   const request = requireWriteRequest(rawRequest);
   const projectKey = requireProjectKey(request.projectKey);
   if (typeof request.hidden !== 'boolean') {
@@ -562,6 +564,7 @@ export async function setProjectHidden(rawRequest: unknown): Promise<boolean> {
   try {
     nextSettings = await enqueueWrite(scopeKey, () =>
       store.updateAtomic((current) => {
+        assertCurrent?.();
         requireSidebarStoreAccess({ rejectSnapshotChange: true });
         const currentKeys = current.value.hiddenProjectKeys;
         const comparisonKey = projectKeyComparisonKey(projectKey, process.platform) ?? projectKey;
@@ -694,36 +697,125 @@ interface LegacyRendererOwnerMarker {
 type LegacyRendererOwnerMarkerState =
   { kind: 'missing' | 'blocked' } | { kind: 'valid'; marker: LegacyRendererOwnerMarker };
 
-function boundedMarkerPathState(file: string): SidebarPathState {
+interface MarkerStatStamp {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+interface LegacyRendererOwnerMarkerCacheEntry {
+  stamp: MarkerStatStamp;
+  state: { kind: 'valid'; marker: LegacyRendererOwnerMarker };
+}
+
+// Guard against coarse OS timestamp ticks (Windows ~15.6ms) on BOTH cache write and read.
+const RACY_MARKER_MTIME_GUARD_MS = 50;
+const MAX_RENDERER_OWNER_MARKER_CACHE_ENTRIES = 16;
+const legacyRendererOwnerMarkerCache = new Map<string, LegacyRendererOwnerMarkerCacheEntry>();
+
+function sameMarkerStatStamp(stamp: MarkerStatStamp, stat: fs.BigIntStats): boolean {
+  return (
+    stamp.dev === stat.dev &&
+    stamp.ino === stat.ino &&
+    stamp.size === stat.size &&
+    stamp.mtimeNs === stat.mtimeNs &&
+    stamp.ctimeNs === stat.ctimeNs
+  );
+}
+
+function isMarkerStatPastRacyWindow(stat: fs.BigIntStats, nowMs: number): boolean {
+  const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+  const ctimeMs = Number(stat.ctimeNs / 1_000_000n);
+  return nowMs - Math.max(mtimeMs, ctimeMs) > RACY_MARKER_MTIME_GUARD_MS;
+}
+
+function setBoundedMarkerCache(
+  markerPath: string,
+  entry: LegacyRendererOwnerMarkerCacheEntry,
+): void {
+  if (
+    !legacyRendererOwnerMarkerCache.has(markerPath) &&
+    legacyRendererOwnerMarkerCache.size >= MAX_RENDERER_OWNER_MARKER_CACHE_ENTRIES
+  ) {
+    const oldest = legacyRendererOwnerMarkerCache.keys().next().value;
+    if (oldest !== undefined) legacyRendererOwnerMarkerCache.delete(oldest);
+  }
+  legacyRendererOwnerMarkerCache.set(markerPath, entry);
+}
+
+function boundedMarkerPathStat(
+  file: string,
+): { state: 'regular-file'; stat: fs.BigIntStats } | { state: 'missing' | 'blocked' } {
   try {
-    const stat = fs.lstatSync(file);
-    return stat.isFile() && stat.size <= MAX_LEGACY_RENDERER_OWNER_MARKER_BYTES
-      ? 'regular-file'
-      : 'blocked';
+    const stat = fs.lstatSync(file, { bigint: true });
+    return stat.isFile() && stat.size <= BigInt(MAX_LEGACY_RENDERER_OWNER_MARKER_BYTES)
+      ? { state: 'regular-file', stat }
+      : { state: 'blocked' };
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'blocked';
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { state: 'missing' }
+      : { state: 'blocked' };
   }
 }
+
+type LegacyRendererOwnerMarkerRead = LegacyRendererOwnerMarkerState & {
+  recoveredBackup?: boolean;
+};
 
 function readLegacyRendererOwnerMarker(
   markerPath: string,
   recoverBackup: boolean,
-): LegacyRendererOwnerMarkerState {
+): LegacyRendererOwnerMarkerRead {
   try {
-    const primaryState = boundedMarkerPathState(markerPath);
-    if (primaryState === 'blocked') return { kind: 'blocked' };
+    const primary = boundedMarkerPathStat(markerPath);
+    if (primary.state === 'blocked') {
+      legacyRendererOwnerMarkerCache.delete(markerPath);
+      return { kind: 'blocked' };
+    }
+    const statTimeMs = Date.now();
+    const pastRacyWindow =
+      primary.state === 'regular-file' && isMarkerStatPastRacyWindow(primary.stat, statTimeMs);
     let readPath = markerPath;
-    if (primaryState === 'missing') {
+    if (primary.state === 'regular-file') {
+      const cached = legacyRendererOwnerMarkerCache.get(markerPath);
+      if (cached && sameMarkerStatStamp(cached.stamp, primary.stat) && pastRacyWindow) {
+        return cached.state;
+      }
+    } else {
+      legacyRendererOwnerMarkerCache.delete(markerPath);
       readPath = `${markerPath}.bak`;
-      const backupState = boundedMarkerPathState(readPath);
-      if (backupState === 'blocked') return { kind: 'blocked' };
-      if (backupState === 'missing') return { kind: 'missing' };
+      const backup = boundedMarkerPathStat(readPath);
+      if (backup.state === 'blocked') return { kind: 'blocked' };
+      if (backup.state === 'missing') return { kind: 'missing' };
     }
 
-    const raw = recoverBackup ? readAtomicFileSync(markerPath) : fs.readFileSync(readPath, 'utf-8');
-    if (raw === null) return { kind: 'missing' };
+    let raw: string | null;
+    let usedFallbackRecovery = false;
+    if (primary.state === 'missing' && recoverBackup) {
+      usedFallbackRecovery = true;
+      raw = readAtomicFileSync(markerPath);
+    } else {
+      try {
+        raw = fs.readFileSync(readPath, 'utf-8');
+      } catch (err) {
+        if (
+          primary.state === 'regular-file' &&
+          recoverBackup &&
+          (err as NodeJS.ErrnoException).code === 'ENOENT'
+        ) {
+          usedFallbackRecovery = true;
+          raw = readAtomicFileSync(markerPath);
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (raw === null) return { kind: 'missing', recoveredBackup: usedFallbackRecovery };
     if (Buffer.byteLength(raw, 'utf-8') > MAX_LEGACY_RENDERER_OWNER_MARKER_BYTES) {
-      return { kind: 'blocked' };
+      legacyRendererOwnerMarkerCache.delete(markerPath);
+      return { kind: 'blocked', recoveredBackup: usedFallbackRecovery };
     }
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -734,10 +826,30 @@ function readLegacyRendererOwnerMarker(
       typeof (parsed as { ownerKey?: unknown }).ownerKey !== 'string' ||
       typeof (parsed as { pinnedLegacyConsumed?: unknown }).pinnedLegacyConsumed !== 'boolean'
     ) {
-      return { kind: 'blocked' };
+      legacyRendererOwnerMarkerCache.delete(markerPath);
+      return { kind: 'blocked', recoveredBackup: usedFallbackRecovery };
     }
-    return { kind: 'valid', marker: parsed as LegacyRendererOwnerMarker };
+    const validState: { kind: 'valid'; marker: LegacyRendererOwnerMarker } = {
+      kind: 'valid',
+      marker: parsed as LegacyRendererOwnerMarker,
+    };
+    if (primary.state === 'regular-file' && !usedFallbackRecovery && pastRacyWindow) {
+      setBoundedMarkerCache(markerPath, {
+        stamp: {
+          dev: primary.stat.dev,
+          ino: primary.stat.ino,
+          size: primary.stat.size,
+          mtimeNs: primary.stat.mtimeNs,
+          ctimeNs: primary.stat.ctimeNs,
+        },
+        state: validState,
+      });
+    } else {
+      legacyRendererOwnerMarkerCache.delete(markerPath);
+    }
+    return usedFallbackRecovery ? { ...validState, recoveredBackup: true } : validState;
   } catch (err) {
+    legacyRendererOwnerMarkerCache.delete(markerPath);
     return (err as NodeJS.ErrnoException).code === 'ENOENT'
       ? { kind: 'missing' }
       : { kind: 'blocked' };
@@ -773,7 +885,9 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
   // mode inspect the primary or backup in place: restoring a backup would
   // mutate the shared profile while another build may still own it.
   let state = readLegacyRendererOwnerMarker(markerPath, exclusiveAtStart);
+  let performedPostCheckIo = state.recoveredBackup === true;
   if (state.kind === 'missing' && exclusiveAtStart) {
+    performedPostCheckIo = true;
     const temporaryPath = `${markerPath}.init-${process.pid}-${randomUUID()}`;
     try {
       fs.mkdirSync(path.dirname(markerPath), { recursive: true });
@@ -788,6 +902,7 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
         mode: 0o600,
       });
       fs.linkSync(temporaryPath, markerPath);
+      legacyRendererOwnerMarkerCache.delete(markerPath);
       log.info('legacy Renderer sidebar owner claimed', { ownerKey });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
@@ -810,22 +925,22 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
     return { ...stamp, claimed: false, canInitialize: false, pinnedLegacyConsumed: false };
   }
 
-  if (
-    exclusiveAtStart &&
-    !state.marker.pinnedLegacyConsumed &&
-    currentPinnedOrderIsAuthoritative()
-  ) {
-    try {
-      atomicWriteFileSync(
-        markerPath,
-        JSON.stringify({ ...state.marker, pinnedLegacyConsumed: true }),
-      );
-      state = readLegacyRendererOwnerMarker(markerPath, true);
-    } catch (err) {
-      log.warn('failed to record consumed legacy Renderer pins', {
-        ownerKey,
-        errorCode: sidebarSettingsErrorCode(err),
-      });
+  if (exclusiveAtStart && !state.marker.pinnedLegacyConsumed) {
+    performedPostCheckIo = true;
+    if (currentPinnedOrderIsAuthoritative()) {
+      try {
+        atomicWriteFileSync(
+          markerPath,
+          JSON.stringify({ ...state.marker, pinnedLegacyConsumed: true }),
+        );
+        legacyRendererOwnerMarkerCache.delete(markerPath);
+        state = readLegacyRendererOwnerMarker(markerPath, true);
+      } catch (err) {
+        log.warn('failed to record consumed legacy Renderer pins', {
+          ownerKey,
+          errorCode: sidebarSettingsErrorCode(err),
+        });
+      }
     }
   }
 
@@ -834,7 +949,9 @@ export function claimLegacyRendererSidebarOwner(): SidebarLegacyRendererOwnerCla
     ...stamp,
     claimed: marker !== null,
     canInitialize:
-      marker !== null && exclusiveAtStart && platform.hasExclusiveSharedLegacyUserDataAccess(),
+      marker !== null &&
+      exclusiveAtStart &&
+      (!performedPostCheckIo || platform.hasExclusiveSharedLegacyUserDataAccess()),
     pinnedLegacyConsumed: marker?.pinnedLegacyConsumed === true,
   };
 }

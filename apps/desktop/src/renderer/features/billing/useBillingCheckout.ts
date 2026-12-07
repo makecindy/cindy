@@ -8,6 +8,7 @@ import type {
   CreateBillingTopupRequest,
 } from '../../../shared/billing';
 import { extractIpcError } from '@/utils/ipcError';
+import { registerTapdbChargeAliasForCheckout } from '@/analytics/tapdbClient';
 import { billingApi } from './api';
 import { clearLegacyBillingIntentStorage, newBillingIdempotencyKey } from './checkoutIntent';
 
@@ -151,6 +152,14 @@ export function useBillingCheckout(accountId: string | null) {
     }
   }, []);
 
+  // 结算发出前统一登记。TapDB 客户端负责对登记请求去重和节流。
+  const withCheckoutRequest = useCallback((session: number, request: () => Promise<void>) => {
+    return withRequestLock(session, () => {
+      void registerTapdbChargeAliasForCheckout();
+      return request();
+    });
+  }, [withRequestLock]);
+
   const startTopup = useCallback(
     async (request: CreateBillingTopupRequest) => {
       if (!accountId || inFlightRef.current === sessionRef.current) return;
@@ -170,7 +179,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(await billingApi.createTopup(request, intent.idempotencyKey), intent, session);
         } catch {
@@ -178,7 +187,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     },
-    [accountId, applyOrder, failCurrentOperation, withRequestLock],
+    [accountId, applyOrder, failCurrentOperation, withCheckoutRequest],
   );
 
   const startGiftCard = useCallback(
@@ -201,7 +210,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(
             await billingApi.createGiftCardOrder(request, intent.idempotencyKey),
@@ -213,7 +222,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     },
-    [accountId, applyOrder, failCurrentOperation, withRequestLock],
+    [accountId, applyOrder, failCurrentOperation, withCheckoutRequest],
   );
 
   const startSubscription = useCallback(
@@ -235,7 +244,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applySubscription(
             await billingApi.createSubscription(request, intent.idempotencyKey),
@@ -247,7 +256,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     },
-    [accountId, applySubscription, failCurrentOperation, withRequestLock],
+    [accountId, applySubscription, failCurrentOperation, withCheckoutRequest],
   );
 
   const refreshActive = useCallback(async (expectedSession = sessionRef.current) => {
@@ -299,7 +308,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(
             await billingApi.createTopup(intent.request, intent.idempotencyKey),
@@ -316,7 +325,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applyOrder(
             await billingApi.createGiftCardOrder(intent.request, intent.idempotencyKey),
@@ -333,7 +342,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
-      await withRequestLock(session, async () => {
+      await withCheckoutRequest(session, async () => {
         try {
           applySubscription(
             await billingApi.createSubscription(intent.request, intent.idempotencyKey),
@@ -345,7 +354,7 @@ export function useBillingCheckout(accountId: string | null) {
         }
       });
     }
-  }, [applyOrder, applySubscription, failCurrentOperation, withRequestLock]);
+  }, [applyOrder, applySubscription, failCurrentOperation, withCheckoutRequest]);
 
   async function startTopupRetryWithIntent(
     intent: Extract<BillingCheckoutIntent, { kind: 'TOPUP_RETRY' }>,
@@ -363,7 +372,7 @@ export function useBillingCheckout(accountId: string | null) {
       error: false,
       failure: null,
     });
-    await withRequestLock(session, async () => {
+    await withCheckoutRequest(session, async () => {
       try {
         applyOrder(
           await billingApi.retryTopup(intent.orderId, intent.idempotencyKey),

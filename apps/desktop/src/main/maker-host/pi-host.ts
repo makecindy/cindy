@@ -1,3 +1,4 @@
+import { readMemorySettings } from './memory-settings-store.js';
 import { createPiAuthAdapter } from './pi-auth.js';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
@@ -86,6 +87,7 @@ import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { hasGrokOAuthLogin } from './grok-oauth-login.desktop.js';
 import { codexAccountState, isOpenAiSubscriptionProviderId } from './codex-account-auth.desktop.js';
 import { hasConnectedSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { getDesktopProviderModelAccessCatalog } from './subscriptionPoolCatalog.desktop.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createLogger } from '../logger.js';
 import { registerPiProxySession } from './pi-proxy-session-auth.js';
@@ -110,6 +112,7 @@ import { mutateAuthorizedPiManagedPackage } from './pi-managed-package-mutation.
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  readPiBundledModels,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
 } from './piNativeProvidersCore.js';
@@ -169,6 +172,7 @@ const subscriptionSourceConnected = createPiSubscriptionConnectionReader({
 
 // The desktop's ports for the Pi native providers shared with the Node Host (piNativeProvidersCore.ts).
 const piNativeProviderResolver = createPiNativeProviderResolver({
+  getCatalog: () => getDesktopProviderModelAccessCatalog(),
   getClaudeEndpoint: () => getClaudeEndpoint(),
   isAnthropicCompatProxyHandleReady: () => isAnthropicCompatProxyHandleReady(),
   ensureAnthropicCompatProxyReady: () => ensureAnthropicCompatProxyReady(),
@@ -179,6 +183,7 @@ const piNativeProviderResolver = createPiNativeProviderResolver({
   readCustomProviderKey: (...args) => readCustomProviderKey(...args),
   ensureSharedGlobalSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
   ensureManagedOllamaReadyForSession: (input) => ensureManagedOllamaReadyForSession(input),
+  readPiBundledModels: (...args) => readPiBundledModels(...args),
   getUserDataDir: () => app.getPath('userData'),
 });
 
@@ -205,6 +210,7 @@ export { composePiSystemPrompt } from './runtimeConfigsCore.js';
 
 function buildDesktopPiRuntimeConfig(): AgentRuntimeConfig {
   return withCloudPluginOauthPrompt(buildPiRuntimeConfig({
+    readMemorySettings,
     ripgrepPath: getRipgrepBinaryPath(),
     userDataPath: app.getPath('userData'),
     endpoint: () => isAnthropicCompatProxyHandleReady() ? getClaudeEndpoint() : undefined,

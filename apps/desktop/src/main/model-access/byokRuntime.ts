@@ -1,5 +1,5 @@
 import type { ByokCache } from './byokCache.js';
-import { BYOK_PROVIDERS_PATH, BYOK_PROVIDERS_V1_PATH, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
+import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
   setByokCredentialReader,
   setByokEndpointReader,
@@ -161,7 +161,7 @@ export function createByokRuntime(
   return createByokSync({
     cache,
     fetch: async (path, options) => {
-      const logLabel = path === BYOK_PROVIDERS_PATH || path === BYOK_PROVIDERS_V1_PATH
+      const logLabel = (BYOK_PROVIDERS_PATHS as readonly string[]).includes(path)
         ? '/api/model-access/byok/providers'
         : path === BYOK_CREDENTIALS_PATH
           ? '/api/model-access/byok/credentials'

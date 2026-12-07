@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
@@ -5,8 +7,13 @@ import { handlePluginHostToolRequest } from '../../cindy-brain/hostToolSlot.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import * as schema from '../../localDb/schema.js';
+import { readCanonicalSessionActivity } from '../sessionActivityProjection.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { admitPluginTaskAction, admitTaskAction } from '../taskActionAuthorization.js';
+import { createLocalSessionRuntimeReader } from '../localSessionRuntimeReader.js';
 import {
   authorizeSessionQueueReorder,
   createSessionControlService,
@@ -23,6 +30,100 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+// #13832: unit, via the real helper tool. The existing service fixtures only describe built-in profiles.
+it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async id => ['parent', 'child'].includes(id) ? {
+      model: 'saved', effort: 'high', permissionMode: 'ask',
+      providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
+    } : null,
+    readActivity: async id => ({
+      ...await deps.getSessionActivitySnapshot(), sessionId: id,
+      phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
+    }),
+    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
+    readControl: async () => ({ runtimeGeneration: 4, fallbackEnabled: true }),
+    ownerGuard: () => () => true, readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'parent' });
+  async function query(id?: string) {
+    const response = await server.hostTools.call('get_session_runtime', id ? { session_id: id } : {});
+    const part = response.content[0];
+    return JSON.parse(part.type === 'text' ? part.text : '{}');
+  }
+  try {
+    expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
+      turn_generation: 3, generation: 4, fallback_enabled: true, baseline: { model: 'saved' },
+      effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
+    expect(await query('child')).toMatchObject({ ok: true, phase: 'completed', source: 'persisted',
+      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+    expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  } finally {
+    await server.close();
+  }
+});
+
+// Unit: remote-provider ACP tasks (agentDeviceId set) must still resolve through get_session_runtime
+// and expose their provider device id and route source instead of falling through to the built-in reader.
+it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => (id === 'remote-acp' ? {
+      model: 'gemini-4-neon',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'dev-studio-1',
+    } : null),
+    readActivity: async (id) => ({
+      ...await deps.getSessionActivitySnapshot(),
+      sessionId: id,
+      phase: 'running',
+      source: 'live',
+    }),
+    live: (id) => (id === 'remote-acp' ? { ...live, agentKind: 'acp', model: 'gemini-4-neon' } : undefined),
+    readControl: async (_id, agentDeviceId) => ({
+      runtimeGeneration: 2,
+      fallbackEnabled: false,
+      routeSource: {
+        kind: agentDeviceId ? 'device' : 'local',
+        providerDeviceId: agentDeviceId ?? 'local',
+        providerDeviceName: agentDeviceId ? 'Mac Studio' : null,
+        managedBy: null,
+      },
+    }),
+    ownerGuard: () => () => true,
+    readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  try {
+    const response = await server.hostTools.call('get_session_runtime', { session_id: 'remote-acp' });
+    const part = response.content[0];
+    expect(JSON.parse(part.type === 'text' ? part.text : '{}')).toMatchObject({
+      ok: true,
+      session_id: 'remote-acp',
+      phase: 'running',
+      generation: 2,
+      effective: {
+        harness: 'acp',
+        model: 'gemini-4-neon',
+        provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        provider_device_id: 'dev-studio-1',
+      },
+      route_source: {
+        kind: 'device',
+        provider_device_id: 'dev-studio-1',
+        provider_device_name: 'Mac Studio',
+      },
+    });
+  } finally {
+    await server.close();
+  }
+});
 
 function item(origin?: AgentInputQueuedMessage['origin']): AgentInputQueuedMessage {
   return {
@@ -52,6 +153,7 @@ function setup(opts?: {
   steerSupported?: boolean;
   steerAccepted?: boolean;
   queueItem?: AgentInputQueuedMessage;
+  pluginEngine?: boolean;
 }) {
   const activity: SessionActivitySnapshot = {
     sessionId: 'target',
@@ -102,6 +204,7 @@ function setup(opts?: {
     getPluginCaller: vi.fn<() => { source: { pluginId: string }; assertCurrent(): void } | undefined>(() => undefined),
     runSessionAction: vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>(async () => ({ ok: true, result: { executionPaused: true } })),
     sessionExists: vi.fn(async () => opts?.exists ?? true),
+    isPluginEngineTask: vi.fn(async () => opts?.pluginEngine ?? false),
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
@@ -164,7 +267,13 @@ function setup(opts?: {
     removeQueuedMessage: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
+    // 停点要回读确认：模拟协调器真的挂上，否则服务按「刚好开始投递」拒绝。
+    holdQueuedMessage: vi.fn((_sessionId: string, clientId: string) => {
+      if (clientId === queueItem.clientId) queueItem.held = true;
+    }),
+    releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
+    detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
   };
   return { deps, live, service: createSessionControlService(deps) };
 }
@@ -292,7 +401,7 @@ describe('session control domain service', () => {
     });
   });
 
-  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage'] as const)(
+  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage', 'holdQueuedMessage'] as const)(
     'allows plugin %s on a user row and still rejects a consuming row', async operation => {
       const { deps, service } = setup({ queueItem: item() });
       deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
@@ -303,13 +412,28 @@ describe('session control domain service', () => {
     },
   );
 
+  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+    // 插件能挂停点就能解；session 调用仍只能解自己的队列。
+    const { deps, service } = setup({ queueItem: item() });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
+      .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
+    deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
+      .toMatchObject({ ok: true, released: true });
+    // 插件权限断言随请求带进宿主持久化闸门,排队等压缩/发送让完之后重断言。
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
+  });
+
   it('rechecks plugin installation after the queue read and before mutation', async () => {
     const { deps, service } = setup({ queueItem: item() });
     const assertCurrent = vi.fn(() => { throw new Error('plugin revoked'); });
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent });
     await expect(service.cancelQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
       .rejects.toThrow('plugin revoked');
+    await expect(service.holdQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .rejects.toThrow('plugin revoked');
     expect(deps.removeQueuedMessage).not.toHaveBeenCalled();
+    expect(deps.holdQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('marks ordinary send_to_session queue rows with the dispatcher identity', () => {
@@ -818,6 +942,46 @@ describe('session control domain service', () => {
     );
   });
 
+  it('returns idle from get_session_runtime for a deleted task with a retained error', async () => {
+    const sqlite = new Database(':memory:');
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    const { deps } = setup({ live: false });
+    const control = createSessionControlService({
+      ...deps,
+      getSessionActivitySnapshot: readCanonicalSessionActivity,
+    });
+    const server = createXdtHelperMcpServer({ sessionControl: control },
+      { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, status TEXT, title TEXT, active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER, cleared_at INTEGER
+        );
+        CREATE TABLE messages (
+          session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER
+        );
+        INSERT INTO sessions VALUES ('target', 'deleted', 'Deleted Worker', 100, 200, NULL);
+        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', 200, NULL);
+      `);
+      setCurrentDbClient(client, 'test-owner');
+
+      const result = await server.hostTools.call('get_session_runtime', { session_id: 'target' });
+      const payload = result.content[0];
+      expect(JSON.parse(payload.type === 'text' ? payload.text : '{}')).toMatchObject({
+        ok: true, record_status: 'deleted', phase: 'idle', active: false, attention: false,
+        current_action_summary: null, last_activity_at: new Date(200).toISOString(),
+      });
+      expect(sqlite.prepare('SELECT role, content FROM messages').get()).toEqual({
+        role: 'error', content: '{"message":"historical"}',
+      });
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+      await server.close();
+    }
+  });
+
   it('forwards an atomic runtime patch only after the target is known to exist', async () => {
     const { deps, service } = setup();
     await expect(
@@ -843,6 +1007,49 @@ describe('session control domain service', () => {
       }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
     expect(missing.deps.setSessionRuntime).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime（cindy_helper set_session_runtime 本机与跨电脑都经它）；
+  //   插件引擎任务得到 UNSUPPORTED_CAPABILITY 与原因，而不是 NOT_FOUND，写入链路与权限档都不被调用。
+  // - Bug／规则依据：#14179；2026-12-03 对 ACP 路线上的 bd7b181d 调用三次都返回 NOT_FOUND。
+  // - 现有覆盖缺口：上一条只覆盖不存在的任务；插件引擎任务存在但没有内置运行配置，写入端把它当成不存在。
+  // - 最小失败输入：存在的插件引擎任务 + 仅改模型，或仅改权限档。
+  // - tier：unit（注入的服务依赖）。
+  it.each([
+    ['a model change', { model: 'gemini-next' }],
+    ['a permission-mode change', { permissionMode: 'auto' as const }],
+    ['a mixed harness and permission-mode change', { harness: 'claude-code' as const, model: 'claude-opus-5-5', permissionMode: 'auto' as const }],
+  ])('reports a plugin-engine task as unsupported, not missing, for %s', async (_label, patch) => {
+    const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('plugin engine') });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime；
+  //   插件引擎（acp）任务在指定内置 harness 或 model_group（且不改 permissionMode）时放行进入写入链路，支持从离线 ACP 切回内置引擎或自定义路由。
+  // - Bug／规则依据：2026-12-06 排障离线 ACP 会话时 set_session_runtime 一刀切拒改导致无法通过工具自愈切走。
+  // - 现有覆盖缺口：此前仅测试 acp 任务拒改 model / permissionMode，未覆盖显式 harness 或 modelGroup 切出路径。
+  // - 最小失败输入：pluginEngine=true + `{ harness: 'claude-code', model: 'claude-opus-5-5' }` 或 `{ modelGroup: 'route-expert' }`。
+  // - tier：unit。
+  it.each([
+    ['an explicit built-in harness switch', { harness: 'claude-code' as const, model: 'claude-opus-5-5', agentDeviceId: null }],
+    ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
+  ])('allows switching a plugin-engine task off ACP via %s', async (_label, patch) => {
+    const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: true, status: 'applied' });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'target',
+      expectedGeneration: 0,
+      patch,
+    }));
   });
 
   it('prefers an in-memory live session when persisted metadata is unavailable', async () => {

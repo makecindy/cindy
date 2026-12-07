@@ -195,6 +195,7 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     { key: 'cancel', label: t('regionScreenshot.cancel'), Icon: X, run: () => bridge.cancel(token) },
     { key: 'copy', label: t('regionScreenshot.live.finish'), Icon: Check, run: () => void finish('copy') },
   ];
+  const autoScrollAvailable = begin.capabilities?.autoScroll ?? true;
   const message = error === 'captureFailed' ? t('regionScreenshot.captureFailed') : t(`regionScreenshot.live.${error || status}`);
   return <div className="fixed inset-0 pointer-events-none select-none text-[var(--text-primary)]">
     <div aria-hidden className="absolute" style={{
@@ -216,8 +217,10 @@ export function ScrollCaptureOverlay({ begin, token, bridge, onEdit }: {
     <div className="absolute flex items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] pointer-events-auto" style={{ left: layout.actions.x, top: layout.actions.y, width: layout.actions.width, height: layout.actions.height }}>
         {actions.map(({ key, label, Icon, run }) => <Tip key={key} text={label} side="top"><Button size="sm" variant={key === 'copy' ? 'cta' : 'secondary'} className="w-7 px-0" aria-label={label} disabled={busy} onClick={run}><Icon size={16} aria-hidden /></Button></Tip>)}
     </div>
-    <div className="absolute flex items-center justify-center pointer-events-auto" style={{ left: layout.auto.x, top: layout.auto.y, width: layout.auto.width, height: layout.auto.height }}>
-      <Tip text={t('regionScreenshot.live.scrollHint')} side="top"><Button size="sm" variant="secondary" disabled={busy} onClick={() => void changeAutomatic(!automatic)}>{t(`regionScreenshot.live.${automatic ? 'stopScroll' : 'autoScroll'}`)}</Button></Tip>
-    </div>
+    {autoScrollAvailable && (
+      <div className="absolute flex items-center justify-center pointer-events-auto" style={{ left: layout.auto.x, top: layout.auto.y, width: layout.auto.width, height: layout.auto.height }}>
+        <Tip text={t('regionScreenshot.live.scrollHint')} side="top"><Button size="sm" variant="secondary" disabled={busy} onClick={() => void changeAutomatic(!automatic)}>{t(`regionScreenshot.live.${automatic ? 'stopScroll' : 'autoScroll'}`)}</Button></Tip>
+      </div>
+    )}
   </div>;
 }

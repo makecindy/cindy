@@ -2,7 +2,7 @@
 import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
+import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';
 import { resolveSessionMessageEmptyState, type MessageHistoryRead } from '@/session/sessionEmptyState';
 import zhMessages from '@/i18n/locales/zh-CN/message.json';
@@ -36,12 +36,12 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
     setHistoryRead: (read: MessageHistoryRead | null) => void;
     emptyState: ReturnType<typeof resolveSessionMessageEmptyState>;
   };
-  function presentation(historyRead: MessageHistoryRead | null, status: 'online' | 'stopped' = 'online') {
+  function presentation(historyRead: MessageHistoryRead | null, targetAvailable: boolean | null = true) {
     return resolveSessionMessageEmptyState({
       loading: false, showSyncingShell: false, messageCount: 0,
       subscriptionIdentity: props.sessionSubscriptionIdentity,
       historyRead, historySnapshot: { ready, items: [] },
-      status, targetAvailable: true, remoteUnavailableReason: null,
+      status: 'online', targetAvailable, remoteUnavailableReason: null,
       historyNotCachedMessage: zhMessages.renderer.historyNotCached,
     });
   }
@@ -66,7 +66,7 @@ function mountActivity(ready = true, notificationResponse: string | null = null)
   cleanups.push(() => act(() => root.unmount()));
   rerender();
   return { gate, load, loadGenerations, rerender, get state() { return state; },
-    offline: () => presentation(state.historyRead, 'stopped'),
+    offline: () => presentation(state.historyRead, false),
   };
 }
 
@@ -139,4 +139,15 @@ describe('useSessionActivityInvalidation', () => {
     act(() => h.state.setHistoryRead({ key: reconnectIdentity, synced: true }));
     expect(h.state.emptyState).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
+});
+
+// Android stall regression (Lycidas 2026-11): the open task's page re-rendered on every running
+// step because its signature carried compactDetail. Steps without attention must not change it;
+// with attention the detail still distinguishes a new completed turn. Tier: unit.
+it('ignores running step text but keeps it while the task needs attention', () => {
+  const running = (compactDetail: string) => ({ sessionId: 's1', phase: 'running' as const, compactDetail, attention: false });
+  expect(sessionActivitySignature(running('Reading a'))).toBe(sessionActivitySignature(running('Editing b')));
+  const done = (compactDetail: string) => ({ sessionId: 's1', phase: 'completed' as const, compactDetail, attention: true });
+  expect(sessionActivitySignature(done('first turn'))).not.toBe(sessionActivitySignature(done('second turn')));
+  expect(sessionActivitySignature(undefined)).toBe('none');
 });

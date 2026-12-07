@@ -8,24 +8,26 @@
  */
 
 import type { HistoryMessageSource } from './historyView.js';
-import { isToolResultFailureLike } from './messagePresentation.js';
 import { messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
 import { describeToolUse, type ToolUseDescriptor } from './toolUseDescriptor.js';
 import {
-  projectRecentWorkActivities,
+  MAX_LIVE_WORK_ACTIVITIES,
+  projectLiveWorkPreview,
+  resolveWorkStepState,
   type ProjectableWorkChild,
   type WorkActivityMessageLike,
 } from './workActivityProjection.js';
 
-export const HISTORY_WORK_LINE_LIMIT = 5;
+/** The controllers' folded preview, slow running call included (`projectLiveWorkPreview`). */
+export const HISTORY_WORK_LINE_LIMIT = MAX_LIVE_WORK_ACTIVITIES;
 /** One rendered line never shows more; longer values only cost bytes. */
 export const HISTORY_WORK_LINE_TEXT_CHARS = 160;
 /** UTF-8 budget for the whole window, so one patch stays a small push. */
 export const HISTORY_WORK_LINES_MAX_BYTES = 6 * 1024;
 /**
- * Each line fits its share of the window, so five lines always fit together. The share
+ * Each line fits its share of the window, so a full set of lines always fits together. The share
  * reserves the JSON array framing (`[`, `]` and one comma between neighbours): a line may
- * spend its whole share, so without the reservation five maximal lines overflow the window
+ * spend its whole share, so without the reservation maximal lines overflow the window
  * and the guard below would drop the oldest line.
  */
 export const HISTORY_WORK_LINE_MAX_BYTES = Math.floor(
@@ -47,6 +49,10 @@ export type HistoryWorkLine =
       descriptor: ToolUseDescriptor;
       status: 'running' | 'done';
       hasError?: true;
+      /** Older Hosts omit this display fact, so their successful rows keep the completed node. */
+      emptyResult?: true;
+      /** Number of contiguous non-error polling calls collapsed into this line (only when > 1). */
+      repeatCount?: number;
       /** ghost_call identity, the only input fields a row header reads besides the descriptor. */
       ghost?: { id: string; tool: string };
     }
@@ -123,19 +129,17 @@ export function projectHistoryWorkLines(
   const children: ProjectableWorkChild<LineSource>[] = [];
   const toolClientIds = new Map<string, string>();
   const results = new Map<string, string>();
-  const inputs = new Map<string, unknown>();
   let tools: ProjectableWorkChild<LineSource> | null = null;
   for (const row of rows) {
     if ((row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       if (tool.toolUseId) toolClientIds.set(tool.toolUseId, row.clientId);
-      inputs.set(row.clientId, tool.input);
       if (!tools) {
         tools = { kind: 'tools', key: row.clientId, toolCalls: [], resultMap: results };
         children.push(tools);
       }
-      tools.toolCalls!.push({ clientId: row.clientId, content: '', toolName: tool.toolName, toolInput: tool.input });
+      tools.toolCalls!.push({ clientId: row.clientId, content: '', toolName: tool.toolName, toolInput: tool.input, acp: tool.acp });
       continue;
     }
     if (row.role === 'tool_result') {
@@ -154,19 +158,21 @@ export function projectHistoryWorkLines(
     }
   }
 
-  const lines = projectRecentWorkActivities(children, isStreaming, limit).map((activity): HistoryWorkLine => {
+  const lines = projectLiveWorkPreview(children, isStreaming, limit).activities.map((activity): HistoryWorkLine => {
     if (activity.kind === 'thinking') {
       const text = cut(activity.content, HISTORY_WORK_LINE_TEXT_CHARS);
       return { kind: 'thinking', key: activity.key, text, ...(text !== activity.content ? { truncated: true as const } : {}) };
     }
     const toolName = activity.message.toolName ?? '';
-    const input = inputs.get(activity.message.clientId);
-    const resolved = describeToolUse(toolName, input);
+    const input = activity.message.toolInput;
+    const resolved = describeToolUse(toolName, input, activity.message);
     const descriptor = activity.intentOverride && resolved.kind === 'command' && !resolved.description
       ? { ...resolved, intent: activity.intentOverride }
       : resolved;
     const record = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : null;
-    const hasError = activity.toolResult !== undefined && isToolResultFailureLike(descriptor, activity.toolResult);
+    const state = resolveWorkStepState(activity, descriptor);
+    const outcome = state === 'error' ? { hasError: true as const }
+      : state === 'empty' ? { emptyResult: true as const } : {};
     for (const limits of DESCRIPTOR_LIMITS) {
       const ghost = /(?:^|:|__)ghost_call$/.test(toolName) && typeof record?.ghost_id === 'string'
         ? { id: cut(record.ghost_id, limits.text), tool: cut(typeof record.tool === 'string' ? record.tool : '', limits.text) }
@@ -177,7 +183,8 @@ export function projectHistoryWorkLines(
         toolName: cut(toolName, limits.text),
         descriptor: liteDescriptor(descriptor, limits) as ToolUseDescriptor,
         status: activity.status,
-        ...(hasError ? { hasError: true as const } : {}),
+        ...outcome,
+        ...(activity.repeatCount && activity.repeatCount > 1 ? { repeatCount: activity.repeatCount } : {}),
         ...(ghost ? { ghost } : {}),
       };
       if (utf8Length(JSON.stringify(line)) <= HISTORY_WORK_LINE_MAX_BYTES) return line;
@@ -190,7 +197,8 @@ export function projectHistoryWorkLines(
       toolName: cut(toolName, last),
       descriptor: { kind: 'generic', toolName: cut(toolName, last) },
       status: activity.status,
-      ...(hasError ? { hasError: true as const } : {}),
+      ...outcome,
+      ...(activity.repeatCount && activity.repeatCount > 1 ? { repeatCount: activity.repeatCount } : {}),
     };
   });
   // Every line is within its share, so this only guards the invariant itself.

@@ -634,10 +634,23 @@ describe('electronSandboxAdapter owner partition', () => {
     const cancelled = (details: Record<string, unknown>): boolean => {
       const callback = vi.fn();
       handler?.(details, callback);
+      expect(callback).toHaveBeenCalledTimes(1);
       return callback.mock.calls[0]?.[0].cancel as boolean;
     };
     const panelUrl = 'cindy-ghost://loopback-embed/panel.html';
     const page = 'http://127.0.0.1:50365/control?udid=x';
+    // 即使 referrer 原本可放行，原生帧 getter 已失效也必须取消本次请求。
+    const disposed = (): never => {
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+    };
+    for (const details of [
+      { url: page, resourceType: 'xhr', get frame() { return disposed(); }, referrer: page },
+      { url: page, resourceType: 'xhr', frame: { get url() { return disposed(); } }, referrer: page },
+      { url: page, resourceType: 'subFrame', frame: { get parent() { return disposed(); } }, referrer: panelUrl },
+      { url: page, resourceType: 'subFrame', frame: { parent: { get url() { return disposed(); } } }, referrer: panelUrl },
+    ]) {
+      expect(cancelled(details)).toBe(true);
+    }
     // 面板把本机页面装进 <iframe>
     expect(cancelled({ url: page, resourceType: 'subFrame', frame: { url: 'about:blank', parent: { url: panelUrl } } })).toBe(false);
     expect(cancelled({ url: page, resourceType: 'subFrame', referrer: panelUrl })).toBe(false);

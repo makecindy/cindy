@@ -1,8 +1,17 @@
 /** Host-owned input provenance; shared by desktop and headless queue execution. */
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import type { MessageSourceDevice } from '@cindy/maker-shared/message-source';
+import { isAsyncQuestionReplyClientId, parseAsyncQuestionReplyWireText } from '@cindy/maker-shared/interaction';
+import { isHookSchedulerOrigin, type MessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { extractPlainText } from './agentHandoff.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
+
+export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
+}
+
+export function canRecoverDirectSessionOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return !origin || origin.kind === 'session' || isIndependentSchedulerOrigin(origin);
+}
 
 export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
 export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';
@@ -50,6 +59,31 @@ function withoutDesktopAuthorization(
   return explicitUserItem;
 }
 
+function readQueuedAutoReviewUserText(item: AgentInputQueuedMessage): string {
+  const direct = readAutoReviewUserText(item.persistedContent, item.text);
+  if (direct !== null) return direct;
+  if (isAsyncQuestionReplyClientId(item.clientId)) {
+    const parsed = parseAsyncQuestionReplyWireText(item.text);
+    if (parsed) {
+      const plain = readAutoReviewUserText(item.persistedContent, parsed.displayText);
+      if (plain !== null) {
+        return parsed.hasAuthoredAnswer || !parsed.isNativeFormat ? plain : '';
+      }
+      return parsed.hasAuthoredAnswer
+        ? currentAutoReviewResourceIntent(item.persistedContent, parsed.displayText)
+        : '';
+    }
+    // Non-native non-late pure-image answer: persistedContent quotes only the agent's question beside images.
+    if (
+      item.files?.length &&
+      item.text.split('\n').every((line) => line.length === 0 || line.startsWith('> '))
+    ) {
+      return '';
+    }
+  }
+  return currentAutoReviewResourceIntent(item.persistedContent, item.text);
+}
+
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
@@ -64,8 +98,7 @@ export function stampTrustedDesktopQueuedOrigin(
     && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
   // Keep the complete input until the shared atomic history budget is applied.
   // Pre-compacting a revocation would leave older grants beside an omission marker.
-  if (ordinary) explicitUserItem.autoReviewUserText =
-    readAutoReviewUserText(item.persistedContent, item.text) ?? currentAutoReviewResourceIntent(item.persistedContent, item.text);
+  if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
   if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
     version: 1,

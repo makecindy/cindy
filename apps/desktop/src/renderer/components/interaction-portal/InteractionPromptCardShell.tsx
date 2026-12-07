@@ -15,6 +15,11 @@ interface InteractionPromptCardShellProps {
   restoreAriaLabel: string;
   minimizeAriaLabel: string;
   headerLeading?: ReactNode;
+  /**
+   * Optional non-scrolling sub-header rendered between the top header row and
+   * the scrollable body (e.g. queued async question switcher / step tabs).
+   */
+  headerSubContent?: ReactNode;
   minimizeDisabled?: boolean;
   children: ReactNode;
   /**
@@ -46,6 +51,7 @@ export function InteractionPromptCardShell({
   restoreAriaLabel,
   minimizeAriaLabel,
   headerLeading,
+  headerSubContent,
   minimizeDisabled = false,
   children,
   pinnedContent,
@@ -98,37 +104,41 @@ export function InteractionPromptCardShell({
       )}
     >
       <div className="flex flex-col gap-3">
-        <div className="flex h-[28px] items-center justify-between">
-          <div className="flex min-w-0 items-center">{headerLeading}</div>
-          {collapsible ? (
-            <button
-              type="button"
-              onClick={() => onViewerStateChange('minimized')}
-              disabled={minimizeDisabled}
-              aria-label={minimizeAriaLabel}
-              className={cn(
-                'flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-lg',
-                'border border-[var(--confirm-btn-secondary-border)] bg-transparent',
-                'text-[var(--confirm-btn-secondary-text)] transition-colors',
-                'hover:bg-[var(--confirm-btn-secondary-hover)]',
-                minimizeDisabled && 'cursor-not-allowed opacity-40 hover:bg-transparent',
-              )}
-            >
-              <Minus size={16} />
-            </button>
-          ) : null}
-        </div>
+        {(headerLeading || collapsible) ? (
+          <div className="flex min-h-7 items-start justify-between gap-2">
+            <div className="flex min-h-7 min-w-0 flex-1 items-center">{headerLeading}</div>
+            {collapsible ? (
+              <button
+                type="button"
+                onClick={() => onViewerStateChange('minimized')}
+                disabled={minimizeDisabled}
+                aria-label={minimizeAriaLabel}
+                className={cn(
+                  'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg',
+                  'border border-[var(--confirm-btn-secondary-border)] bg-transparent',
+                  'text-[var(--confirm-btn-secondary-text)] transition-colors',
+                  'hover:bg-[var(--confirm-btn-secondary-hover)]',
+                  minimizeDisabled && 'cursor-not-allowed opacity-40 hover:bg-transparent',
+                )}
+              >
+                <Minus size={16} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
+        {headerSubContent}
+
+        {/* Compensate the global 12px ::-webkit-scrollbar gutter (-mr-3) so the
+            scrolled body stays flush with the header, pinned entry, and footer. */}
         <div
           data-testid="interaction-prompt-scroll-region"
-          className="min-h-0 max-h-[min(320px,42vh)] overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+          className="-mr-3 min-h-0 max-h-[min(320px,42vh)] overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
         >
-          {children}
+          <div className="flex flex-col gap-3">{children}</div>
         </div>
         {pinnedContent ? (
-          // Reserve the same gutter as the scroll region above so pinned rows
-          // keep the scrolled rows' right edge, whatever the scrollbar width.
-          <div data-testid="interaction-prompt-pinned" className="overflow-hidden [scrollbar-gutter:stable]">
+          <div data-testid="interaction-prompt-pinned" className="min-w-0 overflow-hidden">
             {pinnedContent}
           </div>
         ) : null}

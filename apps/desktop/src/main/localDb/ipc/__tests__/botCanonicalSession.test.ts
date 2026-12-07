@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, wr
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../../maker-ipc/botModelSelectionCoordinator';
@@ -51,6 +52,7 @@ import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../mak
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
 import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
 
 import {
   botDelegations,
@@ -285,6 +287,8 @@ import { tx as runWorkerTx } from '../../worker/opHandlers/tx.js';
 import * as modelSettings from '../../../maker-host/bot-model-chain-settings-store.js';
 import * as teammateProjects from '../../../scheduler-host/ownTeammateProject.js';
 import * as appSessionState from '../../../appSessionState.js';
+import * as currentDb from '../../client/current.js';
+import { prepareBotWorkspaceRuntime } from '../../../maker-ipc/botWorkspaceRuntime.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
 import {
@@ -314,11 +318,14 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -335,7 +342,7 @@ function createDb(filename = ':memory:'): void {
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       summary TEXT,
@@ -352,6 +359,7 @@ function createDb(filename = ':memory:'): void {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
       side_chat_promoted INTEGER NOT NULL DEFAULT 0,
       side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
@@ -549,8 +557,7 @@ const capabilityDeps = {
 const { list: findBotCapabilities, select: selectBotCapability } = createBotCapabilityService(capabilityDeps);
 
 beforeEach(async () => {
-  // 任务管理服务随本文件的导入链在加载时装上全局恢复钩子，它要求账号状态已就绪；本文件不测归档保留，
-  // 与 sessionsUpdate / sessionsRestoreIfArchived 一样先清空，免得 CI 并行负载下账号未就绪时恢复失败。
+  // 本文件不测归档保留，每个用例前显式清空全局恢复钩子以保持隔离。
   setSessionRestoreObserver(null);
   h.dbReady = true;
   setSessionOpeningModelAdmission(async body => body);
@@ -884,6 +891,40 @@ describe('Bot canonical Session lifecycle', () => {
         model: route.model, provider_id: route.providerId, effort });
   });
 
+  // #14478: sidebar membership and the native project-rule directory are independent.
+  it('opens and resumes an unregistered V2 main chat in the workspace containing its rules', async () => {
+    const botId = 'bot-1';
+    h.ownerScopeKey = 'v2-main-chat-workspace:1';
+    const workspace = appSessionState.ownerScopedUserDataPath('bots', botId, 'workspace');
+    await fsPromises.mkdir(workspace, { recursive: true });
+    await fsPromises.writeFile(join(workspace, 'AGENTS.md'), 'hand-off rule marker');
+    h.sqlite!.exec('CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.projectMode', json('true')) WHERE bot_id = ?")
+      .run(botId);
+    const client = vi.spyOn(currentDb, 'tryGetDbClient').mockReturnValue(currentDb.getDbClient());
+    try {
+      const { session } = await invoke('local-db:bots:create-canonical-session', {
+        botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      expect(session).toMatchObject({
+        workingDir: normalizeWorkingDirForStorage(workspace), workspaceKind: 'dialogue', projectDir: null,
+      });
+      expect(readFileSync(join(session.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+
+      const oldDir = join(h.userDataDir, 'dialogues', session.id);
+      h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(oldDir, session.id);
+      const resumed = { ...session, workingDir: oldDir };
+      await prepareBotWorkspaceRuntime(resumed);
+      expect(resumed).toMatchObject({ workingDir: workspace, workspaceKind: 'dialogue', projectDir: undefined });
+      expect(readFileSync(join(resumed.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+      expect(h.sqlite!.prepare('SELECT working_dir, workspace_kind, project_dir FROM sessions WHERE id = ?').get(session.id))
+        .toEqual({ working_dir: workspace, workspace_kind: 'dialogue', project_dir: null });
+      expect(h.sqlite!.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+    } finally {
+      client.mockRestore();
+    }
+  });
+
   it('creates the first canonical task on Codex when only its subscription is connected', async () => {
     h.providers = [{
       id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
@@ -950,6 +991,26 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  // #15547, DB tier: two teammates choose the same model from separate Claude providers.
+  // Reopen the stored profiles and create sessions through IPC to check the provider survives both.
+  it('persists each teammate Claude source through profile reload and canonical session creation', async () => {
+    const model = 'claude-sonnet';
+    const max = 'anthropic-sub-12345678';
+    for (const [id, providerId] of [['team-bot', 'anthropic'], ['max-bot', max]]) {
+      const bot = await invoke('local-db:bots:create', { id, name: id });
+      const route = { harness: 'claude', providerId, model, effort: '', fastMode: false };
+      await invoke('local-db:bots:update', { id, capabilities: { modelChainOverride: [route] } });
+      const reopened = await invoke('local-db:bots:get', id);
+      expect(reopened.capabilities.modelChainOverride).toEqual([route]);
+      const result = await invoke('local-db:bots:create-canonical-session', {
+        botId: id, expectedCanonicalSessionId: bot.canonicalSessionId ?? null,
+        expectedProfileVersion: reopened.currentVersion,
+      });
+      expect(h.sqlite!.prepare('SELECT provider_id, model FROM sessions WHERE id = ?').get(result.session.id))
+        .toEqual({ provider_id: providerId, model });
+    }
+  });
+
   it.each(['available', 'implicit', 'disconnected', 'deleted'])('validates the primary route before Desktop settings persist: %s', async state => {
     await invoke('local-db:bots:create', { id: 'desktop-settings', name: 'Settings' });
     const before = h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all();
@@ -960,11 +1021,11 @@ describe('Bot canonical Session lifecycle', () => {
       const route: BotModelRoute = { harness: 'pi', providerId: state === 'implicit' ? null : 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
       if (state === 'disconnected') h.providers[0]!.connected = false;
       if (state === 'deleted') h.providers = [];
-      // A stale backup must not prevent saving a usable primary.
+      // A stale backup from an older peer must not prevent saving a usable primary; 2026-11-26 single-model decision: only the first route is kept.
       const modelChainOverride = [route, { ...route, model: 'stale-backup' }];
       const saving = invoke('local-db:bots:update', { id: 'desktop-settings', capabilities: { modelChainOverride } });
       if (state === 'available' || state === 'implicit') {
-        await expect(saving).resolves.toMatchObject({ capabilities: { modelChainOverride } });
+        await expect(saving).resolves.toMatchObject({ capabilities: { modelChainOverride: [route] } });
       } else {
         await expect(saving).rejects.toThrow('Model route unavailable');
         expect(h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all()).toEqual(before);
@@ -973,6 +1034,41 @@ describe('Bot canonical Session lifecycle', () => {
           .resolves.toMatchObject({ name: 'Renamed' });
       }
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  // 依据：用户把伙伴恢复为跟随全局默认（默认是可用模型组）时，主进程用存下的兜底模型做 validateTaskModel 导致保存失败。
+  // 覆盖缺口：botCanonicalSession 既有校验用例只测纯具体模型，未覆盖全局默认是带 modelGroup 的路由且兜底源已断开。
+  // 最小失败输入（db/unit）：全局默认带 modelGroup 且兜底供应商已断开，伙伴从独立模型切回 modelChainOverride: null。
+  it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
+    await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    const staleDefault: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    const livePick: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    try {
+      await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
+      h.providers[0]!.connected = false;
+      real.configureTaskModelGroupPreview(async (groupId) => (groupId === 'buddy-default-group' ? livePick : null));
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: null, modelOverride: null, modelChain: [staleDefault] },
+      })).resolves.toMatchObject({ capabilities: { modelChainOverride: null } });
+
+      real.configureTaskModelGroupPreview(async () => null);
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: [staleDefault] },
+      })).rejects.toThrow('Model route unavailable');
+    } finally {
+      real.configureTaskModelGroupPreview(null);
+      vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      await invoke('local-db:bots:model-chain-settings-reset', undefined);
+    }
   });
 
   it('validates a legacy location-only selection before persisting settings', async () => {
@@ -1210,7 +1306,7 @@ describe('Bot canonical Session lifecycle', () => {
         botId: 'bot-follow', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
       try {
         await expect(createMain()).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
-        await expect(createMain()).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+        await expect(createMain()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', reason: 'BOT_MODEL_REQUIRED' });
         // Host-only explicit take-over path creates the canonical session with missingModel so cloud history
         // can be imported and demotion lifted even before the owner picks a default model; IPC stays strict.
         const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
@@ -1455,6 +1551,60 @@ describe('Bot canonical Session lifecycle', () => {
       } finally { runtime.dispose(); companionHomes.reset(); }
     });
 
+    // #14697, DB tier: automatic take-over used to lose the missing-default reason inside
+    // the capabilities save. Exercise that save and the canonical history destination together.
+    it('recovers the original companion after its destination default becomes usable', async () => {
+      const botId = 'bot-1';
+      const route = { harness: 'pi', providerId: 'xd', model: 'previous-choice', effort: 'high', fastMode: false };
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+        .run(JSON.stringify({ modelChainOverride: [route] }), botId);
+      const actor = { id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mia', avatar: null, homeDeviceId: 'self' };
+      const room = '10000000-0000-4000-8000-000000000001';
+      const { state } = memoryState();
+      state.update(botId, actor.id, entry => { entry.demoted = true; });
+      const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async (id, options) => {
+          const result = await ensureBotCanonicalSession(id, options);
+          if (!result.ok) throw new Error(result.errorCode);
+          return result.sessionId;
+        }, rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const { api } = fakeApi((path, method) => {
+        if (path === '/actors') return [actor];
+        if (path === '/preferences' && method === 'GET') return [
+          { key: 'companion.profile.v1', revision: 1, value: { name: 'Mia', description: '', soul: '', user: '', systemPrompt: '' } },
+          { key: 'companion.capabilities.v1', revision: 1, value: { memory: true } },
+        ];
+        if (path === '/conversations') return { id: room };
+        if (path.includes('/messages?')) return [{ id: 'before-move', seq: '1', authorId: 'human', origin: 'chat',
+          createdAt: '2026-10-01T12:00:00Z', content: [{ type: 'text', text: 'Before the move' }] }];
+        return {};
+      });
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      vi.mocked(control.validateTaskModel).mockResolvedValue(false);
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human',
+        selfDeviceId: 'self', current: () => true, bots: () => [], actors: () => [actor], initialKick: false });
+      try {
+        runtime.reconcile([]);
+        await vi.waitFor(() => expect(runtime.needsModelSetup(botId)).toBe(true));
+        expect(state.isDemoted(botId)).toBe(true);
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+        expect(await runtime.takeOver(botId)).toEqual({ ok: true });
+        const profile = await invoke('local-db:bots:get', botId);
+        expect(profile.capabilities.modelChainOverride).toBeNull();
+        const history = await host.latestRows(profile.canonicalSessionId, 10);
+        expect(history).toHaveLength(1);
+        expect(history[0]?.clientId).toBe('cloud-history:before-move');
+        expect(JSON.parse(history[0]!.content)).toMatchObject({ text: 'Before the move' });
+        expect(state.isDemoted(botId)).toBe(false);
+      } finally {
+        runtime.dispose();
+        companionHomes.reset();
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      }
+    });
+
     // #9960: the runtime preflight and the real host/SQLite creation must agree. The old
     // materializer projection had no worker singleton, so relaxing only preflight was insufficient.
     // DB tier; synthetic cloud, isolated SQLite; no Electron app or real account involved.
@@ -1632,6 +1782,28 @@ describe('Bot canonical Session lifecycle', () => {
     const updated = await invoke('local-db:bots:update', { id: 'bot-1', name: 'New name' });
     expect(updated.name).toBe('New name');
     expect(updated.invitation.stage).toBe('avatar');
+  });
+
+  // #6448: the read-back test above checks only the returned profile. This one also checks the saved
+  // profile version in SQLite and the update response, so a save that drops either choice is caught
+  // even if a later read happens to show it. Absent keys mean the defaults (follow off, handoff on).
+  it('persists scheduler follow and input handoff choices to the saved profile version in both directions', async () => {
+    for (const capabilities of [
+      { allowSchedulerFollow: true, inputHandoff: false },
+      { allowSchedulerFollow: false, inputHandoff: true },
+    ]) {
+      const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities });
+      const loaded = await invoke('local-db:bots:get', 'bot-1');
+      const version = h.sqlite!.prepare(
+        'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = ?',
+      ).get('bot-1', saved.currentVersion) as { capabilities_json: string };
+
+      expect(JSON.parse(version.capabilities_json)).toMatchObject(capabilities);
+      for (const profile of [saved.capabilities, loaded.capabilities]) {
+        expect(profile.allowSchedulerFollow === true).toBe(capabilities.allowSchedulerFollow);
+        expect(profile.inputHandoff !== false).toBe(capabilities.inputHandoff);
+      }
+    }
   });
 
   it.each([['ask', 'ask'], ['auto', 'auto'], ['trusted', 'bypassPermissions']])('applies saved %s permissions to the existing chat and live runtime', async (permissions, mode) => {
@@ -2125,11 +2297,12 @@ describe('Bot canonical Session lifecycle', () => {
       if (state === 'empty') readDefault.mockResolvedValue([]);
       const sharp = (await import('sharp')).default;
       const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+      const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
       await expect(botRemoteManagement.invoke(context, {
         collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id,
         client: { protocolVersion: 1, primitives: ['form'], locale: 'en' },
         input: { name: 'Stale default', avatarImageBase64: bytes.toString('base64'), requestId: 'stale-default-intent-001' },
-      })).rejects.toThrow('Model route unavailable');
+      }).catch(transport.rethrowRegistryError)).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: '[INVALID_PARAMS] Model route unavailable' });
       expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
     } finally { readDefault.mockRestore(); }
   });
@@ -2141,10 +2314,13 @@ describe('Bot canonical Session lifecycle', () => {
     const context = { controllerDeviceId: 'mobile-creation-test' };
     const client = { protocolVersion: 1, primitives: ['form'], locale: 'zh-CN' };
     const input = { name: '手机创建的伙伴', avatarImageBase64: bytes.toString('base64'), requestId: 'mobile-creation-intent-001' };
-    const submit = async () => {
+    const submit = async (intent = input) => {
       const resource = await botRemoteManagement.getEditor(context, 'create', 'zh-CN');
-      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input });
+      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input: intent });
     };
+    // Count durable profile inserts on B, including any accidental write during receipt recovery.
+    h.sqlite!.exec('CREATE TEMP TABLE creation_writes (id TEXT); CREATE TEMP TRIGGER count_creates AFTER INSERT ON bot_profiles BEGIN INSERT INTO creation_writes VALUES (NEW.id); END');
+    const writes = () => h.sqlite!.prepare('SELECT id FROM creation_writes ORDER BY rowid').all();
     const first = await submit();
     const target = first.effects.find(effect => effect.kind === 'navigate');
     if (target?.kind !== 'navigate' || target.target.kind !== 'resource') throw Error('Missing creation receipt');
@@ -2160,6 +2336,17 @@ describe('Bot canonical Session lifecycle', () => {
     h.providers[0]!.connected = false;
     try { expect(await submit()).toEqual(first); }
     finally { h.providers[0]!.connected = true; }
+    expect(writes()).toEqual([{ id: botId }]);
+    // A second intent with the same name is a definite rejection across the registry IPC boundary.
+    const { __testing: transport } = await import('../../../device-link/remoteResourcesCore');
+    await expect(submit({ ...input, requestId: 'another-request-001' }).catch(transport.rethrowRegistryError))
+      .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+    expect(writes()).toEqual([{ id: botId }]);
+    const renamed = await submit({ ...input, name: '改名后的伙伴', requestId: 'renamed-request-001' });
+    const opened = renamed.effects.find(effect => effect.kind === 'navigate');
+    if (opened?.kind !== 'navigate' || opened.target.kind !== 'resource') throw Error('Missing renamed buddy');
+    expect(opened.target.ref.id).not.toBe(botId);
+    expect(writes()).toEqual([{ id: botId }, { id: opened.target.ref.id }]);
     // The host invitation worker owns progress; a reconnect cannot advance it.
     expect((await invoke('local-db:bots:get', botId)).invitation.stage).toBe('skills');
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'failed') WHERE bot_id = ?").run(botId);
@@ -2660,6 +2847,44 @@ describe('Bot canonical Session lifecycle', () => {
       working_dir: expect.stringContaining('chat-workspaces') });
   });
 
+  it('switches a group lane for per-group model override, resets on follow-buddy null, and clamps :policy:ro to ask', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary' }));
+    const read = (id: string) => h.sqlite!.prepare('SELECT model, agent_kind, permission_mode, status FROM sessions WHERE id = ?').get(id);
+
+    const base = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!base.ok) throw new Error(base.message);
+    const baseRow = read(base.sessionId) as { model: string; agent_kind: string };
+
+    const overridden = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: null, effort: 'high' },
+    });
+    if (!overridden.ok) throw new Error(overridden.message);
+    expect(overridden.sessionId).not.toBe(base.sessionId);
+    expect(read(base.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(overridden.sessionId)).toMatchObject({ model: 'claude-opus-4-6', agent_kind: 'cc', status: 'active' });
+
+    const reset = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!reset.ok) throw new Error(reset.message);
+    expect(reset.sessionId).not.toBe(overridden.sessionId);
+    expect(read(overridden.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(reset.sessionId)).toMatchObject({ model: baseRow.model, agent_kind: baseRow.agent_kind, status: 'active' });
+
+    const roLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO',
+      chatAccess: { mode: 'tools', revision: 2, guestPolicy: 'ro' },
+      projectDir: '/development',
+    });
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -2710,11 +2935,13 @@ describe('Bot canonical Session lifecycle', () => {
   // turn runner for two groups sharing one transport, beyond the HTTP receiver's dedup receipt.
   it('routes only the delegated iMessage group to its new teammate session', async () => {
     const { BlueBubblesIM } = await import('@cindy/im');
-    // The application-wide maker IPC registers native windows at import. This test only needs its
-    // disposable vendor-options subscription; the adapter, turn runner and lane database are real.
-    vi.doMock('../../../maker-ipc/register', () => ({ registerSwitchedSessionVendorOptionsResolver: () => () => {} }));
-    const { wireIMessageOrchestrator } = await import('../../../im/imessage/adapter')
-      .finally(() => vi.doUnmock('../../../maker-ipc/register'));
+    // The real companion lane resolver depends on desktop IPC for callbacks
+    // outside this routing test. Keep the iMessage adapter and its DB work real.
+    vi.doMock('../../../maker-ipc/register', () => ({}));
+    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
+      import('../../../im/imessage/adapter'),
+      import('../../../im/shared/imBotBindingRuntime'),
+    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
     const store = await import('../../../im/shared/botImConnectionStore');
     await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
     const selected = 'any;+;selected', other = 'any;+;control';
@@ -2727,15 +2954,22 @@ describe('Bot canonical Session lifecycle', () => {
       id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
       iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
     });
-    const router = wireIMessageOrchestrator(im, {} as never, { instanceKey: connectionId, companionBotId: 'bot-1', connectionId });
+    // The adapter, turn runner and lane DB are real. The desktop normally binds
+    // the vendor-options subscription when bootstrapping IM.
+    const unbind = bindImRuntimeFixture({
+      companionRoutes: createImCompanionRouteDeps,
+      sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
+    });
+    let router: ReturnType<typeof wireIMessageOrchestrator> | undefined;
     try {
+      router = wireIMessageOrchestrator(im, {} as never, { instanceKey: connectionId, companionBotId: 'bot-1', connectionId });
       for (const [group, botId] of [[selected, 'bot-2'], [other, 'bot-1']]) {
         const target = await router.turnRunner.resolveRouteTarget(contextId, group);
         expect(target?.botOwned).toEqual({ botId, lane: 'channel' });
         const saved = h.sqlite!.prepare('SELECT bot_id,route_key FROM bot_session_links WHERE session_id=?').get(target!.row.id);
         expect(saved).toMatchObject({ bot_id: botId, route_key: `im:imessage:${contextId}:g:${group}` });
       }
-    } finally { router.unregister(); read.mockRestore(); await im.dispose(); }
+    } finally { router?.unregister(); unbind(); read.mockRestore(); await im.dispose(); }
   });
 
   it('creates one IM channel lane per route key, notifies the task list and keeps it out of private history search', async () => {
@@ -2752,9 +2986,10 @@ describe('Bot canonical Session lifecycle', () => {
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
     // The owner archived the lane from the task list: the next message resumes it, not a second lane.
-    // Restoring re-reads the task row with its tags, as in the production schema.
+    // Restoring re-reads the task row with its tags and IM origin, as in the production schema.
     h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);`);
+      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
+      CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
     await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
       .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
@@ -4668,6 +4903,29 @@ describe('Bot canonical Session lifecycle', () => {
       expect(soul(created.id)).toBe(expected);
     });
 
+    // §3.2 db/integration: restore through the fenced profile writer with a
+    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
+    // opening the task; switching owners still rejects before deriving a version.
+    it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
+      const id = 'unwritable-restored-home';
+      const dir = home(id);
+      mkdirSync(join(dir, '..'), { recursive: true });
+      writeFileSync(dir, 'a fixture file prevents creating a directory here');
+      const restored = await createBotProfile({ id, name: 'Restored fixture', identitySource: 'Cloud identity' },
+        { assertCurrent: () => {} });
+      expect(restored.identitySource).toBe('Cloud identity');
+      expect(await reconcileBotProfileFolder(id)).toBeNull();
+      expect(latestIdentity(id)).toBe('Cloud identity');
+      h.ownerBoundaryPending = true;
+      try {
+        await expect(reconcileBotProfileFolder(id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(createBotProfile({ id: 'switching-profile', name: 'Switching fixture' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('账号正在切换，请稍后重试') });
+      } finally {
+        h.ownerBoundaryPending = false;
+      }
+    });
+
     it('rebuilds the generated default SOUL on consecutive renames', async () => {
       const created = await createDefaultBuddy('multiple-renames');
       await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
@@ -6050,6 +6308,37 @@ describe('Teammate model selection shares profile persistence and route reconcil
       id: JSON.stringify(['pi', 'xd', model.id]), model };
   }
 
+  // DB regression (model-groups §6.2): the profile must not save a per-buddy effort that a group ignores.
+  // Concrete-model tests do not cover a model-group id plus an explicit effort.
+  it('requires a custom route to own the teammate effort', async () => {
+    const { service, sessionId, model } = await setupModelControl();
+    const { configureTaskModelGroupPreview } = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    const id = 'model-group:fixture-expert';
+    const picked = { harness: 'pi' as const, providerId: 'xd', model: model.id, effort: 'low', fastMode: false };
+    try {
+      writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id: 'fixture-expert', name: 'Fixture expert',
+        strategy: 'order', effort: 'low', candidates: [{ agentKind: 'pi', providerId: 'xd', model: model.id }] }] });
+      configureTaskModelGroupPreview(async groupId => groupId === 'fixture-expert' ? picked : null);
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const patch = { callerSessionId: sessionId, expectedVersion: before.currentVersion };
+      for (const effort of ['high', '']) {
+        expect(await service.updateProfile({ ...patch, modelChain: [{ id, effort }] }))
+          .toMatchObject({ ok: false, errorCode: 'BOT_PROFILE_UPDATE_FAILED' });
+      }
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(await service.updateProfile({ ...patch, modelChain: [{ id }] })).toMatchObject({ ok: true });
+      const after = await invoke('local-db:bots:get', 'bot-1');
+      expect(after.capabilities.modelChainOverride).toEqual([{ ...picked, modelGroup: 'fixture-expert' }]);
+      const listed = await service.models({ callerSessionId: sessionId });
+      expect(listed).toMatchObject({ ok: true, available: expect.arrayContaining([expect.objectContaining({ id, efforts: [] })]) });
+    } finally {
+      configureTaskModelGroupPreview(null);
+      writeModelGroupsConfig(previous);
+    }
+  });
+
   // #7177, DB tier: an explicit same-value tool selection must reach the
   // acceptance transaction; a plain metadata edit must retain the old scope.
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {
@@ -6079,19 +6368,31 @@ describe('Teammate model selection shares profile persistence and route reconcil
   // 用户反馈：伙伴用 update_teammate_profile 改自己的模型时选不到插件引擎（设置页可以）。DB tier：经真实
   // 伙伴工具服务读到本机插件引擎、保存进伙伴自己的模型链，并由同一读取入口解析出插件引擎路由；应用默认不变。
   it('saves a plugin engine of this computer into its own chain through the teammate tool', async () => {
-    const { service, sessionId } = await setupModelControl();
+    const { service, sessionId, id } = await setupModelControl();
     pluginEngineViews.list = () => [{ key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
-      availability: { state: 'available' }, models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['high'] }],
+      availability: { state: 'available' }, models: ['gemini-3-pro', 'gemini-3-pro '].map(id => ({
+        id, displayName: 'Gemini 3 Pro', efforts: ['high'],
+      })),
       permissionModes: [], defaultPermissionMode: 'ask' }];
     try {
       const appDefault = getSelectedNewMakerRoute(h.ownerScopeKey);
       const listed = await service.models({ callerSessionId: sessionId });
       if (!listed.ok) throw new Error(listed.message);
       const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
-      expect(choice).toMatchObject({ teammateOnly: true, route: { providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      expect(choice).toMatchObject({ route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
+      // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const baseline = JSON.stringify({ scopeId: 'legacy', agentKind: 'pi', model: 'old-model' });
+      h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sessionId);
       expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
-        modelChain: [{ id: choice!.id, effort: 'high', fastMode: false }] })).toMatchObject({ ok: true, effective: 'next-turn' });
+        modelChain: [{ id: choice!.id }, { id: alias!.id }] })).toMatchObject({ ok: false, errorCode: 'BOT_PROFILE_UPDATE_FAILED' });
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(h.sqlite!.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?').pluck().get(sessionId)).toBe(baseline);
+      expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
+        modelChain: [{ id: choice!.id, effort: 'high', fastMode: false }, { id, effort: 'low' }] })).toMatchObject({ ok: true, effective: 'next-turn' });
       const after = await invoke('local-db:bots:get', 'bot-1');
+      // 2026-11-26 伙伴只用一个模型：旧版发来的备用项照样校验，但只存第一条。
       expect(await modelSettings.readEffectiveBotModelChain(after.capabilities)).toEqual([
         { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false },
       ]);
@@ -6316,4 +6617,78 @@ describe('Bot capability Skill catalog', () => {
     expect(order).toEqual(['prepare', 'list']);
     expect(result.skill.map((entry) => entry.name)).toContain('release-check');
   });
+
+  // 依据：PR #14634 第八轮复审 P2 回归（伙伴 models / setDefaultModel / updateProfile 远程目录读取须绑定原 DB 实例，同账号换 DB 后须在发包前拦截）。
+  // 覆盖缺口：此前 botCapabilityService context().assertOwner 仅检查 activeOwnerScopeKey，不比较 DB 实例。
+  // 最小失败输入（db）：保持 ownerScopeKey 不变、等待远程目录期间替换 h.db 为新实例，断言三类入口返回 ok:false 且模拟传输发送为 0。
+  it.each(['models', 'setDefaultModel', 'updateProfile'] as const)(
+    'blocks %s remote catalog send when the DB instance changes under the same account',
+    async (op) => {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      const sessionId = canonical.session.id as string;
+      const service = createBotCapabilityService(capabilityDeps);
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      const remoteChoiceId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'peer-b']);
+
+      const enteredWait = Promise.withResolvers<void>();
+      const releaseWait = Promise.withResolvers<void>();
+      const transportSend = vi.fn();
+      const simulateRemoteSend = async (preSend?: () => void) => {
+        preSend?.();
+        enteredWait.resolve();
+        await releaseWait.promise;
+        preSend?.();
+        transportSend();
+      };
+
+      const inspectSpy = vi.spyOn(control, 'inspectTeammateModelChoices').mockImplementation(async (options) => {
+        await simulateRemoteSend(options?.preSend);
+        return { current: null, location: 'peer-b', available: [] };
+      });
+      const changeSpy = vi.spyOn(control, 'changeAppDefaultModel').mockImplementation(
+        async (_id, _effort, _assertCaller, _fastMode, preSend) => {
+          await simulateRemoteSend(preSend);
+          return {
+            current: {
+              harness: 'claude',
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'peer-b',
+            },
+          };
+        },
+      );
+
+      const originalDb = h.db;
+      const replacementSqlite = new Database(':memory:');
+      try {
+        const pending = op === 'models'
+          ? service.models({ callerSessionId: sessionId, agentDeviceId: 'peer-b' })
+          : op === 'setDefaultModel'
+            ? service.setDefaultModel({ callerSessionId: sessionId, id: remoteChoiceId })
+            : service.updateProfile({
+              callerSessionId: sessionId,
+              expectedVersion: 1,
+              modelChain: [{ id: remoteChoiceId }],
+            });
+
+        await enteredWait.promise;
+        // Same account (h.ownerScopeKey unchanged), new DB instance.
+        h.db = drizzle(replacementSqlite);
+        releaseWait.resolve();
+
+        expect(await pending).toMatchObject({ ok: false });
+        expect(transportSend).not.toHaveBeenCalled();
+      } finally {
+        h.db = originalDb;
+        replacementSqlite.close();
+        inspectSpy.mockRestore();
+        changeSpy.mockRestore();
+      }
+    },
+  );
 });

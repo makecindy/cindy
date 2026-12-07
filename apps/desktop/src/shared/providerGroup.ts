@@ -7,19 +7,18 @@
  */
 import { isProviderShareAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from './providerShare.js';
 import type { ProviderManagementRequest, ProviderManagementResult } from './providerManagement';
-import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupProbeResult } from './openAiAccountGroup.js';
+import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupMergeResult, OpenAiGroupProbeResult } from './openAiAccountGroup.js';
 import type { SubscriptionAccountView } from './subscriptionAccounts.js';
-import { readProviderMetadataContinuity, type ProviderMetadataContinuity } from '@cindy/device-link';
+import { readProviderMetadataContinuity, type ProviderMetadataContinuity, type PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
+import { legacyPoolStrategy, routeStrategyOf, type LegacyPoolStrategy, type RouteStrategy } from './routeStrategy.js';
 
 export const PROVIDER_GROUP_IPC = {
   /** Renderer → Main：全部操作走同一个命令通道。 */
   COMMAND: 'provider-group:command',
   /** 某个供应商的组设置变化。payload: { providerId: string } */
-  CHANGED: 'provider-group:changed',
+  CHANGED: 'provider-group:changed' satisfies typeof PROVIDER_GROUP_CHANGED_CHANNEL,
 } as const;
 
-export type ProviderGroupStrategy = 'least' | 'round' | 'order' | 'weight' | 'usage';
-export const PROVIDER_GROUP_STRATEGIES: readonly ProviderGroupStrategy[] = ['least', 'round', 'order', 'weight', 'usage'];
 
 export type ProviderGroupMemberKind = 'local' | 'device' | 'share';
 
@@ -99,7 +98,8 @@ export interface ProviderGroupMember {
 export interface ProviderGroupConfig {
   /** Subscription-only speed policy. Absent preserves the existing allowed default. */
   allowFast?: boolean;
-  strategy: ProviderGroupStrategy;
+  /** 选法与智能路由是同一套(shared/routeStrategy.ts)；旧版存下的四种分配方式读取时换成对应的选法。 */
+  strategy: RouteStrategy;
   /** 组内电脑失败时自动换一台继续，默认开启。 */
   autoSwitch: boolean;
   members: ProviderGroupMember[];
@@ -111,7 +111,7 @@ export interface ProviderGroupConfig {
 }
 
 export type ProviderGroupAccountAllocation =
-  | { strategy: Exclude<ProviderGroupStrategy, 'usage'> }
+  | { strategy: RouteStrategy }
   | { accountId: string; weight: number }
   | { accountId: string; limit: number | null }
   | { accountId: string; paused: boolean }
@@ -181,7 +181,7 @@ export interface ProviderGroupMemberStatus {
   ownerName?: string;
   /** Cindy 应用版本；缺失表示旧端或分享来源未提供，不是 remote-agent 协议版本。 */
   appVersion?: string;
-  /** 仅描述接收分享任务的能力，不改变主人自己的可用状态。 */
+  /** 仅描述接收分享任务的能力，不改变用户自己的可用状态。 */
   guestSupport?: ProviderGroupGuestSupport;
   state: ProviderGroupMemberState;
   reason?: ProviderGroupUnavailableReason;
@@ -212,7 +212,7 @@ export interface ProviderGroupMemberStatus {
    */
   unreachableHere?: boolean;
   /**
-   * 分享来的电脑：这台的主人对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
+   * 分享来的电脑：这台电脑的拥有者对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
    * 组所在的供应商分享给了别人时有；不经设备互联发给其他电脑。
    */
   reshare?: ProviderGroupReshareSummary;
@@ -263,7 +263,7 @@ export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGro
   return label && quota ? { kind: value.kind, memberKey: value.memberKey, label, quota } : null;
 }
 
-/** 本机分享出去的一个人：分享来的那台电脑的主人是否同意他经组使用那台。 */
+/** 本机分享出去的一个人：分享来的那台电脑的拥有者是否同意他经组使用那台。 */
 export interface ProviderGroupReshareGuest {
   memberId: string;
   displayName: string;
@@ -373,7 +373,8 @@ export type ProviderGroupCommandResult<C extends ProviderGroupCommand> =
   : C extends { action: 'account-list' } ? OpenAiGroupAccount[]
   : C extends { action: 'account-detail' } ? OpenAiGroupAccountDetail
   : C extends { action: 'account-quota' } ? Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage'>[]
-  : C extends { action: 'account-merge' | 'account-test' | 'account-remove' } ? OpenAiGroupProbeResult
+  : C extends { action: 'account-merge' } ? OpenAiGroupMergeResult
+  : C extends { action: 'account-test' | 'account-remove' } ? OpenAiGroupProbeResult
   : C extends { action: 'account-allocation' } ? ProviderGroupConfig
   : C extends { action: 'list' } ? Record<string, ProviderGroupConfig>
   : C extends { action: 'get' } ? ProviderGroupView
@@ -488,9 +489,8 @@ export function normalizeProviderGroupConfig(raw: unknown, groupProviderId: stri
   if (!isProviderGroupProviderId(groupProviderId)) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  const strategy = PROVIDER_GROUP_STRATEGIES.includes(value.strategy as ProviderGroupStrategy)
-    ? value.strategy as ProviderGroupStrategy
-    : 'least';
+  // 新版电脑发来的摘要把真实选法放在 pick，strategy 留给旧版读(providerGroupSummaryForWire)。
+  const strategy = routeStrategyOf(value.pick ?? value.strategy);
   const members: ProviderGroupMember[] = [];
   const seen = new Set<string>();
   for (const entry of Array.isArray(value.members) ? value.members : []) {
@@ -539,7 +539,9 @@ export function normalizeProviderGroupConfig(raw: unknown, groupProviderId: stri
  */
 export interface ProviderGroupWireSummary {
   allowFast?: boolean;
-  strategy: ProviderGroupStrategy;
+  /** 旧版电脑只认识原来的四种分配方式，这里写最接近的那一种；新版读 pick。 */
+  strategy: LegacyPoolStrategy;
+  pick?: RouteStrategy;
   autoSwitch: boolean;
   members: Array<Pick<ProviderGroupMember,
     'key' | 'kind' | 'agentDeviceId' | 'providerId' | 'label' | 'providerName' | 'hostDeviceId' | 'paused'>>;
@@ -548,7 +550,8 @@ export interface ProviderGroupWireSummary {
 export function providerGroupSummaryForWire(config: ProviderGroupConfig): ProviderGroupWireSummary {
   return {
     ...(config.allowFast !== undefined ? { allowFast: config.allowFast } : {}),
-    strategy: config.strategy,
+    strategy: legacyPoolStrategy(config.strategy),
+    pick: config.strategy,
     autoSwitch: config.autoSwitch,
     members: config.members.map((m) => ({
       key: m.key,

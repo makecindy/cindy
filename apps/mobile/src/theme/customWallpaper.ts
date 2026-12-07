@@ -33,13 +33,15 @@ export function discardCustomWallpaper(id: string) {
 }
 
 // An interrupted import can leave a staged directory behind. The provider
-// serializes imports, so only the committed ID needs to survive the next one.
-export async function cleanUnusedCustomWallpapers(keep?: string) {
+// serializes imports, so every currently referenced ID (global + per-buddy)
+// survives cleanup while orphaned staged directories are removed.
+export async function cleanUnusedCustomWallpapers(keep?: string | Iterable<string>) {
   if (!fs.documentDirectory) return;
+  const keepIds = typeof keep === 'string' ? new Set([keep]) : keep ? new Set(keep) : new Set<string>();
   const root = fs.documentDirectory + 'wallpapers/';
   if (!(await fs.getInfoAsync(root)).exists) return;
   for (const id of await fs.readDirectoryAsync(root)) {
-    if (id !== keep && uuid.test(id)) await discardCustomWallpaper(id);
+    if (!keepIds.has(id) && uuid.test(id)) await discardCustomWallpaper(id);
   }
 }
 

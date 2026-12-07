@@ -75,9 +75,10 @@ export function registerSubagentRunsIpc(
 ): void {
   service = createSubagentReadService({
     ...options,
+    locateCodexChild: async (parent, child) => (await import('../../maker-host/codex-thread-storage.js')).locateCodexChild(parent, child),
     getUserDataDir: () => app.getPath('userData'),
     activeOwnerScopeKey,
-  isBoundaryPending: isAppSessionBoundaryPending,
+    isBoundaryPending: isAppSessionBoundaryPending,
   });
   for (const name of ['list', 'detail', 'transcript'] as const) {
     ipcMain.handle(`local-db:subagent-runs:${name}`, async (event, input: unknown) => {

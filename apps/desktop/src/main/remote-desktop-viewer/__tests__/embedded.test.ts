@@ -21,14 +21,15 @@ function fixture() {
       ? { version: 1, enabled: true, liveScreens: true, displays: [] }
       : { lease: 'lease-s', controlling: true, display: { id: 'live-screen:sim' } },
   );
+  const ice = vi.fn(async () => ({ kind: 'stun' as const }));
   const screens = new EmbeddedLiveScreens({
     owner: () => 'account-a:1',
     available: () => true,
     selfDeviceId: () => 'this-computer',
     request,
-    ice: async () => [],
+    ice,
   });
-  return { screens, sender: sender as never, events: sender, request, sent };
+  return { screens, sender: sender as never, events: sender, request, sent, ice };
 }
 const screen = { plugin: 'cindy-simulator', id: 'sim', name: 'iPhone' };
 const target = { deviceId: 'computer-a', name: 'Computer', screen };
@@ -92,4 +93,30 @@ it('serves only the device screen a panel was opened for and returns its lease w
     LIVE_SCREEN_EMBED.ACTIVE,
     { embedId: 'panel-3', state: expect.objectContaining({ active: false }) },
   ]);
+});
+
+// Unit (§3.2): direct=true on embedded live screen ice() registers beginMedia without fetching TURN.
+it('authorizes direct embedded media attempts without calling deps.ice', async () => {
+  const { screens, sender, ice } = fixture();
+  const { generation } = screens.open(sender, 'panel-d', target);
+  await screens.request(sender, 'panel-d', generation, { op: 'capabilities' });
+  await screens.request(sender, 'panel-d', generation, {
+    op: 'start',
+    displayId: 'live-screen',
+    screen: { plugin: screen.plugin, id: 'sim' },
+  });
+  await expect(screens.ice(sender, 'panel-d', generation, 'd1', 'bad')).rejects.toThrow();
+  await expect(screens.ice(sender, 'panel-d', generation, 'd1', true)).resolves.toEqual({
+    kind: 'stun',
+  });
+  expect(ice).not.toHaveBeenCalled();
+  await expect(
+    screens.request(
+      sender,
+      'panel-d',
+      generation,
+      { op: 'offer', lease: 'lease-s', sdp: 'offer', iceRoute: 'direct' },
+      'd1',
+    ),
+  ).resolves.toBeDefined();
 });

@@ -16,6 +16,7 @@
  *     + backfillSessionMeta 落库；schedule.model 留空才沿用 meta.model，且不触发 setModel。
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
 vi.mock('electron-store', () => ({ default: class {
@@ -94,10 +95,17 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import * as billingHolds from '../billingHolds.js';
 import { resolveTeammateScheduleModel } from '../teammateScheduleModel';
 import { __testing as projectAutomation } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
-import { applyScheduledModelSelection, createScheduledModelScope, resolveScheduledModelSelection } from '../../maker-ipc/scheduledModelSelection';
+import {
+  applyScheduledModelSelection,
+  assertScheduledHarnessSupported,
+  createScheduledModelScope,
+  createScheduledModelSelectionResolver,
+  resolveScheduledModelSelection,
+} from '../../maker-ipc/scheduledModelSelection';
 import type { ProviderView } from '@cindy/model-providers';
 import { Scheduler, type ScheduleStorage } from '@cindy/maker-scheduler';
 
@@ -139,6 +147,9 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return () => {
@@ -255,6 +266,7 @@ function createRunnerHarness(
     sdkSessionId?: string;
   } | null = null,
   opts: {
+    resolveBillingFallback?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBillingFallback'];
     resolveInheritedModel?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveInheritedModel'];
     bootstrapSession?: ConstructorParameters<typeof MakerScheduleRunner>[0]['bootstrapSession'];
     sessionAlive?: boolean;
@@ -284,6 +296,8 @@ function createRunnerHarness(
     getSessionMeta?: () => Promise<typeof meta>;
     admitPluginEngine?: ConstructorParameters<typeof MakerScheduleRunner>[0]['admitPluginEngine'];
     modelGroupStart?: ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart'];
+    recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
+    schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
   } = {},
 ): RunnerHarness {
   const createSession = vi.fn(async () => h.session);
@@ -306,6 +320,7 @@ function createRunnerHarness(
   const runner = new MakerScheduleRunner({
     maker,
     bootstrapSession: opts.bootstrapSession,
+    resolveBillingFallback: opts.resolveBillingFallback,
     resolveInheritedModel: opts.resolveInheritedModel,
     getDb: () => ({}) as never,
     notifier,
@@ -326,6 +341,8 @@ function createRunnerHarness(
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
     ...(opts.admitPluginEngine ? { admitPluginEngine: opts.admitPluginEngine } : {}),
     ...(opts.modelGroupStart ? { modelGroupStart: opts.modelGroupStart } : {}),
+    ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
+    ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
   });
   return { runner, createSession, closeSession };
 }
@@ -389,7 +406,7 @@ describe('MakerScheduleRunner model selection', () => {
       const opts = await fireToCompletion(harness, h, baseSchedule({
         agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily',
       })) as { model: string; modelGroupStart?: string };
-      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { keptModelName: 'gpt-saved', localOnly: false });
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'gpt-saved', localOnly: false });
       expect(opts.model).toBe('gpt-picked');
       expect(opts.modelGroupStart).toBe('tok-1');
     });
@@ -437,10 +454,117 @@ describe('MakerScheduleRunner model selection', () => {
       expect(selections).not.toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
 
+    // #12353 / unit: an existing mode task uses its persisted Pi connection. Its next
+    // fire must apply the configured replacement under the task lock before its single send.
+    it('dispatches a bound schedule once on the configured replacement for its held Pi connection', async () => {
+      const hold = vi.spyOn(billingHolds, 'scheduledBillingHold').mockImplementation(id =>
+        id === 'xai' ? { version: 'held', notified: false } : null);
+      try {
+        const h = createSessionHarness();
+        const backup = { agentKind: 'pi', model: 'backup-model', providerId: 'backup', effort: null, fastMode: false } as const;
+        Object.assign(h.session, { agentKind: 'pi', model: 'grok' });
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: 'grok', providerId: 'xai' });
+        let provider = 'xai';
+        mocks.getSessionProvider.mockImplementation(() => provider);
+        const fallback = vi.fn(async () => backup);
+        const harness = createRunnerHarness(h, { agentKind: 'pi', model: 'grok', workDir: '/work' }, {
+          sessionAlive: true, modelGroupStart: picked(), resolveBillingFallback: fallback,
+          resolveModelSelection: async choice => choice,
+          acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+            expect(selection).toMatchObject(backup);
+            provider = selection!.providerId!;
+            await h.session.setModel(selection!.model, { providerId: provider });
+            return { release: () => {}, selection: selection! };
+          },
+        });
+        await fireToCompletion(harness, h, baseSchedule({
+          agentKind: 'pi', modelGroup: 'daily', targetSessionId: h.session.id,
+        }));
+        expect(fallback).toHaveBeenCalledWith(h.session.id, 'grok', 'xai');
+        expect(h.send).toHaveBeenCalledTimes(1);
+        expect(provider).toBe('backup');
+      } finally {
+        hold.mockRestore();
+      }
+    });
+
     it('runs the saved model on an existing task once the mode is deleted', async () => {
       const { modelGroupStart, selections } = await fireBound(false);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+    });
+
+    // 回归依据：合并供应商路由带 effort/fastMode 上下文新建任务时，runner 须把上下文交给 prepare 并保留返回 fastMode；
+    // validateModelSelection 在 modelGroup 兜底恰好为 ACP 时须先看 canRoute，且仅改 modelGroup 也须重校验。tier: unit。
+    it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai-b',
+            effort: 'xhigh',
+            fastMode: 'ultrafast' as const,
+            agentDeviceId: null,
+          },
+          token: 'tok-fast',
+        })),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-saved', workDir: '/work' }, {
+        modelGroupStart, resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+      })) as { model: string; effort?: string; fastMode?: boolean | 'ultrafast'; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+        scheduled: true,
+        keptModelName: 'gpt-6.2-sol',
+        localOnly: false,
+        context: { effort: 'xhigh', fastMode: 'ultrafast' },
+      });
+      expect(opts.model).toBe('gpt-6.2-sol');
+      expect(opts.effort).toBe('xhigh');
+      expect(opts.fastMode).toBe('ultrafast');
+      expect(opts.modelGroupStart).toBe('tok-fast');
+    });
+
+    it('admits a modelGroup schedule via canRoute even when its fallback is an unavailable ACP engine, and re-validates on modelGroup-only edits', async () => {
+      const h = createSessionHarness();
+      const canRoute = vi.fn(async () => true);
+      const admitPluginEngine = vi.fn(() => { throw new Error('ACP fallback unavailable'); });
+      const harness = createRunnerHarness(h, null, {
+        modelGroupStart: { ...picked(), canRoute },
+        admitPluginEngine,
+      });
+      const acpGrouped = baseSchedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__demo:demo',
+        model: 'demo-model',
+        modelGroup: 'src:auto:antigravity:demo-model',
+      });
+      await expect(harness.runner.validateModelSelection(acpGrouped)).resolves.toBeUndefined();
+      expect(canRoute).toHaveBeenCalledWith('src:auto:antigravity:demo-model', { localOnly: false });
+      expect(admitPluginEngine).not.toHaveBeenCalled();
+
+      // When only modelGroup changes on update, validation must re-run and reject if both canRoute and fallback fail.
+      canRoute.mockResolvedValueOnce(false);
+      await expect(
+        harness.runner.validateModelSelection(
+          { ...acpGrouped, modelGroup: 'src:auto:antigravity:other-model' },
+          acpGrouped,
+        ),
+      ).rejects.toThrow('ACP fallback unavailable');
+      expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
+      expect(admitPluginEngine).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -498,6 +622,389 @@ describe('MakerScheduleRunner model selection', () => {
         admitPluginEngine: () => { throw new Error('DeepSeek Harness 当前不可用。'); },
       });
       await expect(harness.runner.validateModelSelection(pluginSchedule())).rejects.toThrow('当前不可用');
+      await expect(harness.runner.validateModelSelection({ ...pluginSchedule(), targetSessionId: 'bound-task' }))
+        .rejects.toThrow('当前不可用');
+    });
+
+    // 2026-11-26 (方案 B): bound ordinary desktop tasks can temporarily switch between plugin
+    // engines and built-in harnesses via scheduledModelScope + applyScheduledModelSelection and
+    // restore the original engine before the next user message. Minimal failing inputs: an ACP
+    // task rejecting a built-in PR follow-up model, or a restore failing to switch back to ACP.
+    it('temporarily switches a bound plugin-engine task to a built-in model and restores ACP afterwards', async () => {
+      const h = createSessionHarness();
+      type RouteState = Parameters<typeof applyScheduledModelSelection>[0] & { agentDeviceId: string | null };
+      let current: RouteState = {
+        agentKind: 'acp',
+        providerId: ENGINE,
+        model: 'deepseek-v4',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: null,
+      };
+      const meta: {
+        agentKind: Session['agentKind'];
+        model: string;
+        effort?: string;
+        workDir: string;
+      } = {
+        agentKind: 'acp',
+        model: 'deepseek-v4',
+        effort: 'high',
+        workDir: '/work',
+      };
+      let baseline: string | null = null;
+      const switchHarness = vi.fn(async (route: Parameters<typeof applyScheduledModelSelection>[0]) => {
+        current = {
+          agentKind: route.agentKind,
+          providerId: route.providerId,
+          model: route.model,
+          effort: route.effort,
+          fastMode: route.fastMode,
+          agentDeviceId: route.agentDeviceId ?? null,
+        };
+        meta.agentKind = route.agentKind;
+        meta.model = route.model;
+        meta.effort = route.effort ?? undefined;
+        Object.assign(h.session, { agentKind: route.agentKind, model: route.model });
+        return { engineReady: true };
+      });
+      const applyModel = vi.fn(async (route: Parameters<typeof applyScheduledModelSelection>[0]) => {
+        current = { ...current, model: route.model, providerId: route.providerId, effort: route.effort, fastMode: route.fastMode };
+        meta.model = route.model;
+        meta.effort = route.effort ?? undefined;
+        await h.session.setModel(route.model);
+      });
+      const resolveSelection = createScheduledModelSelectionResolver({
+        readRemoteProviders: async () => [],
+        readSshCodexProviders: async () => [],
+        resolveLocalSelection: async (route) => route,
+        resolvePluginEngineSelection: async (route) => ({ ...route, agentKind: 'acp', agentDeviceId: null, fastMode: false }),
+      });
+      const applyProfile = (route: Parameters<typeof applyScheduledModelSelection>[0]) =>
+        applyScheduledModelSelection(route, {
+          getTarget: async () => ({ ...current, status: 'active', source: 'desktop' }),
+          isBusy: () => false,
+          resolveSelection,
+          switchHarness,
+          applyModel,
+        });
+      const scope = createScheduledModelScope({
+        createId: () => 'acp-owner-scope',
+        read: async () => ({ baseline, profile: current }),
+        write: async (_id, saved, _rev, _expected, restored) => {
+          baseline = saved ? JSON.stringify(saved) : null;
+          if (!saved && restored) {
+            current = {
+              agentKind: restored.agentKind,
+              providerId: restored.providerId,
+              model: restored.model,
+              effort: restored.effort,
+              fastMode: restored.fastMode,
+              agentDeviceId: restored.agentDeviceId ?? null,
+            };
+          }
+        },
+        isBusy: () => false,
+        apply: async (_id, profile) => applyProfile(profile),
+      });
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({
+        status: 'active',
+        source: 'desktop',
+        agentKind: current.agentKind,
+        providerId: current.providerId,
+        userSendAt: null,
+        agentDeviceId: null,
+        remoteHostId: null,
+      }));
+      const harness = createRunnerHarness(h, meta, {
+        acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+          if (!selection) return () => {};
+          await scope.begin(h.session.id);
+          const resolved = await applyProfile(selection);
+          return { release: () => {}, selection: resolved };
+        },
+      });
+      const schedule = baseSchedule({
+        targetSessionId: h.session.id,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'medium',
+        fastMode: false,
+      });
+      const opts = await fireToCompletion(harness, h, schedule);
+      expect(opts).toMatchObject({ agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' });
+      expect(switchHarness).toHaveBeenCalledTimes(1);
+      expect(applyModel).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(baseline!)).toMatchObject({
+        agentKind: 'acp',
+        providerId: ENGINE,
+        model: 'deepseek-v4',
+        effort: 'high',
+        fastMode: false,
+      });
+      // Next ordinary user send restores the task back to its ACP plugin engine without calling built-in applyModel.
+      await scope.restore(h.session.id);
+      expect(baseline).toBeNull();
+      expect(current).toMatchObject({ agentKind: 'acp', providerId: ENGINE, model: 'deepseek-v4', effort: 'high', fastMode: false });
+      expect(switchHarness).toHaveBeenCalledTimes(2);
+      expect(applyModel).toHaveBeenCalledTimes(1);
+    });
+
+    // 2026-11-26: fresh schedules on a remote plugin engine admit against that computer's catalog
+    // and forward agentDeviceId to createSession (both entry and pre-dispatch re-admission).
+    it('starts a fresh remote plugin-engine schedule and passes agentDeviceId to admission and createSession', async () => {
+      const h = createSessionHarness();
+      const admitPluginEngine = vi.fn(async (route: { model: string; effort?: string | null; agentDeviceId?: string | null }) => ({
+        model: route.model,
+        effort: route.effort ?? '',
+      }));
+      const harness = createRunnerHarness(h, null, { admitPluginEngine });
+      const remoteSchedule = {
+        ...pluginSchedule(),
+        agentDeviceId: 'studio',
+        modelAgentDeviceId: 'studio',
+      };
+      await harness.runner.validateModelSelection(remoteSchedule);
+      expect(admitPluginEngine).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: ENGINE,
+        model: 'deepseek-v4',
+        agentDeviceId: 'studio',
+      }));
+      admitPluginEngine.mockClear();
+      const opts = await fireToCompletion(harness, h, remoteSchedule);
+      expect(opts).toMatchObject({
+        agentKind: 'acp',
+        agentDeviceId: 'studio',
+        providerId: ENGINE,
+        model: 'deepseek-v4',
+        effort: 'max',
+      });
+      expect(admitPluginEngine).toHaveBeenCalledTimes(2);
+      expect(admitPluginEngine).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'studio' }));
+      expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
+    });
+
+    it('switches same-plugin-engine models in place and rejects unsupported plugin-engine bound targets', async () => {
+      const switchHarness = vi.fn(async () => ({ engineReady: true }));
+      const applyModel = vi.fn(async () => undefined);
+      const resolveSelection = createScheduledModelSelectionResolver({
+        readRemoteProviders: async () => [],
+        readSshCodexProviders: async () => [],
+        resolveLocalSelection: async (route) => route,
+        resolvePluginEngineSelection: async (route) => ({ ...route, agentKind: 'acp', fastMode: false }),
+      });
+      await applyScheduledModelSelection({
+        agentKind: 'acp', providerId: ENGINE, model: 'deepseek-v5', effort: 'low', fastMode: false, agentDeviceId: null,
+      }, {
+        getTarget: async () => ({ agentKind: 'acp', providerId: ENGINE, status: 'active', source: 'desktop', agentDeviceId: null }),
+        isBusy: () => false,
+        resolveSelection,
+        switchHarness,
+        applyModel,
+      });
+      expect(switchHarness).not.toHaveBeenCalled();
+      expect(applyModel).toHaveBeenCalledOnce();
+
+      // Same-account remote plugin engines are allowed for bound switches (both from and to remote).
+      expect(() => assertScheduledHarnessSupported(
+        { agentKind: 'acp', status: 'active', source: 'desktop', agentDeviceId: 'other-mac' }, 'codex', null,
+      )).not.toThrow();
+      expect(() => assertScheduledHarnessSupported(
+        { agentKind: 'codex', status: 'active', source: 'desktop' }, 'acp', 'other-mac',
+      )).not.toThrow();
+
+      const allowedCases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
+        [{ agentKind: 'acp', status: 'active', source: 'bot' }, 'codex', null],
+        [{ agentKind: 'codex', status: 'active', source: 'bot' }, 'acp', null],
+        [{ agentKind: 'acp', status: 'active', source: 'desktop', orcaRole: 'worker' }, 'codex', null],
+        [{ agentKind: 'codex', status: 'active', source: 'desktop', orcaRole: 'lead' }, 'acp', null],
+        [{ agentKind: 'codex', status: 'active', source: 'im' }, 'acp', null],
+      ];
+      for (const [target, nextKind, nextDevice] of allowedCases) {
+        expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).not.toThrow();
+      }
+
+      const refusedCases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
+        [{ agentKind: 'codex', status: 'active', source: 'desktop', remoteHostId: 'ssh-1' }, 'acp', null],
+        [{ agentKind: 'acp', status: 'active', source: 'desktop', agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'peer-1') }, 'codex', null],
+        [{ agentKind: 'codex', status: 'active', source: 'desktop' }, 'acp', providerShareGuestPeer('share-1', 'member-1', 'peer-2')],
+      ];
+      for (const [target, nextKind, nextDevice] of refusedCases) {
+        expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).toThrow();
+      }
+    });
+
+    // 测试价值
+    // - 生产入口与可观察结果：MakerScheduleRunner.fire（绑定离线 ACP 会话 + 配有 modelGroup）；
+    //   admitBoundPluginEngine 报 target device offline 后调用 recoverBoundModelGroup 切至内置引擎并顺利派发；
+    //   若恢复失败（返回 false），继续 fail-closed 抛出原错误且不发消息。
+    // - Bug／规则依据：2026-12-06 绑定离线 Cindy's Mac mini（ACP）的 4h 督导自动化虽配了专家 modelGroup 却直接失败。
+    // - 现有覆盖缺口：此前单测仅覆盖新建 ACP 或已有在线 ACP 的绑定调度，未覆盖离线 ACP 经 schedule.modelGroup 切源恢复与失败兜底。
+    // - 最小失败输入：targetSessionId 指向 offline-mini 的 acp 会话 + schedule.modelGroup='route-expert' + admitPluginEngine 抛 target device offline。
+    // - tier：unit。
+    it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {
+      const h = createSessionHarness();
+      const meta: { agentKind: 'acp' | 'claude-code'; model: string; effort?: string; workDir: string } = {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        workDir: '/work',
+      };
+      let currentRow = {
+        status: 'active' as const,
+        source: 'desktop' as const,
+        agentKind: 'acp' as const,
+        providerId: ENGINE,
+        userSendAt: null,
+        agentDeviceId: 'offline-mini' as string | null,
+        remoteHostId: null,
+      };
+      mocks.getSessionRowSnapshot.mockImplementation(async () => currentRow);
+      const admitPluginEngine = vi.fn(async (route: { agentDeviceId?: string | null }) => {
+        if (route.agentDeviceId === 'offline-mini') {
+          throw new Error('target device offline');
+        }
+        return { model: 'gemini-4-neon', effort: 'xhigh' };
+      });
+      const schedulerQueue = {
+        getLastUserActionAt: () => 0,
+        isSessionBusy: () => false,
+        hasQueuedPrompt: () => false,
+        enqueuePrompt: vi.fn(async (req: {
+          origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string };
+          onAccepted: (p?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void;
+        }) => {
+          void Promise.resolve(req.onAccepted({ permissionMode: 'ask', planMode: false })).then(() => {
+            h.emit({ type: 'done', data: {}, turnOrigin: req.origin });
+          });
+          return { clientId: 'queued-1', queuedBehindBusy: false };
+        }),
+        removeQueuedPrompt: vi.fn(),
+        releasePrompt: vi.fn(),
+        isPromptTracked: () => true,
+      };
+
+      // Case 1: recovery fails (e.g. detached or no online candidate) → fail-closed with original offline error.
+      const failHarness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        schedulerQueue: schedulerQueue as never,
+        modelGroupStart: {
+          exists: vi.fn(async () => true),
+          canRoute: vi.fn(async () => true),
+          prepare: vi.fn(async () => null),
+        },
+        recoverBoundModelGroup: vi.fn(async () => false),
+      });
+      const boundSchedule = baseSchedule({
+        targetSessionId: h.session.id,
+        modelGroup: 'route-expert',
+      });
+      await expect(failHarness.runner.fire(boundSchedule, createFireContext())).rejects.toThrow('schedule route unavailable: target device offline');
+      expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
+
+      // Case 2: recovery switches the bound session off offline ACP onto local Claude Code → dispatches cleanly.
+      const recoverBoundModelGroup = vi.fn(async () => {
+        meta.agentKind = 'claude-code';
+        meta.model = 'claude-opus-5-5';
+        meta.effort = 'xhigh';
+        currentRow = {
+          ...currentRow,
+          agentKind: 'claude-code' as unknown as 'acp',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+        };
+        Object.assign(h.session, { agentKind: 'claude-code', model: 'claude-opus-5-5' });
+        return true;
+      });
+      const okHarness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        schedulerQueue: schedulerQueue as never,
+        modelGroupStart: {
+          exists: vi.fn(async () => true),
+          canRoute: vi.fn(async () => true),
+          prepare: vi.fn(async () => null),
+        },
+        recoverBoundModelGroup,
+      });
+      const okResult = await okHarness.runner.fire(boundSchedule, createFireContext());
+      expect(recoverBoundModelGroup).toHaveBeenCalledWith(h.session.id, 'route-expert', expect.any(AbortSignal));
+      expect(okResult).toMatchObject({ sessionId: h.session.id });
+      expect(okResult.skipped).toBeFalsy();
+      expect(okHarness.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      }));
+    });
+
+    // 测试价值
+    // - 生产入口与可观察结果：MakerScheduleRunner.fire 经排队派发（applyQueuedHeartbeatRouting）；
+    //   跟随会话的绑定 ACP 任务入队后在派发前被模型组切至内置引擎时，不再误抛 PluginEngineUnsupportedError，
+    //   并按 live 的内置模型（而非陈旧 ACP baseline.model）通过 checkModelRoute 校验后派发。
+    // - Bug／规则依据：runner.ts:4504 对 baseline.agentKind==='acp' 且 live.agentKind!=='acp' 的跟随任务无条件拒发。
+    // - 现有覆盖缺口：此前仅测试排队前后均为 ACP 的场景，未覆盖跟随绑定任务在排队期间由 ACP 切到内置引擎。
+    // - 最小失败输入：targetSessionId 入队时为 acp/gemini-4-neon，onAccepted 时 live 已切换为 claude-code/claude-opus-5-5。
+    // - tier：unit。
+    it('dispatches a queued follow-session bound task that switched from ACP to a built-in engine before acceptance', async () => {
+      const h = createSessionHarness();
+      const meta = { agentKind: 'acp' as const, model: 'gemini-4-neon', effort: 'xhigh', workDir: '/work' };
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'desktop',
+        agentKind: 'acp',
+        providerId: ENGINE,
+        userSendAt: null,
+        agentDeviceId: null,
+        remoteHostId: null,
+      });
+      const checkModelRoute = vi.fn(async () => ({ kind: 'pass' as const }));
+      const admitPluginEngine = vi.fn(async () => ({ model: 'gemini-4-neon', effort: 'xhigh' }));
+      let capturedOnAccepted: ((queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void) | undefined;
+      const schedulerQueue = {
+        getLastUserActionAt: () => 0,
+        isSessionBusy: () => false,
+        hasQueuedPrompt: () => false,
+        enqueuePrompt: vi.fn(async (req: { onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void }) => {
+          capturedOnAccepted = req.onAccepted;
+          return { clientId: 'queued-client-1', queuedBehindBusy: false };
+        }),
+        removeQueuedPrompt: vi.fn(),
+        releasePrompt: vi.fn(),
+        isPromptTracked: () => true,
+      };
+      const harness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        checkModelRoute,
+        schedulerQueue: schedulerQueue as never,
+      });
+      const schedule = baseSchedule({ targetSessionId: h.session.id, model: undefined });
+      const firePromise = harness.runner.fire(schedule, createFireContext());
+
+      // Wait until enqueuePrompt is invoked, then simulate model-group switching live session to Claude Code.
+      await vi.waitFor(() => expect(schedulerQueue.enqueuePrompt).toHaveBeenCalledOnce());
+      Object.assign(h.session, {
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        stablePermissionModeState: { mode: 'ask' },
+        stablePlanModeState: { enabled: false },
+      });
+      await capturedOnAccepted?.({ permissionMode: 'ask', planMode: false });
+      const turnOrigin = {
+        kind: 'scheduler' as const,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        runId: 'run-1',
+      };
+      h.emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] }, turnOrigin } as never);
+      h.emit({ type: 'done', data: {}, turnOrigin });
+
+      const fired = await firePromise;
+      expect(fired).toMatchObject({ sessionId: h.session.id });
+      expect(fired.skipped).toBeFalsy();
+      // Built-in route guard must validate the live built-in model, not the stale ACP model or provider.
+      expect(checkModelRoute).toHaveBeenCalledWith('claude-code', 'claude-opus-5-5', null);
     });
   });
 
@@ -978,14 +1485,14 @@ describe('MakerScheduleRunner model selection', () => {
       const schedule = baseSchedule({ agentKind: 'codex', modelAgentKind: 'pi', model: 'shared-model',
         targetSessionId: h.session.id, persistentSession: true, effort: 'ultra', fastMode: true });
       let row = scheduleCreateToRow(schedule) as Parameters<typeof scheduleToCamel>[0];
+      const updateRow = vi.fn(async (_id: string, patch: Partial<Schedule>) => {
+        row = { ...row, ...schedulePatchToRow(patch) };
+        return scheduleToCamel(row);
+      });
       const scheduler = new Scheduler({ runner: harness.runner, storage: {
         get: async () => scheduleToCamel(row),
-        update: async (_id: string, patch: Partial<Schedule>) => {
-          row = { ...row, ...schedulePatchToRow(patch) };
-          return scheduleToCamel(row);
-        },
+        update: updateRow,
       } as unknown as ScheduleStorage });
-      const update = vi.spyOn(scheduler, 'update');
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);
@@ -998,9 +1505,14 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setEffort.mock.calls.flat()).not.toContain('low');
       expect(schedule).toEqual(saved);
       expect(release).toHaveBeenCalledTimes(1);
+      const bindingWrites = updateRow.mock.calls
+        .filter(([, patch]) => Object.hasOwn(patch, 'targetSessionId'))
+        .map(([id, patch]) => [id, patch.targetSessionId]);
+      expect(bindingWrites).toEqual(status === 'active' ? [] : [
+        [schedule.id, undefined], [schedule.id, h.session.id],
+      ]);
+      expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
       if (status !== 'active') {
-        expect(update).toHaveBeenCalledWith(schedule.id, { targetSessionId: undefined });
-        expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
         expect(harness.createSession.mock.calls[0][0].id).not.toBe(schedule.targetSessionId);
       }
     });
@@ -1239,7 +1751,8 @@ describe('MakerScheduleRunner model selection', () => {
     });
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
     expect(transaction).toHaveBeenCalledWith('scheduler-session', h.session.model, 'byom-b',
-      { model: h.session.model, providerId: null }, { refreshPiConfiguration: true, source: 'agent' });
+      { model: h.session.model, providerId: null },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(listener.mock.invocationCallOrder[0]);
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(h.send.mock.invocationCallOrder[0]);
     expect(harness.closeSession).not.toHaveBeenCalledWith('scheduler-session', 'runtime-refresh');
@@ -1401,6 +1914,27 @@ describe('MakerScheduleRunner model selection', () => {
         expect(await harness.runner.fire(task, createFireContext())).toMatchObject({ skipped: true, sessionId: 'scheduler-session' });
       }
       expect(h.send).toHaveBeenCalledTimes(calls);
+    });
+
+    // Unit, #15631: a normal bound fire owns the remote model call through its single send.
+    // A local-only scheduler fixture could not detect a dropped ownership guard.
+    it('passes the current fire guard to the remote model switch before sending once', async () => {
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentDeviceId: 'executor' });
+      const harness = createRunnerHarness(h, HEARTBEAT_META, { sessionAlive: true, resolveModelSelection: async route => route });
+      const ctx = createFireContext();
+      const canDispatch = vi.fn(() => true);
+      const task = baseSchedule({ model: 'claude-opus-4-8', targetSessionId: h.session.id });
+      const fire = harness.runner.fire(task, { ...ctx, canDispatch });
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+      const options = h.setModel.mock.calls[0]?.[1] as { assertScheduledModelCurrent(): void };
+      expect(options.assertScheduledModelCurrent).not.toThrow();
+      canDispatch.mockReturnValueOnce(false);
+      expect(options.assertScheduledModelCurrent).toThrow('no longer current');
+      h.emit({ type: 'done', data: {} });
+      await fire;
+      expect(h.setModel).toHaveBeenCalledOnce();
+      expect(h.send).toHaveBeenCalledOnce();
     });
 
     it('schedule.model 显式设置时优先于绑定 session 的 meta.model，并同步给运行时 + 落库', async () => {
@@ -2190,7 +2724,7 @@ describe('MakerScheduleRunner model selection', () => {
       }));
       expect(transaction).toHaveBeenCalledWith('scheduler-session', 'new-model', 'byom-b',
         { model: 'old-model', providerId: 'byom-a' },
-        { refreshPiConfiguration: true, source: 'agent' });
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
       expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(
         harness.createSession.mock.invocationCallOrder[0]);
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2392,6 +2926,36 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setModel).toHaveBeenCalledWith('gpt-5.6-sol', { providerId: 'byom-a' });
       expect(h.setModel.mock.invocationCallOrder[0]).toBeLessThan(
         h.send.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      { override: { model: 'gpt-5.6-sol', providerId: 'byom-a' }, consented: true },
+      { override: { providerId: 'byom-a' }, consented: true },
+      { override: { effort: 'high' as const }, consented: false },
+      { override: {}, consented: false },
+    ])('passes saved-model consent to the Pi window transaction only for an explicit route: %j', async ({ override, consented }) => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
+      mocks.getSessionProvider.mockReturnValue('byom-a');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'gpt-5.6-sol' });
+      const applyPiModelSelectionUnderLock = vi.fn(async () => ({ status: 'applied' as const }));
+      const harness = createRunnerHarness(
+        h,
+        { model: 'gpt-5.6-sol', workDir: '/work', sdkSessionId: 'sdk-pi-1' },
+        { sessionAlive: true, applyPiModelSelectionUnderLock },
+      );
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'pi',
+        ...override,
+        targetSessionId: 'scheduler-session',
+      }));
+
+      expect(applyPiModelSelectionUnderLock).toHaveBeenCalledWith(
+        'scheduler-session', 'gpt-5.6-sol', 'byom-a',
+        expect.anything(),
+        expect.objectContaining({ applyingUnattendedSelection: consented }),
       );
     });
 
@@ -2671,6 +3235,7 @@ describe('MakerScheduleRunner model selection', () => {
         sessionId: 'scheduler-session',
         deferred: true,
         deferRetryMs: 90_000,
+        deferReason: 'session-running',
       });
       expect(harness.closeSession).not.toHaveBeenCalled();
       expect(harness.createSession).not.toHaveBeenCalled();
@@ -2745,6 +3310,7 @@ describe('MakerScheduleRunner model selection', () => {
         sessionId: 'scheduler-session',
         deferred: true,
         deferRetryMs: 90_000,
+        deferReason: 'session-running',
       });
       expect(harness.closeSession).not.toHaveBeenCalled();
       expect(harness.createSession).not.toHaveBeenCalled();
@@ -2867,7 +3433,7 @@ describe('Bot project schedule model inheritance', () => {
     await fireToCompletion(harness, h, review({ persistentSession: true, targetSessionId: 'scheduler-session' }));
     expect(acquire).toHaveBeenCalledWith('scheduler-session', expect.any(AbortSignal), expect.objectContaining({
       agentKind: 'codex', model: 'new-model', providerId: 'openai', agentDeviceId: 'remote', effort: 'high',
-    }));
+    }), undefined, expect.any(Function));
   });
 
   // An ordinary project may use the same ID. Missing project files must keep its old defaults.

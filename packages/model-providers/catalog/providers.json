@@ -440,20 +440,17 @@
         "claude-code": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "codex": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         },
         "pi": {
           "baseUrl": "https://{endpoint}/v1",
           "baseUrlEditable": true,
-          "wireProtocol": "openai-responses",
-          "modelsUrl": "https://{endpoint}/v1/models?client_version=0.147.0"
+          "wireProtocol": "openai-responses"
         }
       }
     },
@@ -463,6 +460,16 @@
       "docsUrl": "https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration",
       "regionHint": "global",
       "models": [
+        {
+          "id": "z-ai/glm-5.4",
+          "name": "GLM-5.4",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engines": [
+            "pi"
+          ]
+        },
         {
           "id": "z-ai/glm-5.2",
           "name": "GLM-5.2",
@@ -932,6 +939,20 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max",
+              "maxOutputTokens": 262144
+            }
+          }
+        },
+        {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
           "contextWindow": 1000000,
@@ -1013,6 +1034,19 @@
       "docsUrl": "https://platform.minimax.io/docs/api-reference/responses-create",
       "regionHint": "global",
       "models": [
+        {
+          "id": "MiniMax-M4",
+          "name": "MiniMax M4",
+          "contextWindow": 1000000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
+              "reasoningDefaultEffort": "max"
+            }
+          }
+        },
         {
           "id": "MiniMax-M3.1-Flash",
           "name": "MiniMax M3.1 Flash",
@@ -1492,7 +1526,8 @@
         {
           "id": "gemini-4-argon",
           "name": "Gemini 4 Argon",
-          "contextWindow": 1048576
+          "contextWindow": 1048576,
+          "defaultEnabled": false
         },
         {
           "id": "gemini-4-hydrogen",
@@ -2275,6 +2310,82 @@
       }
     },
     {
+      "id": "stepfun",
+      "name": "阶跃星辰",
+      "nameEn": "StepFun",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/quickstart/overview",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com",
+          "modelsUrl": "https://api.stepfun.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
+      "id": "stepfun-plan-cn",
+      "name": "阶跃星辰 Step Plan",
+      "nameEn": "StepFun Step Plan",
+      "docsUrl": "https://platform.stepfun.com/docs/zh/step-plan/quick-start",
+      "regionHint": "cn",
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "contextWindow": 1000000,
+          "maxOutput": 64000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.stepfun.com/step_plan"
+        },
+        "pi": {
+          "baseUrl": "https://api.stepfun.com/step_plan",
+          "wireProtocol": "anthropic-messages"
+        }
+      }
+    },
+    {
       "id": "agnes",
       "name": "Agnes AI",
       "docsUrl": "https://wiki.agnes-ai.com/en/docs/overview",
@@ -2527,6 +2638,29 @@
         "pi": {
           "baseUrl": "https://amr-link.open-design.ai/v1",
           "modelsUrl": "https://amr-link.open-design.ai/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
+    },
+    {
+      "id": "command-code",
+      "name": "Command Code",
+      "docsUrl": "https://commandcode.ai/docs/provider",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.commandcode.ai/provider",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.commandcode.ai/provider/v1",
+          "modelsUrl": "https://api.commandcode.ai/provider/v1/models",
           "wireProtocol": "openai-chat"
         }
       }

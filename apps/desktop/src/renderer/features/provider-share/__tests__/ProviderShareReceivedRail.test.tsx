@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderShareReceived } from '@cindy/device-link';
@@ -11,7 +11,9 @@ import { toast } from '@/lib/toast';
 
 import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
 import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
+import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
+import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -34,6 +36,7 @@ const catalog = vi.hoisted(() => ({
 }));
 const catalogDeviceIds = vi.hoisted(() => [] as Array<string | undefined>);
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  isSubscriptionShareCatalogStale: () => false,
   hasDeviceProvidersInterest: () => false,
   getCachedDeviceProviders: () => null,
   useDeviceProviders: (deviceId?: string) => {
@@ -124,6 +127,154 @@ describe('ProviderShareReceivedRailGroup', () => {
 });
 
 describe('ProviderShareReceivedDetail', () => {
+  it('renames only the second share across settings, picker routes, reloads and accounts', async () => {
+    const notes = new Map<string, Record<string, string>>();
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    let notify: ((owner: Stamp) => void) | undefined;
+    const read = vi.fn(async ({ dataOwnerId }: Stamp) => ({ ...notes.get(dataOwnerId!) }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      onReceivedNotesChanged: (fn: (owner: Stamp) => void) => { notify = fn; return () => { notify = undefined; }; },
+      setReceivedNote: async (owner: Stamp, id: string, note: string) => {
+        notes.set(owner.dataOwnerId!, { ...notes.get(owner.dataOwnerId!), [id]: note });
+        notify?.(owner);
+      },
+    });
+    setDataOwnerGeneration('invitee-A');
+    const first = { ...share, status: 'active' as const };
+    const second = { ...first, shareId: 'share-2', memberId: 'mem-2', hostDeviceId: 'host-2', deviceName: 'Private PC' };
+    received = [first, second];
+    const onSelect = vi.fn();
+    const mount = async () => {
+      render(<>
+        <ProviderShareReceivedRailGroup selectedShareId={second.shareId} onSelect={onSelect} />
+        <ProviderShareReceivedDetail share={second} />
+      </>);
+      const picker = renderHook(() => useProviderShareAgentDevices());
+      await waitFor(() => expect(picker.result.current.devices).toHaveLength(2));
+      return picker;
+    };
+    const reopen = async (account: string) => {
+      cleanup();
+      resetProviderShareStoreForTests();
+      setDataOwnerGeneration(account);
+      return mount();
+    };
+    let picker = await mount();
+    const rows = () => screen.getAllByTestId('provider-share-received-row');
+    const detail = () => within(screen.getByTestId('provider-share-received-detail'));
+    const verify = (name: string) => {
+      expect(rows()[1].textContent).toContain(name);
+      expect(detail().getByText(name)).toBeTruthy();
+      expect(picker.result.current.devices[1]).toEqual({ deviceId: 'share:share-2', name });
+      expect(picker.result.current.devices[0].name).toContain('fromOwner');
+      expect(rows()[0].textContent).toContain(picker.result.current.devices[0].name);
+      expect(document.body.textContent).not.toContain(second.deviceName);
+      expect(document.body.textContent).not.toContain(first.deviceName);
+    };
+    const edit = async (action: 'add' | 'edit', value: string) => {
+      fireEvent.click(detail().getByRole('button', { name: 'providerShare.manage.memberNote.' + action }));
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    try {
+      const fallback = picker.result.current.devices[1].name;
+      expect(fallback).toContain('"index":2');
+      read.mockClear();
+      await edit('add', '办公用');
+      expect(read).toHaveBeenCalledTimes(1);
+      verify('办公用');
+      await edit('edit', '夜间测试');
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      fireEvent.click(rows()[1]);
+      expect(onSelect).toHaveBeenCalledWith(second.shareId);
+      picker = await reopen('invitee-B');
+      verify(fallback);
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      await edit('edit', '');
+      verify(fallback);
+      expect(second.providerLabel).toBe(first.providerLabel);
+      expect(command.mock.calls.flat().some(cmd => JSON.stringify(cmd).includes('夜间测试'))).toBe(false);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each(['success', 'failure'] as const)('opens a fresh draft after a saved note is invalidated: %s', async outcome => {
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    setDataOwnerGeneration('invitee-A');
+    let notify!: (owner: Stamp) => void;
+    let resolve!: (notes: Record<string, string>) => void;
+    let reject!: (reason: Error) => void;
+    const read = vi.fn().mockResolvedValueOnce({ [share.shareId]: 'Old' })
+      .mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail; }))
+      .mockRejectedValue(new Error('Still unavailable'));
+    const save = vi.fn(async (owner: Stamp) => notify(owner));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      setReceivedNote: save,
+      onReceivedNotesChanged: (listener: typeof notify) => { notify = listener; return () => {}; },
+    });
+    try {
+      render(<ProviderShareReceivedDetail share={share} />);
+      const edit = await screen.findByRole('button', { name: 'providerShare.manage.memberNote.edit' });
+      fireEvent.click(edit);
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'New' } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      await act(async () => { fireEvent.click(edit); });
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      if (outcome === 'success') {
+        await act(async () => resolve({ [share.shareId]: 'New' }));
+        expect((await screen.findByRole('textbox') as HTMLInputElement).value).toBe('New');
+      } else {
+        await act(async () => reject(new Error('Unreadable')));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fireEvent.click(edit); });
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(toast.error).toHaveBeenCalled();
+      }
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each([
+    ['no guest changes', undefined],
+    ['the guest changes the device runs', () => true],
+  ] as const)('offers no note on a read-only page, where the note would land on this computer: %s', async (_, allows) => {
+    const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
+    });
+    setDataOwnerGeneration('invitee-A');
+    const readOnly: ProviderShareSource = {
+      received: { received: [share], loaded: true }, command, readOnly: true, ...(allows ? { allows } : {}),
+    };
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
+      });
+      expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /providerShare\.received\.leaveAria/ }) !== null).toBe(!!allows);
+      const consent = await screen.findByRole('switch', { name: /providerShare\.received\.credentialConsent\.ariaLabel/ });
+      await waitFor(() => expect(consent.hasAttribute('disabled')).toBe(!allows));
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('refreshes an active share whose catalog is empty without an error', async () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsEmpty')).toBeTruthy();

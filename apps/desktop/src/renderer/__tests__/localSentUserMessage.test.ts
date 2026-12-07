@@ -22,6 +22,7 @@ vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => ({ items: [], hasMore: false, oldestId: null })),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
+  dismissError: vi.fn(async () => true),
 }));
 
 vi.mock('@/lib/sessionService', () => ({
@@ -68,6 +69,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { makerChatStore } from '@/lib/makerChatStore';
+import { dismissError } from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 
 const MODEL = 'claude-opus-4-7';
@@ -582,6 +584,53 @@ describe('isLocalSentUserMessage (#2194)', () => {
     expect(makerChatStore.isLocalSentUserMessage(sid, 'q2')).toBe(false);
   });
 
+  it('execution-pause 队列「继续」（resumeQueue）按锁解除结果登记或回滚队首意图', async () => {
+    const sid = `resume-exec-pause-${Math.random().toString(36).slice(2, 8)}`;
+    makerChatStore.initGlobalListeners();
+
+    projectionHandler!(
+      projection(sid, {
+        pendingQueue: [queuedItem('q-ep', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+    resume.mockResolvedValueOnce(
+      projection(sid, {
+        pendingQueue: [queuedItem('q-ep', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: [],
+      }),
+    );
+
+    makerChatStore.resumeQueue(sid);
+    await flushPromises();
+    await flushPromises();
+    expect(makerChatStore.isLocalSentUserMessage(sid, 'q-ep')).toBe(true);
+
+    const stuckSid = `resume-exec-stuck-${Math.random().toString(36).slice(2, 8)}`;
+    projectionHandler!(
+      projection(stuckSid, {
+        pendingQueue: [queuedItem('q-ep-2', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+    resume.mockResolvedValueOnce(
+      projection(stuckSid, {
+        pendingQueue: [queuedItem('q-ep-2', 'queued')],
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    );
+
+    makerChatStore.resumeQueue(stuckSid);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+    expect(makerChatStore.isLocalSentUserMessage(stuckSid, 'q-ep-2')).toBe(false);
+  });
+
   it('队列项 steer 成功后登记为本端意图，失败不登记', async () => {
     const sid = `steer-q-${Math.random().toString(36).slice(2, 8)}`;
     makerChatStore.initGlobalListeners();
@@ -786,6 +835,39 @@ describe('isLocalSentUserMessage (#2194)', () => {
     await expect(p).rejects.toThrow('ipc down');
     await flushPromises();
     expect(makerChatStore.isLocalSentUserMessage(sid, 'qh-2')).toBe(false);
+  });
+
+  it.each([
+    { outcome: 'superseded', retryHead: null, retainsError: true },
+    { outcome: 'cleared concurrently', retryHead: null, retainsError: false },
+    { outcome: 'resent', retryHead: queuedItem('clone', 'original', { supersedesUserClientId: 'failed-input' }), retainsError: false },
+    { outcome: 'continued', retryHead: {
+      ...queuedItem('continue', 'continue', { originalSyntheticTrigger: 'continue' }),
+      retrySourceClientId: 'failed-input',
+    }, retainsError: false },
+  ])('Retry disposes the clicked history row only on confirmed recovery ($outcome)', async ({ retryHead, retainsError }) => {
+    const sid = `retry-row-${crypto.randomUUID()}`;
+    makerChatStore.initGlobalListeners();
+    const failed = projection(sid, {
+      error: 'codex reconnect stalled',
+      recovery: { kind: 'active-turn', item: queuedItem('failed-input', 'original') },
+      errorPersistId: 'error-stale',
+    });
+    projectionHandler!(failed);
+    retryLastError.mockResolvedValueOnce(retainsError ? failed : projection(sid, {
+      pendingQueue: retryHead ? [retryHead] : [],
+    }));
+
+    await makerChatStore.retryLastError(sid);
+
+    if (retryHead) {
+      expect(dismissError).toHaveBeenCalledWith(sid, 'error-stale');
+    } else {
+      expect(dismissError).not.toHaveBeenCalledWith(sid, 'error-stale');
+    }
+    if (retainsError) {
+      expect(makerChatStore.getSnapshot(sid).error).toBe('codex reconnect stalled');
+    }
   });
 
   // Codex review P1（第十五轮）: active-turn 人工 Retry 的产物由 main 在返回

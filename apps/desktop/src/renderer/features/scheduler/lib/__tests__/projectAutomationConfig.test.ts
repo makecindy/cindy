@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { formToProjectConfig, projectAutomationConfigPath, scheduleToProjectConfig } from '../projectAutomationConfig';
 import type { Schedule } from '@cindy/maker-scheduler';
 import type { ScheduleFormState } from '../scheduleFormLogic';
+import { makeFormFromSchedule } from '../../hooks/useScheduleForm';
 
 describe('projectAutomationConfigPath', () => {
   it('posix workingDir 拼出 .cindy/automations/schedules.json', () => {
@@ -46,6 +47,13 @@ function makeForm(overrides: Partial<ScheduleFormState> = {}): ScheduleFormState
     ...overrides,
   } as ScheduleFormState;
 }
+
+// M1 / unit: the real new-schedule form produces the portable declaration
+// exercised by the Host timer and Desktop hand-back in scheduler-runtime.e2e.
+it('includes desktop notifications in an untouched project schedule form', () => {
+  const config = formToProjectConfig(makeFormFromSchedule(null), 'fixture-project-once');
+  expect(config.notify).toEqual({ desktop: true, feishu: false, wecomGroup: false });
+});
 
 describe('formToProjectConfig fastMode', () => {
   it('serializes fastMode for codex and pi, omits it for claude-code (codex review)', () => {

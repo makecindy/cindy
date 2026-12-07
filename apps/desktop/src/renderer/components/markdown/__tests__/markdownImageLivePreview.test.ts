@@ -15,6 +15,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { Text } from '@codemirror/state';
+import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 import {
   findImageTargets,
@@ -347,5 +348,65 @@ describe('resolveImageSrcToUrl', () => {
   it('returns null for empty src or relative src without a base dir', () => {
     expect(resolveImageSrcToUrl('', '/base')).toBeNull();
     expect(resolveImageSrcToUrl('img/a.png', '')).toBeNull();
+  });
+
+  it('rewrites local/relative image paths for device-link and SSH remote origins', () => {
+    const device = { kind: 'device' as const, deviceId: 'dev-1' };
+    const ssh = { kind: 'ssh' as const, remoteHostId: 'host-1', workdir: '/srv/repo' };
+
+    const devUrl = resolveImageSrcToUrl('../assets/shot.png', '/remote/repo/docs', device);
+    expect(devUrl).toMatch(/^cindy-remote-media:\/\/m\//);
+
+    const sshInside = resolveImageSrcToUrl('../assets/shot.png', '/srv/repo/docs', ssh);
+    expect(sshInside).toMatch(/^cindy-remote-media:\/\/m\//);
+
+    for (const [src, absolute] of [['/tmp/asset.png', '/tmp/asset.png'], ['../../outside.png', '/srv/outside.png']]) {
+      expect(parseRemoteMediaUrl(resolveImageSrcToUrl(src, '/srv/repo/docs', ssh) ?? '')).toEqual({
+        origin: ssh,
+        origUrl: `xdt-file://local/?path=${encodeURIComponent(absolute)}`,
+      });
+    }
+    expect(resolveImageSrcToUrl('xdt-image://local/a.png', '/srv/repo/docs', ssh)).toBeNull();
+  });
+});
+
+describe('findImageTargets — carousel fences', () => {
+  // Value: image-only ````carousel blocks (e.g. Dark/Light screenshot pairs)
+  // render as interactive inline carousels in FileBodyView while mixed prose/code
+  // carousels remain editable raw source.
+  it('extracts image-only carousel blocks as carousel targets', () => {
+    const doc = docOf(
+      '# Screenshots',
+      '````carousel',
+      '![Dark](/tmp/01-dark.png)',
+      '<!-- slide -->',
+      '![Light](/tmp/01-light.png)',
+      '````',
+    );
+    const targets = findImageTargets(doc);
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).toMatchObject({
+      from: doc.line(2).from,
+      to: doc.line(6).to,
+      carousel: true,
+      align: 'center',
+    });
+    expect(targets[0].images.map((img) => ({ alt: img.alt, src: img.src }))).toEqual([
+      { alt: 'Dark', src: '/tmp/01-dark.png' },
+      { alt: 'Light', src: '/tmp/01-light.png' },
+    ]);
+  });
+
+  it('leaves carousels containing non-image prose or code as raw source', () => {
+    const doc = docOf(
+      '````carousel',
+      '![Preview](/tmp/a.png)',
+      '<!-- slide -->',
+      '```python',
+      'print(1)',
+      '```',
+      '````',
+    );
+    expect(findImageTargets(doc)).toEqual([]);
   });
 });

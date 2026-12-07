@@ -18,6 +18,7 @@ import type { HookSlackToolAvailability, HookSlackToolResult } from './manager.j
 
 /** cindy_slack provider 消费的桥接面(与 manager 的工具 API 同形)。 */
 export interface SlackToolBridge {
+  authorizeUpload(input: import('@cindy/mcps').SlackUploadConsent): Promise<import('@cindy/mcps').SlackUploadConsentResult>;
   availability(): HookSlackToolAvailability;
   /** teamId: (multi-team)以哪个 workspace 身份执行; 缺省 = 设备唯一绑定。 */
   callTool(

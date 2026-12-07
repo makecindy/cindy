@@ -6,9 +6,15 @@ export * from './botGroupProcess.js';
  */
 import type { BotGroupQuoteInput, BotGroupQuoteView } from './botGroupQuote';
 import type { BotGroupLiveTaskView, BotGroupTaskCardView } from './botGroupTask';
+import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 
 export * from './botGroupQuote';
 export * from './botGroupTask';
+export { isOwnBotGroupSpeaker };
+
+/** Personal AI replies and private digests are paused in this client release.
+ * The server capability still covers mention history and human read receipts. */
+export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
 
 export const BOT_GROUP_MIN_MEMBERS = 2;
 export const BOT_GROUP_MAX_MEMBERS = 6;
@@ -52,7 +58,11 @@ export type BotGroupMemberStatus = 'active' | 'paused' | 'error' | 'archived' | 
  * online computer of its requester (card `cindy.group-assistant`, bot-group-chat.md「群里的 Cindy」);
  * Desktop projects it under this code with the requester's name, it is never posted from a client.
  */
-export const BOT_GROUP_CAPABILITY_NOTICE_CODES = ['GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE', 'GROUP_ASSISTANT_UNAVAILABLE'] as const;
+export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
+  'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
+  'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
+  'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
+] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export function isBotGroupCapabilityNoticeCode(value: unknown): value is BotGroupCapabilityNoticeCode {
   return BOT_GROUP_CAPABILITY_NOTICE_CODES.some(code => code === value);
@@ -80,12 +90,65 @@ export function buildBotGroupCapabilityNotice(code: BotGroupCapabilityNoticeCode
 export function readBotGroupAssistantNotice(message: {
   deleted?: unknown; author?: { kind?: unknown }; origin?: unknown;
   content: readonly { type?: unknown; namespace?: unknown; schemaRevision?: unknown; data?: unknown }[];
-}): { type: 'executor_unavailable'; requesterId: string | null } | null {
+}): { type: 'executor_unavailable'; requesterId: string | null; reason?: 'unbound' | 'offline' } | null {
   if (message.deleted === true || message.author?.kind !== 'bot' || (message.origin !== undefined && message.origin !== 'bot')) return null;
   const card = message.content.find(block => block.type === 'card' && block.namespace === 'cindy.group-assistant' && block.schemaRevision === 1);
-  const data = card?.data && typeof card.data === 'object' ? card.data as { type?: unknown; requesterId?: unknown } : null;
+  const data = card?.data && typeof card.data === 'object' ? card.data as { type?: unknown; reason?: unknown; requesterId?: unknown } : null;
   if (data?.type !== 'executor_unavailable') return null;
-  return { type: 'executor_unavailable', requesterId: typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null };
+  return { type: 'executor_unavailable', ...(data.reason === 'unbound' || data.reason === 'offline' ? { reason: data.reason } : {}), requesterId: typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null };
+}
+
+/**
+ * The group Cindy's computer notices speak to the member who asked, not the room: other members
+ * never see them, and the requester sees an unbound one as a private card above the composer instead.
+ */
+export function isBotGroupAssistantNoticeHidden(notice: { requesterId: string | null; reason?: 'unbound' | 'offline' }, selfId: string): boolean {
+  return notice.requesterId !== selfId || notice.reason === 'unbound';
+}
+
+interface BotGroupAssistantWaitInput { assistant: boolean; requesterId?: string | null; status: string }
+
+/**
+ * Whether one group-Cindy execution waits only on someone else (their computer choice or confirmation).
+ * Nobody else can act on it, so it is not group activity for them: no header status, timeline
+ * progress or running state that would linger while the requester is away.
+ */
+export function isBotGroupAssistantWaitPrivate(execution: BotGroupAssistantWaitInput, selfId: string): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId !== selfId;
+}
+
+/**
+ * The requester's own group-Cindy request held for a computer choice. A member with no computer chosen
+ * in this group cannot have had it claimed, so its waiting execution is exactly that hold.
+ */
+export function isBotGroupAssistantDeviceWait(execution: BotGroupAssistantWaitInput, selfId: string, assistantDeviceId: string | null | undefined): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId === selfId && !assistantDeviceId;
+}
+
+export interface BotGroupAssistantDeviceWait {
+  executionId: string;
+  sourceMessageId: string;
+  /** The request in one line for the requester's own card; empty when its source is unavailable. */
+  requestText: string;
+}
+
+export function groupAssistantNoticeCode(reason: 'unbound' | 'offline' | undefined): BotGroupCapabilityNoticeCode {
+  if (reason === 'unbound') return 'GROUP_ASSISTANT_DEVICE_REQUIRED';
+  return reason === 'offline' ? 'GROUP_ASSISTANT_DEVICE_OFFLINE' : 'GROUP_ASSISTANT_UNAVAILABLE';
+}
+
+/**
+ * Chat Servers that predate per-member binding send `executor_unavailable` without a `reason`.
+ * The room's own binding is then authoritative: with no computer bound, choosing one is the only
+ * way forward, so the notice must offer the computer choice instead of claiming none is online.
+ * `undefined` means the caller has no room state; keep the server's verdict then.
+ */
+export function groupAssistantNoticeReason(
+  notice: { reason?: 'unbound' | 'offline' },
+  assistantDeviceId: string | null | undefined,
+): 'unbound' | 'offline' | undefined {
+  if (notice.reason) return notice.reason;
+  return assistantDeviceId === null ? 'unbound' : undefined;
 }
 
 /** Public failure categories only; never transport raw Agent errors into a group. */
@@ -104,6 +167,18 @@ export function readBotGroupRuntimeFailureReason(code: unknown, value: unknown):
   return code === 'RUNTIME_TIMEOUT' && value === 'unclaimed_timeout' ? value : undefined;
 }
 
+export type BotGroupFailureDiagnosticStage = 'dispatch' | 'runtime' | 'runtime-closed' | 'delivery' | 'unknown';
+
+/** Executor-only redacted failure diagnostic; never uploaded to Chat Server or broadcast to other members. */
+export interface BotGroupLocalFailureDiagnostic {
+  stage: BotGroupFailureDiagnosticStage;
+  errorCode?: string;
+  httpStatus?: number;
+  summary: string;
+  sessionId?: string;
+  recordedAt: number;
+}
+
 /** Current execution state, separate from persisted/paginated chat messages. */
 export interface BotGroupExecutionFailureView {
   executionId: string;
@@ -113,6 +188,7 @@ export interface BotGroupExecutionFailureView {
   botName: string;
   code: BotGroupRuntimeFailureCode;
   reason?: BotGroupRuntimeFailureReason;
+  localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
 }
@@ -223,7 +299,7 @@ export function botGroupStopRunEpoch(execution: { epoch?: number; status: string
 
 /** Group roles never confer control of another account's execution. */
 export function canStopBotGroupWork(member: Pick<BotGroupMemberView, 'assistant' | 'isOwned'> | undefined, isSelfRequested: boolean): boolean {
-  return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
+  return isOwnBotGroupWork(member, isSelfRequested);
 }
 
 /** Also used with older remote hosts: do not trust their legacy canStopAll flag. */
@@ -278,7 +354,10 @@ export interface BotGroupMessageView {
   /** Localized cause and remedy for a failed execution; raw diagnostics stay on the executor. */
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
+  /** Executor-only redacted diagnostic attached on this machine; absent for other members/devices. */
+  runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
+  canChooseAssistantDevice?: true;
   /** The plan this message belongs to: the 安排卡, a step hand-off or the plan's end. */
   planId: string | null;
   /** Step hand-off files, relative to the plan's work directory (POSIX separators). */
@@ -310,20 +389,479 @@ export interface BotGroupThreadUnread {
   latest?: number;
 }
 
+/** One responder in a Thread summary's avatar stack. */
+export interface BotGroupThreadResponder {
+  id: string;
+  authorBotId: string | null;
+  authorName: string;
+}
+
+/** Latest message in a Thread that explicitly mentioned this reader (persists after read). */
+export interface BotGroupThreadMentionSummary {
+  messageId: string;
+  authorName: string;
+  text: string;
+  createdAt: number;
+}
+
 /**
  * One Thread of the group for the in-chat 话题 list (bot-group-chat.md §10「话题未读与提示」).
  * Root text and author come from the server's copy; empty while that copy is still being read.
  */
+export interface BotGroupThreadCodeRef {
+  kind: 'issue' | 'pr';
+  provider?: 'github' | 'gitlab';
+  host?: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+}
+
+export type BotGroupThreadRootKind = 'task' | 'image' | 'video' | 'audio' | 'file' | 'share' | 'card';
+
 export interface BotGroupThreadSummary {
   rootId: string;
   rootAuthorName: string;
   rootAuthorBotId: string | null;
   rootText: string;
+  /** Content type of a non-text root message (task card, media, share, card) for compact list labels. */
+  rootKind?: BotGroupThreadRootKind;
+  rootCreatedAt?: number;
   replyCount: number;
   unread: BotGroupThreadUnread;
   /** The reader chose to follow it; absent when the server keeps no read state. */
   following?: boolean;
+  /** The reader started this Thread or posted a reply (including personal AI stand-in). */
+  participated?: boolean;
+  /** Someone mentioned this reader in the root or a reply (persists after reading). */
+  mentionedMe?: boolean;
+  /** Newest message that mentioned this reader, for direct jump from the @me view. */
+  lastMention?: BotGroupThreadMentionSummary | null;
+  /** Up to 3 distinct recent responders for the compact avatar stack. */
+  responders?: BotGroupThreadResponder[];
+  /** GitHub/GitLab PR/MR and Issue references found in this thread, newest-first. */
+  refs?: BotGroupThreadCodeRef[];
+  /** Authoritative server sequence of the newest reply when loaded from `/threads`. */
+  lastReplySeq?: string;
   lastReply: { authorName: string; text: string; createdAt: number } | null;
+}
+
+const DECIMAL_SEQ = /^\d+$/;
+
+/**
+ * Compact fingerprint of this reader's thread read/follow positions (excluding the main timeline).
+ * Changes whenever any thread read cursor or follow flag moves on any device, even if that thread's
+ * replies slid outside the latest 100-message snapshot window.
+ */
+export function botGroupThreadReadSignature(
+  reads?: ReadonlyArray<{ thread_key: string; read_seq: string; following?: boolean }>,
+  mentionReadIds?: readonly string[],
+): string | undefined {
+  if (!reads) return undefined;
+  const readPart = reads
+    .filter(read => read.thread_key !== 'main')
+    .map(read => `${read.thread_key}:${read.read_seq}:${read.following ? 1 : 0}`)
+    .sort()
+    .join('|');
+  const mentionPart = mentionReadIds?.length ? [...mentionReadIds].sort().join(',') : '';
+  return mentionPart ? `${readPart}#${mentionPart}` : readPart;
+}
+
+/**
+ * Compact fingerprint of out-of-window historical message mutations and deleted thread root IDs.
+ * Lets server-indexed thread search invalidate on historical edits and evict deleted paginated roots
+ * without firing refreshes on live main-chat streaming edits inside the 100-message window.
+ */
+export function botGroupThreadMutationSignature(
+  historicalMutationCursor?: string,
+  deletedRootIds?: readonly string[],
+  historicalTailCursor?: string,
+): string | undefined {
+  const cursor = historicalMutationCursor ?? '';
+  const tail = historicalTailCursor ?? '';
+  const head = tail ? `${cursor}:${tail}` : cursor;
+  const deleted = deletedRootIds?.length ? [...new Set(deletedRootIds)].sort().join(',') : '';
+  if (!head && !deleted) return undefined;
+  return deleted ? `${head}#${deleted}` : head;
+}
+
+/** Cursor for reply deletions / out-of-window historical edits encoded in `threadMutationSignature`. */
+export function botGroupThreadTailMutationCursor(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  const head = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const colonIdx = head.indexOf(':');
+  return colonIdx >= 0 ? head.slice(colonIdx + 1) : '';
+}
+
+/** Lowercased deleted thread root IDs encoded in `threadMutationSignature`. */
+export function botGroupDeletedThreadRootIds(signature: string | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!signature) return ids;
+  const hashIdx = signature.indexOf('#');
+  if (hashIdx < 0) return ids;
+  for (const id of signature.slice(hashIdx + 1).split(',')) {
+    if (id) ids.add(id.toLowerCase());
+  }
+  return ids;
+}
+
+/**
+ * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
+ * (or an in-flight first "Load more" boundary) so live updates never discard paginated history,
+ * drop pushed-down boundary items, or rewind `nextBefore`. If more than one full page became active
+ * between refreshes (a gap between `fresh.nextBefore` and previously loaded items), resets pagination
+ * to `fresh` instead of keeping an unreachable gap behind the old cursor.
+ */
+export function mergeBotGroupServerThreadHeadPage(
+  previous: {
+    items: readonly BotGroupThreadSummary[];
+    olderItems: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+    loadingMore?: boolean;
+  },
+  fresh: {
+    threads: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+  },
+  options?: {
+    /** Lowercased or raw rootIds newly followed in `mine` scope since the previous page was loaded. */
+    newlyFollowedRootIds?: ReadonlySet<string>;
+    /** Force pagination reset (e.g. active server search where edits can add/remove matches below head). */
+    resetPagination?: boolean;
+    /** Read state at the previous and current head reads, for validating retained aggregates. */
+    threadReadChange?: { before: string | undefined; after: string | undefined };
+    /** Deleted thread root IDs to evict from preserved older pages (and any racing head page). */
+    deletedRootIds?: ReadonlySet<string>;
+  },
+): {
+  items: BotGroupThreadSummary[];
+  olderItems: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+  paginationReset: boolean;
+} {
+  const deletedLower = options?.deletedRootIds?.size
+    ? new Set([...options.deletedRootIds].map(id => id.toLowerCase()))
+    : null;
+  const freshThreads = deletedLower
+    ? fresh.threads.filter(item => !deletedLower.has(item.rootId.toLowerCase()))
+    : fresh.threads;
+  if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: options?.resetPagination === true || !fresh.hasMore,
+    };
+  }
+  const freshIds = new Set(freshThreads.map(item => item.rootId));
+  if (options?.newlyFollowedRootIds?.size) {
+    const freshIdsLower = new Set(freshThreads.map(item => item.rootId.toLowerCase()));
+    const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
+    for (const id of options.newlyFollowedRootIds) {
+      const normalized = id.toLowerCase();
+      if (!freshIdsLower.has(normalized) && !prevIdsLower.has(normalized)) {
+        return {
+          items: [...freshThreads],
+          olderItems: [],
+          hasMore: fresh.hasMore,
+          nextBefore: fresh.nextBefore,
+          paginationReset: true,
+        };
+      }
+    }
+  }
+  const olderIds = new Set(previous.olderItems.map(item => item.rootId));
+  const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
+  let prevMaxSeq: bigint | null = null;
+  for (const item of previous.items) {
+    if (deletedLower?.has(item.rootId.toLowerCase())) continue;
+    if (item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
+      const seq = BigInt(item.lastReplySeq);
+      if (prevMaxSeq === null || seq > prevMaxSeq) prevMaxSeq = seq;
+    }
+  }
+  // If fresh head ends strictly above every previously loaded item (or has no seq/rootId overlap),
+  // intervening threads may have become active between refreshes; reset pagination to avoid skipping them.
+  const hasGap = freshBoundary !== null && prevMaxSeq !== null
+    ? freshBoundary > prevMaxSeq
+    : previous.items.length > 0 && !previous.items.some(item => freshIds.has(item.rootId));
+  if (hasGap) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
+  const preservedTail: BotGroupThreadSummary[] = [];
+  const seenTail = new Set<string>();
+  for (const item of previous.items) {
+    if (freshIds.has(item.rootId) || seenTail.has(item.rootId) || deletedLower?.has(item.rootId.toLowerCase())) continue;
+    const isBelowFreshHead = freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
+      ? BigInt(item.lastReplySeq) < freshBoundary
+      : olderIds.has(item.rootId);
+    if (!isBelowFreshHead) {
+      // A previously loaded head-window thread vanished from `fresh.threads` (e.g. its newest reply was
+      // deleted so its activity seq fell below `freshBoundary`). Reset pagination rather than keeping
+      // a stale tail/cursor that could hide the demoted thread behind `hasMore: false`.
+      return {
+        items: [...freshThreads],
+        olderItems: [],
+        hasMore: fresh.hasMore,
+        nextBefore: fresh.nextBefore,
+        paginationReset: true,
+      };
+    }
+    seenTail.add(item.rootId);
+    preservedTail.push(item);
+  }
+  const readChange = options?.threadReadChange;
+  if (readChange && retainedThreadReadsNeedRefresh(readChange.before, readChange.after, preservedTail, previous.loadingMore)) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
+  const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
+  return {
+    items: [...freshThreads, ...preservedTail],
+    olderItems: preservedTail,
+    hasMore: preserveCursor ? previous.hasMore : fresh.hasMore,
+    nextBefore: preserveCursor ? previous.nextBefore : fresh.nextBefore,
+    paginationReset: false,
+  };
+}
+
+function threadCodeRefKey(ref: BotGroupThreadCodeRef): string {
+  return `${ref.kind}:${ref.provider ?? 'github'}:${ref.host ?? ''}:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+}
+
+function mergeThreadCodeRefs(
+  liveRefs: readonly BotGroupThreadCodeRef[] | undefined,
+  serverRefs: readonly BotGroupThreadCodeRef[] | undefined,
+): BotGroupThreadCodeRef[] | undefined {
+  if (!liveRefs?.length) return serverRefs ? [...serverRefs] : undefined;
+  if (!serverRefs?.length) return [...liveRefs];
+  const seen = new Set<string>();
+  const merged: BotGroupThreadCodeRef[] = [];
+  for (const ref of [...liveRefs, ...serverRefs]) {
+    const key = threadCodeRefKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(ref);
+  }
+  return merged;
+}
+
+/**
+ * Fingerprint of live snapshot thread summaries used to invalidate the server-indexed thread list.
+ * Includes reply text and extracted code refs so in-place edits (e.g. changing a PR/Issue URL
+ * without changing replyCount or createdAt) still trigger a coalesced head refresh.
+ */
+export function botGroupLiveThreadsSignature(threads: readonly BotGroupThreadSummary[]): string {
+  return threads.map(item => [
+    item.rootId,
+    item.rootText,
+    item.rootKind ?? '',
+    item.replyCount,
+    item.unread.count,
+    item.unread.mentioned ? 1 : 0,
+    item.following ? 1 : 0,
+    item.participated ? 1 : 0,
+    item.mentionedMe ? 1 : 0,
+    item.lastMention?.messageId ?? '',
+    item.lastReply?.createdAt ?? 0,
+    item.lastReply?.text ?? '',
+    item.refs?.length ? item.refs.map(ref => `${threadCodeRefKey(ref)}:${ref.url}`).join(',') : '',
+  ].join('\u001f')).join('\u001e');
+}
+
+interface ParsedThreadReadState {
+  readSeq: bigint;
+  following: boolean;
+}
+
+function parseThreadReadSignature(signature: string | undefined): Map<string, ParsedThreadReadState> | null {
+  if (!signature) return null;
+  const hashIdx = signature.indexOf('#');
+  const readPart = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const byRoot = new Map<string, ParsedThreadReadState>();
+  if (readPart) {
+    for (const entry of readPart.split('|')) {
+      const firstColon = entry.indexOf(':');
+      const lastColon = entry.lastIndexOf(':');
+      if (firstColon <= 0 || lastColon <= firstColon + 1) continue;
+      const rootKey = entry.slice(0, firstColon).toLowerCase();
+      const seqStr = entry.slice(firstColon + 1, lastColon);
+      const followStr = entry.slice(lastColon + 1);
+      if (!DECIMAL_SEQ.test(seqStr) || (followStr !== '0' && followStr !== '1')) continue;
+      const seq = BigInt(seqStr);
+      const following = followStr === '1';
+      const prev = byRoot.get(rootKey);
+      if (!prev) byRoot.set(rootKey, { readSeq: seq, following });
+      else byRoot.set(rootKey, { readSeq: seq > prev.readSeq ? seq : prev.readSeq, following: prev.following || following });
+    }
+  }
+  return byRoot.size > 0 ? byRoot : null;
+}
+
+/** Mention-read suffix (`#id1,id2`) from `threadReadSignature`, or empty string when absent. */
+function botGroupMentionReadSignature(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
+}
+
+/** Lowercased thread root IDs currently marked `following: true` in `threadReadSignature`. */
+export function botGroupFollowedRootIds(signature: string | undefined): Set<string> {
+  const parsed = parseThreadReadSignature(signature);
+  const followed = new Set<string>();
+  if (!parsed) return followed;
+  for (const [rootKey, state] of parsed) {
+    if (state.following) followed.add(rootKey);
+  }
+  return followed;
+}
+
+function reconcileUnreadWithReads(
+  item: BotGroupThreadSummary,
+  read: ParsedThreadReadState | undefined,
+): BotGroupThreadUnread {
+  if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
+  if (read && threadReadCoversUnread(item, read.readSeq)) {
+    return { count: 0, mentioned: false };
+  }
+  return item.unread;
+}
+
+function threadReadCoversUnread(item: BotGroupThreadSummary, readSeq: bigint): boolean {
+  // unread.latest can precede lastReplySeq when the newest reply is the reader's own.
+  if (item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0) {
+    return readSeq >= BigInt(item.unread.latest);
+  }
+  return Boolean(item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq) && readSeq >= BigInt(item.lastReplySeq));
+}
+
+function retainedThreadReadsNeedRefresh(
+  before: string | undefined,
+  after: string | undefined,
+  rows: readonly BotGroupThreadSummary[],
+  loadingMore: boolean | undefined,
+): boolean {
+  if (before === after) return false;
+  if (botGroupMentionReadSignature(before) !== botGroupMentionReadSignature(after)
+    && (loadingMore || rows.some(item => item.unread.mentioned))) return true;
+  const next = parseThreadReadSignature(after);
+  if (!next) return false;
+  const previous = parseThreadReadSignature(before);
+  const advanced = (rootId: string, readSeq: bigint) => readSeq > (previous?.get(rootId)?.readSeq ?? 0n);
+
+  // An in-flight page may contain a stale row whose root is still unknown.
+  if (loadingMore) {
+    for (const [rootId, read] of next) {
+      if (advanced(rootId, read.readSeq)) return true;
+    }
+  }
+  return rows.some(item => {
+    if (item.unread.count === 0 && !item.unread.mentioned) return false;
+    const rootId = item.rootId.toLowerCase();
+    const read = next.get(rootId);
+    return Boolean(read && advanced(rootId, read.readSeq) && !threadReadCoversUnread(item, read.readSeq));
+  });
+}
+
+/**
+ * Overlay fresher live snapshot summaries onto server-indexed thread rows without letting a
+ * 100-message window truncate historical unread counts or older code refs. Reconciles retained
+ * paginated rows against authoritative read and follow state (`threadReadSignature`) so cross-device
+ * reads and unfollows apply immediately without refetching older pages.
+ */
+export function mergeBotGroupLiveThreadOverlay(
+  serverItems: readonly BotGroupThreadSummary[],
+  liveThreads: readonly BotGroupThreadSummary[],
+  filter: 'mine' | 'all',
+  includeLiveOnly: boolean,
+  threadReadSignature?: string,
+  followOverrides?: ReadonlyMap<string, boolean>,
+  threadMutationSignature?: string,
+): BotGroupThreadSummary[] {
+  const parsedReads = parseThreadReadSignature(threadReadSignature);
+  const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignature);
+  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
+  const seen = new Set<string>();
+  const merged: BotGroupThreadSummary[] = [];
+  for (const item of serverItems) {
+    if (deletedRootIds.has(item.rootId.toLowerCase())) continue;
+    seen.add(item.rootId);
+    const read = parsedReads?.get(item.rootId.toLowerCase());
+    const reconciledUnread = reconcileUnreadWithReads(item, read);
+    const localFollow = followOverrides?.get(item.rootId);
+    const reconciledFollowing = localFollow !== undefined
+      ? localFollow
+      : item.following !== undefined && read !== undefined
+        ? read.following
+        : item.following;
+    const live = liveById.get(item.rootId);
+    if (!live) {
+      if (reconciledUnread === item.unread && reconciledFollowing === item.following) {
+        merged.push(item);
+        continue;
+      }
+      merged.push({
+        ...item,
+        unread: reconciledUnread,
+        ...(reconciledFollowing !== undefined ? { following: reconciledFollowing } : {}),
+      });
+      continue;
+    }
+    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
+    // window-truncated 0 wipe out a non-zero server unread count unless authoritative read state
+    // already covers the thread's newest reply sequence.
+    const unreadCount = Math.max(reconciledUnread.count, live.unread.count);
+    const unreadMentioned = reconciledUnread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(reconciledUnread.latest ?? 0, live.unread.latest ?? 0) || undefined;
+    const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
+    const mergedLastMention = live.lastMention && (!item.lastMention || live.lastMention.createdAt >= item.lastMention.createdAt)
+      ? live.lastMention
+      : item.lastMention;
+    const effectiveFollowing = localFollow !== undefined
+      ? localFollow
+      : live.following !== undefined
+        ? live.following
+        : reconciledFollowing;
+    merged.push({
+      ...item,
+      ...(live.rootText ? { rootText: live.rootText } : {}),
+      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
+      ...(effectiveFollowing !== undefined ? { following: effectiveFollowing } : {}),
+      replyCount: Math.max(item.replyCount, live.replyCount),
+      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(mergedLastMention !== undefined ? { lastMention: mergedLastMention } : {}),
+      ...(mergedRefs ? { refs: mergedRefs } : {}),
+      ...(live.participated ? { participated: true } : {}),
+      ...(live.mentionedMe ? { mentionedMe: true } : {}),
+    });
+  }
+  if (includeLiveOnly) {
+    for (const live of liveThreads) {
+      if (seen.has(live.rootId) || deletedRootIds.has(live.rootId.toLowerCase())) continue;
+      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
+      merged.unshift(live);
+    }
+  }
+  return merged;
 }
 
 /** Spoken summaries and distinct responders have independent limits. */
@@ -569,6 +1107,8 @@ export interface BotGroupLastMessage {
   createdAt: number;
   /** The latest message re-posts a thread reply; `preview` is then empty, never the card's text. */
   threadShare?: boolean;
+  /** The latest message is a teammate's task card; `preview` is its title, shown as 「[任务] 标题」. */
+  task?: boolean;
 }
 
 /** `reply`: answering in the chat; `planning`: the organizer is working out a plan; `step`: doing a plan step. */
@@ -616,12 +1156,35 @@ export interface BotGroupRoundView {
 
 export type ChatGroupNotificationMode = 'all' | 'mentions' | 'none';
 
+export function chatGroupNotificationMode(
+  room: { default_notification_scope?: 'all' | 'mentions' },
+  read?: { muted?: boolean; notification_scope?: 'all' | 'mentions' | null },
+): ChatGroupNotificationMode {
+  return read?.muted ? 'none' : read?.notification_scope ?? room.default_notification_scope ?? 'all';
+}
+
+export function chatGroupNotificationPreference(
+  room: Parameters<typeof chatGroupNotificationMode>[0],
+  read: Parameters<typeof chatGroupNotificationMode>[1],
+): { notificationMode: ChatGroupNotificationMode; notificationModeInherited: boolean } {
+  return {
+    notificationMode: chatGroupNotificationMode(room, read),
+    notificationModeInherited: !read?.muted && read?.notification_scope == null,
+  };
+}
+
 export interface BotGroupSummary {
+  supportsPersonalMentionHistory?: boolean;
+  /** Server supports paginated, server-filtered group thread index (`GET /conversations/:id/threads`). */
+  supportsGroupThreadIndex?: boolean;
   /** Execution snapshot already included by server-backed group summaries; absent on older hosts. */
   round?: BotGroupRoundView;
   /** Manager-controlled friend invitations; absent on old servers/hosts. */
   supportsMemberInvites?: boolean;
   allowMemberInvites?: boolean;
+  /** Manager-controlled @everyone permission (default false); absent on old servers/hosts. */
+  supportsMemberMentionAll?: boolean;
+  allowMemberMentionAll?: boolean;
   /** Owner-controlled companion broadcast; absent on old servers/hosts. */
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
@@ -640,12 +1203,22 @@ export interface BotGroupSummary {
   supportsOwnBotRemoval?: boolean;
   supportsListRemoval?: boolean;
   supportsMemberAvatar?: boolean;
+  assistantDeviceId?: string | null;
+  assistantComputers?: Array<{ id: string; name: string }>;
+  /** This computer's own device ID on Chat Server (`me.deviceId`); absent on older hosts and direct phone reads. */
+  assistantSelfDeviceId?: string | null;
+  /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
+  assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
+  /** True when the effective mode is inherited rather than saved. Absent on older hosts. */
+  notificationModeInherited?: boolean;
   dissolvedAt?: string | null;
   archived?: boolean;
   migrationPending?: boolean;
   canInvite?: boolean;
+  /** The group's live public address (`<shareBaseUrl>/g/<address>`); every member may share it. Absent on older hosts and servers. */
+  publicAddress?: string;
   /** Legacy wire field; new hosts always return false and new clients ignore it. */
   canStopAll?: boolean;
   /** Host enforces companion ownership / public Cindy requester isolation, including legacy scopes. */
@@ -739,17 +1312,36 @@ export interface BotGroupDetail extends BotGroupSummary {
   /** Raised by every edit, deletion or reset; an older share view may no longer be true. */
   threadShareVersion?: number;
   hasMoreBefore: boolean;
+  /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  forwardCursor?: string | null;
+  pageOldestSequence?: number;
+  /** Newest sequence in that same page, for detecting gaps on refresh. */
+  pageNewestSequence?: number;
   round: BotGroupRoundView;
   /** Plans referenced by the loaded messages, plus the open plan. */
   plans: BotGroupPlanView[];
   /**
-   * Threads with replies in the newest window, unread ones first. Omitted by local groups,
-   * older hosts and servers without read state.
+   * Threads with replies across the snapshot, read history and retained room cache,
+   * unread ones first. Omitted by local groups, older hosts and servers without read state.
    */
   threads?: BotGroupThreadSummary[];
+  /**
+   * Server-owned main timeline read cursor (`main` read_seq) for this account before this view is
+   * marked read. Omitted by local groups, older hosts and servers without read state.
+   */
+  readSequence?: string;
+  /** True while the client is tracing earlier group history or hydrating historical threads. */
+  threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
+  /** Compact fingerprint of this reader's thread read/follow state across all threads (not bounded to snapshot window). */
+  threadReadSignature?: string;
+  /** Compact fingerprint of out-of-window historical edits and deleted thread roots for server-indexed thread invalidation. */
+  threadMutationSignature?: string;
 }
 
 export type BotGroupErrorCode =
+  | 'PROJECT_NOT_REGISTERED'
   | 'INVALID_ATTACHMENT'
   | 'ATTACHMENT_UNAVAILABLE'
   | 'ATTACHMENT_TOO_LARGE'
@@ -773,6 +1365,7 @@ export type BotGroupErrorCode =
   | 'MEMBER_UNAVAILABLE'
   | 'MENTION_UNAVAILABLE'
   | 'ALL_BOTS_MENTION_DISABLED'
+  | 'ALL_HUMANS_MENTION_FORBIDDEN'
   | 'HOST_NOT_READY'
   /** An explicit 安排分工 while a plan is running or waiting. */
   | 'PLAN_OPEN'
@@ -789,7 +1382,7 @@ export interface BotGroupFailure {
   message: string;
 }
 
-export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
+export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
 export type BotGroupMutationResult = {
@@ -809,6 +1402,7 @@ export interface BotGroupCreateInput {
 
 export interface BotGroupUpdateInput {
   allowMemberInvites?: boolean;
+  allowMemberMentionAll?: boolean;
   allowMentionAllBots?: boolean;
   groupId: string;
   /** Optional optimistic precondition for server-backed settings. */
@@ -873,24 +1467,89 @@ export interface BotGroupGetOptions {
   conversationKind?: 'direct';
   /** Load messages with a smaller sequence (older page). */
   beforeSequence?: number;
+  /** Main timeline page immediately following this exact server sequence. */
+  afterSequence?: string;
   limit?: number;
   /** Reconcile execution state for real messages already displayed on older pages. */
   sourceMessageIds?: string[];
   /** Shares already shown from older pages, so edits and deletions reach them without a reload. */
   shownShares?: Array<{ id: string; messageId: string; threadRootId: string; sharerId?: string }>;
+  /** Trace earlier group history in the background for the in-group Threads index. */
+  includeHistoricalThreads?: boolean;
 }
 
-export type BotGroupChange = 'created' | 'updated' | 'deleted' | 'messages' | 'round' | 'plan' | 'list';
+export type BotGroupChange = 'created' | 'updated' | 'deleted' | 'messages' | 'attachments' | 'round' | 'plan' | 'list';
 
 export interface BotGroupChangedPayload {
   groupId: string;
   change: BotGroupChange;
   /** Authenticated message deltas can render before the slower room metadata refresh. */
   messages?: BotGroupMessageView[];
+  /** Settled attachment states patched in place without triggering a full room re-read. */
+  attachments?: BotGroupAttachment[];
   /** Only apply deltas to an already displayed projection of the same generation. */
   historyRevision?: string;
   /** Personal state, only emitted after an authoritative account-scoped reply/event. */
   listState?: { hidden: boolean; revision: number };
+}
+
+function patchAttachmentList(
+  attachments: readonly BotGroupAttachment[],
+  updates: ReadonlyMap<string, BotGroupAttachment>,
+): BotGroupAttachment[] | null {
+  let changed = false;
+  const next = attachments.map((item) => {
+    const update = updates.get(item.id);
+    if (!update) return item;
+    const merged: BotGroupAttachment = {
+      ...update,
+      name: update.name || item.name,
+    };
+    if (
+      item.category === merged.category
+      && item.name === merged.name
+      && item.mimeType === merged.mimeType
+      && item.size === merged.size
+      && item.url === merged.url
+      && item.path === merged.path
+      && item.state === merged.state
+    ) {
+      return item;
+    }
+    changed = true;
+    return merged;
+  });
+  return changed ? next : null;
+}
+
+/**
+ * Patches settled attachment downloads in place across a message list (including shared
+ * thread reply cards). Returns the original array reference when nothing matched or changed.
+ */
+export function patchBotGroupMessageAttachments(
+  messages: readonly BotGroupMessageView[],
+  updates: ReadonlyMap<string, BotGroupAttachment>,
+): BotGroupMessageView[] {
+  if (updates.size === 0 || messages.length === 0) return messages as BotGroupMessageView[];
+  let anyChanged = false;
+  const next = messages.map((message) => {
+    const patchedAttachments = message.attachments.length > 0
+      ? patchAttachmentList(message.attachments, updates)
+      : null;
+    const patchedShareAttachments = message.threadShare && message.threadShare.attachments.length > 0
+      ? patchAttachmentList(message.threadShare.attachments, updates)
+      : null;
+    if (!patchedAttachments && !patchedShareAttachments) return message;
+    anyChanged = true;
+    return {
+      ...message,
+      ...(patchedAttachments ? { attachments: patchedAttachments } : {}),
+      ...(patchedShareAttachments && message.threadShare
+        ? { threadShare: { ...message.threadShare, attachments: patchedShareAttachments } }
+        : {}),
+    };
+  });
+  return anyChanged ? next : (messages as BotGroupMessageView[]);
 }
 
 export function isBotGroupNoReplyText(text: string): boolean {
@@ -914,6 +1573,9 @@ export const BOT_GROUP_REMOTE_COLLECTION_ID = 'bot-groups';
 export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 /** Block primitive whose `data` is `BotGroupRemoteChatData`; only sent to controllers declaring it. */
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
+/** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
+export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
+export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 
@@ -928,7 +1590,11 @@ export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 export type BotGroupRemoteActionId =
   | 'create'
   | 'read'
+  | 'set-assistant'
   | 'notifications'
+  | 'assistantDevice'
+  /** `{ executionId }`: end the caller's own group-Cindy request still waiting for a computer. */
+  | 'cancelAssistantDeviceWait'
   | 'mask'
   | 'mask-mentions'
   | 'readers'
@@ -956,6 +1622,8 @@ export type BotGroupRemoteActionId =
  */
 export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
+  /** Explicit false means this computer only serves group data and management; older hosts omit it. */
+  supportsGroupExecution?: boolean;
   /** Host forwards a measured main-timeline read to the chat server. Older hosts omit it. */
   supportsReadReceipts?: boolean;
   /**
@@ -973,6 +1641,8 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsMemberRemoval?: boolean;
   /** Revision-checked settings and additive `add-member` ({ botId }) on server groups. */
   supportsSettingsManagement?: boolean;
+  /** The host can route set-assistant through desktop group management. */
+  supportsAssistantManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1007,15 +1677,39 @@ export function isBotGroupClientId(clientId: string | null | undefined): boolean
 }
 
 /** The server chooses the grant. Different grants never reuse private model context. */
-export interface ChatLaneAccess { mode: 'owner' | 'chat' | 'tools'; revision: number; maskOwnerId?: string }
+export type ChatLaneGuestPolicy = 'ro' | 'auto' | 'full';
+export interface ChatLaneAccess {
+  mode: 'owner' | 'chat' | 'tools';
+  revision: number;
+  maskOwnerId?: string;
+  /** Host-local guest permission policy for non-mask tools lanes; isolates distinct tiers into separate histories. */
+  guestPolicy?: ChatLaneGuestPolicy;
+}
 export function chatGroupLaneRouteKey(groupId: string, access: ChatLaneAccess): string {
-  return `group:${groupId}:access:${access.mode}:${access.revision}${access.maskOwnerId ? `:mask:${access.maskOwnerId}` : ''}`;
+  const mask = access.maskOwnerId ? `:mask:${access.maskOwnerId}` : '';
+  const policy = !access.maskOwnerId && access.mode === 'tools' && access.guestPolicy
+    ? `:policy:${access.guestPolicy}`
+    : '';
+  return `group:${groupId}:access:${access.mode}:${access.revision}${mask}${policy}`;
 }
 export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolean {
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-/** Only an explicit member mask can use a tools grant in a group. */
+/** Parse the host-local guest policy segment (`:policy:ro|auto|full`) of a non-mask group tools lane. */
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
+
+/** True when a group lane is explicitly scoped to read-only bound-project access for non-owner group members. */
+export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
+  return groupLaneGuestPolicy(routeKey) === 'ro';
+}
+
+/** Only an explicit member mask or an owner-configured local guest policy can use a tools grant in a group. */
 export function groupLaneUsesChatWorkspace(routeKey: string): boolean {
   return isChatOnlyGroupLane(routeKey) || /^group:[^:]+:access:tools:[1-9][0-9]*(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.test(routeKey);
 }
@@ -1038,7 +1732,7 @@ export function chatGroupThreadRouteKey(groupId: string, access: ChatLaneAccess,
 
 /** Group and Thread root of a Thread lane route key, or null for other routes. */
 export function parseBotGroupThreadRouteKey(routeKey: string | null | undefined): { groupId: string; threadRootId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?:thread:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+):access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?:thread:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, threadRootId: match[2]! } : null;
 }
 
@@ -1068,13 +1762,13 @@ export function parseBotGroupIdFromRouteKey(routeKey: string | null | undefined)
 
 /** Plan id of a 分工 Session route key, or null for lanes and other routes. */
 export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): { groupId: string; planId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?)?:plan:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+|:policy:(?:ro|auto|full))?)?:plan:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, planId: match[2]! } : null;
 }
 
 
 /** Named, credential-free Desktop chat capabilities. Older/local-only hosts omit them. */
-export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string };
+export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string; retryAt?: number };
 export interface ChatMaskIdentity { id: string; name: string; avatarUrl: string | null }
 export interface ChatMaskSettings {
   access?: 'chat' | 'tools';
@@ -1095,6 +1789,10 @@ export interface ChatMaskMention {
   messageId: string; sequence: string; threadRootId?: string; authorName: string; text: string;
   reply?: { companion: ChatMaskIdentity; text: string };
 }
+/** One current group message read by ID, without changing any read position. */
+export interface ChatMaskOriginal {
+  messageId: string; authorName: string; text: string; deleted: boolean;
+}
 /** One reacting actor. `name` is null when the group has no member record for it. */
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 /** One member on a message's read list; `readAt` is null when the server knows the read but not its time. */
@@ -1112,14 +1810,21 @@ export interface BotGroupMessageReaders {
   readers: BotGroupMessageReader[];
 }
 export interface ChatInvitePreview {
-  groupId: string; name: string; inviterName: string; expiresAt: string | null; joined: boolean;
+  groupId: string; name: string; expiresAt: string | null; joined: boolean;
+  /** Who created a personal invitation link; absent for a group's public address. */
+  inviterName?: string;
   /** Omitted by old servers, whose links remain dated and single-use. */
   reusable?: boolean;
+  /** Set when the link is the group's own public address (`<shareBaseUrl>/g/<address>`) rather than someone's invitation. */
+  publicAddress?: string;
 }
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
+  | { type: 'assistantDevice'; deviceId: string }
+  /** End this account's own group-Cindy request that is still waiting for a computer. */
+  | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }
@@ -1127,10 +1832,11 @@ export type ChatGroupAction =
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
   | { type: 'dissolve'; expectedRevision: number }
   | { type: 'hide' }
-  | { type: 'archive'; archived: boolean; expectedRevision: number };
+  | { type: 'archive'; archived: boolean; expectedRevision: number }
+  | { type: 'retryAttachment'; mediaId: string; name?: string };
 export interface ChatServerApi {
   mask?(input: { groupId: string; action?: ChatMaskAction; operationId?: string }): Promise<ChatServerResult<{ state: ChatMaskState }>>;
-  mentions?(input: { groupId: string; before?: string; readIds?: string[]; operationId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean }>>;
+  mentions?(input: { groupId: string; history?: boolean; before?: string; readIds?: string[]; operationId?: string; originalId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean; original?: ChatMaskOriginal }>>;
   manage(input: { groupId: string; action: ChatGroupAction }): Promise<ChatServerResult<{ listState?: { conversationId: string; hidden: boolean; revision: number } }>>;
   /** Owned companions across devices. `botId` is the stable external id, not a local-install guarantee. */
   ownedBots(): Promise<ChatServerResult<{ bots: Array<{ actorId: string; botId?: string; name: string; avatar?: string | null; homeDeviceId?: string | null }> }>>;
@@ -1144,6 +1850,9 @@ export interface ChatServerApi {
    */
   thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
+    /** Oldest sequence before filtering hidden notices. */
+    pageOldestSequence?: number;
+    pageNewestSequence?: number;
     /** Same room generation as the main timeline; reset before merging older pages. */
     historyRevision?: string;
     messageUpdates?: BotGroupMessageView[];
@@ -1151,6 +1860,20 @@ export interface ChatServerApi {
     executionFailures?: BotGroupExecutionFailureView[];
     readBefore?: number;
     following?: boolean;
+  }>>;
+  /**
+   * Paginated, server-filtered group thread list (`capabilities.groupThreadIndex === 1`).
+   */
+  listThreads?(input: {
+    groupId: string;
+    scope?: 'mine' | 'all';
+    before?: string;
+    limit?: number;
+    query?: string;
+  }): Promise<ChatServerResult<{
+    threads: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
   }>>;
   /**
    * Sets whether the reader follows a Thread (bot-group-chat.md §10「关注开关」) and answers what
@@ -1171,7 +1894,8 @@ export interface ChatServerApi {
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   /** Read-only: who added one emoji to a message. Names use the group member projection. */
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
-  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean }>>;
+  /** Returns the group's public address instead of a personal link when the group has one (`publicAddress: true`; it cannot be revoked here). */
+  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;
   acceptInvite(input: { link: string; clientId: string }): Promise<ChatServerResult<{ groupId: string }>>;

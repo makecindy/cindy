@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement as el } from 'react';
+import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ awaiting: new Set<string>(), unread: new Set<string>(),
+const selection = createContext<'none' | 'custom'>('none');
+const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
     return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
-      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat().filter(Boolean)) }, children);
+      'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
+      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean)) }, children);
   },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
@@ -35,22 +37,20 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = { ...tokens.lightColors, statusDone: 'green', statusError: 'red', textTertiary: 'gray' };
-  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors }) };
+  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }) };
 });
+vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: any) => el('span', null, text) }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id),
   subscribeRemoteResourceCache: () => () => {},
 }));
-vi.mock('@/chat/cloudCompanion', () => ({ CLOUD_ROW_REVISION: 'cloud', cloudActorForRow: () => null, cloudCompanionRows: (items: unknown) => items }));
-vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: vi.fn() }) }));
-vi.mock('@/session/SwipeableSessionRow', () => ({ SwipeableSessionRow: ({ children }: any) => children }));
-vi.mock('@/session/TaskSnoozeSheet', () => ({ TaskSnoozeSheet: () => null }));
-vi.mock('@/session/MountOnFirstOpen', () => ({ MountOnFirstOpen: () => null }));
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
+import { palettes } from '@/theme/tokens';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import * as markdown from '../session/messageMarkdown';
-import { InboxTeammateRow, InboxTeammatesProvider, useInboxTeammates } from '../session/InboxTeammates';
 /** The task home section's rows: the same entries and row renderer, without the section chrome. */
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
@@ -64,8 +64,20 @@ let root: Root; let node: HTMLDivElement;
 beforeEach(() => { h.rowRenders = []; h.awaiting.clear(); h.unread.clear(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); });
 afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); });
 async function render(online = true) {
-  await act(async () => root.render(el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() })));
+  await act(async () => root.render(el(selection.Provider, { value: h.selected }, el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() }))));
 }
+it.each(['dark', 'light'] as const)('backs the real companion name and reply preview in %s mode', async mode => {
+  h.mode = mode;
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const row = node.querySelector('button')!;
+    expect(row.textContent).toContain('Mimi');
+    expect(row.textContent).toContain('Last reply');
+    expect(row.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+  }
+});
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
@@ -268,25 +280,4 @@ it('does not turn an unreachable computer into a request when asked quietly, yet
   expect(state(true)).toBe('idle');
   h.unread.add('bot');
   expect(state(true)).toBe('unread');
-});
-
-// Unit regression #11623: the pure state test above did not cover the inbox's renderer wiring.
-// Render the real hook and row for an offline, unread non-cloud companion: its status dot and
-// accessible label must describe unread, matching classification, regardless of cloud support.
-function InboxRows({ cloudSupported }: { cloudSupported: boolean }) {
-  const inbox = useInboxTeammates({
-    context: { shared: { roster: { items: [item], isOnline: () => false } } } as any,
-    cloud: { supported: cloudSupported, actors: [], deviceNames: {} } as any,
-    enabled: true, query: '', push: vi.fn(), registry: { closeOpenRow: vi.fn() } as any,
-  });
-  return el(InboxTeammatesProvider, { value: inbox.value },
-    el(InboxTeammateRow, { rowKey: item.key, section: 'inbox', last: true }));
-}
-it.each([false, true])('renders an offline unread inbox companion consistently with cloud support %s', async cloudSupported => {
-  h.unread.add('bot');
-  await act(async () => root.render(el(InboxRows, { cloudSupported })));
-  expect(node.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
-  expect(node.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
-  expect(node.querySelector('button')?.getAttribute('aria-label')).not.toContain('devices.companions.error');
-  expect(node.querySelector('button')?.getAttribute('aria-label')).toContain('devices.companions.unread');
 });

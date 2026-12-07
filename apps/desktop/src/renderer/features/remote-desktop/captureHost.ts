@@ -1,5 +1,6 @@
 import {
   isDesktopInput,
+  isLinkLocalHostIceCandidate,
   isRemoteDesktopChannelId,
   parseDesktopIceCandidates,
   parseRemoteDesktopChannelRequest,
@@ -21,6 +22,92 @@ function channelRequestId(message: unknown): string | null {
 }
 import { DESKTOP_AUDIO_RETRY_MS, type DesktopCaptureApi } from '../../../shared/remoteDesktop';
 import {
+  DESKTOP_ROUTE_CANDIDATE_TYPES,
+  DESKTOP_ROUTE_NETWORK_TYPES,
+  DESKTOP_ROUTE_PROTOCOLS,
+  type DesktopHostCandidateCounts,
+  type DesktopHostConnectionState,
+  type DesktopHostDiagnostic,
+  type DesktopHostIceConnectionState,
+  type DesktopHostIceGatheringState,
+  type DesktopRouteCandidateType,
+  type DesktopRouteNetworkType,
+  type DesktopRouteProtocol,
+} from '../../../shared/remoteDesktopDiagnostics';
+
+const ROUTE_CANDIDATE_TYPE_SET = new Set<string>(DESKTOP_ROUTE_CANDIDATE_TYPES);
+const ROUTE_NETWORK_TYPE_SET = new Set<string>(DESKTOP_ROUTE_NETWORK_TYPES);
+const ROUTE_PROTOCOL_SET = new Set<string>(DESKTOP_ROUTE_PROTOCOLS);
+const HOST_ICE_CONNECTION_STATES = new Set<string>([
+  'new',
+  'checking',
+  'connected',
+  'completed',
+  'disconnected',
+  'failed',
+  'closed',
+]);
+const HOST_ICE_GATHERING_STATES = new Set<string>(['new', 'gathering', 'complete']);
+
+function pickAllowed<T extends string>(value: unknown, allowed: ReadonlySet<string>): T | null {
+  return typeof value === 'string' && allowed.has(value) ? (value as T) : null;
+}
+
+function emptyCandidateCounts(): DesktopHostCandidateCounts {
+  return {
+    localHost: 0,
+    localSrflx: 0,
+    localPrflx: 0,
+    localRelay: 0,
+    localLinkLocalSkipped: 0,
+    localCapped: 0,
+    remoteHost: 0,
+    remoteSrflx: 0,
+    remotePrflx: 0,
+    remoteRelay: 0,
+  };
+}
+
+function candidateKind(sdp: string): DesktopRouteCandidateType | null {
+  const parts = sdp.trim().split(/\s+/);
+  const index = parts.indexOf('typ');
+  const kind = index >= 0 ? parts[index + 1] : undefined;
+  return pickAllowed<DesktopRouteCandidateType>(kind, ROUTE_CANDIDATE_TYPE_SET);
+}
+
+function recordCandidateKind(
+  counts: DesktopHostCandidateCounts,
+  side: 'local' | 'remote',
+  sdp: string,
+): void {
+  const kind = candidateKind(sdp);
+  if (side === 'local') {
+    if (kind === 'host') counts.localHost++;
+    else if (kind === 'srflx') counts.localSrflx++;
+    else if (kind === 'prflx') counts.localPrflx++;
+    else if (kind === 'relay') counts.localRelay++;
+  } else {
+    if (kind === 'host') counts.remoteHost++;
+    else if (kind === 'srflx') counts.remoteSrflx++;
+    else if (kind === 'prflx') counts.remotePrflx++;
+    else if (kind === 'relay') counts.remoteRelay++;
+  }
+}
+
+function recordRemoteCandidate(
+  counts: DesktopHostCandidateCounts,
+  counted: Set<string>,
+  candidate: string,
+): void {
+  const fields = candidate.trim().split(/\s+/, 8);
+  if (fields.length !== 8 || !fields[0].startsWith('candidate:') || fields[6] !== 'typ') return;
+  fields[2] = fields[2].toLowerCase();
+  const key = fields.join(' ');
+  if (counted.has(key)) return;
+  counted.add(key);
+  recordCandidateKind(counts, 'remote', key);
+}
+import {
   desktopEncoderLimits,
   desktopVideoFramerate,
   desktopVideoProfile,
@@ -30,6 +117,58 @@ import { nativeCaptureStream } from './nativeCaptureStream';
 import { PortalCaptureStream } from './portalCaptureStream';
 import { nativeAudioStream } from './nativeAudioStream';
 import { liveScreenStream } from './liveScreenStream';
+
+/** Ask about the exact WebRTC profile and packetization. On the same Mac,
+ * bare video/H264 can report software while packetization-mode=1 is accelerated. */
+async function preferHardwareH264(
+  rtc: RTCPeerConnection,
+  track: MediaStreamTrack,
+  framerate: number,
+  bitrate: number,
+) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (
+      !/Mac/.test(navigator.platform || navigator.userAgent) ||
+      !navigator.mediaCapabilities?.encodingInfo
+    )
+      return;
+    const transceiver = rtc.getTransceivers().find((item) => item.sender.track === track);
+    if (!transceiver?.setCodecPreferences) return;
+    const codecs = RTCRtpSender.getCapabilities('video')?.codecs ?? [];
+    const { width = 1920, height = 1080 } = track.getSettings();
+    const probes = codecs
+      .filter((codec) => codec.mimeType.toLowerCase() === 'video/h264')
+      .map(async (codec) => {
+        const contentType = [codec.mimeType, codec.sdpFmtpLine].filter(Boolean).join(';');
+        const info = await navigator.mediaCapabilities
+          .encodingInfo({
+            type: 'webrtc',
+            video: { contentType, width, height, framerate, bitrate },
+          })
+          .catch(() => null);
+        return info?.supported && info.powerEfficient ? codec : null;
+      });
+    const results = await Promise.race([
+      Promise.all(probes),
+      new Promise<null>((resolve) => {
+        timeout = setTimeout(() => resolve(null), 500);
+      }),
+    ]);
+    const preferred = results?.filter((codec): codec is RTCRtpCodec => codec !== null);
+    if (preferred?.length && rtc.signalingState === 'have-remote-offer') {
+      transceiver.setCodecPreferences([
+        ...preferred,
+        ...codecs.filter((codec) => !preferred.includes(codec)),
+      ]);
+      return preferred;
+    }
+  } catch {
+    // Codec preferences are optional on older engines. Keep their default offer/answer order.
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 /** Runs exclusively in the isolated capture renderer; never import into the chat entry. */
 export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
@@ -52,6 +191,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let attemptId: string | undefined;
   let localCandidates: RemoteDesktopIceCandidate[] = [];
   let remoteCandidates = new Set<string>();
+  let countedRemoteCandidates = new Set<string>();
+  let candidateCounts = emptyCandidateCounts();
   let disconnectedTimer: ReturnType<typeof setTimeout> | undefined;
   let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
   let finishGathering: (() => void) | undefined;
@@ -108,6 +249,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     attemptId = undefined;
     localCandidates = [];
     remoteCandidates = new Set();
+    countedRemoteCandidates = new Set();
+    candidateCounts = emptyCandidateCounts();
     latestCursor = undefined;
     if (cursorTimer) clearInterval(cursorTimer);
     cursorTimer = null;
@@ -143,6 +286,17 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       return;
     }
     if (command.op === 'ice') {
+      if (command.retire) {
+        if (!command.attemptId || (activeLease !== null &&
+            (command.lease !== activeLease || command.attemptId !== attemptId))) {
+          void api.reply(command.id, { error: 'DESKTOP_VIDEO_STOPPED' }).catch(() => {});
+          return;
+        }
+        // Keep the Wayland portal grant, but retire the peer before acknowledging.
+        stop();
+        void api.reply(command.id, { attemptId: command.attemptId, candidates: [], next: 0, complete: true }).catch(() => {});
+        return;
+      }
       const rtc = peer,
         current = generation;
       if (exchanging) {
@@ -151,6 +305,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       }
       exchanging = true;
       const seen = remoteCandidates;
+      const counted = countedRemoteCandidates;
+      const counts = candidateCounts;
       void (async () => {
         if (
           !rtc ||
@@ -170,6 +326,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           await rtc.addIceCandidate(candidate);
           seen.add(key);
+          recordRemoteCandidate(counts, counted, candidate.candidate);
         }
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         const candidates = localCandidates.slice(
@@ -216,6 +373,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         return;
       }
       viewerHidden = command.hidden;
+      // Nobody watches a hidden viewer: stop capturing too, not only encoding.
+      native?.setPaused(viewerHidden);
       void applyViewerHidden().then((applied) => api.reply(command.id, applied).catch(() => {}));
       return;
     }
@@ -271,7 +430,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         const capture = () =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: command.settings?.audio === true,
+            audio: command.settings?.audio === true && !command.nativeAudio,
             video: {
               frameRate: { ideal: fps, max: fps },
             },
@@ -312,7 +471,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         const nativeStream = async () => {
           const result = await nativeCaptureStream(
-            () => api.nativeFrame(lease),
+            (keyframe) => api.nativeFrame(lease, keyframe),
             () => current === generation,
             () => stop(),
             (value) => {
@@ -327,6 +486,8 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             throw new Error('DESKTOP_VIDEO_STOPPED');
           }
           native = result;
+          // A replacement stream built while the viewer is hidden stays paused.
+          if (viewerHidden) result.setPaused(true);
           return result.stream;
         };
         let captured: MediaStream;
@@ -349,7 +510,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           // cursor-free native video while retaining the normal audio track.
           let audioSource: MediaStream | null = null;
           try {
-            if (command.settings?.audio && command.sourceId) {
+            if (command.settings?.audio && command.sourceId && !command.nativeAudio) {
               try {
                 audioSource = await boundedCapture();
               } catch (error) {
@@ -397,12 +558,60 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         stream = captured;
         const rtc = new RTCPeerConnection({
           iceServers: command.iceServers ?? REMOTE_DESKTOP_ICE_SERVERS,
+          ...(command.iceTransportPolicy
+            ? { iceTransportPolicy: command.iceTransportPolicy }
+            : {}),
+          bundlePolicy: 'max-bundle',
         });
         peer = rtc;
+        const counts = candidateCounts;
+        const counted = countedRemoteCandidates;
+        const reportDiagnostic = (entry: DesktopHostDiagnostic) => {
+          if (current !== generation || !api.diagnostic) return;
+          void api.diagnostic(lease, entry).catch(() => {});
+        };
+        const seenIceErrors = new Set<string>();
+        rtc.onicecandidateerror = (event) => {
+          if (current !== generation || seenIceErrors.size >= 16) return;
+          const url = typeof event.url === 'string' ? event.url : '';
+          const serverKind = url.startsWith('turns:')
+            ? 'turns'
+            : url.startsWith('turn:')
+              ? 'turn'
+              : 'stun';
+          const transportKind = url.startsWith('turns:')
+            ? 'tls'
+            : url.includes('transport=tcp')
+              ? 'tcp'
+              : 'udp';
+          const errorCode =
+            typeof event.errorCode === 'number' &&
+            Number.isSafeInteger(event.errorCode) &&
+            event.errorCode >= 0 &&
+            event.errorCode <= 999
+              ? event.errorCode
+              : 0;
+          const key = `${errorCode}:${serverKind}:${transportKind}`;
+          if (seenIceErrors.has(key)) return;
+          seenIceErrors.add(key);
+          reportDiagnostic({
+            event: 'ice-error',
+            ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+            errorCode,
+            serverKind,
+            transportKind,
+          });
+        };
         rtc.onicecandidate = ({ candidate }) => {
-          if (!command.attemptId || current !== generation || !candidate?.candidate) return;
+          if (current !== generation || !candidate?.candidate) return;
+          if (isLinkLocalHostIceCandidate(candidate.candidate)) {
+            counts.localLinkLocalSkipped++;
+            return;
+          }
+          recordCandidateKind(counts, 'local', candidate.candidate);
+          if (!command.attemptId) return;
           if (localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates) {
-            stop();
+            counts.localCapped++;
             return;
           }
           localCandidates.push({
@@ -410,6 +619,131 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             sdpMid: candidate.sdpMid,
             sdpMLineIndex: candidate.sdpMLineIndex,
             ...(candidate.usernameFragment ? { usernameFragment: candidate.usernameFragment } : {}),
+          });
+        };
+        let readingRoute = false;
+        let lastRouteSignature = '';
+        const sampleHostRoute = async () => {
+          if (
+            readingRoute ||
+            current !== generation ||
+            rtc.connectionState !== 'connected' ||
+            typeof rtc.getStats !== 'function'
+          )
+            return;
+          readingRoute = true;
+          try {
+            const stats = await rtc.getStats();
+            if (current !== generation || rtc.connectionState !== 'connected') return;
+            const rows = [...stats.values()] as Array<Record<string, unknown>>;
+            const video = rows.find(
+              (row) =>
+                row.type === 'outbound-rtp' &&
+                (row.kind === 'video' || row.mediaType === 'video'),
+            );
+            const transportStat =
+              typeof video?.transportId === 'string'
+                ? (stats.get(video.transportId) as Record<string, unknown> | undefined)
+                : rows.find(
+                    (row) =>
+                      row.type === 'transport' && typeof row.selectedCandidatePairId === 'string',
+                  );
+            const selectedPairId =
+              typeof transportStat?.selectedCandidatePairId === 'string'
+                ? transportStat.selectedCandidatePairId
+                : undefined;
+            const pair =
+              selectedPairId !== undefined
+                ? (stats.get(selectedPairId) as Record<string, unknown> | undefined)
+                : rows.find(
+                    (row) =>
+                      row.type === 'candidate-pair' &&
+                      row.state === 'succeeded' &&
+                      row.nominated === true,
+                  );
+            const local =
+              typeof pair?.localCandidateId === 'string'
+                ? (stats.get(pair.localCandidateId) as Record<string, unknown> | undefined)
+                : undefined;
+            const remote =
+              typeof pair?.remoteCandidateId === 'string'
+                ? (stats.get(pair.remoteCandidateId) as Record<string, unknown> | undefined)
+                : undefined;
+            const localType = pickAllowed<DesktopRouteCandidateType>(
+              local?.candidateType,
+              ROUTE_CANDIDATE_TYPE_SET,
+            );
+            const remoteType = pickAllowed<DesktopRouteCandidateType>(
+              remote?.candidateType,
+              ROUTE_CANDIDATE_TYPE_SET,
+            );
+            const localNetwork = pickAllowed<DesktopRouteNetworkType>(
+              local?.networkType,
+              ROUTE_NETWORK_TYPE_SET,
+            );
+            const protocol = pickAllowed<DesktopRouteProtocol>(local?.protocol, ROUTE_PROTOCOL_SET);
+            const relayProtocol = pickAllowed<DesktopRouteProtocol>(
+              local?.relayProtocol,
+              ROUTE_PROTOCOL_SET,
+            );
+            const transport: 'direct' | 'relay' | 'video' =
+              localType === 'relay' || remoteType === 'relay'
+                ? 'relay'
+                : localType !== null && remoteType !== null
+                  ? 'direct'
+                  : 'video';
+            if (transport === 'video' && !localType && !remoteType) return;
+            const signature = [
+              selectedPairId ?? (typeof pair?.id === 'string' ? pair.id : ''),
+              transport,
+              localType ?? '',
+              remoteType ?? '',
+              localNetwork ?? '',
+              protocol ?? '',
+              relayProtocol ?? '',
+            ].join(':');
+            if (signature === lastRouteSignature) return;
+            lastRouteSignature = signature;
+            const rtt = pair?.currentRoundTripTime;
+            const latencyMs =
+              typeof rtt === 'number' && Number.isFinite(rtt) && rtt >= 0
+                ? Math.round(rtt * 1000)
+                : null;
+            reportDiagnostic({
+              event: 'route',
+              ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+              transport,
+              localType,
+              remoteType,
+              localNetwork,
+              protocol,
+              relayProtocol,
+              latencyMs,
+              candidates: { ...counts },
+            });
+          } catch {
+            // Diagnostics must never affect active media.
+          } finally {
+            readingRoute = false;
+          }
+        };
+        let lastConnectionState: DesktopHostConnectionState | null = null;
+        const reportConnectionState = (state: DesktopHostConnectionState) => {
+          if (state === lastConnectionState) return;
+          lastConnectionState = state;
+          reportDiagnostic({
+            event: 'state',
+            ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+            connectionState: state,
+            iceConnectionState: pickAllowed<DesktopHostIceConnectionState>(
+              rtc.iceConnectionState,
+              HOST_ICE_CONNECTION_STATES,
+            ),
+            iceGatheringState: pickAllowed<DesktopHostIceGatheringState>(
+              rtc.iceGatheringState,
+              HOST_ICE_GATHERING_STATES,
+            ),
+            candidates: { ...counts },
           });
         };
         let recovering = false;
@@ -438,11 +772,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         });
         rtc.onconnectionstatechange = () => {
           if (current !== generation) return;
-          if (['failed', 'closed'].includes(rtc.connectionState)) {
+          if (rtc.connectionState === 'failed' || rtc.connectionState === 'closed') {
+            reportConnectionState(rtc.connectionState);
             stop();
             return;
           }
+          if (rtc.connectionState === 'connected') {
+            reportConnectionState('connected');
+            native?.refresh();
+            void sampleHostRoute();
+          }
           if (rtc.connectionState === 'disconnected') {
+            lastRouteSignature = '';
+            reportConnectionState('disconnected');
             if (!disconnectedTimer)
               disconnectedTimer = setTimeout(() => {
                 if (current === generation && rtc.connectionState === 'disconnected') stop();
@@ -450,6 +792,33 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           } else {
             clearTimeout(disconnectedTimer);
             disconnectedTimer = undefined;
+          }
+        };
+        // A static canvas produces no new frames, including after a receiver PLI.
+        // Repaint it when the encoder needs a keyframe. The existing heartbeat
+        // also covers a first frame requested before DTLS finished connecting.
+        let lastKeyframeRequests = 0;
+        let readingFeedback = false;
+        const refreshForReceiver = async () => {
+          const owner = native;
+          if (!owner || viewerHidden || readingFeedback || rtc.connectionState !== 'connected')
+            return;
+          const sender = rtc.getSenders().find((item) => item.track?.kind === 'video');
+          if (!sender?.getStats) return;
+          readingFeedback = true;
+          try {
+            const stats = await sender.getStats();
+            if (current !== generation || native !== owner || viewerHidden) return;
+            for (const stat of stats.values()) {
+              if (stat.type !== 'outbound-rtp' || stat.kind !== 'video') continue;
+              const requests = (stat.pliCount ?? 0) + (stat.firCount ?? 0);
+              if (!stat.framesEncoded || requests > lastKeyframeRequests) owner.refresh();
+              lastKeyframeRequests = requests;
+            }
+          } catch {
+            // Stats can disappear when the peer or track is being replaced.
+          } finally {
+            readingFeedback = false;
           }
         };
         rtc.ondatachannel = ({ channel }) => {
@@ -481,7 +850,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           heartbeat = setInterval(() => {
             // Encoder ceilings follow state, not events: an update the encoder
             // rejected converges here, and a matching encoder is left untouched.
-            if (current === generation) void applyEncoder?.();
+            if (current === generation) {
+              void applyEncoder?.();
+              void refreshForReceiver();
+              void sampleHostRoute();
+            }
             // Keep one outstanding challenge until its reply arrives. The host
             // lease bounds silence; replacing it here rejects valid slow pongs.
             if (channel.readyState !== 'open' || current !== generation || challenge) return;
@@ -601,6 +974,18 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               ? withDesktopBitrateHints(command.sdp, profile)
               : command.sdp,
         });
+        for (const line of command.sdp?.split(/\r?\n/) ?? []) {
+          if (line.startsWith('a=candidate:')) recordRemoteCandidate(counts, counted, line.slice(2));
+        }
+        const preferred = command.settings
+          ? await preferHardwareH264(
+              rtc,
+              captured.getVideoTracks()[0],
+              fps,
+              desktopEncoderLimits(command.settings, background).maxBitrate,
+            )
+          : undefined;
+        if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         // Negotiate audio now even when permission is not ready. replaceTrack
         // can fill this sender later without interrupting video or the data channel.
         const audioTransceiver =
@@ -645,6 +1030,24 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         }
         await rtc.setLocalDescription(await rtc.createAnswer());
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
+        // A send-only transceiver can still send the viewer's first offered codec
+        // even when its own answer lists H.264 first. Select the negotiated format
+        // (including the viewer's fmtp parameters) for this encoding, if supported.
+        if (preferred) {
+          await updateVideoSenders((parameters) => {
+            const codec = parameters.codecs.find((candidate) => {
+              const fmtp = candidate.sdpFmtpLine?.split(';') ?? [];
+              return preferred.some(
+                (p) =>
+                  candidate.mimeType === p.mimeType &&
+                  (p.sdpFmtpLine?.split(';') ?? []).every((part) => fmtp.includes(part)),
+              );
+            });
+            if (!codec) return false;
+            for (const encoding of parameters.encodings) Object.assign(encoding, { codec });
+            return true;
+          });
+        }
         if (command.settings) {
           // Published before the first update, so a change arriving meanwhile queues after it.
           applyEncoder = tune;

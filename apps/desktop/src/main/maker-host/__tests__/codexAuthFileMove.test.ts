@@ -37,11 +37,47 @@ beforeEach(async () => {
   execFileMock.mockReset();
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 
 describe('moveCodexAuthFile interrupted publication', () => {
+  // CI run 46378930357 exhausted both 15s attempts. Existing immediate-child
+  // fixtures cannot catch an equally short retry budget. Unit tier: virtual
+  // child deadlines, real isolated files; no actual 20s wait or real credentials.
+  it('publishes when the verified retry needs longer than the first startup budget', async () => {
+    vi.useFakeTimers();
+    child(async () => {
+      throw timeout();
+    });
+    let started!: () => void;
+    const retryStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    execFileMock.mockImplementationOnce((_file, _args, options, callback) => {
+      const deadline = setTimeout(() => {
+        clearTimeout(completion);
+        callback(timeout(), '', '');
+      }, options.timeout);
+      const completion = setTimeout(() => {
+        clearTimeout(deadline);
+        void fs.rename(source, destination).then(
+          () => callback(null, '', ''),
+          (error) => callback(error, '', ''),
+        );
+      }, 20_000);
+      started();
+    });
+    const result = expect(moveCodexAuthFile(source, destination)).resolves.toBeUndefined();
+    await retryStarted;
+    await vi.advanceTimersByTimeAsync(20_000);
+    await result;
+    expect(await fs.readFile(destination, 'utf8')).toBe('fake-original-token');
+    await expect(fs.lstat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+  });
+
   it('retries one terminated child when the original source and absent target are verified', async () => {
     child(async () => {
       throw timeout();

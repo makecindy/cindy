@@ -54,7 +54,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   // 接受的存在性披露，只读元数据不因此回退为逐次审批或统一成 NOT_FOUND。
   'cindy::ghost_info',
   'cindy::ghost_manual',
-  // Query stays local; market discovery fetches catalog metadata without reconciliation.
+  // Market discovery fetches catalog metadata without reconciliation.
   'cindy::ghost_market_search',
   'cindy::ghost_forge_guide',
   'cindy_browser::list_tools',
@@ -288,11 +288,11 @@ export function getDesktopMcpToolApprovalPolicy(
     const args = progressive ? readJsonObject(params?.args) : params;
     if ((name === 'browser' && args?.action === 'recipe')
       || (progressive && (!name || !args))) return 'prompt-each-time';
-    // Switching to the user's own browser hands the agent their signed-in Chrome/Edge tabs; a page could
-    // ask the agent to do it. The switch goes through the session's approval like a recipe; the user
-    // choosing My browser in Settings needs no tool call and so no approval.
-    if (name === 'browser' && args?.action === 'setBackend' && args.backend === 'user-browser')
-      return 'prompt-each-time';
+    // Switching browser backends mutates the global persisted setting across tasks (pulling the user
+    // out of My browser into external Chrome, or handing the agent their signed-in Chrome/Edge tabs).
+    // Route every direction of setBackend through the session's approval policy; choosing a backend
+    // in Settings does not go through MCP and needs no approval.
+    if (name === 'browser' && args?.action === 'setBackend') return 'prompt-each-time';
     // Uploading hands a local file to a website. Files are not filtered by name (2026-10-30), so each
     // upload goes through the task's approval: Ask confirms, Auto reviews, Full Access proceeds.
     if (name === 'browser' && args?.action === 'upload') return 'prompt-each-time';
@@ -303,7 +303,58 @@ export function getDesktopMcpToolApprovalPolicy(
       return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
     }))) return 'prompt-each-time';
   }
-  if (serverName === 'cindy' && toolName === 'ghost_market_install') return 'prompt-each-time';
+  // Whole-display foreground desktop control and local trajectory replay act
+  // outside a single window or replay unreviewed local files. Route them
+  // through the session's per-call approval policy (Full Access proceeds,
+  // Auto reviews, Ask confirms); ordinary window-scoped calls stay trusted.
+  if (serverName === 'cindy_computer') {
+    const params = readJsonObject(toolParams);
+    if (!toolName && (!params || Object.keys(params).some((key) => key !== 'name' && key !== 'args'))) {
+      return 'prompt-each-time';
+    }
+    const progressive = toolName === 'call_tool' || !toolName;
+    const action = progressive ? (typeof params?.name === 'string' ? params.name.trim() : '') : toolName;
+    const args = progressive ? readJsonObject(params?.args) : params;
+    if (progressive && (!action || !args)) return 'prompt-each-time';
+    if (action === 'replay_trajectory') return 'prompt-each-time';
+    if (args?.target !== undefined) return 'prompt-each-time';
+    if (action === 'run_steps') {
+      if (
+        !Array.isArray(args?.steps)
+        || args.steps.length === 0
+        || args.steps.some((step) => {
+          const stepObj = readJsonObject(step);
+          const stepTool = typeof stepObj?.tool === 'string' ? stepObj.tool.trim() : '';
+          const stepArgs = stepObj?.args === undefined ? {} : readJsonObject(stepObj.args);
+          return (
+            !stepTool
+            || stepTool === 'run_steps'
+            || stepTool === 'replay_trajectory'
+            || !stepArgs
+            || stepArgs.target !== undefined
+          );
+        })
+      ) {
+        return 'prompt-each-time';
+      }
+    }
+  }
+  if (serverName === 'cindy' && (toolName === 'ghost_market_install' || toolName === 'ghost_market_update' ||
+      toolName === 'ghost_plugin_uninstall')) return 'prompt-each-time';
+  if (serverName === 'cindy' && !toolName) {
+    const input = readJsonObject(toolParams);
+    if (input && (('plugin_id' in input && 'release_id' in input) ||
+        ('ghost_id' in input && ('operation' in input ||
+          Object.keys(input).every(key => ['ghost_id', 'namespace', 'instance_id', 'device'].includes(key)))))) {
+      return 'prompt-each-time';
+    }
+  }
+  if (serverName === 'cindy' && (toolName === 'ghost_plugin_settings' || toolName === 'ghost_automation_host')) {
+    const operation = readJsonObject(readJsonObject(toolParams)?.operation);
+    if ((toolName === 'ghost_automation_host' && operation?.action === 'read') ||
+        (toolName === 'ghost_plugin_settings' && operation?.action === 'list')) return 'auto-approve';
+    return 'prompt-each-time';
+  }
   // This bridge multiplexes independent imported connections and commands with
   // their credentials. A server-wide grant for one tool must not authorize other
   // tools/connections. Use the existing per-call policy, including when Codex

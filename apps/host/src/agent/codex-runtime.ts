@@ -39,6 +39,7 @@ import { createHostModelContext } from './model-context.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import type { createHostProviderConfig } from './provider-config.js';
 import type { createHostModelAccess } from './model-access.js';
+import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostMcpRuntime } from './mcp-runtime.js';
 
 /** The subscription Fast policies for one owner, shared by the Codex and Claude proxies. */
@@ -218,6 +219,7 @@ export function createHostEngineLoginPorts(options: {
 /** Same Codex proxy and spawn policy as desktop, assembled with owner-bound Node IO. */
 export function createHostCodexRuntime(options: {
   profileDir: string; binaryPath: string;
+  sshCodex?: ReturnType<typeof createHostSshCodex>;
   config: ReturnType<typeof createHostProviderConfig>;
   modelAccess: ReturnType<typeof createHostModelAccess>;
   availabilityPolicy: ReturnType<typeof createAvailabilityPolicy>;
@@ -225,6 +227,8 @@ export function createHostCodexRuntime(options: {
   publish(channel: string, payload: unknown): void;
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile. */
   isProfileHeld?: () => boolean;
+  /** Shared cross-Harness `will-model-request` proxy policy for local sessions. */
+  runtimeModelRequestPolicy?: ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>;
 }) {
   const owner = activeOwnerScopeKey();
   let closed = false;
@@ -260,6 +264,12 @@ export function createHostCodexRuntime(options: {
     authorizeInbound: ctx => inbound.authorizeInbound(ctx),
     bearerKeyFromHeaders, reportCindyGatewayKeyRejected: options.modelAccess.reportRejectedKey,
     ...createAttachmentRecoveryService({ getUserDataDir, media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal } }), ...requestPolicy,
+    ...(options.runtimeModelRequestPolicy ? {
+      withRuntimeModelRequestPolicy: (...args: Parameters<ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['withRuntimeModelRequestPolicy']>) =>
+        options.runtimeModelRequestPolicy!.withRuntimeModelRequestPolicy(...args),
+      transformWebSocketModelRequest: (...args: Parameters<ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>['transformWebSocketModelRequest']>) =>
+        options.runtimeModelRequestPolicy!.transformWebSocketModelRequest(...args),
+    } : {}),
     peekGrokAccessToken: options.config.grok.peekGrokAccessToken,
     isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId,
     buildCodexGatewayBaseUrl: () => buildCodexGatewayBaseUrl(endpoint()), CODEX_OAUTH_UPSTREAM,
@@ -354,7 +364,10 @@ export function createHostCodexRuntime(options: {
     resolveDesktopModelContextProviderId: modelContext.resolveContextProviderId,
     // The desktop reads subagent OAuth through the same bridge (maker-host/index.ts readSubagentOAuth).
     readSubagentOAuth: (...args) => bridge.getChatgptBridgeAuthForDispatch(...args),
-    prepareRemote: async () => { throw new Error('SSH Codex transport is not configured in this Host'); },
+    prepareRemote: async (_providers, { remoteHostId }) => {
+      if (!remoteHostId || !options.sshCodex) throw new Error('SSH Codex transport is not configured in this Host');
+      return options.sshCodex.prepareRemote(remoteHostId);
+    },
   });
   const threadStorage = createHostCodexThreadStorage({ profileDir: options.profileDir, accounts, check });
   // Typed by its literal (checked against AgentDeps) so the Codex bag in runtime.ts sees exactly these ports.
@@ -405,10 +418,11 @@ export function createHostCodexRuntime(options: {
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
   } satisfies Partial<AgentDeps>;
-  return { deps, proxy, native, readRoute, modelContext,
+  return { deps, proxy, native, readRoute, publishRuntimeRoute: () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()), modelContext,
     /** This runtime's native Codex history, read only (context recovery's history classification). */
     codexHistory: {
       readCodexThreadStorageReadOnly: threadStorage.readCodexThreadStorageReadOnly,
+      locateCodexChild: threadStorage.locateCodexChild,
       classifyCodexHistoryOversized: threadStorage.classifyCodexHistoryOversized,
     },
     /** Whether this runtime still belongs to the current owner (the agent graph's Codex token reader). */

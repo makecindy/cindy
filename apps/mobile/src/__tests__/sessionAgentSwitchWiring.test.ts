@@ -25,14 +25,15 @@ describe('new task remote Agent wiring', () => {
     expect(select).toContain('setRemoteAgentChoice(null);');
     // 普通创建与目标模式都把远程选择落进草稿,且不按被控电脑的目录 / 登录拦。
     expect(source.split('applyRemoteAgentPick(draft, remoteAgentPick)')).toHaveLength(3);
-    expect(source.split(
-      'const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine) ? Promise.resolve({',
-    )).toHaveLength(3);
+    const remoteSourceGuard = 'const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine';
+    expect(source).toContain(remoteSourceGuard + ' || resolveModelRoute) ? Promise.resolve({');
+    expect(source).toContain(remoteSourceGuard + ') ? Promise.resolve({');
+    expect(source).toContain('confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine');
     expect(source).toContain('confirmUnauthenticated: effectiveDraft.agentDeviceId');
     expect(source).toContain("agentAuthVerdict === 'unauthenticated' || remoteAgentPick");
-    // 恢复的远程位置拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
-    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份。
-    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,/);
+    // 恢复的远程位置与插件引擎拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
+    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份或插件引擎状态。
+    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,\s*setPluginEngineChoice,/);
   });
 });
 
@@ -60,7 +61,6 @@ describe('session Agent switch UI wiring', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
     expect(modelAccess).toContain('canUseRemoteSessionControls');
-    expect(modelAccess).toContain('!sessionManagedByHost');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
     expect(source).toContain('disabled={controlBusy || !canConfigureSessionModel}');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
@@ -182,7 +182,7 @@ describe('session Agent switch UI wiring', () => {
       source.indexOf('const toggleComposerModelPicker'),
     );
     expect(toggles.match(
-      /\(modelSelectionUsesWindowIntent \|\| orcaModelSelectionUsesIntent \|\| modelSheetAgentKind !== sessionAgentKind \|\| intentChangesAgentLocation\(agentSwitchIntent\)\)/g,
+      /\(pluginEngineTask \|\| modelSelectionUsesWindowIntent \|\| orcaModelSelectionUsesIntent \|\| modelSheetAgentKind !== sessionAgentKind \|\| intentChangesAgentLocation\(agentSwitchIntent\)\)/g,
     )).toHaveLength(2);
 
     // 模型药丸按 Agent 所在电脑的目录显示,带远程标记;读屏标签读出那台电脑。
@@ -310,10 +310,9 @@ it('hides host-owned settings while preserving permission controls and the compo
     expect(source).toContain('{renderSessionPermissionButton()}');
     expect(source).toContain('currentSession && runtimeOptions ? (');
     expect(source).not.toContain('!sessionManagedByHost ? renderSessionPermissionButton() : null');
-    expect(source).toContain('{!sessionManagedByHost && composerRuntimeSummary ? (');
+    expect(source).toContain('{composerRuntimeSummary ? (');
     const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
     expect(modelAccess).toContain('canUseRemoteSessionControls');
-    expect(modelAccess).toContain('!sessionManagedByHost');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
     const modelPicker = source.slice(source.indexOf('const toggleComposerModelPicker'), source.indexOf('// 账号限额按需拉取'));
     expect(modelPicker).toContain('if (!canConfigureSessionModel)');

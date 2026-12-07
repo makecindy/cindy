@@ -17,7 +17,11 @@ vi.mock('../../logger.js', () => ({
   }),
 }));
 
-import { execFileWithDiagnostics, type DiagnosticExecFile } from '../execFileDiagnostics.js';
+import {
+  beginExecFileDiagnostic,
+  execFileWithDiagnostics,
+  type DiagnosticExecFile,
+} from '../execFileDiagnostics.js';
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
@@ -104,5 +108,33 @@ describe('execFileWithDiagnostics', () => {
       expect.objectContaining({ code: 'ENOENT', syscall: 'spawn' }),
     );
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(privatePath);
+  });
+
+  // Unit tier: read-only probes downgrade expected spawn ENOENT without changing
+  // default warn behavior for other spawn errors or write operations.
+  it('supports per-failure info and silent overrides on beginExecFileDiagnostic', () => {
+    const enoent = Object.assign(new Error('spawn git ENOENT'), {
+      code: 'ENOENT',
+      syscall: 'spawn git',
+    });
+
+    beginExecFileDiagnostic('worktree.git').fail(enoent, { failureLevel: 'info' });
+    expect(logger.info).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git', code: 'ENOENT', syscall: 'spawn' }),
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    beginExecFileDiagnostic('worktree.git').fail(enoent, { failureLevel: 'silent' });
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    beginExecFileDiagnostic('worktree.git').fail(enoent);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git', code: 'ENOENT', syscall: 'spawn' }),
+    );
   });
 });

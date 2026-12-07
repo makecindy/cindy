@@ -1,5 +1,5 @@
 /**
- * 截图浮层与贴图里不随主题变化的颜色 (DESIGN.md §2「Screenshot overlay and annotation ink」)。
+ * 截图浮层与贴图里不随主题变化的颜色 (docs/design-rules/exceptions/color.md「Screenshot overlay and annotation ink」)。
  *
  * - SCREENSHOT_INK: 标注墨水, 烧录进用户截图的内容像素, 不是界面配色 (红色即
  *   annotation-accent 的值)。

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "80119dda-c991-49f5-971b-8ea23328ca45",
+  "id": "18b32762-8d1a-4730-a1b3-2c984846780b",
   "prevId": "cb417ef8-6561-4771-a291-5d37e762f26a",
   "tables": {
     "account_usage_snapshots": {
@@ -2507,6 +2507,23 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "deleted_chat_vector_rows": {
+      "name": "deleted_chat_vector_rows",
+      "columns": {
+        "rowid": {
+          "name": "rowid",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "device_link_ownership": {
       "name": "device_link_ownership",
       "columns": {
@@ -3514,115 +3531,6 @@
           ],
           "columnsTo": [
             "hash"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "message_annotations": {
-      "name": "message_annotations",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "message_id": {
-          "name": "message_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "ordinal": {
-          "name": "ordinal",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "anchor_json": {
-          "name": "anchor_json",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "comment": {
-          "name": "comment",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sent_at": {
-          "name": "sent_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "idx_message_annotations_session": {
-          "name": "idx_message_annotations_session",
-          "columns": [
-            "session_id"
-          ],
-          "isUnique": false
-        },
-        "uniq_message_annotations_ordinal": {
-          "name": "uniq_message_annotations_ordinal",
-          "columns": [
-            "message_id",
-            "ordinal"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "message_annotations_session_id_sessions_id_fk": {
-          "name": "message_annotations_session_id_sessions_id_fk",
-          "tableFrom": "message_annotations",
-          "tableTo": "sessions",
-          "columnsFrom": [
-            "session_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "message_annotations_message_id_messages_id_fk": {
-          "name": "message_annotations_message_id_messages_id_fk",
-          "tableFrom": "message_annotations",
-          "tableTo": "messages",
-          "columnsFrom": [
-            "message_id"
-          ],
-          "columnsTo": [
-            "id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"

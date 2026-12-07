@@ -198,7 +198,19 @@ describe('market management copy and errors', () => {
       'skill hub PATCH /api/s2s/v1/skills/lark-calendar returned 404',
       'HUB_404',
       i18n.t,
-    )).toBe('Hub management API is not ready. Please try again later');
+    )).toBe('Hub management API is not ready. Try again later.');
+  });
+
+  it('explains client-mode refusals in localized copy', () => {
+    expect(marketActionErrorKey(
+      'Client mode does not support deleting published Skills yet',
+      'UNSUPPORTED_CAPABILITY',
+    )).toBe('skillhub.marketErrors.unsupportedCapability');
+    expect(marketActionErrorMessage(
+      'Client mode does not support deleting published Skills yet',
+      'UNSUPPORTED_CAPABILITY',
+      i18n.t,
+    )).toBe('This action is not available while connected to this computer.');
   });
 
   it('does not hide real authorization failures behind missing endpoint copy', () => {

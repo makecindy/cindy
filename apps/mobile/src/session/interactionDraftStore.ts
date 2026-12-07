@@ -2,6 +2,8 @@ import type { AskQuestion } from '@cindy/maker-shared/interaction';
 
 export interface AskUserDraft {
   answers: Record<string, string>;
+  skippedKeys?: string[];
+  confirmedKeys?: string[];
   currentIndex: number;
   customInput: string;
   /** 保存草稿时的问题内容;同一 requestId 的问题变了,旧草稿不再恢复。 */
@@ -42,7 +44,7 @@ export function readAskUserDraft(requestId: string): AskUserDraft | null {
   return draft ? cloneDraft(draft) : null;
 }
 
-/** 与桌面 AskUserQuestionPrompt 同口径的问题内容标识(字段顺序固定,缺省 options 等同空)。 */
+/** 与桌面 AskUserQuestionPrompt 同口径的问题内容标识(字段顺序固定,缺省 options 等同空;忽略异步补齐的 media)。 */
 export function askQuestionsIdentity(questions: AskQuestion[]): string {
   return JSON.stringify(questions.map((question) => [
     question.id,
@@ -50,7 +52,7 @@ export function askQuestionsIdentity(questions: AskQuestion[]): string {
     question.header,
     question.multiSelect,
     question.answerConstraints,
-    (question.options ?? []).map((option) => [option.label, option.description]),
+    (question.options ?? []).map((option) => [option.label, option.description, option.preview]),
   ]));
 }
 
@@ -92,6 +94,7 @@ export function clearAllInteractionDrafts(): void {
 function cloneDraft(draft: AskUserDraft): AskUserDraft {
   return {
     answers: { ...draft.answers },
+    ...(draft.skippedKeys?.length ? { skippedKeys: [...draft.skippedKeys] } : {}),
     currentIndex: Math.max(0, Math.floor(draft.currentIndex)),
     customInput: draft.customInput,
     ...(draft.questionsIdentity !== undefined ? { questionsIdentity: draft.questionsIdentity } : {}),

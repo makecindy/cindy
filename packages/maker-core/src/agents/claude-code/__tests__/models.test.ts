@@ -153,4 +153,35 @@ describe('ClaudeCodeAgent model capabilities', () => {
     const agent = new ClaudeCodeAgent(createDeps());
     expect(agent.capabilities.hasFastMode).toBe(true);
   });
+
+  // Regression: Claude 1M models use a 400K default working window while retaining 1M
+  // physical capacity in contextWindowMax. Wire model selection must still append [1m]
+  // so 1M-channel models like claude-opus-4-6 do not get clamped to 200K by the CLI.
+  it('keeps the [1m] SDK wire channel when working default is 400K but contextWindowMax is 1M', () => {
+    const agent = new ClaudeCodeAgent({
+      ...createDeps(),
+      capabilityAdditions: {
+        availableModels: [
+          {
+            id: 'claude-opus-4-6',
+            displayName: 'Opus 4.6',
+            contextWindow: 400_000,
+            contextWindowMax: 1_000_000,
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+          },
+          {
+            id: 'claude-haiku-4-5',
+            displayName: 'Haiku 4.5',
+            contextWindow: 200_000,
+            efforts: [],
+            defaultEffort: null,
+          },
+        ],
+      },
+    });
+    const sdkModelFor = (agent as unknown as { sdkModelFor(model: string): string }).sdkModelFor.bind(agent);
+    expect(sdkModelFor('claude-opus-4-6')).toBe('claude-opus-4-6[1m]');
+    expect(sdkModelFor('claude-haiku-4-5')).toBe('claude-haiku-4-5');
+  });
 });

@@ -36,12 +36,46 @@ export function generateIdentity(deviceId: string = randomUUID()): Identity {
   const transportPrivateKey = generateKeyPairSync('x25519').privateKey;
   return { deviceId, signingPrivateKey, transportPrivateKey, signingKey: publicBytes(signingPrivateKey), transportKey: publicBytes(transportPrivateKey) };
 }
+const MAX_PUBLIC_KEY_CACHE = 256;
+const MAX_VERIFIED_CERT_CACHE = 512;
+const MAX_VERIFIED_DELEGATION_CACHE = 256;
+const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
+
+/** Bounded LRU caches for pure Ed25519 key material and content-addressed verified signatures.
+ * Time/shape policy checks (`certificatePolicyValid` / `delegationPolicyValid`) always run live
+ * before any cache lookup, and only positive cryptographic results are cached, so expired,
+ * not-yet-valid, or tampered inputs always fail immediately without evicting valid entries. */
+const publicKeyCache = new Map<string, KeyObject>();
+const verifiedCertCache = new Map<string, true>();
+const verifiedDelegationCache = new Map<string, true>();
+
+function touchLru<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function setLru<K, V>(cache: Map<K, V>, max: number, key: K, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
 export const signature = (key: KeyObject, text: string) => sign(null, Buffer.from(text), key).toString('base64url');
 export function verifySignature(publicKey: string, text: string, value: string): boolean {
-  if (!KEY_PATTERN.test(publicKey) || !/^[A-Za-z0-9_-]{86}$/.test(value)) return false;
+  if (!KEY_PATTERN.test(publicKey) || !SIGNATURE_PATTERN.test(value)) return false;
   try {
-    const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: publicKey }, format: 'jwk' });
-    return verify(null, Buffer.from(text), key, Buffer.from(value, 'base64url'));
+    const cached = touchLru(publicKeyCache, publicKey);
+    const keyObject = cached ?? createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: publicKey }, format: 'jwk' });
+    const ok = verify(null, Buffer.from(text), keyObject, Buffer.from(value, 'base64url'));
+    if (ok && !cached) setLru(publicKeyCache, MAX_PUBLIC_KEY_CACHE, publicKey, keyObject);
+    return ok;
   } catch { return false; }
 }
 const id = (value: unknown): value is string => typeof value === 'string' && ID_PATTERN.test(value);
@@ -64,7 +98,18 @@ export function issueCertificate(
   return result;
 }
 export function verifyCertificate(root: string, value: unknown, now = Date.now()): value is DeviceCertificate {
-  return certificatePolicyValid(value, now) && verifySignature(root, certificatePayload(value), value.signature);
+  if (!certificatePolicyValid(value, now)) return false;
+  if (!KEY_PATTERN.test(root) || !SIGNATURE_PATTERN.test(value.signature)) return false;
+  const payload = certificatePayload(value);
+  const cacheKey = createHash('sha256')
+    .update(root).update('\0')
+    .update(value.signature).update('\0')
+    .update(payload)
+    .digest('base64url');
+  if (touchLru(verifiedCertCache, cacheKey)) return true;
+  if (!verifySignature(root, payload, value.signature)) return false;
+  setLru(verifiedCertCache, MAX_VERIFIED_CERT_CACHE, cacheKey, true);
+  return true;
 }
 export function createRequestProof(identity: Pick<Identity, 'signingPrivateKey'>, method: string, path: string, body: string | Uint8Array = '', now = Date.now()): RequestProof {
   const plain = { at: now, nonce: randomBytes(18).toString('base64url') };
@@ -126,9 +171,29 @@ export function createDelegation(
   return { ...unsigned, signature: signature(identity.signingPrivateKey, delegationPayload(unsigned)) };
 }
 export function verifyDelegation(root: string, value: unknown, now = Date.now()): value is Delegation {
-  return delegationPolicyValid(value, now) && verifyCertificate(root, value.issuerCertificate, now)
-    && (value.executors?.every(e => verifyCertificate(root, e.certificate, value.issuedAt)) ?? true)
-    && verifySignature(value.issuerCertificate.signingKey, delegationPayload(value), value.signature);
+  if (!delegationPolicyValid(value, now)) return false;
+  if (!KEY_PATTERN.test(root) || !SIGNATURE_PATTERN.test(value.signature)) return false;
+  const payload = delegationPayload(value);
+  const digest = createHash('sha256')
+    .update(root).update('\0')
+    .update(value.signature).update('\0')
+    .update(payload).update('\0')
+    .update(certificatePayload(value.issuerCertificate)).update('\0')
+    .update(value.issuerCertificate.signature);
+  if (value.executors) {
+    for (const executor of value.executors) {
+      digest.update('\0').update(certificatePayload(executor.certificate)).update('\0').update(executor.certificate.signature);
+    }
+  }
+  const cacheKey = digest.digest('base64url');
+  if (touchLru(verifiedDelegationCache, cacheKey)) return true;
+  if (!verifyCertificate(root, value.issuerCertificate, now)
+    || !(value.executors?.every(e => verifyCertificate(root, e.certificate, value.issuedAt)) ?? true)
+    || !verifySignature(value.issuerCertificate.signingKey, payload, value.signature)) {
+    return false;
+  }
+  setLru(verifiedDelegationCache, MAX_VERIFIED_DELEGATION_CACHE, cacheKey, true);
+  return true;
 }
 /** A guest account asks a shared self-hosted relay for its own private network.
  * The pairing secret stays in the share link, so the relay cannot swap the root. */

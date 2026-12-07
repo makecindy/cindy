@@ -12,7 +12,9 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import type { CompanionTakeOverOptions } from '../../../shared/companionCloud';
-import { ensureBotProfilesLoaded } from './botStore';
+import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
+import { canonicalBotSession } from './botSessionOwners';
+import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 
 export function CompanionShadowBanner({ botId, name }: { botId: string; name: string }) {
@@ -28,6 +30,9 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
     setError(null);
   }, [botId]);
   const actor = cloud.actors.find((candidate) => candidate.externalId === botId);
+  useEffect(() => {
+    if (actor?.needsModelSetup) setError(null);
+  }, [actor?.needsModelSetup]);
   const home = actor?.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId ? actor.homeDeviceId : null;
   const device = actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
 
@@ -78,9 +83,9 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
       className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
     >
       <div className={`min-w-0 flex-1${conflict.action ? ' basis-full' : ''}`}>
-        <p className="text-14 font-medium text-[var(--text-primary)]">{t('bots.cloud.shadowTitle', { device })}</p>
+        <p className="text-14 font-medium text-[var(--text-primary)]">{actor?.needsModelSetup ? t('bots.cloud.takeOverFailed', { name }) : t('bots.cloud.shadowTitle', { device })}</p>
         <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
-          {busy ? t('bots.cloud.takingOver', { name }) : error ?? t('bots.cloud.shadowHint')}
+          {busy ? t('bots.cloud.takingOver', { name }) : error ?? t(actor?.needsModelSetup ? 'bots.cloud.modelSetupHint' : 'bots.cloud.shadowHint')}
         </p>
       </div>
       <CompanionCindyConflictAction action={conflict.action} />
@@ -96,4 +101,17 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
     </section>
     </>
   );
+}
+
+/** A session-only entry can show the task without its companion page. Resolve its
+ * canonical or routine link before offering actions for the companion behind a rejected input. */
+export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  useEffect(() => { void ensureBotProfilesLoaded(true).catch(() => undefined); }, [sessionId]);
+  const bot = profiles.find(profile => canonicalBotSession(profile)?.id === sessionId
+    || profile.sessions.some(session => session.id === sessionId && session.role === 'routine'));
+  if (!bot || !companionCopyIsReadOnly(cloud, bot.id)) return null;
+  const actor = cloud.actors.find(candidate => candidate.externalId === bot.id);
+  return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} />;
 }

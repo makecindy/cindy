@@ -6,6 +6,7 @@
  */
 
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react';
+import { shouldShowPrAttentionDot } from '@cindy/maker-shared';
 
 import type { GitContextDirSource, PrStatusKind, PrStatusResult } from '@/lib/gitContext.types';
 
@@ -18,7 +19,7 @@ import type { GitContextDirSource, PrStatusKind, PrStatusResult } from '@/lib/gi
  * 其它失败(no-token / not-found / fetch-failed)用户做不了什么,返回 null,
  * 点击仍是打开 PR。
  */
-export type PrGuidanceAction = 'install' | 'login';
+export type PrGuidanceAction = 'install' | 'login' | 'refresh';
 
 export type PrGuidanceSessionOpts = {
   /** Codex SSH:Agent 跑在远端机器。 */
@@ -43,6 +44,7 @@ export function prGuidanceFor(
   if (!status || status.ok) return null;
   if (status.reason === 'gh-missing') return 'install';
   if (status.reason === 'gh-not-logged-in') return 'login';
+  if (status.reason === 'gh-sso-required') return 'refresh';
   return null;
 }
 
@@ -66,6 +68,8 @@ export function prFailureCopyKey(
       return 'ccAgent.gitContext.pr.ghMissing';
     case 'gh-not-logged-in':
       return 'ccAgent.gitContext.pr.ghNotLoggedIn';
+    case 'gh-sso-required':
+      return 'ccAgent.gitContext.pr.ghSsoRequired';
     case 'not-found':
       return status.provider === 'gitlab'
         ? 'ccAgent.gitContext.pr.gitlab.notFound'
@@ -168,11 +172,5 @@ export function prStatusIconColor(
   return 'var(--text-tertiary)';
 }
 
-/** open / draft 且有未解决 review thread 才打角点;merged / closed 当历史噪声。 */
-export function shouldShowPrUnresolvedDot(
-  kind: PrStatusKind | null,
-  unresolvedCount: number | null | undefined,
-): boolean {
-  if (!unresolvedCount || unresolvedCount <= 0) return false;
-  return kind === 'open' || kind === 'draft';
-}
+/** open / draft 且有未解决 review thread 或 CI 检查失败才打角点;merged / closed 当历史噪声。 */
+export { shouldShowPrAttentionDot };

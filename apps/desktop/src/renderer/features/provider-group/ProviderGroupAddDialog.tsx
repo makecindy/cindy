@@ -31,6 +31,7 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
 } from '../../../shared/providerGroup';
+import { DEFAULT_ROUTE_STRATEGY } from '../../../shared/routeStrategy';
 import { groupProviderGroupItems } from './providerGroupPresentation';
 import { Checkbox } from '@/components/ui/checkbox';
 
@@ -93,7 +94,7 @@ export function ProviderGroupAddDialog({
     }));
     // 第一次建组：本机默认在组里(可以在组里关掉)。
     const base: ProviderGroupConfig = config ?? {
-      strategy: 'least',
+      strategy: DEFAULT_ROUTE_STRATEGY,
       autoSwitch: true,
       members: [{
         key: PROVIDER_GROUP_LOCAL_MEMBER_KEY,
@@ -147,7 +148,7 @@ export function ProviderGroupAddDialog({
               {/* 标题已经写了供应商与供应商组，这里只说来源与「不用再申请」。 */}
               {t('providerGroup.add.availableDescription')}
             </p>
-            <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-default)]">
+            <div className="mt-3 overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-default)]">
               {candidates === null && !failed ? (
                 <div className="flex items-center justify-center gap-2 px-4 py-7 text-13 text-[var(--text-secondary)]">
                   <Spinner size={14} aria-hidden />

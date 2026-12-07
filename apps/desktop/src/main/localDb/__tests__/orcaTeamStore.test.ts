@@ -2,10 +2,12 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import '../orcaTeamStore.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
 import { setSessionRouteLockImplementation } from '../sessionRouteLock.js';
+import { setSessionRuntimeProjector } from '../mapper.js';
 import { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
 import * as schema from '../schema.js';
 
@@ -43,6 +45,7 @@ describe('orcaTeamStore', () => {
 
   afterEach(async () => {
     setSessionRuntimeCleanup(null);
+    setSessionRuntimeProjector(null);
     setSessionRouteLockImplementation(null);
     vi.clearAllMocks();
     if (currentClient) {
@@ -235,6 +238,28 @@ describe('orcaTeamStore', () => {
         providerId: 'openai',
       },
     });
+  });
+
+  // 跨重启保留团队显式权限：写库后重新读取仍是同一档，清除后回到 null。
+  it('persists and clears an explicit team Worker permission across rereads', async () => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO sessions (id, title, agent_kind, orca_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ['lead-team-perm', 'Lead', 'codex', 'lead', now, now],
+    );
+
+    const team = await store.createActiveTeam({ leadSessionId: 'lead-team-perm', workerPermissionMode: 'auto' });
+    expect(team.workerPermissionMode).toBe('auto');
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBe('auto');
+
+    await store.setTeamWorkerPermissionMode(team.id, 'bypassPermissions');
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBe('bypassPermissions');
+
+    await store.setTeamWorkerPermissionMode(team.id, null);
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBeNull();
   });
 
   it('persists remote pending reports, bridged cursors and stop confirmation across rereads', async () => {
@@ -569,6 +594,37 @@ describe('orcaTeamStore', () => {
     expect(grouped['lead-empty']).toEqual([]);
   });
 
+  // Production entries: Worker list DB projection and the existing remote status read.
+  // Prior coverage only exercised ACP provider IDs; a normal Codex Worker bound to a
+  // smart route lost that route and logo. Use the real SQLite read, same projector as
+  // task reads, and one unrelated caller to protect the device-origin boundary. DB tier.
+  it('projects model sources and route bindings, including linked idle remote tasks only for their Lead', async () => {
+    const { listWorkersByLead, attachRemoteWorkerModelIdentities } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    await client.exec('UPDATE sessions SET provider_id = ?, orca_remote_lead = ? WHERE id = ?', [
+      'openai', JSON.stringify({ leadDeviceId: 'device-a', leadDeviceName: 'Lead', leadSessionId: 'lead-x',
+        leadTitle: 'Remote Lead', workerLabel: 'researcher' }), 'worker-session-1',
+    ]);
+    setSessionRuntimeProjector(session => session.id === 'worker-session-1'
+      ? { modelGroupBinding: { selection: { type: 'route', id: 'route-x' }, routeName: 'Research route', autoSwitch: true } }
+      : {});
+    const local = await listWorkersByLead('lead-session-1');
+    expect(local.find(row => row.sessionId === 'worker-session-1')?.session).toMatchObject({
+      providerId: 'openai', modelGroupRouteName: 'Research route',
+    });
+    const options = { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['worker-session-1', 'worker-session-2'] };
+    const result = await attachRemoteWorkerModelIdentities([], options, 'device-a');
+    expect(result).toEqual([{ sessionId: 'worker-session-1', isTurnRunning: false,
+      workerModelIdentity: expect.objectContaining({ providerId: 'openai', modelGroupRouteName: 'Research route' }) }]);
+    expect(await attachRemoteWorkerModelIdentities([], options, 'device-b')).toEqual([]);
+    expect(await attachRemoteWorkerModelIdentities([], options, undefined)).toEqual([]);
+    setSessionRuntimeProjector(() => ({}));
+    expect((await listWorkersByLead('lead-session-1')).find(row => row.sessionId === 'worker-session-1')?.session)
+      .not.toHaveProperty('modelGroupRouteName');
+  });
+
   it('executes worker status CAS updates and only rolls back idle acknowledgements', async () => {
     const { markWorkerIdleIfStatus, restoreWorkerDoneIfIdle } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -641,11 +697,14 @@ describe('orcaTeamStore', () => {
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL DEFAULT 'New Maker',
+        title_source TEXT,
+        im_channel TEXT,
         working_dir TEXT,
         project_dir TEXT,
         workspace_kind TEXT NOT NULL DEFAULT 'project',
         model TEXT NOT NULL DEFAULT 'gpt-5.4',
         scheduled_model_baseline TEXT,
+        pending_model_choice TEXT,
         effort TEXT NOT NULL DEFAULT 'high',
         permission_mode TEXT NOT NULL DEFAULT 'ask',
         status TEXT NOT NULL DEFAULT 'active',
@@ -662,7 +721,7 @@ describe('orcaTeamStore', () => {
         fast_mode INTEGER NOT NULL DEFAULT 0,
         plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
         cleared_at INTEGER,
-        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
         hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
         summary TEXT,
@@ -689,6 +748,7 @@ describe('orcaTeamStore', () => {
         remote_host_id TEXT,
         agent_device_id TEXT,
         orca_remote_lead TEXT,
+        created_by_session TEXT,
         provider_id TEXT,
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,
@@ -700,6 +760,13 @@ describe('orcaTeamStore', () => {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE bot_profiles (
+        id TEXT PRIMARY KEY, display_name TEXT NOT NULL, avatar TEXT, avatar_color TEXT, status TEXT NOT NULL
+      );
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, bot_id TEXT NOT NULL,
+        role TEXT NOT NULL, profile_version INTEGER NOT NULL, route_key TEXT, created_at INTEGER NOT NULL, archived_at INTEGER
+      );
       CREATE TABLE orca_worker_creation_reservations (
         id TEXT PRIMARY KEY,
         team_id TEXT NOT NULL,
@@ -716,6 +783,7 @@ describe('orcaTeamStore', () => {
         id TEXT PRIMARY KEY,
         lead_session_id TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active',
+        worker_permission_mode TEXT,
         completed_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL

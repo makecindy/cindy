@@ -27,10 +27,33 @@ export function subscriptionModelsCoveredBy(source: ProviderView, target: Provid
       (source[kind] ?? []).filter(model => !model.disabled).every(model => target[kind]?.some(candidate => candidate.id === model.id && !candidate.disabled)));
 }
 
+const isXaiSubscription = (provider: Pick<ProviderView, 'id' | 'auth'>): boolean =>
+  provider.id === 'xai' || provider.auth?.native === 'xai';
+
+/** Stable non-credential key for an xAI OAuth login (no separate workspace dimension). */
+export function xaiAccountKey(identity: string | null | undefined): string | undefined {
+  const normalized = typeof identity === 'string' ? identity.trim().toLowerCase() : '';
+  return normalized ? `xai:${normalized}` : undefined;
+}
+
+/**
+ * Account identity keys used for same-owner folding and auto-route deduplication.
+ * OpenAI / Anthropic pools publish verified `subscriptionAccountKeys` (with workspace ids);
+ * xAI OAuth has no workspace dimension, so a confirmed `subscriptionAccount.identity` also
+ * identifies the same SuperGrok quota across computers and custom connection ids (including
+ * peers on older builds that do not yet emit `subscriptionAccountKeys` for xAI).
+ */
+export function effectiveSubscriptionAccountKeys(provider: ProviderView): readonly string[] | undefined {
+  if (provider.subscriptionAccountKeys?.length) return provider.subscriptionAccountKeys;
+  if (provider.connected === false || !isXaiSubscription(provider)) return undefined;
+  const key = xaiAccountKey(provider.subscriptionAccount?.identity);
+  return key ? [key] : undefined;
+}
+
 /** Verified identity equality, never a grant or permission to move a task. */
 export function sameSubscriptionAccounts(a: ProviderView, b: ProviderView): boolean {
-  const left = a.subscriptionAccountKeys;
-  const right = b.subscriptionAccountKeys;
+  const left = effectiveSubscriptionAccountKeys(a);
+  const right = effectiveSubscriptionAccountKeys(b);
   return Array.isArray(left) && Array.isArray(right) && left.length > 0 && left.length === right.length
     && left.every(key => typeof key === 'string' && key.length > 0)
     && right.every(key => typeof key === 'string' && key.length > 0)
@@ -38,17 +61,29 @@ export function sameSubscriptionAccounts(a: ProviderView, b: ProviderView): bool
     && left.every(key => right.includes(key));
 }
 
+/** Every verified login of `inner` is also a login of `outer` (equal sets included): using `inner`
+ * reaches no quota that `outer` does not. Identity only, never a grant or permission to move a task.
+ */
+export function subscriptionAccountsWithin(inner: ProviderView, outer: ProviderView): boolean {
+  const left = effectiveSubscriptionAccountKeys(inner);
+  const right = effectiveSubscriptionAccountKeys(outer);
+  return Array.isArray(left) && Array.isArray(right) && left.length > 0
+    && left.every(key => typeof key === 'string' && key.length > 0 && right.includes(key));
+}
+
 /** Match an owner's provider across computers. Unknown built-in logins may still be borrowed;
  * known different subscriptions are never folded just because both are called OpenAI.
  */
 export function sameRunLocationProvider(local: ProviderView, remote: ProviderView): boolean {
-  if (local.subscriptionAccountKeys?.length && remote.subscriptionAccountKeys?.length)
+  const leftKeys = effectiveSubscriptionAccountKeys(local);
+  const rightKeys = effectiveSubscriptionAccountKeys(remote);
+  if (leftKeys?.length && rightKeys?.length)
     return sameSubscriptionAccounts(local, remote);
   if (!local.connected && local.id === remote.id) return true;
   const localIdentity = local.openAiAccount?.identity ?? local.subscriptionAccount?.identity;
   const remoteIdentity = remote.openAiAccount?.identity ?? remote.subscriptionAccount?.identity;
   // An older peer may only advertise an email, which is not a workspace identity.
-  if (local.subscriptionAccountKeys?.length || remote.subscriptionAccountKeys?.length) return false;
+  if (leftKeys?.length || rightKeys?.length) return false;
   if ((local.auth?.native === 'codex' || remote.auth?.native === 'codex' || local.id === 'openai') && (localIdentity || remoteIdentity)) return false;
   if (localIdentity && remoteIdentity && localIdentity.trim().toLowerCase() !== remoteIdentity.trim().toLowerCase()) return false;
   return local.id === remote.id;
@@ -62,7 +97,7 @@ export function duplicateSubscriptionProviders(providers: readonly ProviderView[
   const representatives: ProviderView[] = [];
   for (const provider of providers) {
     if (!provider.connected || provider.suspended || provider.removed || provider.subscriptionPoolAlias
-      || provider.subscriptionAccountKeys?.length !== 1 || (provider as { group?: unknown }).group) continue;
+      || effectiveSubscriptionAccountKeys(provider)?.length !== 1 || (provider as { group?: unknown }).group) continue;
     const representative = representatives.find(other => sameSubscriptionAccounts(provider, other)
       && subscriptionModelsCoveredBy(provider, other, isVisible));
     if (representative) duplicates.set(provider.id, representative.id);
@@ -97,6 +132,8 @@ export interface ListedSourcesInput {
 }
 
 export interface ListedSourceFolds {
+  /** Hidden entry → the entry representing it; keys are deviceId (empty for base) + newline + providerId. */
+  foldedInto: ReadonlyMap<string, ListedSourceRef>;
   hiddenBase: Set<string>;
   /** deviceId → hidden provider ids on that computer. */
   hiddenOther: Map<string, Set<string>>;
@@ -138,27 +175,32 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
   const hiddenBase = new Set<string>();
   const hiddenOther = new Map<string, Set<string>>();
   const askBeforeUse = new Map<string, string>();
+  const foldedInto = new Map<string, ListedSourceRef>();
+  const refKey = (ref: ListedSourceRef) => `${ref.deviceId ?? ''}\n${ref.providerId}`;
   const otherHidden = (deviceId: string, providerId: string) => hiddenOther.get(deviceId)?.has(providerId) ?? false;
-  const hide = (ref: ListedSourceRef) => {
+  const hide = (ref: ListedSourceRef, representative: ListedSourceRef) => {
+    foldedInto.set(refKey(ref), representative);
     if (ref.deviceId === null) { hiddenBase.add(ref.providerId); return; }
     const set = hiddenOther.get(ref.deviceId) ?? new Set<string>();
     set.add(ref.providerId);
     hiddenOther.set(ref.deviceId, set);
   };
-  const unhide = (ref: ListedSourceRef) => ref.deviceId === null
-    ? hiddenBase.delete(ref.providerId)
-    : hiddenOther.get(ref.deviceId)?.delete(ref.providerId);
+  const unhide = (ref: ListedSourceRef) => {
+    foldedInto.delete(refKey(ref));
+    if (ref.deviceId === null) hiddenBase.delete(ref.providerId);
+    else hiddenOther.get(ref.deviceId)?.delete(ref.providerId);
+  };
   const isCurrent = (ref: ListedSourceRef) => !!current && current.deviceId === ref.deviceId && current.providerId === ref.providerId;
 
   // 1. Equal logins within one computer.
   const foldWithin = (deviceId: string | null, providers: readonly ProviderView[]) => {
     const byId = new Map(providers.map(provider => [provider.id, provider]));
     for (const [id, representative] of duplicateSubscriptionProviders(providers)) {
-      hide({ deviceId, providerId: id });
+      hide({ deviceId, providerId: id }, { deviceId, providerId: representative });
       // The task's own source stays; its representative steps aside when nothing is lost.
       if (isCurrent({ deviceId, providerId: id })) {
         unhide({ deviceId, providerId: id });
-        if (subscriptionModelsCoveredBy(byId.get(representative)!, byId.get(id)!)) hide({ deviceId, providerId: representative });
+        if (subscriptionModelsCoveredBy(byId.get(representative)!, byId.get(id)!)) hide({ deviceId, providerId: representative }, { deviceId, providerId: id });
       }
     }
   };
@@ -197,13 +239,13 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
       const ref = { deviceId: candidate.deviceId, providerId: candidate.provider.id };
       if (candidate === preferred) matched.add(`${ref.deviceId}\n${ref.providerId}`);
       else if (!isCurrent(ref) && subscriptionModelsCoveredBy(candidate.provider, representative)) {
-        hide(ref);
+        hide(ref, { deviceId: preferred?.deviceId ?? null, providerId: representative.id });
         matched.add(`${ref.deviceId}\n${ref.providerId}`);
       }
       // Entries with more than the representative stay listed and still fold among other computers.
     }
     if (preferred && !isCurrent({ deviceId: null, providerId: provider.id }) && subscriptionModelsCoveredBy(provider, representative))
-      hiddenBase.add(provider.id);
+      hide({ deviceId: null, providerId: provider.id }, { deviceId: preferred.deviceId, providerId: preferred.provider.id });
   }
 
   // 3. Two other computers offering the same source that the base computer does not have.
@@ -217,14 +259,14 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
       if (!equal) { listed.push({ deviceId: computer.deviceId, provider }); continue; }
       const equalRef = { deviceId: equal.deviceId, providerId: equal.provider.id };
       if (isCurrent(ref) && subscriptionModelsCoveredBy(equal.provider, provider)) {
-        hide(equalRef);
+        hide(equalRef, ref);
         listed.splice(listed.indexOf(equal), 1, { deviceId: computer.deviceId, provider });
-      } else if (!isCurrent(ref)) hide(ref);
+      } else if (!isCurrent(ref)) hide(ref, equalRef);
     }
   }
   for (const key of askBeforeUse.keys()) {
     const [deviceId, providerId] = [key.slice(0, key.indexOf('\n')), key.slice(key.indexOf('\n') + 1)];
     if (otherHidden(deviceId, providerId)) askBeforeUse.delete(key);
   }
-  return { hiddenBase, hiddenOther, askBeforeUse };
+  return { hiddenBase, hiddenOther, askBeforeUse, foldedInto };
 }

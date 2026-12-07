@@ -401,6 +401,97 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
   });
 
+  // 依据：无 snapshot helper 时自动滚动和按键采集不可用，但旧逻辑仍把 auto 按钮放进命中区并暴露可用入口。
+  // 覆盖缺口：已有自动滚动测试只测有 helper 场景。最小失败输入：isAvailable() 返回 false 时启动 scroll/video。
+  // tier: unit。
+  it('gates live capture capabilities and auto-scroll hit area by snapshot helper availability', async () => {
+    const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
+    mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
+    const overlay = pool.ensure(largeDisplay)!;
+    const owner = overlay.window.webContents;
+    pool.markShellReady(owner, owner.mainFrame);
+    const bitmap = { width: 400, height: 300, data: new Uint8Array(400 * 300 * 4) };
+    const crop = { getSize: () => ({ width: 400, height: 300 }), toBitmap: () => Buffer.from(bitmap.data), resize: () => crop };
+    const source = { getSize: () => ({ width: 1280, height: 900 }), toBitmap: () => Buffer.alloc(1280 * 900 * 4), crop: () => crop } as unknown as NativeImage;
+    const keys = vi.fn(async () => ['Ctrl']);
+    const target = { handle: 99, pid: 1, rect: [0, 0, 1280, 900] as [number, number, number, number] };
+    const unavailableHelper = {
+      isAvailable: () => false,
+      scroll: vi.fn(async () => true),
+      scrollTarget: vi.fn(async () => target),
+      keys,
+    } as unknown as SnapshotHelper;
+
+    const scrollSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: unavailableHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await scrollSession.open();
+      scrollSession.painted(owner, owner.mainFrame, scrollSession.token);
+      const cursorSpy = vi.spyOn(mocks.screen, 'getCursorScreenPoint').mockReturnValue({ x: 0, y: 0 });
+      const begin = scrollSession.startLive(owner, owner.mainFrame, scrollSession.token, 'scroll', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: false, keys: false });
+      expect(scrollSession.autoScroll(owner, owner.mainFrame, scrollSession.token, true)).toBe(false);
+      // Moving over the hidden auto button area must remain click-through; actions stays interactive.
+      const autoRect = begin!.scrollLayout!.auto;
+      const actionsRect = begin!.scrollLayout!.actions;
+      cursorSpy.mockReturnValue({ x: autoRect.x + 1, y: autoRect.y + 1 });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(true, { forward: true });
+      cursorSpy.mockReturnValue({ x: actionsRect.x + 1, y: actionsRect.y + 1 });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+    } finally {
+      scrollSession.close();
+    }
+
+    const videoSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: unavailableHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await videoSession.open();
+      videoSession.painted(owner, owner.mainFrame, videoSession.token);
+      const begin = videoSession.startLive(owner, owner.mainFrame, videoSession.token, 'video', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: false, keys: false });
+      mocks.liveCapture.mockResolvedValueOnce(bitmap);
+      const frame = await videoSession.liveFrame(owner, owner.mainFrame, videoSession.token, true);
+      expect(frame?.keys).toBeNull();
+      expect(keys).not.toHaveBeenCalled();
+    } finally {
+      videoSession.close();
+    }
+
+    const availableSession = new RegionScreenshotSession({
+      pool,
+      captures: [{ display: largeDisplay, image: source }],
+      helper: { ...unavailableHelper, isAvailable: () => true } as unknown as SnapshotHelper,
+      windows: [target],
+      lastRegions: new Map(),
+      onClosed: vi.fn(),
+      onResult: vi.fn(),
+    });
+    try {
+      await availableSession.open();
+      availableSession.painted(owner, owner.mainFrame, availableSession.token);
+      const begin = availableSession.startLive(owner, owner.mainFrame, availableSession.token, 'scroll', { x: 100, y: 100, width: 400, height: 300 });
+      expect(begin?.capabilities).toEqual({ autoScroll: true, keys: false });
+    } finally {
+      availableSession.close();
+    }
+  });
+
   // 用户反馈开始录制时整屏抖动。Electron macOS 的 blur 会 orderOut 再 orderBack，
   // 现有首帧测试未覆盖开始采集时的层级切换。最小输入：已显示的面板开始采集。
   // tier: unit；内存窗口模拟原生 blur 的显隐，不能让采集开始重排正在显示的面板。
@@ -1122,5 +1213,183 @@ describe('screenshot window lifecycle', () => {
     escape();
     expect(voice).toHaveBeenCalledTimes(1);
     releaseVoice();
+  });
+
+  // Big Item A (PR1): Linux X11 snapshot helper reports physical root pixels;
+  // session.ts must map them with the uniform X11 scale (Electron's
+  // screenToDipPoint / dipToScreenPoint are Windows-only and absent on Linux),
+  // and pass overlay XIDs in exclude.
+  // Gap: existing session tests only cover Windows screenToDipRect and macOS DIP,
+  // and the first version of this test injected the Windows-only converters.
+  // Minimal failing input: Linux 2x display with physical window [200, 100, 600, 500].
+  // Tier: unit.
+  it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const scaledDisplay = {
+      id: 10,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 2,
+    } as unknown as Electron.Display;
+    // Linux Electron has no DIP/screen converters; the session must not depend on them.
+    const dipToScreenPoint = mocks.screen.dipToScreenPoint;
+    delete (mocks.screen as unknown as Record<string, unknown>).dipToScreenPoint;
+    mocks.screen.getAllDisplays.mockReturnValue([scaledDisplay]);
+    const capturedWindow = { handle: 500, pid: 1234, rect: [200, 100, 600, 500] as [number, number, number, number] };
+    const helper = {
+      windowAt: vi.fn(async () => capturedWindow),
+      elements: vi.fn(async () => ({ rects: [] })),
+      scrollTarget: vi.fn(async () => capturedWindow),
+      scroll: vi.fn(async () => true),
+      keys: vi.fn(async () => []),
+      dispose: vi.fn(),
+    } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(scaledDisplay)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const bigImage = {
+        getSize: () => ({ width: 1600, height: 1200 }),
+        toBitmap: () => Buffer.alloc(1600 * 1200 * 4),
+        crop: () => ({
+          resize: () => ({
+            getSize: () => ({ width: 200, height: 200 }),
+            toBitmap: () => Buffer.alloc(200 * 200 * 4),
+          }),
+        }),
+      } as unknown as NativeImage;
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display: scaledDisplay, image: bigImage }],
+        helper,
+        windows: [capturedWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      const begin = vi.mocked(contents.send).mock.calls.find(([ch]) => ch === 'region-screenshot:begin')![1];
+      expect(begin.windows).toEqual([{ id: 0, rect: { x: 100, y: 50, width: 200, height: 200 } }]);
+
+      const hit = await session.elementsAt(contents, contents.mainFrame, session.token, 0, 150, 100);
+      expect(helper.windowAt).toHaveBeenCalledWith([capturedWindow], 300, 200, [999]);
+      expect(hit?.window).toEqual({ id: 0, rect: { x: 100, y: 50, width: 200, height: 200 } });
+
+      const live = session.startLive(contents, contents.mainFrame, session.token, 'scroll', {
+        x: 100,
+        y: 50,
+        width: 200,
+        height: 200,
+      });
+      expect(live).not.toBeNull();
+      expect(session.autoScroll(contents, contents.mainFrame, session.token, true)).toBe(true);
+      await session.liveFrame(contents, contents.mainFrame, session.token, false);
+      expect(helper.scrollTarget).toHaveBeenCalledWith([capturedWindow], 400, 300, [999]);
+      expect(helper.scroll).toHaveBeenCalledWith(capturedWindow, 400, 300, -40, [999]);
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
+      mocks.screen.dipToScreenPoint = dipToScreenPoint;
+    }
+  });
+
+  // Review on #14401: X11 must bind the real input owner when scroll capture starts.
+  // The rectangle lookup can name a front window whose input shape has a hole over
+  // the selection; the owner behind it is the real target (P2). The lookup must
+  // happen at startLive, not on the first automatic frame, so a window closing in
+  // between cannot rebind wheel input to another app (P1).
+  // Gap: the Linux test above only covers a single window whose rect and owner agree.
+  // Minimal failing input: front rect covers the center, scrollTarget returns back.
+  // Tier: unit.
+  it('binds the Linux X11 input owner at scroll start, through input-shape holes', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const display = {
+      id: 13,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 1,
+    } as unknown as Electron.Display;
+    mocks.screen.getAllDisplays.mockReturnValue([display]);
+    const frontWindow = { handle: 600, pid: 4321, rect: [100, 50, 300, 250] as [number, number, number, number] };
+    const backWindow = { handle: 500, pid: 1234, rect: [0, 0, 800, 600] as [number, number, number, number] };
+    const helper = {
+      scrollTarget: vi.fn(async () => backWindow),
+      scroll: vi.fn(async () => true),
+      dispose: vi.fn(),
+    } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(display)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const bigImage = {
+        getSize: () => ({ width: 800, height: 600 }),
+        toBitmap: () => Buffer.alloc(800 * 600 * 4),
+        crop: () => ({
+          resize: () => ({
+            getSize: () => ({ width: 200, height: 200 }),
+            toBitmap: () => Buffer.alloc(200 * 200 * 4),
+          }),
+        }),
+      } as unknown as NativeImage;
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display, image: bigImage }],
+        helper,
+        windows: [frontWindow, backWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      expect(session.startLive(contents, contents.mainFrame, session.token, 'scroll', { x: 100, y: 50, width: 200, height: 200 })).not.toBeNull();
+      expect(helper.scrollTarget).toHaveBeenCalledTimes(1);
+      expect(session.autoScroll(contents, contents.mainFrame, session.token, true)).toBe(true);
+      const frame = await session.liveFrame(contents, contents.mainFrame, session.token, false);
+      expect(helper.scrollTarget).toHaveBeenCalledTimes(1);
+      expect(helper.scroll).toHaveBeenCalledWith(backWindow, 200, 150, -40, [999]);
+      expect(frame?.autoScrolling).toBe(true);
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Ambiguous mixed X11 scaling cannot be mapped; snapping must fall back to manual
+  // selection rather than framing the wrong area. Minimal failing input: displays
+  // with scale 1 and 2. Tier: unit.
+  it('disables Linux X11 window snapping and auto scroll when display scaling is mixed', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const primary = {
+      id: 11,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 1,
+    } as unknown as Electron.Display;
+    const secondary = { ...primary, id: 12, bounds: { x: 800, y: 0, width: 800, height: 600 }, scaleFactor: 2 } as unknown as Electron.Display;
+    mocks.screen.getAllDisplays.mockReturnValue([primary, secondary]);
+    const capturedWindow = { handle: 500, pid: 1234, rect: [200, 100, 600, 500] as [number, number, number, number] };
+    const helper = { windowAt: vi.fn(async () => capturedWindow), dispose: vi.fn() } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(primary)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display: primary, image }],
+        helper,
+        windows: [capturedWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      const begin = vi.mocked(contents.send).mock.calls.find(([ch]) => ch === 'region-screenshot:begin')![1];
+      expect(begin.windows).toEqual([]);
+      expect(await session.elementsAt(contents, contents.mainFrame, session.token, 0, 300, 200)).toBeNull();
+      expect(helper.windowAt).not.toHaveBeenCalled();
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

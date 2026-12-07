@@ -1,7 +1,8 @@
 import type { NativeImage } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  handlers: new Map<string, (event: unknown) => unknown>(),
+  handlers: new Map<string, (event: unknown, payload?: unknown) => unknown>(),
+  start: vi.fn<(target: unknown) => boolean>(() => true),
   ingest: vi.fn(),
   scope: 'owner-a:1',
   boundary: false,
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({
   ipcMain: {
-    handle: (channel: string, fn: (event: unknown) => unknown) => mocks.handlers.set(channel, fn),
+    handle: (channel: string, fn: (event: unknown, payload?: unknown) => unknown) => mocks.handlers.set(channel, fn),
   },
 }));
 vi.mock('../../cindy-media/chatAttachments', () => ({ ingestChatImageBuffer: mocks.ingest }));
@@ -44,7 +45,8 @@ describe('screenshot compose delivery', () => {
     mocks.scope = 'owner-a:1';
     mocks.boundary = false;
     mocks.ingest.mockClear();
-    registerScreenshotComposeIpc();
+    mocks.start.mockClear();
+    registerScreenshotComposeIpc(mocks.start);
     mocks.ingest.mockResolvedValue({ url: 'media:a', filename: 'a.png' });
   });
   afterEach(() => {
@@ -98,5 +100,20 @@ describe('screenshot compose delivery', () => {
       else mocks.boundary = true;
     }
     expect(take()).toBeNull();
+  });
+  // 输入框「+」截图：START 只认主窗口顶层 frame 与合法草稿键，目标随 attach 原样交回。
+  // 原来没有从页面发起截图的入口；最小失败输入为子 frame 发起、超长草稿键、attach 丢目标。
+  // tier: unit，窗口与发起截图用内存 fake。
+  it('starts a composer screenshot only for the main frame and a valid input box', async () => {
+    const start = (sender: unknown, payload: unknown) => mocks.handlers.get(C.START)!(sender, payload);
+    expect(start({ ...event, senderFrame: {} }, { draftKey: 'task-a' })).toBe(false);
+    expect(start(event, { draftKey: 'x'.repeat(257) })).toBe(false);
+    expect(start(event, { draftKey: '' })).toBe(false);
+    expect(start(event, 'task-a')).toBe(false);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(start(event, { draftKey: 'task-a', extra: true })).toBe(true);
+    expect(mocks.start).toHaveBeenCalledWith({ draftKey: 'task-a' });
+    await handOffScreenshotToTask(image, 'attach', mocks.scope, undefined, { draftKey: 'task-a' });
+    expect(take()).toMatchObject({ action: 'attach', target: { draftKey: 'task-a' }, url: 'media:a' });
   });
 });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 /**
  * Claude Code SDKMessage → maker-core 语义 AgentEvent 翻译器。
@@ -20,9 +21,11 @@ import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventD
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
@@ -33,12 +36,19 @@ import {
 } from '@cindy/maker-shared/internal-citation';
 import type { createAsyncQueue } from '../shared/async-queue.js';
 import { stripTerminalControlSequences } from '../shared/terminal-output.js';
+import {
+  detectLeakedToolCallMarkup,
+  type LeakedToolMarkupHit,
+} from '../shared/leaked-tool-markup.js';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
 import { formatOverloadRetryMessage, parseOverloadError } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
-import type { UsageTracker } from '../shared/usage-tracker.js';
+import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
 import {
@@ -64,6 +74,10 @@ import {
 //  - thinkingBuf: thinking_delta 跨多个 stream_event 累积; assistant.thinking final 时关闭
 
 export interface TurnState {
+  /** Agent tool calls issued in this turn, paired with their async launch receipt. */
+  subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
+  messageIdBySegment?: Map<string, string>;
+  assistantOnlyUsage?: Set<string>;
   text: string;
   toolUses: number;
   /** 本 turn 内真实 Claude API call 次数；message_start 触发时递增。 */
@@ -98,8 +112,16 @@ export interface TurnState {
     usageLimit?: boolean;
     /** Extracted before redaction, which can make an upstream JSON envelope unparsable. */
     modelAccessDenied?: boolean;
+    safetyRefusal?: boolean;
+    refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
+  } | null;
+  /** Structured safety refusal metadata from `model_refusal_no_fallback` or assistant `stop_details`. */
+  pendingRefusal?: {
+    category?: string;
+    originalModel?: string;
+    refusedUserMessageUuid?: string;
   } | null;
   /**
    * 本 turn 是否由 maker 侧主动 interrupt(用户点停止 handle.abort() / upstream
@@ -192,6 +214,10 @@ export interface RuntimeState {
    * translator 在 handleResult 里按上一条 result 做 delta, 再把 per-turn usage 交给 UsageTracker。
    */
   lastResultUsageAggregate: ResultUsageAggregate | null;
+  settledProxyUsage?: {
+    sessionId: string;
+    requests: Map<string, { model: string; baseline?: number[] }>;
+  };
   /**
    * 按 parent + content-block index 隔离的停止符清洗缓冲。text_delta 可能把
    * `<|eos|>` 拆开，必须先拼回该块的快照再清洗。`emitted` 只表示本块是否已
@@ -376,11 +402,215 @@ function ccLiveStatus(
   };
 }
 
+// A complete snapshot bounds the other observation of the same request.
+// Partial snapshots alone cannot rule each other out on missing counters.
+function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
+  return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
+    const proxyCount = receipt[key] ?? 0;
+    const sdkCount = sdk[key] ?? 0;
+    return (!receipt.complete || proxyCount >= sdkCount) && (!sdk.complete || sdkCount >= proxyCount);
+  });
+}
+
+const MAX_SETTLED_PROXY_REQUESTS = 256;
+const modelCounters = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'] as const;
+
+function modelSnapshot(raw: Record<string, unknown> | undefined): number[] | undefined {
+  const values = modelCounters.map(key => raw?.[key]);
+  return values.every((n): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
+    ? values : undefined;
+}
+
+function requestFingerprint(parent: string, messageId: string, s: UsageSegment): string {
+  return JSON.stringify([parent, messageId, s.model, s.inputTokens, s.outputTokens, s.cacheReadTokens ?? 0,
+    s.cacheCreateTokens ?? 0, s.cacheCreate1hTokens ?? 0, s.priceVariant]);
+}
+
+// A late assistant envelope may repeat a request already settled exclusively
+// from the proxy. The same fingerprint can also describe a genuinely new call.
+function reconcileSettledProxyUsage(
+  ctx: TranslateContext, segments: UsageSegment[], complete: boolean,
+  origins: Map<string, { parent: string; messageId: string }>,
+  modelUsage: Record<string, Record<string, unknown>> | undefined,
+): { usageSegments: UsageSegment[]; usageSegmentsComplete: boolean } {
+  const sessionId = ctx.getSdkSessionId();
+  if (ctx.rt.settledProxyUsage?.sessionId !== sessionId) ctx.rt.settledProxyUsage = undefined;
+  if (!sessionId || (!origins.size && !ctx.rt.settledProxyUsage)) {
+    return { usageSegments: segments, usageSegmentsComplete: complete };
+  }
+  const ledger = ctx.rt.settledProxyUsage ??= { sessionId, requests: new Map() };
+  const uncertain = new Set<UsageSegment>();
+  const retained = segments.filter(segment => {
+    if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
+    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
+    if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
+    const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
+    if (!record) return true;
+    const current = modelSnapshot(modelUsage?.[segment.model]);
+    if (current && record.baseline) {
+      const previous = record.baseline;
+      const delta = current.map((value, index) => value - previous[index]!);
+      if (segment.complete && delta.every(value => value === 0)) return false;
+      // Require the model delta to cover all its visible requests; one
+      // unrelated increment cannot establish a second copy of this request.
+      const sameModel = segments.filter(s => s.model === segment.model);
+      const fields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+      if (fields.every((key, index) => delta[index]! >= sameModel.reduce((n, s) => n + (s[key] ?? 0), 0))) return true;
+    }
+    uncertain.add(segment);
+    return true;
+  });
+  // Sparse modelUsage can omit an idle model for several turns. Only advance
+  // its baseline on a report; an unreported intervening request makes the
+  // next cumulative increase unsafe to attribute to the current turn alone.
+  const observedModels = new Set(segments.map(segment => segment.model));
+  for (const record of ledger.requests.values()) {
+    const report = modelUsage?.[record.model];
+    if (report !== undefined || observedModels.has(record.model)) record.baseline = modelSnapshot(report);
+  }
+  for (const segment of segments) {
+    const origin = segment.id && origins.get(segment.id);
+    if (!origin || !segment.model || (!complete && !segment.complete)) continue;
+    const key = requestFingerprint(origin.parent, origin.messageId, segment);
+    ledger.requests.delete(key);
+    ledger.requests.set(key, { model: segment.model, baseline: modelSnapshot(modelUsage?.[segment.model]) });
+    if (ledger.requests.size > MAX_SETTLED_PROXY_REQUESTS) ledger.requests.delete(ledger.requests.keys().next().value!);
+  }
+  // Keep unproven tokens visible without a supplier quote. Preserve the
+  // independent coverage proof for every unaffected segment.
+  return uncertain.size ? {
+    usageSegments: retained.map(s => uncertain.has(s) ? { ...s, complete: false, requestBoundaryUnknown: true }
+      : complete ? { ...s, complete: true } : s),
+    usageSegmentsComplete: false,
+  } : { usageSegments: retained, usageSegmentsComplete: complete };
+}
+
+/** A completed proxy response supplies a request boundary for background agents
+ * whose SDK events never reached the parent. Keep SDK identities and scope for
+ * any request already present, including a parent request matching a child prompt. */
+function mergeProxyUsage(
+  ctx: TranslateContext, sdk: UsageSegment[], origins: Map<string, { parent: string; messageId: string }>,
+): UsageSegment[] {
+  if (!ctx.turn.subagentTasks?.size) return sdk;
+  const merged = [...sdk];
+  // A provider can reuse an ID after a tool result or retry. Keep every SDK
+  // boundary until settlement so an older receipt cannot replace a later call.
+  const segmentsByMessageId = new Map<string, string[]>();
+  for (const [segmentId, messageId] of ctx.turn.messageIdBySegment ?? []) {
+    const ids = segmentsByMessageId.get(messageId);
+    if (ids) ids.push(segmentId);
+    else segmentsByMessageId.set(messageId, [segmentId]);
+  }
+  const indexBySegment = new Map(sdk.map((segment, index) => [segment.id, index]));
+  const soleParentByTask = new Map<string, string | undefined>();
+  for (const [parent, { taskId }] of ctx.turn.subagentTasks) {
+    if (!taskId) continue;
+    soleParentByTask.set(taskId, soleParentByTask.has(taskId) ? undefined : parent);
+  }
+  // SDK segment IDs are claude:<sequence>:<parent>. Parent IDs may themselves contain colons.
+  const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+  const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
+  // Anonymous SDK segments cannot be matched by provider ID. An earlier
+  // invocation may no longer be in the current turn's task registry.
+  const anonymousOwners = new Set([...anonymousParents]
+    .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
+    .map(parent => ctx.turn.subagentTasks?.get(parent)?.taskId));
+  for (const [taskId, onlyParent] of soleParentByTask) {
+    // Reading transfers the whole owner batch, including receipts for resumed calls.
+    const billing = ctx.getSubagentTaskUsage?.(taskId, ctx.getSdkSessionId())?.billing;
+    if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
+    // Without a provider ID, this SDK segment could already account for any
+    // receipt from the owner, including one matching another SDK segment.
+    if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
+    // Compare only eligible receipts within this SDK session and task. Re-delivery
+    // can repeat the same usage, but conflicting evidence cannot identify a request.
+    const candidates = new Map<string, UsageSegment[]>();
+    for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
+      if (!request.id) continue;
+      const sameId = segmentsByMessageId.get(request.id) ?? [];
+      // Only a known different owner rules out a same-ID SDK segment. A
+      // previous invocation can still emit usage after its turn registry clears.
+      const possible = sameId.filter(id => {
+        const parent = sdkParent(id);
+        if (parent === CLAUDE_MAIN_USAGE_PARENT) return false;
+        const owner = ctx.turn.subagentTasks?.get(parent)?.taskId;
+        return !owner || owner === taskId;
+      });
+      if (possible.length > 1) continue;
+      const sdkId = possible[0];
+      if (sdkId && ctx.turn.subagentTasks.get(sdkParent(sdkId))?.taskId !== taskId) continue;
+      const parent = sdkId ? sdkParent(sdkId) : onlyParent;
+      if (!parent) continue;
+      const invocation = ctx.turn.subagentTasks.get(parent);
+      // HTTP reservations and tool-use observations share the local Host's monotonic clock.
+      // Finishing after a resume cannot move a request that started earlier into this invocation.
+      if (!invocation || invocation.taskId !== taskId || !(reservedAt > invocation.startedAt)) continue;
+      if (parentToolUseId && parentToolUseId !== parent) {
+        // The card registry names only the latest launch. A unique SDK match can
+        // identify an older concurrent call, but cannot move its receipt forward
+        // into a later invocation that happened to reuse the provider ID.
+        const latest = ctx.turn.subagentTasks.get(parentToolUseId);
+        if (!sdkId || latest?.taskId !== taskId || latest.startedAt <= invocation.startedAt) continue;
+      }
+      const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
+      if (!sdkId) origins.set(id, { parent, messageId: request.id });
+      const group = candidates.get(id);
+      if (group) group.push(request);
+      else candidates.set(id, [request]);
+    }
+    for (const [id, group] of candidates) {
+      const request = group[0]!;
+      const index = indexBySegment.get(id);
+      if (group.some(receipt => receipt !== request && !isDeepStrictEqual(receipt, request))) {
+        // The SDK can still establish the counts. Its default tariff cannot settle
+        // a request if an eligible receipt for this model contradicts that tariff.
+        if (index === undefined) continue;
+        const observed = sdk[index]!;
+        if (group.some(receipt => receipt.model === observed.model && receipt.priceVariant !== observed.priceVariant &&
+            compatibleReceiptCounts(receipt, observed))) {
+          merged[index] = { ...observed, ambiguousPriceVariant: true };
+        }
+        continue;
+      }
+      if (index === undefined) {
+        merged.push({ ...request, id });
+      } else if (!merged[index]?.complete) {
+        const previous = merged[index]!;
+        // Four aggregate counters cannot establish either the tariff or how many
+        // cache writes used each TTL. A receipt may extend both TTL buckets, but
+        // must never reclassify cache writes already accounted for by the SDK.
+        const sdk1h = previous.cacheCreate1hTokens ?? 0;
+        const proxy1h = request.cacheCreate1hTokens ?? 0;
+        const sdk5m = (previous.cacheCreateTokens ?? 0) - sdk1h;
+        const proxy5m = (request.cacheCreateTokens ?? 0) - proxy1h;
+        if (request.model !== previous.model || request.priceVariant !== previous.priceVariant ||
+            proxy1h < sdk1h || proxy5m < sdk5m) continue;
+        // A complete receipt can fill missing counters, but a lower counter can
+        // belong to an earlier HTTP request that reused this provider message ID.
+        if (!compatibleReceiptCounts(request, previous)) continue;
+        merged[index] = request.complete ? { ...request, id } : {
+          ...request, id,
+          inputTokens: Math.max(previous.inputTokens, request.inputTokens),
+          outputTokens: Math.max(previous.outputTokens, request.outputTokens),
+          cacheReadTokens: Math.max(previous.cacheReadTokens ?? 0, request.cacheReadTokens ?? 0),
+          cacheCreateTokens: Math.max(previous.cacheCreateTokens ?? 0, request.cacheCreateTokens ?? 0),
+          cacheCreate1hTokens: Math.max(previous.cacheCreate1hTokens ?? 0, request.cacheCreate1hTokens ?? 0),
+        };
+      }
+    }
+  }
+  return merged;
+}
+
 /**
  * 清掉一个 turn 的非 usage 累积状态(usage 由 UsageTracker.endTurn 内部 reset)。
  * turn 收尾共用:正常 Done/done 路径与 empty-response 终态 error 提前 return 路径。
  */
 function resetTurnState(turn: TurnState): void {
+  turn.subagentTasks?.clear();
+  turn.messageIdBySegment?.clear();
+  turn.assistantOnlyUsage?.clear();
   turn.text = '';
   turn.toolUses = 0;
   turn.apiCalls = 0;
@@ -388,6 +618,7 @@ function resetTurnState(turn: TurnState): void {
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
+  turn.pendingRefusal = null;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -581,6 +812,7 @@ function readToolResultFullText(blockRaw: unknown): ToolResultPair | null {
  * 或流式子消息时序推断可靠，应直接投影成 AgentTaskUpdate。
  */
 interface SubagentToolResult {
+  agentId?: string;
   taskId: string;
   parentToolUseId: string;
   prompt?: string;
@@ -644,7 +876,7 @@ function extractSubagentToolResult(
   if (toolUses !== undefined) usage.toolUses = toolUses;
   if (durationMs !== undefined) usage.durationMs = durationMs;
   return {
-    taskId,
+    taskId, agentId,
     parentToolUseId: toolResult.toolUseId,
     model,
     prompt,
@@ -770,7 +1002,7 @@ interface TranslateContext {
     prompt: string;
     model?: string;
   }) => void;
-  getSubagentTaskUsage?: (taskId: string) => AgentTaskUsage | undefined;
+  getSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => (AgentTaskUsage & Pick<ClaudeSubagentTaskUsage, 'billing'>) | undefined;
   /**
    * Maker Memory flush 观察器 — 翻译 status / message_delta event 时, push 完
    * eventQueue 后调一下 (传当前 contextTokens / contextWindow 让 controller 算 ratio)。
@@ -884,6 +1116,8 @@ export function translateSdkMessage(
         if (actualModel) {
           ctx.rt.publishedSubagentModelByParentToolUseId.set(parentToolUseId, actualModel);
         }
+        const invocation = ctx.turn.subagentTasks?.get(parentToolUseId);
+        if (invocation && subagentResult.agentId) invocation.taskId = subagentResult.agentId;
         if (status === 'running' && prompt && !isTerminal) {
           ctx.onSubagentTaskLaunched?.({ taskId, parentToolUseId, prompt, model: actualModel });
         }
@@ -1096,6 +1330,10 @@ function handleSystem(
     retry_delay_ms?: number;
     error_status?: number | null;
     error?: string;
+    original_model?: string;
+    request_id?: string | null;
+    api_refusal_category?: string | null;
+    refused_user_message_uuid?: string | null;
     // task_updated 专属:增量补丁(SDKTaskUpdatedMessage.patch)。只声明渲染需要的字段,
     // end_time / total_paused_ms / is_backgrounded 目前不进事件流。
     patch?: { status?: string; description?: string; error?: string };
@@ -1103,6 +1341,25 @@ function handleSystem(
   queue: EventQueue,
   ctx: TranslateContext,
 ): void {
+  if (msg.subtype === 'model_refusal_no_fallback') {
+    const category =
+      typeof msg.api_refusal_category === 'string' && msg.api_refusal_category.trim().length > 0
+        ? msg.api_refusal_category.trim().toLowerCase()
+        : undefined;
+    ctx.turn.pendingRefusal = {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' && msg.original_model ? { originalModel: msg.original_model } : {}),
+      ...(typeof msg.refused_user_message_uuid === 'string' && msg.refused_user_message_uuid
+        ? { refusedUserMessageUuid: msg.refused_user_message_uuid }
+        : {}),
+    };
+    ctx.log.warn('SDK ◀ model refusal without SDK fallback', {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' ? { model: msg.original_model } : {}),
+      ...(typeof msg.request_id === 'string' ? { requestId: msg.request_id } : {}),
+    });
+    return;
+  }
   if (msg.subtype === 'init' && typeof msg.session_id === 'string') {
     // model / permissionMode 优先用 SDK 在 init 里回执的真实值; effort SDK 不返回, 用 mutable 态。
     ctx.log.debug('SDK ▶ turn start (system init)', {
@@ -1165,6 +1422,8 @@ function handleSystem(
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
+      ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
       retryAttempt: msg.attempt,
       maxRetries: msg.max_retries,
@@ -1176,46 +1435,24 @@ function handleSystem(
       errorStatus: msg.error_status,
       sdkError: redactSensitiveText(msg.error ?? 'unknown'),
     });
-    // SDK 正在自己退避重试 → 透出**非终止**进度，别让用户对着无提示的转圈干等
-    // （PR #790 给 Codex `Reconnecting N/M` 做的是同一件事）。恢复后由后续正常
-    // 事件按现有机制自动清除，不结束 turn、不落 error 行。
-    //
-    // **绝不在这里自己重投**：SDK 已带退避重试（529 overloaded / 429 / 连接错误
-    // 都走它），客户端再叠一层会把一次上游过载放大成指数级请求，而失败请求照扣
-    // 额度。Codex 那侧要自己重投只是因为 app-server 对容量拒绝根本不重试。
-    //
-    // 第 1 次不透出：单次抖动 SDK 一次重试就过，提示只会闪一下徒增噪音（与
-    // codex translator 持续重试透出的防噪口径一致）。
-    //
-    // Reuse the existing network reconnect marker for gateway failures. Both
-    // Desktop and Mobile localize it as network retry progress; auto-retry is
-    // reserved for overload (Mobile otherwise labels a 5xx as capacity failure).
-    // Keep unclassified/statusless and rate-limit retries silent.
-    const overloadRetry = parseOverloadError(
-      `${sdkError} ${statusLabel}`,
-      msg.error_status ?? undefined,
-    ) !== null;
-    const networkRetry = [500, 502, 503, 504].includes(msg.error_status ?? 0);
-    const hasRetryProgress =
-      Number.isSafeInteger(msg.attempt) &&
-      Number.isSafeInteger(msg.max_retries) &&
-      (msg.attempt as number) >= 2 &&
-      (msg.max_retries as number) >= (msg.attempt as number);
-    if (hasRetryProgress && (overloadRetry || networkRetry)) {
-      const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
-      queue.push({
-        type: 'error',
-        data: {
-          message: overloadRetry
-            ? formatOverloadRetryMessage(detail, msg.attempt as number, msg.max_retries as number)
-            : `Reconnecting... ${msg.attempt}/${msg.max_retries} (${detail})`,
-          isTerminal: false,
-          willRetry: true,
-          ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
-        },
-        source: 'claude-code',
-      });
-    }
+    // The SDK already owns the retry. Keep its diagnostic separate from the localized UI state.
+    const progress = modelRetryCounts(msg.attempt, msg.max_retries);
+    const detail = `SDK API request failed: ${sdkError} (${statusLabel})`;
+    const overload = parseOverloadError(detail, msg.error_status ?? undefined) !== null;
+    const network = [500, 502, 503, 504].includes(msg.error_status ?? 0);
+    let message = detail;
+    if (progress && overload) message = formatOverloadRetryMessage(detail, progress.attempt, progress.maxAttempts);
+    else if (progress && network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts} (${detail})`;
+    queue.push({
+      type: 'error',
+      data: {
+        message, sdkError, isTerminal: false, willRetry: true,
+        ...(overload && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+        ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+        ...(msg.error_status != null ? { errorStatus: msg.error_status } : {}),
+      },
+      source: 'claude-code',
+    });
     return;
   }
   if (msg.subtype === 'compact_boundary') {
@@ -1479,7 +1716,11 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
 
 function handleAssistant(
   msg: {
-    message?: { content?: Array<Record<string, unknown>> };
+    message?: {
+      content?: Array<Record<string, unknown>>;
+      stop_reason?: string | null;
+      stop_details?: { type?: string; category?: string | null; explanation?: string | null } | null;
+    };
     error?: string;
     parent_tool_use_id?: string | null;
   },
@@ -1497,6 +1738,15 @@ function handleAssistant(
   ) {
     ctx.turn.lastAssistantRequestId = assistantMeta.requestId;
   }
+
+  const stopDetails = msg.message?.stop_details;
+  const stopDetailsIsRefusal =
+    typeof stopDetails?.type === 'string' && stopDetails.type.trim().toLowerCase() === 'refusal';
+  const stopDetailsCategory =
+    stopDetailsIsRefusal && typeof stopDetails?.category === 'string' && stopDetails.category.trim().length > 0
+      ? stopDetails.category.trim().toLowerCase()
+      : undefined;
+  const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   // SDK API-error envelope: msg.error 是 SDKAssistantMessageError tag
   // (invalid_request / authentication_failed / rate_limit / server_error /
@@ -1523,12 +1773,26 @@ function handleAssistant(
       .trim();
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
+    const safetyRefusal =
+      messageStopIsRefusal ||
+      ctx.turn.pendingRefusal != null ||
+      isProviderSafetyRefusalError(errorMessage);
+    const refusalCategory =
+      stopDetailsCategory ??
+      ctx.turn.pendingRefusal?.category ??
+      (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
+    // 拒答字段只描述当前 envelope：SDK 重试后换成限流等其他错误时，不能沿用上一条的拒答结论。
+    const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
+    delete previousApiError.safetyRefusal;
+    delete previousApiError.refusalCategory;
     ctx.turn.pendingApiError = {
-      ...ctx.turn.pendingApiError,
+      ...previousApiError,
       message: redactSensitiveText(errorMessage),
       sdkError: redactSensitiveText(msg.error),
       agentMeta: assistantMeta,
-      modelAccessDenied: isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      ...(safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
         : {}),
@@ -1544,6 +1808,16 @@ function handleAssistant(
   const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
     ? msg.parent_tool_use_id
     : undefined;
+  if (!parentToolUseId) {
+    if (messageStopIsRefusal) {
+      ctx.turn.pendingRefusal = {
+        ...ctx.turn.pendingRefusal,
+        ...(stopDetailsCategory ? { category: stopDetailsCategory } : {}),
+      };
+    } else {
+      ctx.turn.pendingRefusal = null;
+    }
+  }
   // Child envelopes interleave with the root stream; they are never its
   // transcript fallback (including when the next root wrapper omits parent).
   if (!parentToolUseId) ctx.rt.lastAssistantMeta = assistantMeta;
@@ -1570,6 +1844,82 @@ function handleAssistant(
   const assistantModel = typeof assistantMeta.model === 'string' && assistantMeta.model
     ? assistantMeta.model
     : undefined;
+  // Complete assistant messages carry per-request usage even when the SDK did not
+  // emit partial stream_event frames (notably child subagents, which also matter on
+  // resumed sessions where cumulative modelUsage cannot be trusted for the first turn,
+  // and on mid-turn abnormal exits where no terminal ResultMessage arrives).
+  // Reusing the same parentStreamKey:requestId segment merges with message_start /
+  // message_delta via field-wise Math.max without double-counting streamed requests.
+  const rawAssistantUsage = (
+    msg.message as {
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_creation?: { ephemeral_1h_input_tokens?: number };
+      };
+    } | undefined
+  )?.usage;
+  if (rawAssistantUsage && typeof rawAssistantUsage === 'object') {
+    const dIn = rawAssistantUsage.input_tokens ?? 0;
+    const dOut = rawAssistantUsage.output_tokens ?? 0;
+    const dCacheRead = rawAssistantUsage.cache_read_input_tokens ?? 0;
+    const dCacheCreate = rawAssistantUsage.cache_creation_input_tokens ?? 0;
+    const dCacheCreate1h = cacheCreate1hTokensFromUsage(rawAssistantUsage);
+    if (dIn > 0 || dOut > 0 || dCacheRead > 0 || dCacheCreate > 0) {
+      const requestKey = assistantRequestId
+        ? `${parentStreamKey}:${assistantRequestId}`
+        : undefined;
+      const reused = requestKey
+        ? ctx.rt.usageSegmentIdByRequest.get(requestKey)
+        : undefined;
+      const reusedSegmentId =
+        reused?.generation === ctx.turn.generation ? reused.segmentId : undefined;
+      const segmentId =
+        reusedSegmentId ??
+        (!parentToolUseId ? ctx.rt.activeUsageSegmentByParent.get(parentStreamKey) : undefined) ??
+        `claude:${++ctx.rt.usageSegmentSeq}:${parentStreamKey}`;
+      if (requestKey && !reusedSegmentId) {
+        ctx.rt.usageSegmentIdByRequest.set(requestKey, {
+          segmentId,
+          generation: ctx.turn.generation,
+        });
+      }
+      if (assistantRequestId) {
+        if (parentToolUseId && !reusedSegmentId && ctx.rt.settledProxyUsage?.requests.size) {
+          (ctx.turn.assistantOnlyUsage ??= new Set()).add(segmentId);
+        }
+        (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
+      }
+      const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
+      const priceVariant =
+        ctx.rt.activeUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.rt.pendingUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.turn.nextRequestPriceVariant ??
+        (ctx.getFastMode?.() ? 'priority' : 'standard');
+      const hasCompleteUsageSnapshot = [
+        'input_tokens',
+        'output_tokens',
+        'cache_read_input_tokens',
+      ].every((field) => Object.prototype.hasOwnProperty.call(rawAssistantUsage, field));
+      ctx.tracker.upsertApiCallUsage(
+        segmentId,
+        {
+          id: segmentId,
+          model: assistantModel ?? streamModel ?? ctx.getModel(),
+          priceVariant,
+          inputTokens: dIn,
+          outputTokens: dOut,
+          cacheReadTokens: dCacheRead,
+          cacheCreateTokens: dCacheCreate,
+          ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
+          complete: hasCompleteUsageSnapshot,
+        },
+        { updateContext: !parentToolUseId },
+      );
+    }
+  }
   if (parentToolUseId && assistantModel) {
     ctx.rt.streamModelByParentToolUseId.set(parentToolUseId, assistantModel);
     const actualModel = ctx.rt.resolvedSubagentModelByParentToolUseId.get(parentToolUseId)
@@ -1687,6 +2037,9 @@ function rememberClaudeToolUseId(
   toolName: unknown,
 ): string | null {
   if (typeof toolUseId !== 'string' || toolUseId.length === 0) return null;
+  if ((toolName === 'Agent' || toolName === 'Task') && !ctx.turn.subagentTasks?.has(toolUseId)) {
+    (ctx.turn.subagentTasks ??= new Map()).set(toolUseId, { startedAt: performance.now() });
+  }
   const existingName = ctx.rt.toolUseIdToName.get(toolUseId);
   ctx.rt.toolUseIdToName.set(
     toolUseId,
@@ -1926,7 +2279,7 @@ function handleStreamEvent(
         cacheCreateTokens: dCacheCreate,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      });
+      }, { updateContext: !parentToolUseId });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -1998,6 +2351,10 @@ function handleStreamEvent(
         generation: ctx.turn.generation,
       });
     }
+    ctx.turn.assistantOnlyUsage?.delete(segmentId);
+    if (typeof eventRequestId === 'string' && eventRequestId) {
+      (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, eventRequestId);
+    }
     ctx.rt.activeUsageSegmentByParent.set(parentStreamKey, segmentId);
     if (!parentToolUseId) {
       ctx.rt.mainOpenRequest = {
@@ -2030,7 +2387,7 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        });
+        }, { updateContext: !parentToolUseId });
       }
     }
 
@@ -2223,8 +2580,25 @@ function handleResult(
   // ingestApiCallUsage 累进 currentTurn。若此时当成全 0, "消耗了 token 但 result 没带 usage"
   // 的正常轮会被误判成空响应 terminal error(Codex P2)。tracker.getTurnUsage() 在 endTurn
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
+  // 本轮是否以安全拒答收尾的唯一判定，下方正文兜底、空响应、静默停止、泄漏标记、拒答收口和
+  // done 正文都复用它：
+  // - result 带拒答停止原因，或主链报告了拒答停止 → 拒答；
+  // - API 错误信封里的拒答只是暂存证据（其后正常 assistant 消息会清掉它）。失败 result 由下方
+  //   is_error 分支解释；非失败 result 只有带回新正文（非空、不是信封原文、本身也不是供应商
+  //   拦截文案）才算 SDK 重试已恢复，否则仍按拒答停止。
+  const rawResultText = typeof msg.result === 'string' ? msg.result.trim() : '';
+  const provisionalRefusal =
+    ctx.turn.pendingApiError?.safetyRefusal === true ? ctx.turn.pendingApiError : null;
+  const recoveredFromProvisionalRefusal =
+    rawResultText.length > 0 &&
+    redactSensitiveText(rawResultText) !== provisionalRefusal?.message.trim() &&
+    !isProviderSafetyRefusalError(rawResultText);
+  const isRefusalStop =
+    isSafetyRefusalStopReason(msg.stop_reason) ||
+    ctx.turn.pendingRefusal != null ||
+    (!msg.is_error && provisionalRefusal != null && !recoveredFromProvisionalRefusal);
   const emitted = ctx.turn.uiEmittedText;
-  const full = !msg.is_error && typeof msg.result === 'string'
+  const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)
     : '';
   let turnUsageDeltaAllZero: boolean;
@@ -2242,7 +2616,6 @@ function handleResult(
       trackerTurn.cacheRead === 0 &&
       trackerTurn.cacheCreate === 0;
   }
-  const isRefusalStop = msg.stop_reason === 'refusal';
   const isEmptyResponseTurn =
     !msg.is_error &&
     !isRefusalStop &&
@@ -2270,44 +2643,58 @@ function handleResult(
   //      隐藏必败的 Retry 并给出压缩 / 新开会话入口。
   // 判定文本 = result 原文 + pendingApiError.message(信息可能只在其一; pattern 只认
   // 错误措辞形态, 与 provider 无关)。interruptRequested 排除与下方 is_error 分支一致。
-  const isContextOverflowTurn =
-    Boolean(msg.is_error) &&
-    !ctx.turn.interruptRequested &&
-    isContextOverflowErrorMessage(
-      `${typeof msg.result === 'string' ? msg.result : ''}\n${ctx.turn.pendingApiError?.message ?? ''}`,
-    );
-  if (isContextOverflowTurn) ctx.tracker.markContextOverflow();
+  const resultError = typeof msg.result === 'string' ? msg.result : '';
+  const pendingError = ctx.turn.pendingApiError?.message ?? '';
+  const isContextOverflowTurn = Boolean(msg.is_error) && !ctx.turn.interruptRequested
+    && (isContextOverflowErrorMessage(resultError) || isContextOverflowErrorMessage(pendingError));
+  if (isContextOverflowTurn) {
+    ctx.tracker.markContextOverflow(llamaContextSizeRejection(resultError) ?? llamaContextSizeRejection(pendingError));
+  }
 
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
-  const turnUsageSegments = ctx.tracker.getTurnUsageSegments();
-  const segmentTotals = turnUsageSegments.reduce<{
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens: number;
-    cacheCreateTokens: number;
-  }>(
-    (sum, segment) => ({
-      inputTokens: sum.inputTokens + segment.inputTokens,
-      outputTokens: sum.outputTokens + segment.outputTokens,
-      cacheReadTokens: sum.cacheReadTokens + (segment.cacheReadTokens ?? 0),
-      cacheCreateTokens: sum.cacheCreateTokens + (segment.cacheCreateTokens ?? 0),
-    }),
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
-  );
-  const segmentsMatchResult = resultUsage
-    ? segmentTotals.inputTokens === resultUsage.inputTokens &&
-      segmentTotals.outputTokens === resultUsage.outputTokens &&
-      segmentTotals.cacheReadTokens === (resultUsage.cacheReadTokens ?? 0) &&
-      segmentTotals.cacheCreateTokens === (resultUsage.cacheCreateTokens ?? 0)
-    : false;
+  const sdkSegments = ctx.tracker.getTurnUsageSegments();
+  const origins = new Map<string, { parent: string; messageId: string }>();
+  const proposedSegments = mergeProxyUsage(ctx, sdkSegments, origins);
+  const counters = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+  const sumCounter = (segments: UsageSegment[], key: typeof counters[number]) =>
+    segments.reduce((sum, segment) => sum + (segment[key] ?? 0), 0);
+  const matchesResult = (segments: UsageSegment[]) => !!resultUsage && counters.every(key =>
+    sumCounter(segments, key) === (resultUsage[key] ?? 0));
+  // A provider message ID is not an HTTP request identity. Replacing observed
+  // SDK counts needs independent corroboration, even for a finished receipt.
+  // mergeProxyUsage preserves SDK order and appends any proxy-only requests.
+  const proposalMatches = matchesResult(proposedSegments);
+  const overBudget = counters.filter(key => resultUsage?.[key] !== undefined &&
+    sumCounter(proposedSegments, key) > resultUsage[key]!);
+  // Some result aggregates cover SDK-visible requests only. Keep that proof
+  // on the original SDK segments; it says nothing about appended proxy usage.
+  const sdkOnlyTotal = !proposalMatches && proposedSegments.length > sdkSegments.length && matchesResult(sdkSegments);
+  const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index): UsageSegment => {
+    const observed = sdkSegments[index];
+    if (sdkOnlyTotal && observed) {
+      return { ...observed, complete: true, ambiguousPriceVariant: proposal.ambiguousPriceVariant ?? observed.ambiguousPriceVariant };
+    }
+    if (!observed || observed === proposal || !counters.some(key =>
+      (proposal[key] ?? 0) !== (observed[key] ?? 0) && ((observed[key] ?? 0) > 0 || overBudget.includes(key)))) {
+      return proposal;
+    }
+    return proposal.priceVariant === observed.priceVariant ? observed : { ...observed, ambiguousPriceVariant: true };
+  });
+  const segmentsMatchResult = proposalMatches || matchesResult(turnUsageSegments);
   // Only declare request segments complete when an independent turn delta
   // proves that they cover every token bucket. A matching request count is not
   // enough: some providers report cache usage only in the terminal aggregate.
   // On the first result after resume that aggregate may still include history,
   // so a mismatch must fail closed to token-only accounting rather than price
   // an incomplete set of requests.
-  const usageSegmentsComplete = segmentsMatchResult;
+  const partialProxyUsage = turnUsageSegments.some(segment => segment.modelConfirmed && !segment.complete);
+  // The general usage display can subtract a missing historical counter as zero;
+  // that fallback is not an independent measurement for pricing a partial request.
+  const knownCacheBaseline = !aggregateBeforeThisResult ||
+    (aggregateBeforeThisResult.cacheReadTokens !== undefined && aggregateBeforeThisResult.cacheCreateTokens !== undefined);
+  const usageSegmentsComplete = segmentsMatchResult && (!partialProxyUsage ||
+    (knownCacheBaseline && resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined));
   const finalTextForLogs = msg.is_error ? redactSensitiveText(finalText) : finalText;
 
   // turn end usage 锁定: Claude Code result.usage 是 session aggregate,
@@ -2317,7 +2704,7 @@ function handleResult(
   const liveTurnOutput = liveParentOutputTokens(
     ctx,
     resultUsage?.outputTokens,
-    resultUsage != null && segmentTotals.outputTokens === resultUsage.outputTokens,
+    resultUsage != null && sdkSegments.reduce((sum, s) => sum + s.outputTokens, 0) === resultUsage.outputTokens,
   );
   const liveGeneration = ctx.rt.generation;
   // Snap to this turn's streamed main-thread usage: the result aggregate can be
@@ -2328,6 +2715,12 @@ function handleResult(
   // it does not depend on `reliable`, which covers the legacy counters: those fail closed when
   // the turn's aggregate includes subagent output (a quarter of real Claude turns lost the chart).
   const generationTrace = liveGeneration.tokenSpeed.trace();
+  // message_start is optional. Full assistant envelopes and proxy-only requests
+  // also contribute to the billing aggregate, including child-agent requests.
+  const resultCanDescribeParentPrompt =
+    ctx.turn.apiCalls <= 1 && (msg.num_turns ?? 1) <= 1 &&
+    turnUsageSegments.length <= 1 && !ctx.rt.generation.sawSubagent &&
+    !ctx.turn.sawCompactBoundary && !isEmptyResponseTurn && !isContextOverflowTurn;
   const endSnapshot = ctx.tracker.endTurn(
     resultUsage
       ? {
@@ -2336,13 +2729,10 @@ function handleResult(
           cacheReadTokens: resultUsage.cacheReadTokens,
           cacheCreateTokens: resultUsage.cacheCreateTokens,
           costUsd: msg.total_cost_usd,
-          // 空响应轮不 replaceLastApi: 否则用本轮 0 增量覆盖 lastApi, 丢掉上一轮真实 context。
-          // 超限轮同理: markContextOverflow 刚锁上的满载值不能被失败轮的 0 增量冲掉。
-          replaceLastApi:
-            ctx.turn.apiCalls === 1 &&
-            !ctx.turn.sawCompactBoundary &&
-            !isEmptyResponseTurn &&
-            !isContextOverflowTurn,
+          // With no observed request, retain the legacy fallback for an unknown context.
+          replaceLastApi: resultCanDescribeParentPrompt
+            ? (ctx.turn.apiCalls === 1 || undefined)
+            : false,
         }
       : undefined,
   );
@@ -2503,6 +2893,63 @@ function handleResult(
     ctx.onTurnEnd?.();
     return;
   }
+  // 泄漏工具调用标记(#2518 类 B,临时兜底,按维护者 2026-08-13 review 收窄):
+  // 模型把写坏的工具调用块(缺失前导 < 的 invoke 开标签)当**普通正文**输出,
+  // SDK 解析器从未进入工具调用状态 —— 不能按成功收口:工具没执行,用户无从
+  // 分辨「做完了」和「压根没跑」。**仅在没有任何结构化 tool_use 的回合触发**
+  // (已观测协议特征;有 tool_use 的回合一律不判),命中推一条带稳定 reason
+  // 的 terminal error(main 的有界自动续跑按 reason 放行,不执行泄漏文本、不
+  // 重发原请求),然后**继续**走下方 status Done + done —— 本轮有真实用量,
+  // 砍 done 会丢整轮账(与 is_error 失败序列同构;empty-response 只发 error
+  // 是因为零用量无账可丢)。移除条件见 shared/leaked-tool-markup.ts 文件头。
+  // 正文取「用户实际看到的全文」= emitted + fallbackTail —— 泄漏标记可能只
+  // 存在于 result.result 兜出的未流式尾段;mismatch 分支由下方补扫兜底。
+  const leakedMarkupGuard =
+    !msg.is_error &&
+    !isRefusalStop &&
+    !ctx.turn.interruptRequested &&
+    !ctx.turn.sawCompactBoundary &&
+    ctx.turn.toolUses === 0;
+  let leakedMarkupBody = emitted + fallbackTail;
+  let leakedToolMarkup = leakedMarkupGuard ? detectLeakedToolCallMarkup(leakedMarkupBody) : null;
+  // mismatch 分支补扫(Greptile review):full 与 emitted 前缀对不上时 fallbackTail
+  // 为空、full 未展示,但泄漏若只在 full 里,「工具没执行却按成功收口」的实质
+  // 伤害不变 —— 检测依据是本轮模型输出,不限于已展示部分。complete/tail 分支的
+  // full 已被 emitted + fallbackTail 全量覆盖,不会走到这里。
+  if (
+    leakedMarkupGuard &&
+    !leakedToolMarkup &&
+    full.length > 0 &&
+    fallbackTail.length === 0 &&
+    full !== emitted
+  ) {
+    leakedToolMarkup = detectLeakedToolCallMarkup(full);
+    if (leakedToolMarkup) leakedMarkupBody = full;
+  }
+  if (leakedToolMarkup) {
+    // 匿名命中统计(评估移除时机用):只记类别与长度,不记正文 —— 泄漏内容
+    // 可能含命令参数等敏感信息。
+    ctx.log.warn('SDK ◀ turn leaked malformed tool-call markup as plain text', {
+      category: leakedToolMarkup.category,
+      textLength: leakedMarkupBody.length,
+      toolUses: ctx.turn.toolUses,
+      apiCalls: ctx.turn.apiCalls,
+      model: currentModel,
+    });
+    queue.push({
+      type: 'error',
+      data: {
+        // 不承诺自动重试:是否自动续跑由下游 guard(开关/额度/补发结果)决定,
+        // 这里看不到结论 —— 只陈述事实与始终存在的人工重试入口(第三十轮
+        // Codex review)。
+        message:
+          '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+        isTerminal: true,
+        reason: 'malformed-tool-markup',
+      },
+      source: 'claude-code',
+    });
+  }
   // is_error result 才是 API-error envelope 的权威终态。此前 envelope 会立即推
   // terminal error,即使 SDK 随后自动重试成功也会让下游提前收口；现在成功 result
   // 会在 resetTurnState 中丢弃 pendingApiError，失败 result 则在这里一次性报错。
@@ -2520,14 +2967,28 @@ function handleResult(
   // 后 drain 出的 error_during_execution result 不是上游失败, 补 error 会把"用户点
   // 停止"误报成"执行失败"、并让 watchdog 场景双发 banner(见 TurnState 字段注释)。
   let modelAccessMessage: string | undefined;
-  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop
-    && ctx.turn.uiEmittedText.length === 0 && fallbackTail.length === 0) {
+  const pendingRefusalCategory =
+    ctx.turn.pendingRefusal?.category ?? ctx.turn.pendingApiError?.refusalCategory;
+  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop) {
+    const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
+    const redactedRefusalResult = rawResult && isProviderSafetyRefusalError(rawResult)
+      ? redactSensitiveText(rawResult)
+      : '';
+    const refusalMessage =
+      ctx.turn.pendingApiError?.message ||
+      redactedRefusalResult ||
+      'The model provider blocked this response under its safety policy.';
+    const refusalCategory =
+      pendingRefusalCategory ??
+      extractProviderSafetyRefusalCategory(rawResult) ??
+      extractProviderSafetyRefusalCategory(ctx.turn.pendingApiError?.message ?? '');
     queue.push({
       type: 'error',
       data: {
-        message: 'The model provider blocked this response under its safety policy.',
+        message: refusalMessage,
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
+        ...(refusalCategory ? { refusalCategory } : {}),
       },
       source: 'claude-code',
     });
@@ -2540,9 +3001,15 @@ function handleResult(
     const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
     const isSafetyRefusal =
       isRefusalStop ||
+      pendingApiError?.safetyRefusal === true ||
       [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
         Boolean(candidate && isProviderSafetyRefusalError(candidate)),
       );
+    const refusalCategory = isSafetyRefusal
+      ? (pendingRefusalCategory ??
+          extractProviderSafetyRefusalCategory(rawResult) ??
+          extractProviderSafetyRefusalCategory(pendingApiError?.message ?? ''))
+      : undefined;
     const usageLimit =
       !isSafetyRefusal && (pendingApiError?.usageLimit === true || resultSignals.usageLimit);
     // 多个窗口同时被拒时取最晚的重置,早醒只会再撞一次限额。已过点也照带:
@@ -2576,7 +3043,10 @@ function handleResult(
     // 隐藏必败的 Retry(原样重发必然再撞同一个 4xx)并给出压缩 / 新开会话入口;
     // 文案匹配仅作历史持久化错误行的兜底(overload reason 同款分层)。
     const classifiedReason = isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowTurn
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isCindyGatewayProxyTokenInvalidError({
@@ -2621,6 +3091,7 @@ function handleResult(
             message: 'The model provider blocked this response under its safety policy.',
             isTerminal: true,
             reason: PROVIDER_SAFETY_REFUSAL_REASON,
+            ...(refusalCategory ? { refusalCategory } : {}),
           }
         : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
       source: 'claude-code',
@@ -2657,14 +3128,15 @@ function handleResult(
           ...msg,
           result: msg.is_error
             ? modelAccessMessage ?? redactSensitiveText(msg.result)
-            : stripInternalWebCitations(msg.result),
+            : isRefusalStop
+              ? ''
+              : stripInternalWebCitations(msg.result),
         }
       : msg;
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    usageSegments: turnUsageSegments,
-    usageSegmentsComplete,
+    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

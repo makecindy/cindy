@@ -26,18 +26,20 @@ const PRESENCE_DOT = 6;
 export function CompanionHeader(props: {
   nativeHeader?: boolean;
   resource: RemoteResource; deviceId: string; deviceName: string; online: boolean;
+  avatarOnline?: boolean;
   /** The companion is working on a reply (the avatar breathes). */
   working?: boolean;
   settingsRequest?: { page: 'memory' | 'capabilities'; sequence: number };
   /** The teammate's conversation (this chat), whose delegations carry 近况's outputs. */
   sessionId: string;
   onSearch(): void; onBack(): void;
+  beginDeletion?: () => () => void;
 }) {
   const { accountGeneration } = useAuth();
   return <CompanionHeaderContent key={accountGeneration} {...props} />;
 }
 
-function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, online, working = false, sessionId, onSearch, onBack, settingsRequest }: Parameters<typeof CompanionHeader>[0]) {
+function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, online, avatarOnline = online, working = false, sessionId, onSearch, onBack, settingsRequest, beginDeletion }: Parameters<typeof CompanionHeader>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -45,7 +47,12 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const router = useRouter();
   // A cloud companion is one teammate wherever it runs: name its main computer and offer to change it.
   const cloud = useCloudCompanionHome(true);
-  const homed = cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId);
+  const isCloudCompanion = Boolean(
+    cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id),
+  );
+  const homed = Boolean(
+    cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id && actor.homeDeviceId === deviceId),
+  );
   const [homeSheet, setHomeSheet] = useState(false);
   const [profile, setProfile] = useState(false);
   const [glance, setGlance] = useState(false);
@@ -58,9 +65,9 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   // contact); a message that cannot get through is what asks to switch computers.
   const connection = online || homed ? '' : t('devices.resources.hostOffline');
   return <>
-    <ChatIdentityHeader testIDPrefix="companion" nativeHeader={nativeHeader}
+    <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
       mark={<>
-        <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={online} size={CHAT_HEADER_MARK_SIZE} framed />
+        <RemoteCompanionAvatar avatar={resource.display.avatar} name={name} deviceId={deviceId} online={avatarOnline} size={CHAT_HEADER_MARK_SIZE} framed />
         <CompanionPresenceRing active={working} width={1.5} />
       </>}
       title={name}
@@ -85,7 +92,8 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
       onSwitchHome={() => setHomeSheet(true)} />
     <CompanionProfileSheet initialPage={initialPage} visible={profile} onClose={() => setProfile(false)} onClosed={() => { const action = pending.current; pending.current = null; action?.(); }}
       resource={resource} collectionId={resource.ref.collectionId} deviceId={deviceId} deviceName={deviceName} online={online}
-      onDeleted={() => navigation.returnHome()}
+      isCloudCompanion={isCloudCompanion}
+      beginDeletion={beginDeletion} onDeleted={() => navigation.returnHome()}
       onOpenSearch={() => afterProfile(onSearch)}
       {...(homed && online ? { onOpenHome: () => afterProfile(() => setHomeSheet(true)) } : {})} />
     {homed ? <CloudHomeSwitchSheet visible={homeSheet} onClose={() => setHomeSheet(false)} botId={resource.ref.id} name={name}

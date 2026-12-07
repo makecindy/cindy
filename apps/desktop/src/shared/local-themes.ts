@@ -1,5 +1,6 @@
 import type { ImageVisibleBounds } from './imageVisibleBounds';
 import { parseAppearanceDefinition, type AppearanceDefinition } from './appearanceDefinition';
+import { parseThemeDecorations, type ThemeDecorations } from './themeDecorations';
 
 export const LOCAL_THEME_SUFFIX = '-local';
 
@@ -38,6 +39,8 @@ export interface LocalThemeWire {
   /** Only installed packages carry source and extended appearance metadata. */
   packageSha256?: string;
   appearance?: AppearanceDefinition;
+  /** Package-only declarative decorations; the client renders every one of them. */
+  decorations?: ThemeDecorations;
   /** 新版品牌区配置；renderer 装载时把路径转成 xdt-file:// URL。 */
   brand?: LocalThemeBrandConfig;
   /** loader 从透明像素计算出的运行时裁边信息，不写回用户 JSON。 */
@@ -103,6 +106,7 @@ export interface LocalThemeDocument {
   colors: Record<string, string>;
   brand?: LocalThemeBrandConfig;
   appearance?: AppearanceDefinition;
+  decorations?: ThemeDecorations;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -154,6 +158,8 @@ export function parseLocalThemeDocument(raw: unknown, packageDocument = false): 
   const brand = parseBrand(raw.brand);
   const appearance = !packageDocument || raw.appearance === undefined ? undefined : parseAppearanceDefinition(raw.appearance);
   if (appearance === null) throw new Error("Invalid 'appearance': expected a supported appearance definition.");
+  // Like appearance, decorations exist only in packages; loose JSON keeps ignoring the field.
+  const decorations = !packageDocument || raw.decorations === undefined ? undefined : parseThemeDecorations(raw.decorations);
   // family 只认非空字符串;缺省/空白一律视为"不配对"(每个文件各自成家族),
   // 保持引入该字段前的行为。
   const family = typeof raw.family === 'string' && raw.family.trim().length > 0
@@ -167,5 +173,6 @@ export function parseLocalThemeDocument(raw: unknown, packageDocument = false): 
     colors,
     ...(brand ? { brand } : {}),
     ...(appearance ? { appearance } : {}),
+    ...(decorations ? { decorations } : {}),
   };
 }

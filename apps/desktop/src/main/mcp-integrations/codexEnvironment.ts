@@ -21,6 +21,12 @@ import {
 } from '../../shared/cindyMakeSession.js';
 import type { CodexHttpBridge } from './codexHttpBridge.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
+import {
+  isOrcaWorkerVendorOptions,
+  isSlackSessionEnabled,
+  ORCA_WORKER_BRIDGE_MCP_SERVER_NAME,
+  SLACK_MCP_SERVER_NAME,
+} from './sessionMcpGating.js';
 
 
 
@@ -39,7 +45,7 @@ export interface CodexExtraSpawnConfig {
    */
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
-    session?: { vendorOptions?: Record<string, unknown> },
+    session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
   ) => Record<string, unknown>;
 }
 
@@ -253,6 +259,11 @@ function unregisterCodexMcpThreadContext(
   activeBridge?.unregisterThreadContext(threadId, expectedSessionInstanceId);
 }
 
+/** Thread replacement retains the instance; only its terminal lifecycle releases transports. */
+function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
+  activeBridge?.closeSessionInstance(sessionInstanceId);
+}
+
 const TELEGRAM_BOT_MCP_SERVER_NAME = 'cindy_telegram_bot';
 
 async function doStart(
@@ -425,7 +436,10 @@ async function doStart(
     extraArgs.push('-c', `mcp_servers.${name}.bearer_token_env_var="${TOKEN_ENV}"`);
     if (appServerIds().includes(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
     extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=${MCP_TIMEOUT_SEC}`);
-    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${MCP_TIMEOUT_SEC}`);
+    // Codex configures tool deadlines per server. The built-in helper's create_project
+    // can wait for a 60-minute clone and the remote host's project registration.
+    const toolTimeoutSec = name === 'cindy_helper' ? 62 * 60 : MCP_TIMEOUT_SEC;
+    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${toolTimeoutSec}`);
   }
 
   log.info('codex MCP bridge wired', {
@@ -447,7 +461,7 @@ async function doStart(
       ? {
           buildSessionMcpConfig: (
             sessionInstanceId: string,
-            session?: { vendorOptions?: Record<string, unknown> },
+            session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
           ) => ({
             ...Object.fromEntries(
               bridgeServerNames.map((name) => [
@@ -474,6 +488,18 @@ async function doStart(
               && !hasImChannelVendorOptions(session?.vendorOptions, 'telegram')
               ? { [`mcp_servers.${TELEGRAM_BOT_MCP_SERVER_NAME}.enabled`]: false }
               : {}),
+            // orca_worker_bridge 仅供 Orca Worker / 远端 Worker 上报 Lead，普通线程和 Lead
+            // 线程按线程关掉，避免无关线程把 Worker 桥接工具 schema 内联进上下文。
+            ...(bridgeServerNames.includes(ORCA_WORKER_BRIDGE_MCP_SERVER_NAME)
+              && !isOrcaWorkerVendorOptions(session?.vendorOptions)
+              ? { [`mcp_servers.${ORCA_WORKER_BRIDGE_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
+            // cindy_slack 在共享 bridge 预先注册以便绑定后无需重启 app-server，但未绑定或
+            // 服务端不支持 Slack 工具时按线程隐藏，绑定后的新建/恢复线程立即恢复可见。
+            ...(bridgeServerNames.includes(SLACK_MCP_SERVER_NAME)
+              && !isSlackSessionEnabled(opts.mcpProviders, 'codex', session)
+              ? { [`mcp_servers.${SLACK_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
           }),
         }
       : {}),
@@ -487,5 +513,5 @@ function withCodexMcpDiscoveryContext<T>(
 ): Promise<T> {
   return activeBridge ? activeBridge.withDiscoveryContext(ctx, run) : run();
 }
-return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, withCodexMcpDiscoveryContext };
+return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, closeCodexMcpSessionInstance, withCodexMcpDiscoveryContext };
 }

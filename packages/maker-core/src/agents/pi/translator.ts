@@ -20,6 +20,8 @@ import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
  */
 
 import { randomUUID } from 'node:crypto';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
+import { formatTerminalRateLimitRetryMessage, TERMINAL_RATE_LIMIT_RETRY_REASON } from '../codex/terminal-rate-limit-retry.js';
 import { PI_NATIVE_SUBAGENT_DISPLAY_NAME } from './session-tree.js';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { StartSessionOptions } from '../base-agent.js';
@@ -27,7 +29,12 @@ import type { Logger } from '../../interfaces/logger.js';
 import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
+  isTlsCertificateError,
+  TLS_CERTIFICATE_ERROR_REASON,
+  matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   type NonSecretErrorSignals,
@@ -50,6 +57,7 @@ import {
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -76,6 +84,8 @@ interface PiUsage {
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { total?: number };
+  /** 1-hour TTL prompt cache write subset when reported by the provider. */
+  cacheWrite1h?: number;
   /** Anthropic bridge metadata: the tier accepted for this concrete request. */
   service_tier?: string;
 }
@@ -88,6 +98,7 @@ interface PiUsageReceipt extends UsageSegment {
 interface PiAssistantMessage {
   cindyCacheRecoveryHandled?: boolean;
   role: 'assistant';
+  api?: string;
   content?: Array<Record<string, unknown>>;
   usage?: PiUsage;
   /** provider-reported duration when the runtime supplies one. */
@@ -105,10 +116,13 @@ interface PiPendingAssistantError {
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
   errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
   usageLimit?: true;
+  refusalCategory?: string;
   reason?:
+    | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
     | typeof PI_GATEWAY_DROP_REASON
+    | typeof TLS_CERTIFICATE_ERROR_REASON
     | typeof UNSUPPORTED_REQUEST_OPTION_REASON
     | typeof PROVIDER_SAFETY_REFUSAL_REASON;
 }
@@ -124,6 +138,8 @@ export interface PiTranslateContext {
   cacheRecoveryHasOutput?: boolean;
   cacheRecoveryHandled?: boolean;
   logger: Logger;
+  /** Latest known model for this Pi runtime (used by compaction receipts when result omits model). */
+  currentModel?: string;
   /** Host-owned live tariff selector fallback when the provider response has no accepted tier. */
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
@@ -259,14 +275,10 @@ export interface PiTranslateContext {
   rewriteToolResultText?: (text: string) => string;
   /** toolCallId → toolName for the in-flight Pi tool, so end events can gate rewrites. */
   toolNamesByCallId: Map<string, string>;
-  /**
-   * compaction_start 锁存的 turnScope。end/boundary 必须复用，不能按结束时的
-   * isStreaming 重判——idle compact 期间用户开了新 turn 时，重判会把后台边界
-   * 当成前台事件，截断正在流式的 assistant。
-   */
-  compactTurnScope: 'background' | 'turn' | null;
-  /** Generation at compaction_start; a delayed end must not overwrite a new run. */
-  compactTurnGeneration: number | null;
+  pendingWorkerDispatches: Set<string>;
+  workerDispatched: boolean;
+  /** Ownership and model observed when Pi starts the compaction request. */
+  activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
 const OPENAI_RESPONSES_APIS = new Set([
@@ -291,8 +303,14 @@ export function setPiTranslateModel(
   model?: string,
   api?: string,
 ): void {
+  if (typeof model === 'string' && model.trim().length > 0) {
+    ctx.currentModel = model.trim();
+  }
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
+
+/** pi 自己的默认进行中文案; 状态条回退与恢复 lastRunningStatus 都以它为基线。 */
+export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
 
 export function createPiTranslateContext(
   logger: Logger,
@@ -300,6 +318,9 @@ export function createPiTranslateContext(
 ): PiTranslateContext {
   return {
     logger,
+    ...(typeof options?.model === 'string' && options.model.trim().length > 0
+      ? { currentModel: options.model.trim() }
+      : {}),
     getPriceVariant: undefined,
     contextWindow: 0,
     turnTokens: 0,
@@ -344,7 +365,7 @@ export function createPiTranslateContext(
       thinkingScale: 1,
       summarizedThinking: isPiSummarizedThinkingModel(options?.model, options?.api),
     }),
-    lastRunningStatus: 'Working…',
+    lastRunningStatus: PI_DEFAULT_RUNNING_STATUS,
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -356,10 +377,11 @@ export function createPiTranslateContext(
     delegatedUsageIncompleteTaskIds: new Set(),
     subagentToolCalls: new Map(),
     toolNamesByCallId: new Map(),
+    pendingWorkerDispatches: new Set(),
+    workerDispatched: false,
     pendingAssistantError: null,
     terminalAssistantErrorEmitted: false,
-    compactTurnScope: null,
-    compactTurnGeneration: null,
+    activeCompaction: null,
   };
 }
 
@@ -459,10 +481,11 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   clearPiHostAbortRequests(ctx);
   ctx.pendingAssistantError = null;
   ctx.terminalAssistantErrorEmitted = false;
-  ctx.compactTurnScope = null;
-  ctx.compactTurnGeneration = null;
+  ctx.activeCompaction = null;
   ctx.subagentToolCalls.clear();
   ctx.toolNamesByCallId.clear();
+  ctx.pendingWorkerDispatches.clear();
+  ctx.workerDispatched = false;
 }
 
 function samplePiGenerationHeartbeat(ctx: PiTranslateContext, now = Date.now()): void {
@@ -508,47 +531,68 @@ export function usageSnapshotOf(ctx: PiTranslateContext): UsageSnapshot {
   );
 }
 
+/**
+ * send() 入口的 turn-start 状态文案: 与 Claude Code / Codex 共用 shared 短语池。
+ *
+ * 必须走 pushStatus 而不是直接 queue.push: `lastRunningStatus` 跟着变成这条文案,
+ * 交互回答 / 流中断恢复等位置会把 lastRunningStatus 重新推回状态条 (见 translatePiEvent),
+ * 中途改回 'Working…' 会让 UI 在同一轮里闪回默认文案。
+ */
+export function pushPiTurnStartStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+): void {
+  // 快照口径与 claude-code / codex 的 turn-start 一致: 本轮累计归零, 只带跨轮保留的
+  // 上下文占用与累计花费。send() 时 pi 还没收到 agent_start, ctx 里仍是上一轮的数字
+  // 与已经结束的生成计时, 直接透出去会让状态条先显示上一轮的用量再闪回 0。
+  const current = usageSnapshotOf(ctx);
+  pushStatus(queue, ctx, text, true, {
+    snapshot: {
+      requestUsage: current.requestUsage,
+      tokenUsage: 0,
+      contextTokens: current.contextTokens,
+      contextWindow: current.contextWindow,
+      costUsd: current.costUsd,
+    },
+  });
+}
+
+/**
+ * 轮次在派发阶段就被明确拒收时把状态条收回。
+ *
+ * lastRunningStatus 必须一起回落到 pi 的默认文案: 否则后续任何一次恢复推送
+ * (交互回答、流中断重发)都会把已经作废的昵称短语重新推回状态条。
+ */
+export function pushPiTurnStartReset(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+): void {
+  ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
+  pushStatus(queue, ctx, 'Done', false);
+}
+
 function pushStatus(
   queue: AsyncQueue<AgentEvent>,
   ctx: PiTranslateContext,
   text: string,
   isRunning: boolean,
-  extras?: Pick<AgentEvent, 'turnScope'> & { contextSnapshotAuthoritative?: true },
+  extras?: Pick<AgentEvent, 'turnScope'> & {
+    contextSnapshotAuthoritative?: true;
+    /** Overrides the live snapshot; used where the caller must not leak the prior turn's counters. */
+    snapshot?: UsageSnapshot;
+  },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
   queue.push({
     type: 'status',
     data: {
-      status: text, ...usageSnapshotOf(ctx), isRunning,
+      status: text, ...(extras?.snapshot ?? usageSnapshotOf(ctx)), isRunning,
       ...(extras?.contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
     },
     source: 'pi',
     ...(extras?.turnScope ? { turnScope: extras.turnScope } : {}),
   });
-}
-
-/** Idle compact is not a product turn; mark it background so host/UI do not latch busy. */
-function idleCompactScope(ctx: PiTranslateContext): Pick<AgentEvent, 'turnScope'> | undefined {
-  return ctx.isStreaming ? undefined : { turnScope: 'background' };
-}
-
-function latchCompactTurnScope(
-  ctx: PiTranslateContext,
-): Pick<AgentEvent, 'turnScope'> | undefined {
-  const scope = idleCompactScope(ctx);
-  ctx.compactTurnScope = scope?.turnScope === 'background' ? 'background' : 'turn';
-  ctx.compactTurnGeneration = ctx.turnGeneration;
-  return scope;
-}
-
-function takeCompactTurnScope(
-  ctx: PiTranslateContext,
-): Pick<AgentEvent, 'turnScope'> | undefined {
-  const latched = ctx.compactTurnScope;
-  ctx.compactTurnScope = null;
-  if (latched === 'background') return { turnScope: 'background' };
-  if (latched === 'turn') return undefined;
-  return idleCompactScope(ctx);
 }
 
 function applyUsage(
@@ -781,18 +825,28 @@ function isPiInvalidRequestEnvelope(rawError: string): boolean {
   }
 }
 
+function isPiConcurrencyLimit(message: string): boolean {
+  return /^(?:(?:1302|429|concurrency_limit_exceeded|rate_limit_exceeded):|.{1,128} API error \(429\):)/i.test(message)
+    && /并发.{0,12}(?:超限|过高|达到上限)|too many concurrent requests|concurrency limit exceeded/i.test(message)
+    && !matchesDeterministicUsageExhaustionText(message);
+}
+
 function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
+  const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
     ...(isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowErrorMessage(redactedError)
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isUnsupportedRequestOptionErrorMessage(redactedError)
@@ -801,6 +855,14 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
             : {}),
   };
+}
+
+function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
+  if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
+  const measured = llamaContextSizeRejection(error.message);
+  if (!measured) return;
+  ctx.contextTokens = measured.promptTokens;
+  ctx.contextWindow = measured.contextWindow;
 }
 
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
@@ -812,24 +874,6 @@ function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
     || isStreamInterruptedErrorMessage(errorMessage)
     || isPiAbortedRequest(errorMessage)
   );
-}
-
-function parsePiAutoRetryProgress(
-  event: PiRpcEvent,
-): { attempt: number; maxAttempts: number } | null {
-  const attempt = event.attempt;
-  const maxAttempts = event.maxAttempts;
-  if (
-    typeof attempt !== 'number'
-    || typeof maxAttempts !== 'number'
-    || !Number.isSafeInteger(attempt)
-    || !Number.isSafeInteger(maxAttempts)
-    || attempt < 1
-    || maxAttempts < attempt
-  ) {
-    return null;
-  }
-  return { attempt, maxAttempts };
 }
 
 function toolResultFullText(result: unknown): string {
@@ -845,6 +889,15 @@ function toolResultFullText(result: unknown): string {
     }
   }
   return parts.join('\n');
+}
+
+function confirmsWorkerDispatch(text: string): boolean {
+  try {
+    const receipt = JSON.parse(text);
+    return receipt?.ok === true && ['resumed', 'already-active', 'queued'].includes(receipt.wake_kind);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -969,8 +1022,10 @@ function translatePiEventInternal(
       ctx.delegatedUsageIncompleteTaskIds.clear();
       ctx.subagentToolCalls.clear();
       ctx.toolNamesByCallId.clear();
+      ctx.pendingWorkerDispatches.clear();
+      ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -999,7 +1054,7 @@ function translatePiEventInternal(
       // The speed clock runs from the first streamed block, not from here: the wait for
       // the first byte is not generation.
       // Activity may advance before usage; the rate retains the last completed sample.
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -1064,6 +1119,12 @@ function translatePiEventInternal(
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
         ctx.pendingAssistantError = piAssistantErrorOf(rawError);
+        // Responses SSE failures lose their HTTP status. Pi settles this shape
+        // without a native retry. Let the Host's bounded overload recovery own it.
+        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
+          && isPiConcurrencyLimit(message.errorMessage ?? '')) {
+          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
+        }
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -1122,7 +1183,7 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      pushStatus(queue, ctx, 'Working…', true);
+      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
       return;
     }
 
@@ -1133,6 +1194,10 @@ function translatePiEventInternal(
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
+      if (toolUseId && toolName === 'cindy_mcp_call_tool'
+          && toolArgs.server === 'cindy_orca' && toolArgs.tool === 'send_to_worker') {
+        ctx.pendingWorkerDispatches.add(toolUseId);
+      }
       queue.push({
         type: 'tool_use',
         data: {
@@ -1235,6 +1300,10 @@ function translatePiEventInternal(
           ?? '',
       );
       if (toolUseId) ctx.toolNamesByCallId.delete(toolUseId);
+      if (ctx.pendingWorkerDispatches.delete(toolUseId) && toolName === 'cindy_mcp_call_tool'
+          && !isError && confirmsWorkerDispatch(rawText)) {
+        ctx.workerDispatched = true;
+      }
       const fullText = isContextModeDoctorToolName(toolName) && ctx.rewriteToolResultText
         ? ctx.rewriteToolResultText(rawText)
         : rawText;
@@ -1312,7 +1381,7 @@ function translatePiEventInternal(
         && ctx.finalAssistantStopReason === 'length';
       const safetyRefusalStopped = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
-        && (ctx.finalAssistantStopReason === 'refusal' || ctx.finalAssistantStopReason === 'content_filter');
+        && isSafetyRefusalStopReason(ctx.finalAssistantStopReason);
       const usage = {
         ...piTurnUsageOf(ctx),
         // durationMs is deliberately generation-only. Prefer the calibrated meter's
@@ -1337,11 +1406,12 @@ function translatePiEventInternal(
         // Consumers may settle on this error and ignore the paired done.
         result: ctx.finalAssistantText,
         usage,
-      } : safetyRefusalStopped && ctx.finalAssistantText.trim().length === 0 ? {
+      } : safetyRefusalStopped ? {
         message: 'The model provider blocked this response under its safety policy.',
         sdkError: `Pi response stopped with ${ctx.finalAssistantStopReason}`,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
-        result: '',
+        ...(ctx.finalAssistantStopReason ? { refusalCategory: ctx.finalAssistantStopReason.toLowerCase() } : {}),
+        result: ctx.finalAssistantText,
         usage,
       } : null);
       const outcome = terminalError || ctx.terminalAssistantErrorEmitted
@@ -1352,6 +1422,7 @@ function translatePiEventInternal(
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
+        applyRejectedContext(ctx, terminalError);
         queue.push({
           type: 'error',
           data: {
@@ -1365,6 +1436,7 @@ function translatePiEventInternal(
         });
       }
       const silentStop = outcome === 'completed'
+        && !ctx.workerDispatched
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null
@@ -1412,54 +1484,32 @@ function translatePiEventInternal(
       // own tariff at message_start.
       ctx.pendingPriceVariants = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
-      // `(auto-retry N/M)` 只给过载用：mobile / Telegram 把这个后缀当成「模型服务繁忙」。
-      // 网络类改走 `Reconnecting... N/M`，未分类 5xx / LiteLLM in-stream 仍静默。
-      const progress = parsePiAutoRetryProgress(event);
-      if (!progress) return;
-      const sdkError = typeof event.errorMessage === 'string'
-        ? redactSensitiveText(event.errorMessage)
-        : undefined;
-      const rawMessage = (sdkError && sdkError.trim())
-        || ctx.pendingAssistantError?.message
-        || '';
+      const progress = modelRetryCounts(event.attempt, event.maxAttempts);
+      const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
+      const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
       const errorStatus = ctx.pendingAssistantError?.errorStatus ?? signals.errorStatus;
-      if (parseOverloadError(rawMessage, errorStatus) !== null) {
-        // 第 1 次不透出：单次抖动 pi 一次重试就过，提示只会闪一下徒增噪音
-        // （与 claude-code translator 的 api_retry 防噪口径一致）。
-        if (progress.attempt < 2) return;
-        queue.push({
-          type: 'error',
-          data: {
-            message: formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts),
-            isTerminal: false,
-            willRetry: true,
-            reason: UPSTREAM_OVERLOAD_REASON,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
+      const concurrency = isPiConcurrencyLimit(rawMessage);
+      const overload = parseOverloadError(rawMessage, errorStatus) !== null;
+      const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
+      let message = rawMessage || 'Retrying the model request…';
+      if (progress) {
+        if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (overload) message = formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`;
       }
-      // 网络 / 超时 / 半截流：复用 Desktop 已有的 Reconnecting N/M 进行态，
-      // 不要套 `(auto-retry N/M)`——那条跨端协议在手机上只表示过载。
-      // Chat Completions 的 EOF 文案只在原生重试事件内认领，保持终态和 Host 续跑判定。
-      if (isNetworkishErrorMessage(rawMessage) || sdkError?.trim() === 'Stream ended without finish_reason') {
-        queue.push({
-          type: 'error',
-          data: {
-            message: `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`,
-            isTerminal: false,
-            willRetry: true,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
-      }
-      // LiteLLM in-stream / 未分类 5xx：保持静默，避免误报「模型服务繁忙」。
+      queue.push({
+        type: 'error',
+        data: {
+          message, isTerminal: false, willRetry: true,
+          ...(overload && !concurrency && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+          ...(concurrency ? { reason: TERMINAL_RATE_LIMIT_RETRY_REASON } : overload ? { reason: UPSTREAM_OVERLOAD_REASON } : {}),
+          ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+          ...(sdkError ? { sdkError } : {}),
+          ...(errorStatus !== undefined ? { errorStatus } : {}),
+        },
+        source: 'pi',
+      });
       return;
     }
 
@@ -1497,6 +1547,13 @@ function translatePiEventInternal(
       ctx.terminalAssistantErrorEmitted = true;
       // 只有 Pi 自己的 retry budget 用尽，才挡住 Host 续跑。首次 aborted 半截流
       // 没有 auto_retry_*，必须保持无 reason，好让 Host 按网络类接走。
+      // auto_retry_end can omit finalError and fall back to the pending SSE
+      // error. Never grant Host overload recovery on top of Pi's spent budget.
+      applyRejectedContext(ctx, finalError);
+      if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
+      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+        finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
+      }
       const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
@@ -1536,16 +1593,20 @@ function translatePiEventInternal(
       // Idle manual compaction is background work, while native threshold and
       // overflow compaction remain inside Pi's active agent run.
       // Latch the scope at start because a new turn may begin before end arrives.
-      pushStatus(queue, ctx, 'Compacting context…', true, latchCompactTurnScope(ctx));
+      const background = !ctx.isStreaming;
+      ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
+      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
       return;
     }
 
     case 'compaction_end': {
-      ctx.replyPhase = null;
-      const belongsToCurrentTurn = ctx.compactTurnGeneration === null
-        || ctx.compactTurnGeneration === ctx.turnGeneration;
-      ctx.compactTurnGeneration = null;
-      const compactScope = takeCompactTurnScope(ctx);
+      const compact = ctx.activeCompaction;
+      ctx.activeCompaction = null;
+      const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
+      const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
+      const compactScope = background ? { turnScope: 'background' as const } : undefined;
+      const appendToTurn = !background && ctx.isStreaming;
+      if (belongsToCurrentTurn && !background) ctx.replyPhase = null;
       if (isFailedOrAbortedPiCompaction(event)) {
         // 失败/取消不是压缩边界。手动压缩仍要收口 Compacting 状态，避免圆环卡 running。
         if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
@@ -1553,7 +1614,86 @@ function translatePiEventInternal(
         }
         return;
       }
-      const result = event.result as { tokensBefore?: number; estimatedTokensAfter?: number } | null;
+      const result = event.result as {
+        tokensBefore?: number;
+        estimatedTokensAfter?: number;
+        usage?: PiUsage;
+        model?: string;
+      } | null;
+      const compactUsage = result?.usage;
+      if (compactUsage && typeof compactUsage === 'object') {
+        const input = typeof compactUsage.input === 'number' && Number.isFinite(compactUsage.input) && compactUsage.input > 0 ? compactUsage.input : 0;
+        const output = typeof compactUsage.output === 'number' && Number.isFinite(compactUsage.output) && compactUsage.output > 0 ? compactUsage.output : 0;
+        const cacheRead = typeof compactUsage.cacheRead === 'number' && Number.isFinite(compactUsage.cacheRead) && compactUsage.cacheRead > 0 ? compactUsage.cacheRead : 0;
+        const cacheWrite = typeof compactUsage.cacheWrite === 'number' && Number.isFinite(compactUsage.cacheWrite) && compactUsage.cacheWrite > 0 ? compactUsage.cacheWrite : 0;
+        const cacheWrite1h = typeof compactUsage.cacheWrite1h === 'number' && Number.isFinite(compactUsage.cacheWrite1h) && compactUsage.cacheWrite1h > 0 ? compactUsage.cacheWrite1h : undefined;
+        const reasoning = parseOutputLimitDetails({
+          outputTokens: output, reasoningTokens: compactUsage.reasoning,
+        })?.reasoningTokens;
+        const cost = compactUsage.cost?.total;
+        const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
+        if (hasBillableCompactUsage) {
+          const reportedModel = typeof result?.model === 'string' ? result.model.trim() : '';
+          const compactModel = reportedModel || (compact ? compact.model : ctx.currentModel);
+          const recordedAt = Date.now();
+          ctx.requestUsageTracker.ingest({
+            model: compactModel,
+            inputTokens: input,
+            outputTokens: output,
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+          });
+          const compactSegment: UsageSegment = {
+            id: appendToTurn ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
+            ...(compactModel ? { model: compactModel } : {}),
+            modelConfirmed: Boolean(reportedModel),
+            inputTokens: input,
+            outputTokens: output,
+            ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+            ...(cacheWrite1h !== undefined ? { cacheCreate1hTokens: cacheWrite1h } : {}),
+            ...(typeof cost === 'number' && Number.isFinite(cost) ? { costUsd: cost } : {}),
+            priceVariant: 'standard',
+          };
+          if (appendToTurn) {
+            // Mid-turn auto compaction belongs to the active turn's bill, without
+            // overwriting ctx.contextTokens (which must reflect postTokens below) or
+            // ctx.turnMainOutput (generation TPS).
+            ctx.turnTokens += input + output;
+            ctx.turnInput += input;
+            ctx.turnOutput += output;
+            if (reasoning !== undefined) ctx.turnReasoning = (ctx.turnReasoning ?? 0) + reasoning;
+            ctx.turnCacheRead += cacheRead;
+            ctx.turnCacheWrite += cacheWrite;
+            if (typeof cost === 'number' && Number.isFinite(cost)) ctx.costUsd += cost;
+            ctx.turnUsageSegments.push(compactSegment);
+            ctx.usageReceipts.push({ ...compactSegment, recordedAt });
+            publishUsageReceipts(queue, ctx);
+          } else {
+            // Idle or late compaction settles independently of the current reply.
+            const receipt: PiUsageReceipt = { ...compactSegment, recordedAt };
+            queue.push({
+              type: 'account_usage',
+              source: 'pi',
+              turnScope: 'background',
+              data: {
+                type: 'pi/request_usage',
+                usage: {
+                  settlementId: `pi-compact:${randomUUID()}`,
+                  receipts: [receipt],
+                  inputTokens: input,
+                  outputTokens: output,
+                  cacheReadTokens: cacheRead,
+                  cacheCreationTokens: cacheWrite,
+                  segments: [receipt],
+                  segmentsComplete: true,
+                },
+              },
+            });
+          }
+        }
+      }
       const postTokens = result?.estimatedTokensAfter;
       const hasCurrentSnapshot = belongsToCurrentTurn
         && typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;
@@ -1577,7 +1717,7 @@ function translatePiEventInternal(
       // idle compact 的 status 带 turnScope=background，产品 turn 位不再闪。
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
-      } else if (hasCurrentSnapshot && ctx.isStreaming && compactScope?.turnScope !== 'background') {
+      } else if (hasCurrentSnapshot && appendToTurn) {
         // A compaction is not a turn terminal. Publish the lower watermark now,
         // using the applied runtime window and keeping subsequent tools alive.
         pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });

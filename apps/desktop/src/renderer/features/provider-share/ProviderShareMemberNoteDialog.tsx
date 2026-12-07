@@ -38,7 +38,36 @@ export function ProviderShareMemberNoteDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [note, setNote] = useState(member.note ?? '');
+  return (
+    <ProviderShareNoteDialog
+      initialNote={member.note ?? ''}
+      title={t('providerShare.manage.memberNote.title')}
+      description={t('providerShare.manage.memberNote.username', { name: member.displayName })}
+      returnFocusTo={returnFocusTo}
+      onClose={onClose}
+      onSaved={onSaved}
+      saveNote={(note) => providerShareManagementCommand(
+        { action: 'set-member-note', memberId: member.memberId, note }, deviceId,
+      )}
+      isOutdated={(error) => !!deviceId && isProviderManagementOutdated(error)}
+    />
+  );
+}
+
+export function ProviderShareNoteDialog({
+  initialNote, title, description, returnFocusTo, onClose, onSaved, saveNote, isOutdated,
+}: {
+  initialNote: string;
+  title: string;
+  description?: string;
+  returnFocusTo?: HTMLElement | null;
+  onClose: () => void;
+  onSaved: () => void;
+  saveNote: (note: string) => unknown;
+  isOutdated?: (error: unknown) => boolean;
+}) {
+  const { t } = useTranslation();
+  const [note, setNote] = useState(initialNote);
   const [saving, setSaving] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -60,19 +89,12 @@ export function ProviderShareMemberNoteDialog({
     setSaving(true);
     setErrorKey(null);
     try {
-      await providerShareManagementCommand(
-        {
-          action: 'set-member-note',
-          memberId: member.memberId,
-          note: normalizeProviderShareMemberNote(note),
-        },
-        deviceId,
-      );
+      await saveNote(normalizeProviderShareMemberNote(note));
       if (current()) onSaved();
     } catch (error) {
       if (current())
         setErrorKey(
-          deviceId && isProviderManagementOutdated(error)
+          isOutdated?.(error)
             ? 'providerGroup.management.unsupported'
             : 'providerShare.manage.memberNote.saveFailed',
         );
@@ -95,11 +117,11 @@ export function ProviderShareMemberNoteDialog({
       }}
     >
       <ProviderShareDialogTitle>
-        {t('providerShare.manage.memberNote.title')}
+        {title}
       </ProviderShareDialogTitle>
-      <p className="mt-2 select-text text-13 leading-[1.5] text-[var(--confirm-desc)]">
-        {t('providerShare.manage.memberNote.username', { name: member.displayName })}
-      </p>
+      {description && <p className="mt-2 select-text text-13 leading-[1.5] text-[var(--confirm-desc)]">
+        {description}
+      </p>}
       <form
         onSubmit={(event) => {
           event.preventDefault();

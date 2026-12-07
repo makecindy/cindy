@@ -9,7 +9,15 @@ import {
 } from './AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { FocusScope } from '@radix-ui/react-focus-scope';
-import { toLocalFileUrl } from '@/lib/localPathResolver';
+import { isFileUrlHostHref, normalizeMarkdownImageSrc, toLocalFileUrl } from '@/lib/localPathResolver';
+import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { AttachmentCollectionContext } from './AttachmentCollectionContext';
+import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
+import {
+  assignMarkdownGalleryOccurrences,
+  extractMarkdownGalleryImages,
+} from './markdownImageTargets';
+import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import {
   PREVIEW_PANEL_CLASS,
   PREVIEW_PANEL_STYLE,
@@ -17,6 +25,7 @@ import {
   PreviewFooter,
   PreviewButton,
   PreviewScrim,
+  LoadingPreview,
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
@@ -25,9 +34,9 @@ import {
   lazy,
   Suspense,
   useCallback,
-  useContext, useEffect, useMemo, useRef, useState } from 'react';
+  useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
@@ -47,6 +56,10 @@ import {
 } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { PlaintextEditor, type PlaintextEditorHandle } from '@/components/markdown/PlaintextEditor';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SpreadsheetTable } from '@/features/cc-agent/workdir-browse/SpreadsheetTable';
+import { parseDelimitedPreview } from '@/features/cc-agent/workdir-browse/lib/csvParser';
+import { delimiterForSpreadsheetPath, isCsvPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
@@ -55,6 +68,7 @@ const FileLightbox = lazy(() =>
 );
 
 interface TextLightboxProps {
+  trackPresence?: boolean;
   /** Absolute path of the file being previewed. */
   filePath: string;
   /** Display name shown in the toolbar. Defaults to the path's basename. */
@@ -69,6 +83,20 @@ interface TextLightboxProps {
    */
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
+  /**
+   * 「文件已变更」提示(issue #12851):预览期间文件被 Agent 改动时给出,
+   * 用户点一下才按 refreshToken 重新读内容。渲染在预览窗右上角。
+   */
+  changedBadge?: ReactNode;
+  /**
+   * 递增即重新读一次文件内容。0 = 不额外触发。
+   */
+  refreshToken?: number;
+  /**
+   * 刷新结果回报:真的换成了最新内容时回调 true;只拿到历史副本(远端不可达)或读取
+   * 失败时回调 false —— 调用方据此决定要不要收起「文件已变更」提示(issue #12851)。
+   */
+  onRefreshed?: (fresh: boolean) => void;
 }
 
 // Renderer-side bytes cap. Mirrors the main-process MAX_PREVIEW_MB; the
@@ -109,6 +137,7 @@ type LoadState =
 
 export function TextLightbox(props: TextLightboxProps) {
   const items = useOpeningCollection(props.filePath);
+  useLightboxLayerPresence(!items && props.trackPresence !== false);
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -127,29 +156,14 @@ export function TextLightbox(props: TextLightboxProps) {
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
-      fallback={createPortal(
-        <>
-          <PreviewScrim onClose={props.onClose} />
-          <div
-            className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
-            style={PREVIEW_PANEL_STYLE}
-          >
-            <PreviewHeader
-              name={props.fileName ?? basename(props.filePath)}
-              onClose={props.onClose}
-            />
-            <Spinner />
-          </div>
-        </>,
-        document.body,
-      )}
+      fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} />
+      <FileLightbox {...props} trackPresence={false} />
     </Suspense>
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
@@ -160,6 +174,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   // 聊天流外(文件浏览器等)context 是 local 默认值 → 走原有本机读取,零变化。
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const previewRemoteMediaOrigin = useMemo(
+    () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
+    [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
+  );
   const [remoteCopy, setRemoteCopy] = useState<{ cachePath: string; stale: boolean } | null>(null);
   const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
   const isClosingRef = useRef(false);
@@ -170,6 +188,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
+  const isCsv = useMemo(() => isCsvPath(filePath), [filePath]);
   // text-lightbox-trigger-extension F1: links in the previewed markdown
   // resolve relative to the previewed file's own directory, not the chat
   // session cwd. Pure-string parent-dir derivation so we don't need IPC.
@@ -183,8 +202,27 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath]);
 
   const [showSpinner, setShowSpinner] = useState(false);
+  // onRefreshed 用 ref 往下传:调用方给的是内联函数时不会把取回流程重跑一遍。
+  const onRefreshedRef = useRef(onRefreshed);
+  onRefreshedRef.current = onRefreshed;
 
-  const [showSource, setShowSource] = useState(false);
+  const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
+    ? Math.floor(initialLine)
+    : null;
+  // Citation line numbers refer to physical source lines, not parsed table rows.
+  const csvTargetLine = isCsv ? targetLine : null;
+  const [showSource, setShowSource] = useState(csvTargetLine !== null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset the view when opening another file.
+  useEffect(() => {
+    setShowSource(csvTargetLine !== null);
+  }, [filePath, csvTargetLine]);
+  const showingCsvTable = isCsv && !showSource;
+  const csvTable = useMemo(() => {
+    if (!showingCsvTable || loadState.phase !== 'ready') return null;
+    return parseDelimitedPreview(loadState.content, {
+      delimiter: delimiterForSpreadsheetPath(filePath),
+    });
+  }, [filePath, loadState, showingCsvTable]);
   const [wordWrap, setWordWrap] = useState(true);
   const [lineNumbers, setLineNumbers] = useState(true);
   const [search, setSearch] = useState(false);
@@ -307,6 +345,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         setSearch(false);
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', onEscape);
@@ -346,6 +386,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     setLoadState({ phase: 'loading' });
     setFetchProgressText(null);
     const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
+    // 只有刷新才回报结果:首次打开时提示本来就没出现,回报没有意义。
+    const reportRefresh = (fresh: boolean) => {
+      if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+    };
     (async () => {
       try {
         // 远程:先取回缓存副本(同 identity 与侧边栏共享,命中秒回),再读副本。
@@ -357,11 +401,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           if (cancelled) return;
           if (!fetched.ok) {
             setLoadState({ phase: 'error', message: chatFileErrorText(fetched.code) });
+            reportRefresh(false);
             return;
           }
           setRemoteCopy({ cachePath: fetched.cachePath, stale: fetched.stale });
           if (fetched.size > OVERSIZE_LIMIT) {
             setLoadState({ phase: 'oversize', size: fetched.size, limitMb: OVERSIZE_LIMIT_MB });
+            reportRefresh(false);
             return;
           }
           const read = await window.electronAPI.fileBrowser.readCached({ cachePath: fetched.cachePath });
@@ -370,18 +416,22 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             // stale 兜底副本 size 未知(-1):以内容长度近似,只影响工具栏展示。
             const size = fetched.size >= 0 ? fetched.size : read.content.length;
             setLoadState({ phase: 'ready', content: read.content, size });
+            // stale = 远端不可达,手上只有历史副本:不算刷新成功。
+            reportRefresh(!fetched.stale);
             return;
           }
           setLoadState({
             phase: 'error',
             message: read.ok ? t('chat.textLightbox.unreadable') : read.message,
           });
+          reportRefresh(false);
           return;
         }
         const res = await window.electronAPI.readTextFilePreview({ filePath });
         if (cancelled) return;
         if (res.success && typeof res.data === 'string') {
           setLoadState({ phase: 'ready', content: res.data, size: res.size });
+          reportRefresh(true);
           return;
         }
         if (res.reason === 'oversize') {
@@ -390,18 +440,21 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             size: res.size,
             limitMb: res.limitMb ?? OVERSIZE_LIMIT_MB,
           });
+          reportRefresh(false);
           return;
         }
         setLoadState({
           phase: 'error',
           message: res.error || t('chat.textLightbox.unreadable'),
         });
+        reportRefresh(false);
       } catch (err) {
         if (cancelled) return;
         setLoadState({
           phase: 'error',
           message: err instanceof Error ? err.message : String(err),
         });
+        reportRefresh(false);
       } finally {
         progress?.dispose();
       }
@@ -410,21 +463,22 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       cancelled = true;
       progress?.dispose();
     };
-  }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry]);
+  }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
 
   useEffect(() => {
-    if (!contentReady || loadState.phase !== 'ready') return;
-    if (initialLine == null || !Number.isFinite(initialLine) || initialLine <= 0) return;
+    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
 
-    const line = Math.floor(initialLine);
+    const line = targetLine;
     const scrollKey = `${filePath}:${line}:${renderable.kind}`;
     if (initialLineScrollKeyRef.current === scrollKey) return;
-    initialLineScrollKeyRef.current = scrollKey;
 
     if (renderable.kind !== 'markdown') {
       const raf = requestAnimationFrame(() => {
-        editorRef.current?.scrollToLine(line);
+        const editor = editorRef.current;
+        if (!editor) return;
+        editor.scrollToLine(line);
+        initialLineScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -441,11 +495,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
+        initialLineScrollKeyRef.current = scrollKey;
       }
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [contentReady, filePath, initialLine, loadState.phase, renderable.kind]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
 
   // F3 toolbar：点击文件名复制完整路径；F4：点击右侧 Copy 复制全文。
   async function copyPath() {
@@ -505,6 +560,33 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const oversizeSizeText = showOversize ? formatBytes(loadState.size) : '';
   const oversizeLimitMb = showOversize ? loadState.limitMb : OVERSIZE_LIMIT_MB;
 
+  // Derive document-level image gallery for Markdown preview so clicking any
+  // image (including carousel slides) opens ImageLightbox with ←/→ navigation
+  // across the document's images.
+  const documentGalleryImages = useMemo<readonly GalleryImage[]>(() => {
+    if (loadState.phase !== 'ready' || renderable.kind !== 'markdown' || showSource) return [];
+    const extracted = extractMarkdownGalleryImages(loadState.content, {
+      preserveLineCount: initialLine != null,
+    });
+    if (extracted.length === 0) return [];
+    const out: GalleryImage[] = [];
+    for (const { target, section, occurrence } of assignMarkdownGalleryOccurrences(extracted, filePath)) {
+      const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
+        ? undefined
+        : previewRemoteMediaOrigin;
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      if (!normalized) continue;
+      const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
+      out.push({
+        src,
+        scope: filePath,
+        target,
+        occurrence: { section, index: occurrence },
+      });
+    }
+    return out;
+  }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
+
   const overlay = (
     <div
       data-text-lightbox-overlay
@@ -553,6 +635,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
           actions={
             <>
+              {changedBadge}
               <PreviewButton
                 label={t('attachmentPreview.find')}
                 onClick={openSearch}
@@ -586,11 +669,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                   {t('attachmentPreview.rendered')}
                 </DropdownMenuItem>
               ) : null}
-              {renderable.kind === 'markdown' ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}
-                  >
-                    {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
-                  </DropdownMenuItem>
+              {renderable.kind === 'markdown' || isCsv ? (
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(
+                    isCsv
+                      ? showSource
+                        ? 'ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'
+                        : 'ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'
+                      : showSource
+                        ? 'attachmentPreview.rendered'
+                        : 'attachmentPreview.source',
+                  )}
+                </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem onClick={() => setWordWrap((value) => !value)}>
                 <WrapText className="mr-2 h-4 w-4" />
@@ -704,9 +794,54 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           </div>
         )}
 
+        {contentReady && loadState.phase === 'ready' && isCsv && (
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface)] px-4 py-1.5">
+            <SegmentedControl
+              density="sm"
+              value={showSource ? 'source' : 'table'}
+              onValueChange={(next) => setShowSource(next === 'source')}
+              aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
+              options={[
+                {
+                  value: 'table',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'),
+                },
+                {
+                  value: 'source',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'),
+                },
+              ]}
+            />
+            {csvTable && (csvTable.totalRows > 0 || csvTable.totalColumns > 0) ? (
+              <span className="shrink-0 select-none text-11 tabular-nums text-[var(--text-tertiary)]">
+                {t('ccAgent.workdirBrowse.fileBody.spreadsheet.dimensions', {
+                  rows: csvTable.totalRows.toLocaleString(),
+                  cols: csvTable.totalColumns.toLocaleString(),
+                })}
+              </span>
+            ) : null}
+          </div>
+        )}
+
         {contentReady &&
           loadState.phase === 'ready' &&
-          (renderable.kind === 'text' || renderable.kind === 'code' || showSource) && (
+          showingCsvTable &&
+          csvTable && (
+            <div className="min-h-0 flex-1">
+              <SpreadsheetTable
+                rows={csvTable.rows}
+                totalRows={csvTable.totalRows}
+                totalColumns={csvTable.totalColumns}
+                truncatedRows={csvTable.truncatedRows}
+                truncatedColumns={csvTable.truncatedColumns}
+                headerMode="first-row"
+              />
+            </div>
+          )}
+
+        {contentReady &&
+          loadState.phase === 'ready' &&
+          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}
@@ -745,11 +880,20 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               )}
             >
               <div className="mx-auto max-w-5xl px-6 py-5">
-                <MarkdownRenderer
-                  workingDir={fileParentDir}
-                  content={loadState.content}
-                  emitSourceLines={initialLine != null}
-                />
+                <AttachmentCollectionContext.Provider value={null}>
+                  <ImageGalleryContext.Provider value={documentGalleryImages}>
+                    <ImageGalleryScopeContext.Provider value={filePath}>
+                      <MarkdownRenderer
+                        workingDir={fileParentDir}
+                        content={loadState.content}
+                        emitSourceLines={initialLine != null}
+                        remoteMediaOrigin={previewRemoteMediaOrigin}
+                        enableDocumentGallery
+                        gallerySection={filePath}
+                      />
+                    </ImageGalleryScopeContext.Provider>
+                  </ImageGalleryContext.Provider>
+                </AttachmentCollectionContext.Provider>
               </div>
             </div>
           )}

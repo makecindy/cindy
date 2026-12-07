@@ -95,6 +95,48 @@ export function flattenShadowCatalog(
  * `key\trule\t命中次数\t文案摘要`,见 auditEnglishCopy),
  * 只减不增:新增违规与已修好却仍挂着的条目都会失败。
  */
+/**
+ * 禁止译法判定（含 `exempt` 豁免与 `whenEn` 条件禁用），供各 catalog 的门禁与自测复用。
+ *
+ * 为什么单独导出：这套判定此前在三个地方各写一份（根门禁、本模块、主进程 Buddy 守卫），
+ * 只改一处就会漂移——`exempt` / `whenEn` 就是这样在第三份拷贝里整段丢掉的。
+ *
+ * `entries` 的 key 必须以 `desktop:` 这类命名空间开头，否则 glossary 里的 `exempt`
+ * 条目匹配不上。
+ */
+export function findForbiddenViolations(entries: readonly ShadowCatalogEntry[]): {
+  violations: string[];
+  notes: string[];
+} {
+  const violations: string[] = [];
+  const notes: string[] = [];
+  /** key → 英文源文案，供条件禁用按英文源判断。 */
+  const sourceByKey = new Map(
+    entries.filter((e) => e.locale === glossary.sourceLocale).map((e) => [e.key, e.value]),
+  );
+  for (const term of glossary.terms) {
+    const isExempt = makeExemptChecker(term.exempt);
+    for (const { locale, key, value } of entries) {
+      if (isExempt(key)) continue;
+      for (const entry of term.forbidden?.[locale] ?? []) {
+        const bad = typeof entry === 'string' ? entry : entry.text;
+        const whenEn = typeof entry === 'string' ? null : entry.whenEn;
+        if (!occursIn(stripNonProse(value), bad)) continue;
+        if (whenEn) {
+          // 复用共享匹配器：词边界与真实复数形态（Proxy → proxies）都由它统一处理。
+          const source = sourceByKey.get(key);
+          if (!source || !sourceMentions(stripNonProse(source), whenEn)) continue;
+        }
+        const line = `${locale} ${key}: 「${bad}」（${term.en}）— ${value}`;
+        // proposed 只提示不阻断，与根门禁的分级一致。
+        if (term.status === 'decided') violations.push(line);
+        else notes.push(line);
+      }
+    }
+  }
+  return { violations, notes };
+}
+
 export function describeShadowCatalogGlossary(
   title: string,
   entries: readonly ShadowCatalogEntry[],
@@ -104,11 +146,6 @@ export function describeShadowCatalogGlossary(
   /** 标点豁免:与根门禁同源,只作用于半角标点检查(不含省略号)。 */
   const isHalfWidthExempt = makeExemptChecker(glossary.punctuationExempt);
 
-  /** key → 英文源文案,供条件禁用按英文源判断。 */
-  const sourceByKey = new Map(
-    entries.filter((e) => e.locale === glossary.sourceLocale).map((e) => [e.key, e.value]),
-  );
-
   describe(title, () => {
     it('摊平后覆盖四种语言', () => {
       const locales = new Set(entries.map((e) => e.locale));
@@ -117,30 +154,7 @@ export function describeShadowCatalogGlossary(
     });
 
     it('不使用术语表的禁用译法', () => {
-      const violations: string[] = [];
-      const notes: string[] = [];
-      for (const term of glossary.terms) {
-        const isExempt = makeExemptChecker(term.exempt);
-        for (const { locale, key, value } of entries) {
-          if (isExempt(key)) continue;
-          for (const entry of term.forbidden?.[locale] ?? []) {
-            const bad = typeof entry === 'string' ? entry : entry.text;
-            const whenEn = typeof entry === 'string' ? null : entry.whenEn;
-            if (!occursIn(stripNonProse(value), bad)) continue;
-            if (whenEn) {
-              // 复用共享匹配器:词边界与真实复数形态(Proxy → proxies)都由它统一处理。
-              // 这里原先抄了一份正则,与根门禁各自演进早晚失配。
-              const source = sourceByKey.get(key);
-              if (!source || !sourceMentions(stripNonProse(source), whenEn)) continue;
-            }
-            const line = `${locale} ${key}: 「${bad}」（${term.en}）— ${value}`;
-            // proposed 只提示不阻断,与根门禁的分级一致:那些术语还没拍板,
-            // 但它们在本 catalog 的命中数同样该出现在讨论材料里。
-            if (term.status === 'decided') violations.push(line);
-            else notes.push(line);
-          }
-        }
-      }
+      const { violations, notes } = findForbiddenViolations(entries);
       if (notes.length > 0) console.warn(`[menu-glossary] 待裁决术语命中:\n${notes.join('\n')}`);
       expect(violations, `${surface}命中禁用译法:\n${violations.join('\n')}`).toEqual([]);
     });

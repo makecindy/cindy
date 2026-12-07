@@ -1,3 +1,4 @@
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
 /**
  * main/im/shared/botImConnectionRuntime.ts
@@ -10,7 +11,7 @@ import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
  *     不留半配置的记录。
  *   - 「移除」/ 伙伴被删: 归档这条连接的隐藏专线、释放运行时、清凭证、删记录。
  *   - 把 设置 → IM 机器人 那份个人 bot 移给伙伴走 botImPersonalAdoption.ts, 最后一步仍是
- *     这里的 addBotImConnection(带上原主人与群参与模式)。
+ *     这里的 addBotImConnection(带上原用户与群参与模式)。
  *
  * 传输层与编排器的具体装配由 im/index.ts 注入(configureBotImConnectionRuntime),
  * 这里不 import host.ts, 避免把 IM 子系统拽进单测收集期。
@@ -67,6 +68,7 @@ import {
 import { companionConnectionRouteKeyPrefix } from './imBotBindingRoute';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 import type { ImOrchestrator } from './orchestrator';
+import { readPersonalChannelChoice } from './personalChannelStore';
 
 const log = createLogger('im:bot-connections');
 
@@ -96,6 +98,8 @@ export interface BotImConnectionRuntimeDeps {
   settingsIdentity(): BotImSettingsIdentity;
   /** 这个机器人进过的群(群窗口表里出现过的 chat); 没有群参与模式的渠道返回空。 */
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
+  /** 设置页那份个人飞书机器人(通过「谁来回复」交给伙伴时供该伙伴主对话出站使用)。 */
+  personalFeishuIm?: () => FeishuIM | null;
 }
 
 interface LiveInstance {
@@ -361,10 +365,18 @@ export function getBotFeishuTransport(botId: string, ownerOpenId?: string): Feis
     if (ownerOpenId && owner !== ownerOpenId) continue;
     return im;
   }
+  // 设置 → IM 机器人 → 飞书 里通过「谁来回复」交给这位伙伴的个人飞书机器人。
+  if (readPersonalChannelChoice('feishu').companionBotId === botId) {
+    const im = deps?.personalFeishuIm?.() ?? null;
+    const owner = im?.getOwnerOpenId();
+    if (im && im.getStatus().kind === 'connected' && owner && (!ownerOpenId || owner === ownerOpenId)) {
+      return im;
+    }
+  }
   return null;
 }
 
-async function readBotProfileStatus(botId: string): Promise<string | null> {
+export async function readBotProfileStatus(botId: string): Promise<string | null> {
   const [row] = await getDbClient()
     .drizzle.select({ status: botProfiles.status })
     .from(botProfiles)
@@ -437,12 +449,17 @@ export interface BotImConnectionAddOptions {
    */
   adoptingSettingsBot?: boolean;
   /**
-   * 沿用已认定的主人: 企业微信 / 钉钉 / 飞书写进本连接, 不再等首个私聊者(TOFU)。
-   * Telegram / Discord 的主人本来就在 input 里。
+   * 沿用已绑定的用户: 企业微信 / 钉钉 / 飞书写进本连接, 不再等首个私聊者(TOFU)。
+   * Telegram / Discord 的用户本来就在 input 里。
    */
   ownerUserId?: string;
   /** Telegram 群参与模式(chatId → always), 建连前写进记录。 */
   groupActivation?: Record<string, 'always'>;
+  /**
+   * 排队等待期间可能失效(取消授权 / 切换服务): 轮到执行时先复核, 不满足就不建
+   * 记录、不碰凭证。传输层一旦启动就会处理入站消息, 事后删连接撤不掉这些副作用。
+   */
+  shouldProceed?: () => boolean;
   /**
    * 连上后这么久内转成 conflict(同一个 token 另有进程在轮询, 例如原来的网关还开着)
    * 就当没连上, 整条撤销。缺省不等。
@@ -537,6 +554,10 @@ async function addBotImConnectionNow(
   input: BotImConnectionAddInput,
   options: BotImConnectionAddOptions,
 ): Promise<BotImConnectionAddResult> {
+  assertDesktopImWritable(input.channel);
+  if (options.shouldProceed && !options.shouldProceed()) {
+    throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
+  }
   await assertBotImConnectionAddable(input, options);
 
   let record = await addBotImConnectionRecord({
@@ -571,6 +592,9 @@ async function addBotImConnectionNow(
     broadcastChanged();
     return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
   };
+
+  // 建记录 / 起实例之间还有 await: 交接凭证和启动连接前再复核一次。
+  if (options.shouldProceed && !options.shouldProceed()) return rollback('CANCELLED');
 
   const transport = live.transport;
   if (transport.kind !== input.channel) return rollback('channel mismatch');
@@ -616,7 +640,7 @@ async function addBotImConnectionNow(
         await transport.im.saveCredentials({ appKey: input.appKey, appSecret: input.appSecret });
         const status = transport.im.getStatus();
         if (status.kind === 'error' || status.kind === 'conflict') return rollback(describeStatusFailure(status));
-        // 换 AppKey 时 saveCredentials 会清主人, 所以沿用的主人在它之后写。
+        // 换 AppKey 时 saveCredentials 会清用户, 所以沿用的用户在它之后写。
         if (carriedOwner && !transport.im.presetOwnerUserId(carriedOwner)) return rollback('secret-unavailable');
         break;
       }
@@ -795,6 +819,7 @@ export async function setBotImConnectionGroupMode(
   chatId: string,
   mode: 'mention' | 'always',
 ): Promise<BotImConnectionGroupsPayload> {
+  assertDesktopImWritable(readBotImConnection(id)?.channel);
   const transport = instances.get(id)?.transport;
   const updated = await setBotImConnectionGroupActivation(id, chatId, mode, transport?.kind === 'imessage' ? transport.im.groupAuthorization(chatId) : null);
   if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -824,6 +849,7 @@ export async function setBotImDiscordChannelAccess(
   id: string,
   access: unknown,
 ): Promise<BotImDiscordChannelsPayload> {
+  assertDesktopImWritable('discord');
   const updated = await setBotImConnectionDiscordChannelAccess(id, access);
   if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
   const live = instances.get(id);
@@ -835,6 +861,7 @@ export async function setBotImDiscordChannelAccess(
 export async function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
   const record = readBotImConnection(id);
   if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  assertDesktopImWritable(record.channel);
   const live = instances.get(id);
   const deliveryDirectory = record.channel === 'imessage' ? directDeliveryDirectory(id) : undefined;
   // 先归档这条连接的全部隐藏专线, 再放掉它们的运行时。
@@ -862,7 +889,7 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
       log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
     }
     try {
-      // 解绑: 清命令菜单、通知主人、删凭证(传输层自己的那份)。
+      // 解绑: 清命令菜单、通知用户、删凭证(传输层自己的那份)。
       const transport = live.transport;
       if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
       else await transport.im.clearCredentials();
@@ -883,17 +910,21 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
 export async function setWechatCompanionBinding(
   botId: string | null,
   apply: (commit: () => void) => Promise<void>,
+  options?: { allowReassign?: boolean },
 ): Promise<void> {
+  const allowReassign = options?.allowReassign === true;
   const run = async () => {
     if (botId) {
       if (await readBotProfileStatus(botId) !== 'active') throw new Error('BOT_INACTIVE');
       const current = readWechatChannelSettings().companionBotId;
-      if (current && current !== botId) throw new Error('WECHAT_COMPANION_IN_USE');
+      if (!allowReassign && current && current !== botId) throw new Error('WECHAT_COMPANION_IN_USE');
     }
     await apply(() => { writeWechatCompanionBinding(botId); });
   };
   // Match deletion lock order: profile first, then the WeChat transport lifecycle.
-  await withBotProfileLocks(botId ? [botId] : [], run);
+  const current = allowReassign ? readWechatChannelSettings().companionBotId : undefined;
+  const lockIds = [...new Set([botId, current].filter((id): id is string => Boolean(id)))].sort();
+  await withBotProfileLocks(lockIds, run);
 }
 
 /** 伙伴被删除 / 归档时带走它的全部连接。 */

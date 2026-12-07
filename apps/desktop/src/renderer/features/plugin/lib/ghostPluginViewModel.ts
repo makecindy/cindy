@@ -6,11 +6,13 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
+import { getPluginToolUi } from '@cindy/plugin-protocol';
 import {
   ghostContentKeys,
   ghostFallbackDisplayAuthor,
   ghostPermissionItems,
   type GhostInstallApproval,
+  type GhostManifest,
   type GhostPermissionItem,
   type GhostTrustInfo,
   type GhostToolDecl,
@@ -343,6 +345,11 @@ export function toGhostPluginListItem(
   };
 }
 
+export function pluginDetailTools(manifest: GhostManifest): GhostToolDecl[] {
+  const pageTools = getPluginToolUi(manifest)?.tools;
+  return (manifest.tools ?? []).filter(tool => pageTools?.[tool.name]?.visibility?.includes('model') !== false);
+}
+
 /**
  * 详情页复用列表 adapter 的基础字段,再补充 manifest 明确声明的权限与工具。
  * 权限与详情卡共用 shared/ghost.ts 的纯推导函数,不在 renderer 复制规则。
@@ -363,7 +370,7 @@ export function toGhostPluginDetail(
       ? null : presentation ? presentation.author : ghostFallbackDisplayAuthor(ghost),
     contents: ghostContentKeys(manifest),
     permissions: ghostPermissionItems(manifest),
-    tools: manifest.tools ?? [],
+    tools: pluginDetailTools(manifest),
     hasSettingsUi: Boolean(manifest.settingsHtml),
     hasTaskPreferences:
       manifest.showTaskPreferences !== false &&

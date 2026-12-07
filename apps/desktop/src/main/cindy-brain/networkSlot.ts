@@ -27,11 +27,12 @@ import { randomUUID } from 'node:crypto';
 import type { Agent } from 'node:http';
 import { ghostNetworkTransportRejection } from './networkOriginPolicy.js';
 import { HostNetworkConnections } from './networkConnections.js';
+import { parseGithubSsoHeader } from '../git-context/githubSso.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
 
 import { sniffMediaMime, additionalMp3BytesNeeded } from '../cindy-media/sniffMediaMime.js';
 import { classifyFetchNetworkFailure, fetchTimeoutFailure } from './fetchFailure.js';
-import { canUseGithubHostCredentials } from './GhostManager.js';
+import { canUseGithubHostCredentials, canUseGitlabHostCredentials } from './GhostManager.js';
 import {
   applyMcpAppsManualHeaders,
   pluginDeclaresMcpAppsUi,
@@ -123,6 +124,8 @@ export interface NetworkSlotDeps {
   resolveSavedCredential?(instanceKey: string, secretKey: string): { value: string; assertCurrent(): void } | null;
   /** source:'gh-cli' 的宿主 GitHub CLI 登录 token；不可用返回 null。 */
   readGhCliToken?: () => Promise<string | null>;
+  /** 失效宿主 GitHub CLI token 缓存（401 或 SAML SSO 403 时触发，避免外部 gh auth refresh 后滞留旧缓存）。 */
+  invalidateGhCliToken?: () => void;
   /** Same approved gh-cli declaration; injected only into GitHub API requests. */
   readGithubAppToken?: () => Promise<string | null>;
   /**
@@ -253,8 +256,14 @@ export interface NetworkSlotDeps {
    * 未注入时连接声明形同虚设(动态地址不放行),fail-closed。
    */
   connections?: {
-    hostsFor(instanceKey: string): string[];
-    tokenFor(instanceKey: string, hostname: string): { value: string; header: string; format: string } | null;
+    hostsFor(instanceKey: string): string[] | Promise<string[]>;
+    tokenFor(
+      instanceKey: string,
+      hostname: string,
+    ):
+      | { value: string; header: string; format: string; hostManaged?: boolean }
+      | null
+      | Promise<{ value: string; header: string; format: string; hostManaged?: boolean } | null>;
   };
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -314,6 +323,7 @@ function parseRequestHeaders(raw: unknown): { headers: Record<string, string> } 
 const RESPONSE_HEADER_WHITELIST = [
   'content-type', 'content-length', 'cache-control', 'etag', 'last-modified', 'retry-after',
   'mcp-session-id',
+  'x-github-sso', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'x-ratelimit-resource',
 ];
 
 /** 文本形态:content-type 命中这些形状才把 body 透传回沙箱。 */
@@ -1231,10 +1241,30 @@ export class GhostNetworkSlot {
     if (ghCliSecrets.length > 0 && !canUseGithubHostCredentials(ghost)) {
       return { ok: false, message: '本插件尚未批准或安装身份待确认，已阻断 gh-cli 凭证请求' };
     }
+    const glabCliConnections = connectionDecls.filter((conn) => conn.source === 'glab-cli');
+    if (glabCliConnections.length > 0 && !canUseGitlabHostCredentials(ghost)) {
+      return { ok: false, message: '本插件尚未批准或安装身份待确认，已阻断 glab-cli 凭证请求' };
+    }
+    // 在首个 await 前捕获插件实例与当前账号守卫；若读取连接地址途中插件更新、卸载或切换账号，
+    // 立即中止，绝不以新实例或新账号的凭证代发旧请求。
+    const hostGuard = this.captureGuard(instanceKey);
+    const assertPreFlightValid = () => {
+      hostGuard();
+      nodeAuth?.assertCurrent();
+    };
     // 连接地址每单现读快照(用户在设置页增删地址下一单即生效);本单内含
     // 重定向逐跳都用同一份快照,避免跳转中途清单变化产生放行摇摆。
-    const connectionHosts =
-      connectionDecls.length > 0 ? (this.deps.connections?.hostsFor(instanceKey) ?? []) : [];
+    let connectionHosts: readonly string[] = [];
+    try {
+      assertPreFlightValid();
+      if (connectionDecls.length > 0) {
+        connectionHosts = await (this.deps.connections?.hostsFor(instanceKey) ?? []);
+        assertPreFlightValid();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, message: `请求失败:${message}` };
+    }
     // 自主调用仍只能访问 manifest 声明的地址。Agent 在途调用已经
     // 通过外层 ghost_call 的 Cindy 授权，因此可以访问未预声明的普通
     // 地址；但只有真正命中 manifest 详单的 host 才可获得 Host 托管凭证。
@@ -1285,7 +1315,6 @@ export class GhostNetworkSlot {
     const hasTransfer = !!upload || asMode === 'library';
     const guardedFetchReleases: Array<() => Promise<void>> = [];
     try {
-      const hostGuard = this.captureGuard(instanceKey);
       const credentialGuards: Array<() => void> = [];
       const assertStillValid = () => { hostGuard(); nodeAuth?.assertCurrent(); for (const guard of credentialGuards) guard(); };
       assertStillValid();
@@ -1295,6 +1324,7 @@ export class GhostNetworkSlot {
       assertStillValid();
       if (inject0.error) return { ok: false, message: inject0.error };
       let usedExchange = inject0.usedExchange;
+      let ghCliInjectedToken = inject0.ghCliToken;
       const oauthInjected = new Map(inject0.oauthInjected);
       const connectionInjected = new Map(inject0.connectionInjected);
       let initialConnectionInjected = new Map(inject0.connectionInjected);
@@ -1367,7 +1397,9 @@ export class GhostNetworkSlot {
             credentialGuards,
             asMode === 'stream',
           );
+          assertStillValid();
           if (reInject.error) return { ok: false, message: reInject.error };
+          ghCliInjectedToken = reInject.ghCliToken;
           initialConnectionInjected = new Map(reInject.connectionInjected);
           for (const [k, v] of reInject.oauthInjected) oauthInjected.set(k, v);
           for (const [k, v] of reInject.connectionInjected) connectionInjected.set(k, v);
@@ -1379,9 +1411,11 @@ export class GhostNetworkSlot {
         let currentBody = body;
         let bodyDropped = false;
         let responseConnectionInjected = new Map(initialConnectionInjected);
+        let responseGhCliToken = ghCliInjectedToken;
         let responseMethod = currentMethod;
         response = null;
         let currentConnectionInjected = initialConnectionInjected;
+        let currentGhCliToken = ghCliInjectedToken;
         for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
           assertStillValid();
           const transportError = ghostNetworkTransportRejection(currentUrl);
@@ -1404,8 +1438,10 @@ export class GhostNetworkSlot {
               credentialGuards,
               asMode === 'stream',
             );
+            assertStillValid();
             if (hopInject.error) return { ok: false, message: hopInject.error };
             currentConnectionInjected = hopInject.connectionInjected;
+            currentGhCliToken = hopInject.ghCliToken;
             usedExchange ||= hopInject.usedExchange;
             for (const [k, v] of hopInject.oauthInjected) oauthInjected.set(k, v);
             for (const [k, v] of hopInject.connectionInjected) connectionInjected.set(k, v);
@@ -1475,6 +1511,7 @@ export class GhostNetworkSlot {
           }
           assertStillValid();
           responseConnectionInjected = currentConnectionInjected;
+          responseGhCliToken = currentGhCliToken;
           responseMethod = currentMethod;
           if (![301, 302, 303, 307, 308].includes(response.status)) break;
           if (nodeAuth) { await response.body?.cancel(); return { ok: false, message: 'NODE_AUTH_REDIRECT_BLOCKED' }; }
@@ -1505,6 +1542,35 @@ export class GhostNetworkSlot {
           currentUrl = nextUrl;
         }
         if (!response) break;
+        const parsedGithubSso =
+          response.status === 403 ? parseGithubSsoHeader(response.headers.get('x-github-sso')) : null;
+        const ghCliRejected =
+          responseGhCliToken !== null
+          && (response.status === 401 || parsedGithubSso?.kind === 'required');
+        if (ghCliRejected) {
+          this.deps.invalidateGhCliToken?.();
+          if (
+            attempt === 0
+            && CONNECTION_RETRYABLE_METHODS.has(responseMethod)
+            && CONNECTION_RETRYABLE_METHODS.has(originalRequestMethod)
+          ) {
+            const freshGhToken = (await this.deps.readGhCliToken?.().catch(() => null))?.trim() || null;
+            if (freshGhToken && freshGhToken !== responseGhCliToken) {
+              try {
+                await (response as { body?: ReadableStream<Uint8Array> | null }).body?.cancel();
+              } catch {
+                /* 丢弃失败不影响重试 */
+              }
+              this.deps.log?.info('ghost fetch-request gh-cli token refreshed → retry', {
+                ghostId: instanceKey,
+                callId,
+                status: response.status,
+                host: url.hostname,
+              });
+              continue;
+            }
+          }
+        }
         if (
           response.status === 401
           && responseConnectionInjected.size > 0
@@ -1857,6 +1923,8 @@ export class GhostNetworkSlot {
       string,
       { membershipId: string; audience: string; hostname: string }
     >;
+    /** 本次通过 source:'gh-cli' 注入的本机 gh token（仅用于 401/SAML-403 缓存失效比对，不写日志）。 */
+    ghCliToken: string | null;
   }> {
     const hostname = target.hostname;
     const defaultTls = target.protocol === 'https:' && target.port === '';
@@ -1870,8 +1938,10 @@ export class GhostNetworkSlot {
     }
     for (const decl of connectionDecls) {
       deleteHeaderVariants(headers, decl.inject.header);
+      if (decl.source === 'glab-cli') deleteHeaderVariants(headers, 'Authorization');
     }
     let usedExchange = false;
+    let ghCliToken: string | null = null;
     const oauthInjected = new Map<string, string>();
     const connectionInjected = new Map<
       string,
@@ -1883,14 +1953,15 @@ export class GhostNetworkSlot {
       // New origins can carry explicitly scoped user keys, never widen Host identity tokens.
       if (!defaultTls && secret.source !== undefined && secret.source !== 'user') continue;
       if (target.protocol !== 'https:' && target.protocol !== 'wss:') {
-        return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected };
+        return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
       const resolved = await this.resolveSecretValue(instanceKey, secret, hostname, authAccount, retainDirectCredential);
       if ('error' in resolved) {
-        return { error: resolved.error, usedExchange, oauthInjected, connectionInjected };
+        return { error: resolved.error, usedExchange, oauthInjected, connectionInjected, ghCliToken };
       }
       if (resolved.assertCurrent) { resolved.assertCurrent(); credentialGuards.push(resolved.assertCurrent); }
       if (secret.exchange !== undefined) usedExchange = true;
+      if (resolved.ghCliToken !== undefined) ghCliToken = resolved.ghCliToken;
       if (resolved.oauthAccountId !== undefined) oauthInjected.set(secret.key, resolved.oauthAccountId);
       if (resolved.connectionTokenKey !== undefined) {
         connectionInjected.set(secret.key, resolved.connectionTokenKey);
@@ -1904,36 +1975,37 @@ export class GhostNetworkSlot {
     // 与 secrets 同款快速失败,不发一个注定 401 的请求。
     const connections = this.deps.connections;
     if (defaultTls && connectionDecls.length > 0 && connections) {
-      const connHosts = connections.hostsFor(instanceKey);
+      const connHosts = await connections.hostsFor(instanceKey);
       if (connHosts.includes(hostname)) {
-        const tok = connections.tokenFor(instanceKey, hostname);
+        const tok = await connections.tokenFor(instanceKey, hostname);
         if (!tok) {
           return {
             error: `连接地址 ${hostname} 的凭证读取失败——请到主界面侧边栏「插件」的本插件详情页重新添加该连接`,
             usedExchange,
             oauthInjected,
             connectionInjected,
+            ghCliToken,
           };
         }
         deleteHeaderVariants(headers, tok.header);
         headers[tok.header] = tok.format.replace('{value}', () => tok.value);
-        if (retainDirectCredential) {
+        if (retainDirectCredential && !tok.hostManaged) {
           const { value, header, format } = tok;
           credentialGuards.push(() => {
             const current = connections.tokenFor(instanceKey, hostname);
-            if (!current || current.value !== value || current.header !== header || current.format !== format) {
+            if (!current || current instanceof Promise || current.hostManaged || current.value !== value || current.header !== header || current.format !== format) {
               throw new Error('CREDENTIAL_CHANGED');
             }
           });
         }
       }
     }
-    return { error: null, usedExchange, oauthInjected, connectionInjected };
+    return { error: null, usedExchange, oauthInjected, connectionInjected, ghCliToken };
   }
 
   /**
    * 解析一条凭证的注入值:无 exchange 声明 = 保险库原始值(source:'login-email'
-   * 则是登录邮箱;source:'gh-cli' 先取本机 gh 登录 token,再回落同 key 的 PAT);
+   * 则是登录邮箱;source:'gh-cli' 先取本机 gh 登录 token,再回落 GitHub App 令牌与同 key 的备用 PAT);
    * 有 exchange = 换来的令牌(缓存命中直接用;用户改了 key /
    * 换了登录账号或缓存过期则重换,单飞去重——交换缓存按 sourceValue 失配重换,
    * 登录邮箱变更天然生效)。
@@ -1949,6 +2021,7 @@ export class GhostNetworkSlot {
         oauthAccountId?: string;
         assertCurrent?(): void;
         connectionTokenKey?: { membershipId: string; audience: string; hostname: string };
+        ghCliToken?: string;
       }
     | { error: string }
   > {
@@ -1961,16 +2034,25 @@ export class GhostNetworkSlot {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-      if (ghToken && ghToken.trim().length > 0) return { value: ghToken.trim() };
-      const fallback = this.deps.readSecret(instanceKey, secret.key);
-      if (fallback && fallback.length > 0) return { value: fallback, assertCurrent: retainDirectCredential ? () => {
-        if (this.deps.readSecret(instanceKey, secret.key) !== fallback) throw new Error('CREDENTIAL_CHANGED');
-      } : undefined };
+      if (ghToken && ghToken.trim().length > 0) {
+        const trimmed = ghToken.trim();
+        return { value: trimmed, ghCliToken: trimmed };
+      }
+      let appAuthFailed = false;
       if (hostname === 'api.github.com') {
         try {
           const appToken = await this.deps.readGithubAppToken?.();
           if (appToken) return { value: appToken };
-        } catch { return { error: 'GitHub 授权暂时不可用，请在 GitHub 插件详情页检查连接状态' }; }
+        } catch {
+          appAuthFailed = true;
+        }
+      }
+      const fallback = this.deps.readSecret(instanceKey, secret.key);
+      if (fallback && fallback.length > 0) return { value: fallback, assertCurrent: retainDirectCredential ? () => {
+        if (this.deps.readSecret(instanceKey, secret.key) !== fallback) throw new Error('CREDENTIAL_CHANGED');
+      } : undefined };
+      if (appAuthFailed) {
+        return { error: 'GitHub 授权暂时不可用，请在 GitHub 插件详情页检查连接状态' };
       }
       return {
         error: `凭证「${secret.label}」不可用；请在 GitHub 插件详情页连接账号，也可运行 gh auth login 或配置备用 Personal Access Token`,

@@ -1,5 +1,6 @@
 import { advanceSessionRewindGeneration, withSendToSessionLock } from '../sendToSessionLock';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as crypto from 'node:crypto';
 import type { GhostSetupAssessment, InstalledGhost } from '../../../shared/ghost';
 import type { BotAuthorizationCard } from '../../../shared/botAuthorization';
 import type { initBotAuthorizationService } from '../botAuthorizationService';
@@ -19,6 +20,7 @@ const state = vi.hoisted(() => ({
   execute: vi.fn(async () => ({ ok: true })),
   addImConnection: vi.fn<(input: unknown) => Promise<unknown>>(async () => ({})),
 }));
+vi.mock('node:crypto', { spy: true });
 vi.mock('electron', () => ({ shell: { openExternal: vi.fn() } }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
@@ -319,6 +321,13 @@ describe('authorization Host live plugin policy', () => {
     const imTarget = { kind: 'host' as const, id: 'im-telegram' as const };
     const saved: string[] = [];
     let resumed: BotAuthorizationCard[] = [];
+    beforeEach(() => {
+      // Full-message privacy checks must not mistake incidental metadata for OWNER.
+      // CI hit createdAt=1796166424242; UUIDs can contain the same digits too.
+      vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+      vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000003');
+    });
+    afterEach(() => vi.restoreAllMocks());
     const fill = async (service: ReturnType<typeof initializeBotAuthorizationHost>, key: string, value: string) => {
       const card = state.persistedCard!;
       const step = card.snapshot.steps.find(s => s.action?.id === `im-telegram:${key}`)!;

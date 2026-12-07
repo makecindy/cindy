@@ -15,7 +15,7 @@ export interface AsyncJsonSettings<T> {
   read(): Promise<T>;
   /** Reads the current value, lets `change` compute the next one and replaces the file. */
   update<R>(change: (current: T) => { next: T; result: R }): Promise<R>;
-  reset(): Promise<void>;
+  reset(assertCurrent?: () => void, validateCurrent?: (value: T) => void): Promise<void>;
 }
 
 // Windows can refuse a rename while another process briefly holds the target open.
@@ -78,6 +78,15 @@ export function createAsyncJsonSettings<T>(options: {
       await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`);
       return result;
     }),
-    reset: () => inOrder(() => fs.rm(options.filePath(), { force: true })),
+    reset: (assertCurrent, validateCurrent) => inOrder(async () => {
+      assertCurrent?.();
+      const file = options.filePath();
+      if (validateCurrent) {
+        const current = await load(file);
+        assertCurrent?.();
+        validateCurrent(current);
+      }
+      await fs.rm(file, { force: true });
+    }),
   };
 }

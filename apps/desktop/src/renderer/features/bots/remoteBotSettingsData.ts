@@ -11,6 +11,7 @@ import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../sha
 
 export type SettingsValues = Record<string, string | boolean>;
 export interface SettingsPanel {
+  creationModelAvailable?: boolean;
   invitationAvailable?: boolean;
   dismissAction?: RemoteActionDescriptor;
   id: string;
@@ -173,9 +174,12 @@ export function parseRemoteBotSettings(
     panels.push({
       id: block.id,
       title: isText(block.title) ? block.title : (action?.label ?? block.id),
-      text: block.fallbackMarkdown,
+      text: block.id === 'project-automations' && string(data.plainText, 64_000)
+        ? data.plainText : block.fallbackMarkdown,
       action,
       values,
+      ...(ref.id === 'create' && block.id === 'create' && typeof data.creationModelChain === 'string'
+        ? { creationModelAvailable: readRemoteBotModelChain(data.creationModelChain).length > 0 } : {}),
       // Normalized like the local config: bad entries dropped, sizes bounded.
       ...(block.id === 'models' && data.modelGroups !== undefined
         ? { modelGroups: normalizeModelGroupsConfig(data.modelGroups) } : {}),

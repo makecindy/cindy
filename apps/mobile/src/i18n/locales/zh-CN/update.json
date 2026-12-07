@@ -4,9 +4,12 @@
   "openInstallFailedTitle": "无法打开安装链接",
   "openInstallFailedBody": "请手动复制安装地址在 Safari 中打开。",
   "bundleAvailableBody": "发现新版本，需要下载安装整包更新。",
+  "testFlightAvailableBody": "发现新的 TestFlight 测试版本（{{version}}），请前往 TestFlight 更新。",
   "releaseNotes": "\n更新内容：\n{{notes}}",
   "forcedTitle": "需要更新",
   "goUpdate": "去更新",
+  "openTestFlight": "前往 TestFlight",
+  "openAppStore": "前往 App Store",
   "newVersionTitle": "发现新版本",
   "later": "稍后",
   "upToDateTitle": "已是最新版本",
@@ -36,5 +39,17 @@
     "cancel": "取消更新",
     "browser": "改用浏览器下载",
     "browserFailed": "无法打开下载链接，请稍后重试。"
+  },
+  "notice": {
+    "updatedTitle": "已更新至新版",
+    "changelogTitle": "更新日志",
+    "gotIt": "知道了",
+    "expand": "展开",
+    "collapse": "收起",
+    "loading": "正在加载更新日志…",
+    "empty": "暂无更新日志",
+    "loadFailedTitle": "无法加载更新日志",
+    "loadFailedBody": "请检查网络后重试。",
+    "retry": "重试"
   }
 }

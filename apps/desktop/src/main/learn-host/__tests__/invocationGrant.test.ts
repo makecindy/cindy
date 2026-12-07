@@ -148,6 +148,107 @@ describe('Learn invocation grant', () => {
     }
   });
 
+  // #14654 (unit): Codex /learn must tolerate unrelated Skill errors, disabled custom
+  // learn shadows, and duplicate symlink aliases pointing to the built-in learn file,
+  // while still failing closed on learn-scoped/unscoped errors or active shadows.
+  // Minimal input: codex session with symlinked built-in learn aliases + unrelated error.
+  it('captures the trusted built-in Skill for Codex /learn despite duplicate aliases, disabled shadows, and unrelated Skill errors', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-invocation-capture-codex-'));
+    try {
+      const builtInDir = path.join(root, 'learn');
+      const skillFile = path.join(builtInDir, 'SKILL.md');
+      const customDir = path.join(root, 'custom-learn');
+      const customLearnFile = path.join(customDir, 'SKILL.md');
+      const aliasDir1 = path.join(root, 'codex-skills', 'cindy-cindy%3Alearn');
+      const aliasDir2 = path.join(root, 'codex-skills', 'xdt-agents', 'learn');
+      await fs.mkdir(builtInDir, { recursive: true });
+      await fs.mkdir(customDir, { recursive: true });
+      await fs.mkdir(path.dirname(aliasDir2), { recursive: true });
+      await fs.writeFile(skillFile, '---\nname: learn\n---\nLearn.\n');
+      await fs.writeFile(customLearnFile, '---\nname: learn\n---\nCustom.\n');
+      const symlinkType = process.platform === 'win32' ? 'junction' : 'dir';
+      await fs.symlink(builtInDir, aliasDir1, symlinkType);
+      await fs.symlink(builtInDir, aliasDir2, symlinkType);
+
+      const session = {
+        id: 'session-codex',
+        instanceId: 'instance-codex',
+        agentKind: 'codex' as const,
+        workDir: root,
+        remoteHostId: null,
+      };
+      const builtInEntry1: AgentSkillCommand = {
+        kind: 'agent-skill',
+        name: 'learn',
+        source: 'skill',
+        path: path.join(aliasDir1, 'SKILL.md'),
+        enabled: true,
+      };
+      const builtInEntry2: AgentSkillCommand = {
+        kind: 'agent-skill',
+        name: 'learn',
+        source: 'skill',
+        path: path.join(aliasDir2, 'SKILL.md'),
+        enabled: true,
+      };
+      let listing: {
+        skills: AgentSkillCommand[];
+        errors?: Array<{ path?: string; message: string }>;
+      } = {
+        skills: [
+          builtInEntry1,
+          builtInEntry2,
+          {
+            kind: 'agent-skill',
+            name: 'learn',
+            source: 'skill',
+            path: customLearnFile,
+            enabled: false,
+          },
+        ],
+        errors: [
+          {
+            path: path.join(root, 'unrelated-broken-skill', 'SKILL.md'),
+            message: 'invalid frontmatter',
+          },
+        ],
+      };
+      const capture = createCindyLearnInvocationCapture({
+        getSession: () => session,
+        builtInSkillDescriptors: () => [{ name: 'learn', absolutePath: builtInDir, nativeClaudePath: builtInDir }],
+        isSkillEnabled: () => true,
+        canGrantUnqualifiedClaudeInvocation: async () => true,
+        listSkills: async () => listing,
+      });
+
+      const command = '/learn hub:market:proactive-self-improving-agent';
+      await expect(capture(session, command, command)).resolves.toEqual({
+        version: 1,
+        sessionInstanceId: session.instanceId,
+        resolvedSkillPath: await fs.realpath(skillFile),
+      });
+
+      // Blocking errors and colliding/disabled built-in candidates must still fail closed.
+      for (const blockedListing of [
+        { skills: [builtInEntry1], errors: [{ message: 'skills/list failed' }] },
+        { skills: [builtInEntry1], errors: [{ path: root, message: 'EACCES' }] },
+        { skills: [builtInEntry1], errors: [{ path: path.join(root, 'learn', 'SKILL.md'), message: 'bad yaml' }] },
+        {
+          skills: [
+            builtInEntry1,
+            { kind: 'agent-skill' as const, name: 'learn', source: 'skill' as const, path: customLearnFile, enabled: true },
+          ],
+        },
+        { skills: [{ ...builtInEntry1, enabled: false }] },
+      ]) {
+        listing = blockedListing;
+        await expect(capture(session, command, command)).resolves.toBeNull();
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not attest a Bot-owned /learn alias using the global skill catalog', async () => {
     const sqlite = createInvocationDb();
     sqlite.prepare('INSERT INTO bot_session_links(session_id) VALUES (?)').run('bot-session');
@@ -385,6 +486,66 @@ describe('Learn invocation grant', () => {
     }, 'instance-1')).resolves.toMatchObject({
       ok: false,
       errorCode: 'USER_REQUEST_REQUIRED',
+    });
+  });
+
+  // #14654 (unit): surface distinct failure hints when /learn authorization fails so
+  // users/models do not receive the misleading "invoke /learn directly" prompt.
+  it('returns specific rejection hints for missing grant, instance mismatch, argument mismatch, and non-/learn messages', async () => {
+    const command = '/learn hub:market:proactive-self-improving-agent';
+    const request = {
+      callerSessionId: 'session-1',
+      input: '',
+      sourceKind: 'hub' as const,
+      hubSlug: 'proactive-self-improving-agent',
+      hubCatalogScope: 'market' as const,
+    };
+
+    const missingGrantResult = await createPersistentConsumer(async () => ({
+      messageId: 'message-1',
+      text: command,
+      grant: null,
+    }))(request);
+    expect(missingGrantResult).toMatchObject({ ok: false, errorCode: 'USER_REQUEST_REQUIRED' });
+    if (!missingGrantResult.ok) {
+      expect(missingGrantResult.message).not.toBe('Start Learn by invoking /learn directly in the current task.');
+      expect(missingGrantResult.message).toMatch(/grant was not generated/i);
+    }
+
+    const instanceMismatchResult = await createPersistentConsumer(async () => ({
+      messageId: 'message-1',
+      text: command,
+      grant: grant('old-instance'),
+    }))(request);
+    expect(instanceMismatchResult).toMatchObject({ ok: false, errorCode: 'USER_REQUEST_REQUIRED' });
+    if (!instanceMismatchResult.ok) {
+      expect(instanceMismatchResult.message).not.toBe('Start Learn by invoking /learn directly in the current task.');
+      expect(instanceMismatchResult.message).toMatch(/different task session instance/i);
+    }
+
+    const argumentMismatchResult = await createPersistentConsumer(async () => ({
+      messageId: 'message-1',
+      text: command,
+    }))({
+      callerSessionId: 'session-1',
+      input: 'something else',
+      sourceKind: 'freetext',
+    });
+    expect(argumentMismatchResult).toMatchObject({ ok: false, errorCode: 'USER_REQUEST_REQUIRED' });
+    if (!argumentMismatchResult.ok) {
+      expect(argumentMismatchResult.message).not.toBe('Start Learn by invoking /learn directly in the current task.');
+      expect(argumentMismatchResult.message).toMatch(/do not match.*\/learn/i);
+    }
+
+    const nonLearnResult = await createPersistentConsumer(async () => ({
+      messageId: 'message-1',
+      text: 'plain user prompt',
+      grant: null,
+    }))(request);
+    expect(nonLearnResult).toEqual({
+      ok: false,
+      errorCode: 'USER_REQUEST_REQUIRED',
+      message: 'Start Learn by invoking /learn directly in the current task.',
     });
   });
 });

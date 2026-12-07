@@ -51,7 +51,112 @@ function call(source: string, start: string): string {
   return source.slice(at, end).replace(/\/\/[^\n]*/g, '').replace(/\s+/g, '').replace(/,([)\]}])/g, '$1');
 }
 
+function unwrapExpression(node: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)) node = node.expression;
+  return node;
+}
+
+function staticPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
+  if (!ts.isComputedPropertyName(name)) return null;
+  const key = unwrapExpression(name.expression);
+  return ts.isStringLiteral(key) || ts.isNumericLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) ? key.text : null;
+}
+
+function mayWriteProperty(prop: ts.ObjectLiteralElementLike, name: string): boolean {
+  if (ts.isSpreadAssignment(prop)) {
+    const source = unwrapExpression(prop.expression);
+    return !ts.isObjectLiteralExpression(source) || source.properties.some(entry => mayWriteProperty(entry, name));
+  }
+  const key = prop.name && staticPropertyName(prop.name);
+  return key == null || key === name;
+}
+
+/**
+ * Why main.ts does not hand the Host IPC route the reply-scope registry built with the assembly
+ * context the manifest families get, or null when it does. Compares AST nodes: local constants are
+ * followed and imports may be aliased, so formatting and extraction do not matter.
+ */
+function replyScopeWiringProblem(source: string): string | null {
+  const tree = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
+  const imported = (module: string, name: string) => {
+    for (const statement of tree.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)
+        || statement.moduleSpecifier.text !== module) continue;
+      const bindings = statement.importClause?.namedBindings;
+      const element = bindings && ts.isNamedImports(bindings)
+        ? bindings.elements.find(item => (item.propertyName ?? item.name).text === name) : undefined;
+      if (element) return element.name.text;
+    }
+    return null;
+  };
+  const constants = new Map<string, ts.Expression>();
+  const calls: ts.CallExpression[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+      && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)) {
+      constants.set(node.name.text, node.initializer);
+    }
+    if (ts.isCallExpression(node)) calls.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  const resolve = (node: ts.Expression): ts.Expression => {
+    for (const seen = new Set<string>(); ;) {
+      node = unwrapExpression(node);
+      if (ts.isIdentifier(node) && constants.has(node.text) && !seen.has(node.text)) {
+        seen.add(node.text);
+        node = constants.get(node.text)!;
+      } else return node;
+    }
+  };
+  const callTo = (node: ts.Expression, name: string | null): node is ts.CallExpression =>
+    !!name && ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
+  const registry = imported('./assembly/manifest.js', 'createHostReplyScopes');
+  const context = imported('./assembly/context.js', 'createHostAssemblyContext');
+  const routes = calls.filter(call => callTo(call, 'createSkillhubHostIpcRoute'));
+  if (routes.length !== 1) return `expected one Host IPC route, found ${routes.length}`;
+  const deps = routes[0].arguments[0] && resolve(routes[0].arguments[0]);
+  if (!deps || !ts.isObjectLiteralExpression(deps)) return 'the route deps are not an object literal';
+  const property = (name: string) => deps.properties.filter(prop => prop.name && staticPropertyName(prop.name) === name);
+  const scopes = property('captureReplyScope');
+  if (scopes.length !== 1) return `expected one captureReplyScope, found ${scopes.length}`;
+  const [scopeProp] = scopes;
+  const scope = ts.isShorthandPropertyAssignment(scopeProp) ? resolve(scopeProp.name)
+    : ts.isPropertyAssignment(scopeProp) ? resolve(scopeProp.initializer) : null;
+  if (!scope || !callTo(scope, registry) || scope.arguments.length !== 1) {
+    return 'captureReplyScope is not createHostReplyScopes(<assembly context>) alone';
+  }
+  if (deps.properties.slice(deps.properties.indexOf(scopeProp) + 1).some(prop => mayWriteProperty(prop, 'captureReplyScope'))) {
+    return 'a later route dependency may override captureReplyScope';
+  }
+  const [bindings] = property('bindings');
+  const bindingsCall = bindings && ts.isPropertyAssignment(bindings) ? resolve(bindings.initializer) : null;
+  if (!bindingsCall || !callTo(bindingsCall, 'createHostIpcBindings') || bindingsCall.arguments.length !== 2) {
+    return 'the route bindings do not receive the assembly context';
+  }
+  const ctx = resolve(scope.arguments[0]);
+  if (ctx !== resolve(bindingsCall.arguments[1])) return 'the reply scopes use another context than the manifest families';
+  if (!callTo(ctx, context)) return 'the assembly context is not built by createHostAssemblyContext';
+  return null;
+}
+
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:createHostProfileHoldInput(');
+    const holdInput = between(read(path.join(hostAgent, 'profile-coexistence.ts')),
+      'export function createHostProfileHoldInput(', 'export function createHostProfileCoexistenceMonitor(');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.doesNotMatch(holdInput, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {
@@ -84,6 +189,7 @@ describe('Host main.ts wiring', () => {
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(logoutBoundary > 0);
+    assert.ok(logout.indexOf('await beginHostOwnerHandoff()') > 0 && logout.indexOf('await beginHostOwnerHandoff()') < logoutBoundary);
     for (const teardown of ['disposeOwnerRuntime', 'logoutHostSession(', 'withCrossProcessLock(']) {
       assert.ok(logout.indexOf(teardown) > logoutBoundary, `${teardown} runs inside the logout boundary`);
     }
@@ -92,15 +198,17 @@ describe('Host main.ts wiring', () => {
     const invalidate = main.slice(main.indexOf('function invalidateHostSession('), main.indexOf('const serverApi = '));
     const invalidateBoundary = invalidate.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(invalidateBoundary > 0);
-    for (const teardown of ['beginAppSessionBoundary()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
+    for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
     const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting()', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
+    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
       assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
     }
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
     const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
@@ -116,7 +224,7 @@ describe('Host main.ts wiring', () => {
 
   // 规则：Host 建的每个 Cindy 账号客户端都经 hostAuthFetch（出口代理）。失效后果：账号请求绕过出口代理。
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
       assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
@@ -127,15 +235,18 @@ describe('Host main.ts wiring', () => {
   });
 
   // 规则：Host 进程启动时在 macOS 上读静态系统代理设置（放行表第 28 行 28b）：main.ts 在分发命令之前调一次
-  // startHostSystemProxySettings（登录命令也走出口代理），它只在 darwin 上接 scutil 读取，scutil 写死绝对路径。
+  // startHostSystemProxySettings（登录和 Pi 检查／安装命令也走出口代理），它只在 darwin 上接 scutil 读取，
+  // scutil 写死绝对路径。Serve 先提供本地健康检查，再等待预热后继续账号初始化。
   // 单测注入固定的 scutil 输出，走不到这一行。失效后果：Host 不再跟随系统代理，只靠系统代理才能连出去的
   // 用户全部直连；或 scutil 经 PATH 查找、被同名程序顶替。
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
-    assert.ok(main.includes("command === undefined || command === 'serve' || command === 'login'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes('await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));'));
+    assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
+    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -156,11 +267,11 @@ describe('Host main.ts wiring', () => {
     assert.ok(body.indexOf("cleanupSessionRuntimeForTerminalStatus(sessionId, 'deleted');") > body.indexOf('await sessionStorage.delete(sessionId);'));
   });
 
-  // 规则：Pi 包的退役钩子要拿到 Host 的 Maker（Maker 建好后 attach），Host 退出时关闭。
-  // 失效后果：包变更后运行中的 Pi 任务不退役，或进程退出时留下监听。
+  // 规则：Pi 包的退役钩子要拿到 Host 的 Maker（Maker 建好后 attach），Host 退出/换账号销毁时等待关闭排干。
+  // 失效后果：包变更后运行中的 Pi 任务不退役，或进程退出/切换时留下监听或在途变更。
   it('attaches the Pi packages to the Maker and closes them on teardown', () => {
     assert.ok(read(path.join(hostAgent, 'runtime.ts')).includes('  piPackages.attachMaker(maker);\n'));
-    assert.ok(read(path.join(hostSrc, 'main.ts')).includes('    agentGraph?.piPackages.close();\n'));
+    assert.ok(read(path.join(hostSrc, 'main.ts')).includes('    await attempt(() => agentGraph?.piPackages.close());\n'));
   });
 
   // 规则：Host 退出时（且只在退出时）在 Maker 关闭之前收掉 Codex 工具进程树，与桌面退出时的同步阶段相同；
@@ -207,11 +318,13 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes('const parsed = parseModelsSyncPayload(payload);'));
   });
 
-  // 规则：Claude 的 MCP 重名选择由 main.ts 从插件网关的读取构建，与桌面 Claude 构造点用同一族函数。
-  // 失效后果：Host 上用户在窗口里选过的重名处理不生效。
+  // 规则：Claude 的 MCP 重名选择与本地设置 IPC 由 main.ts 共用从插件网关构建的同一份实例，与桌面 Claude 构造点用同一族函数。
+  // 失效后果：Host 上用户在窗口里选过的重名处理不生效，或设置读写与 Claude 运行时读到的缓存不一致。
   it('gives Claude the MCP duplicate choices built from the plugin gateway reads', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
-    assert.ok(main.includes('resolveLocalMcpDuplicateChoices: createHostMcpDuplicateChoices(pluginGateway.customMcp).resolveLocalMcpDuplicateChoices,'));
+    assert.ok(main.includes('ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp,'));
+    assert.ok(main.includes('resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,'));
+    assert.ok(main.includes('getMcpDuplicates: () => ownerMcpDuplicates,'));
     const desktop = read(desktopIndex);
     assert.ok(desktop.includes("import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';"));
     assert.ok(desktop.includes('    const claudeAgent = new ClaudeCodeAgent({\n      resolveLocalMcpDuplicateChoices,\n'));
@@ -228,6 +341,50 @@ describe('Host main.ts wiring', () => {
     assert.ok(publish.includes("eventHub.publish({type:'plugin_push',channel:MODEL_ACCESS_STATUS_CHANNEL,payload:status});"));
     assert.ok(publish.includes('listProviders.noteCredentialStatus(status);'));
   });
+
+  // 规则：Host IPC 路由的 captureReplyScope 只查登记表（assembly/manifest.ts createHostReplyScopes），
+  // 传入的是交给清单家族（createHostIpcBindings 第二个实参）的同一个装配上下文；main.ts 不再为某个家族拼接答复范围。
+  // reply-scope.test.ts 与 6Q 测试测登记表本身，测不到 main.ts 有没有把它接上。
+  // 按 AST 的调用与实参节点比对：换行、改别名、提取成局部常量不算违规；删掉、外面再拼一层、另造上下文都算。
+  // 失效后果：登记了答复范围的通道在换库或换授权后照样把旧答复写回窗口。
+  it('hands the IPC route the reply-scope registry built with the assembly context', () => {
+    assert.equal(replyScopeWiringProblem(read(path.join(hostSrc, 'main.ts'))), null);
+  });
+
+  it('distinguishes legal reply-scope wiring from missing, changed, or overwritten wiring', () => {
+    const wired = 'captureReplyScope: createHostReplyScopes(hostAssemblyContext),';
+    const source = [
+      "import { createHostReplyScopes } from './assembly/manifest.js';",
+      "import { createHostAssemblyContext } from './assembly/context.js';",
+      'const hostAssemblyContext = createHostAssemblyContext({});',
+      'const ipcRoute = createSkillhubHostIpcRoute({',
+      wired,
+      'bindings: createHostIpcBindings({}, hostAssemblyContext),',
+      '});',
+    ].join('\n');
+    const legal = {
+      baseline: source,
+      'line breaks': source.replace(wired, 'captureReplyScope: createHostReplyScopes(\n    hostAssemblyContext,\n  ),'),
+      'an import alias': source.replace('import { createHostReplyScopes }', 'import { createHostReplyScopes as replyScopeRegistry }')
+        .replace(wired, 'captureReplyScope: replyScopeRegistry(hostAssemblyContext),'),
+      'a local constant': source.replace(wired, 'captureReplyScope: hostReplyScopes,')
+        .replace('const ipcRoute = ', 'const hostReplyScopes = createHostReplyScopes(hostAssemblyContext);\nconst ipcRoute = '),
+      'an earlier spread with the same key': source.replace(wired, '...otherDeps,\n...({ captureReplyScope: () => undefined }),\n' + wired),
+      'a later spread with unrelated keys': source.replace(wired, wired + '\n...({ ...{ instanceId }, ["readOwner"]: readOwner } as const),'),
+    };
+    for (const [name, variant] of Object.entries(legal)) assert.equal(replyScopeWiringProblem(variant), null, name);
+    const broken = {
+      removed: source.replace(wired, ''),
+      chained: source.replace(wired, 'captureReplyScope: channel => createHostReplyScopes(hostAssemblyContext)(channel) ?? undefined,'),
+      'extra claims': source.replace(wired, 'captureReplyScope: createHostReplyScopes(hostAssemblyContext, [], []),'),
+      'another context': source.replace(wired, 'captureReplyScope: createHostReplyScopes(createHostAssemblyContext({})),'),
+      'a later spread with the same key': source.replace(wired, wired + '\n...({ captureReplyScope: () => undefined }),'),
+      'a later nested spread with the same key': source.replace(wired, wired + '\n...({ ...{ ["captureReplyScope"]: () => undefined } }),'),
+      'a later spread from an unknown source': source.replace(wired, wired + '\n...otherDeps,'),
+      'a later spread with an unknown key': source.replace(wired, wired + '\n...({ [dependencyName]: () => undefined }),'),
+    };
+    for (const [name, variant] of Object.entries(broken)) assert.notEqual(replyScopeWiringProblem(variant), null, name);
+  });
 });
 
 describe('Host engine assembly (runtime.ts) against the desktop construction sites', () => {
@@ -239,7 +396,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     for (const line of [
       'claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),',
       'registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),',
-      'getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),',
+      'getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),',
     ]) {
       assert.equal(desktop.split(line).length - 1, 1, `desktop: ${line}`);
       assert.equal(host.split(line).length - 1, 1, `host: ${line}`);
@@ -478,13 +635,16 @@ describe('Host copies of desktop expressions', () => {
       '26b5e363262ad7e18d1b5f2cc350fe39a6b158ea4af6519ae54e7a290e1f887e');
   });
 
-  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道和父进程监视不同。
-  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）。
-  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel and the watchdog', () => {
+  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道、父进程监视，
+  // 以及桌面独有的空闲退出不同（utilityProcess 事件循环清空后不会自行退出，Node fork 会）。
+  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）；桌面丢掉空闲退出时，
+  // 旧版 runner.cjs 结束后会留下常驻 utilityProcess（2026-12 Mac mini 631 个 NodeService 事故）。
+  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel, the watchdog and the idle exit', () => {
     const lines = (file: string) => read(file).split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('//'));
     const desktop = lines(path.join(desktopMain, 'cindy-brain/piSubagentRunnerProcess.ts'));
     const host = lines(path.join(hostAgent, 'pi-subagent-runner-process.cts'));
     assert.deepEqual(desktop.filter(line => !host.includes(line)), [
+      "import { exitWhenEventLoopIdle } from './utilityProcessIdleExit.js';",
       'interface ParentPortLike {',
       'postMessage(message: unknown): void;',
       'const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;',
@@ -495,6 +655,7 @@ describe('Host copies of desktop expressions', () => {
       'configurable: true,',
       'value: undefined,',
       '} catch {',
+      'exitWhenEventLoopIdle();',
     ]);
     assert.deepEqual(host.filter(line => !desktop.includes(line)), [
       "import { startParentWatchdog } from './pi-subagent-parent-watchdog.cjs';",
@@ -634,7 +795,9 @@ describe('shared turn files moved out of register.ts', () => {
   // 或只续接型的续接在重建后丢失。
   it('keeps the auto-resume hooks\' attempt, rebuild and unconfirmed-turn steps', () => {
     expect(autoResumeHooksSource).toContain('if (!attempt.isCurrent()) {');
-    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(signals.reason)) {');
+    // 续接型判定读接管时记下的 reason（Antigravity 上游瞬时 404 会从 acp-request-failed 换成只续接型）。
+    expect(autoResumeHooksSource).toContain('const resumeReason = autoResumeReasonForSignals(signals);');
+    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(resumeReason)) {');
     expect(autoResumeHooksSource).toContain(
       'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
     );
@@ -741,7 +904,7 @@ describe('runtime selection moved out of register.ts', () => {
 });
 
 /**
- * The event types the desktop's event pipeline acts on, each classified for the Node Host.
+ * The event types and payload discriminants the desktop pipeline acts on, classified for the Node Host.
  *
  * Rule: the desktop decides per event type in its pipeline (sessionEventPreparation.ts, sessionEventDelivery.ts,
  * sessionEventTerminal.ts) and in register.ts's emitWiredSessionEvent; the Host's executor
@@ -757,6 +920,9 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
   const EVENT_TYPE_PARITY: Record<string, { host?: string; gaps?: string[]; platform?: string }> = {
     account_usage: { gaps: ['row 13 (Codex account_usage snapshot)'] },
     agent_task_update: { host: 'turn-executor.mjs noteBackgroundActivity; history.event (sessionEventStreamCore, shared)' },
+    'codex/usage_receipt': {
+      host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
+    },
     compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
@@ -1033,6 +1199,39 @@ function hostImportGraph(): Promise<string[]> {
   })();
 }
 
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
+/**
+ * Personal IM transports share the Host's IM boundary. If profile release moves
+ * worktree reconciliation back into releaseDesktopHold, a write failure skips
+ * IM resume (and other release callbacks). The smallest failure is that single
+ * moved call; this guard complements the profile release integration test.
+ * Tier: source contract for the main.ts composition root.
+ */
+it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
+  const main = read(path.join(hostSrc, 'main.ts'));
+  const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
+  const input = call(call(main, 'createHostProfileCoexistenceMonitor('), 'input:createHostProfileHoldInput(');
+  const release = between(read(path.join(hostAgent, 'profile-coexistence.ts')), 'async releaseDesktopHold() {', '\n    },');
+  expect(input).toContain('asyncmayRelease(){awaittelegramPausing;');
+  expect(input).toContain('releaseDesktopHold:()=>inputQueue.releaseDesktopHold()');
+  expect(release).toContain('if (!await ports.mayRelease()) return false;\nreturn ports.queue.releaseDesktopHold();');
+  expect(release).not.toContain('reconcileForCurrentOwner');
+  expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
+  expect(monitor).toContain('telegram?.start();');
+  expect(main).toContain('await attempt(() => telegram?.close());');
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/im/feishu/adapterCore.ts');
+  expect(graph).toContain('apps/desktop/src/main/im/discord/adapterCore.ts');
+  expect(graph.filter(file => /\/im\/(?:feishu|discord)\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup
  * (setX(impl)). Unlike a factory port it fails nothing when unbound: the module falls back to null, a
@@ -1148,8 +1347,9 @@ describe('Host Chromium proxy helper (row 28, 28c)', () => {
  * apps/host/src/host-network-modules.ts: whether its traffic to other machines takes the outbound proxy resolver
  * (release table row 28). Collection over the Host's import graph (as for the setters below): a value import of
  * node:http, https, net, tls, http2, dgram, undici or ws (import, require or dynamic import), a reference to the
- * global fetch, a direct fetch call, or `new WebSocket(…)`. Counts also catch additional calls through an
- * existing network import, fetch or WebSocket constructor in an already classified file. Failure without it: a new
+ * global fetch, a direct fetch call, or `new WebSocket(…)`, including static source passed to an eval Worker.
+ * Counts also catch additional calls through an existing network import, fetch or WebSocket constructor in an
+ * already classified file. Failure without it: a new
  * outbound call that bypasses the resolver (direct in a network that needs a proxy) lands unnoticed.
  */
 describe('network modules the Host loads, classified for the Host', () => {
@@ -1165,11 +1365,28 @@ describe('network modules the Host loads, classified for the Host', () => {
     let socketConstructors = 0;
     let fetchCalls = 0;
     let networkCalls = 0;
-    const importedNames = new Set<string>();
+    const workerSources = new Map<string, ts.Expression>();
+    for (const statement of sf.statements) {
+      if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (ts.isIdentifier(name) && initializer) workerSources.set(name.text, initializer);
+      }
+    }
     const declares = (n: ts.Node): n is ts.ParameterDeclaration | ts.VariableDeclaration | ts.BindingElement | ts.FunctionDeclaration =>
       ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n);
-    const visit = (n: ts.Node): void => {
+    const visit = (n: ts.Node, importedNames: Set<string>, inWorker = false): void => {
       if (ts.isTypeNode(n)) return;
+      if (!inWorker && ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'Worker') {
+        const [input, options] = n.arguments ?? [];
+        if (input && options && ts.isObjectLiteralExpression(options) && options.properties.some(property =>
+          ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+          && property.name.text === 'eval' && property.initializer.kind === ts.SyntaxKind.TrueKeyword)) {
+          const source = ts.isIdentifier(input) ? workerSources.get(input.text) : input;
+          if (source && (ts.isStringLiteral(source) || ts.isNoSubstitutionTemplateLiteral(source))) {
+            visit(ts.createSourceFile(file + '.worker.js', source.text, ts.ScriptTarget.Latest, true), new Set(), true);
+          }
+        }
+      }
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && NETWORK.has(bare(n.moduleSpecifier.text))) {
         const clause = n.importClause;
         const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!clause.namedBindings && ts.isNamedImports(clause.namedBindings)
@@ -1186,6 +1403,7 @@ describe('network modules the Host loads, classified for the Host', () => {
       if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && NETWORK.has(bare(n.arguments[0].text))
         && ((ts.isIdentifier(n.expression) && n.expression.text === 'require') || n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
         uses.add(`imports ${bare(n.arguments[0].text)}`);
+        if (inWorker && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) importedNames.add(n.parent.name.text);
       }
       if (declares(n) && n.name && ts.isIdentifier(n.name) && n.name.text === 'fetch') declaresFetch = true;
       if (ts.isIdentifier(n) && n.text === 'fetch') {
@@ -1207,9 +1425,9 @@ describe('network modules the Host loads, classified for the Host', () => {
         while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) base = base.expression;
         if (ts.isIdentifier(base) && importedNames.has(base.text)) networkCalls++;
       }
-      ts.forEachChild(n, visit);
+      ts.forEachChild(n, child => visit(child, importedNames, inWorker));
     };
-    visit(sf);
+    visit(sf, new Set());
     const fetchUses = qualifiedFetches + (declaresFetch ? fetchCalls : fetchReferences);
     if (fetchUses) uses.add(`fetch ×${fetchUses}`);
     if (socketConstructors) uses.add(`new WebSocket ×${socketConstructors}`);

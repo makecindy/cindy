@@ -4,23 +4,38 @@
  * The renderer lists engines for the model picker and is told when the list,
  * their availability or their last-seen models change. Since phase 2 (2026-11-19) the
  * list and refresh invokes are also on the device-link allowlist so a phone can pick this
- * computer's engines; the change push stays local (controllers read the list on demand).
+ * computer's engines; the full change push stays local (with icons and settings-only fields),
+ * while a separate empty invalidation (`maker:plugin-engines:changed`) notifies remote controllers
+ * when the remote-visible view changes.
  */
 
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
+import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
-import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
+import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import {
+  isAntigravityEngine,
+  pluginEngineDefaultProviderName,
+  pluginEngineProviderIconDataUrl,
+} from '@cindy/maker-shared/branding';
 import {
   getPluginHarnessRegistry,
   requestPluginHarnessRefresh,
   readPluginHarnessUsage,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
-import { getCachedPluginHarnessModels, onPluginHarnessModelsChanged } from '../maker-host/acp-host.js';
+import {
+  getCachedPluginHarnessModels,
+  getReportedPluginEngineModelDetails,
+  onPluginHarnessModelsChanged,
+  onReportedPluginEngineModelDetailsChanged,
+} from '../maker-host/pluginEngineModelCache.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   PLUGIN_ENGINE_NAME_MAX,
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
+  isPureHostRoutedPluginEngine,
   pluginEngineProviderId,
   isPluginEngineEffort,
   type PluginEnginePermissionMode,
@@ -28,6 +43,8 @@ import {
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 /**
@@ -61,20 +78,22 @@ export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['
 
 /** The engine without what only its own computer's settings page shows. */
 function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
-  if (view.declaredName === undefined && view.disabledModels === undefined && view.modelEfforts === undefined) return view;
+  if (view.declaredName === undefined && view.disabledModels === undefined && view.modelEfforts === undefined
+    && view.reportedModelDetails === undefined) return view;
   const offered = { ...view };
   delete offered.declaredName;
   delete offered.disabledModels;
   delete offered.modelEfforts;
+  delete offered.reportedModelDetails;
   return offered;
 }
 
 /** Names of the agent modes Cindy can show (the renderer localizes them by id). */
 const AGENT_MODE_NAMES: Record<NonNullable<PluginHarness['modes']>[number], string> = {
-  default: 'Default',
-  acceptEdits: 'Accept edits',
-  auto: 'Auto',
-  plan: 'Plan',
+  default: 'Default permissions',
+  acceptEdits: 'Auto accept edits',
+  auto: 'Auto-review',
+  plan: 'Plan mode',
 };
 
 function toModeView(mode: (typeof ACP_PERMISSION_MODES)[number]): PluginEnginePermissionMode {
@@ -86,15 +105,23 @@ function toModeView(mode: (typeof ACP_PERMISSION_MODES)[number]): PluginEnginePe
 }
 
 /**
- * The permission menu of an engine: the agent's own modes the plugin lists, then Cindy's Full
- * access (maker-core acpPermissionModes offers the same once the engine runs); else Cindy's two.
+ * The permission menu of an engine: the agent's own modes the plugin lists, together with Cindy's
+ * Auto-review (`auto`) where supported and Full access (maker-core acpPermissionModes offers the same once the
+ * engine runs); else Cindy's generic modes (`ask` / `auto` / `bypassPermissions`).
  */
 function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, 'permissionModes' | 'defaultPermissionMode'> {
   const generic = ACP_PERMISSION_MODES.map(toModeView);
   if (!harness.modes?.length) return { permissionModes: generic, defaultPermissionMode: 'ask' };
+  const modes: PluginEnginePermissionMode[] = harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] }));
+  const auto = generic.find((mode) => mode.id === 'auto');
+  if (auto && !harness.modes.includes('auto') && supportsAcpAutoReview(harness.modes)) {
+    const planIndex = modes.findIndex((mode) => mode.id === 'plan');
+    if (planIndex >= 0) modes.splice(planIndex, 0, auto);
+    else modes.push(auto);
+  }
   return {
     permissionModes: [
-      ...harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] })),
+      ...modes,
       ...generic.filter((mode) => mode.id === 'bypassPermissions'),
     ],
     defaultPermissionMode: harness.defaultMode ?? harness.modes[0]!,
@@ -108,7 +135,7 @@ function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, '
  * (and Electron) in with it. Until it is supplied, no engine reads as opened.
  */
 export interface PluginEngineRemoteUseAccess {
-  read(harness: Pick<PluginHarness, 'key' | 'remoteWorkspace' | 'guestWorkspace'>): NonNullable<PluginEngineView['remoteUse']>;
+  read(harness: PluginHarness): NonNullable<PluginEngineView['remoteUse']>;
   set(key: string, enabled: boolean): Promise<NonNullable<PluginEngineView['remoteUse']>>;
   onChange(listener: () => void): () => void;
 }
@@ -150,33 +177,64 @@ export function pluginEngineSettingsOf(harness: Pick<PluginHarness, 'key'>): Plu
   return settingsAccess?.read(harness.key) ?? {};
 }
 
+function defaultProviderNameOf(harness: PluginHarness): string {
+  return pluginEngineDefaultProviderName({
+    ghostId: harness.ghostId,
+    providerId: pluginEngineProviderId(harness.key),
+    name: harness.name,
+  });
+}
+
 /**
  * One provider of an engine: the engine itself, or a provider taken out of it (`key` =
  * `<engine>~<suffix>`, `declared` = the name Cindy gives it). Models, modes and availability come
  * from the engine; the name, hiding, turning off and model switches from that provider's own settings.
  */
-function toView(harness: PluginHarness, key = harness.key, declared = harness.name): PluginEngineView {
+function toView(harness: PluginHarness, key = harness.key, declared = defaultProviderNameOf(harness)): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
+  const providerId = pluginEngineProviderId(key);
+  const branding = {
+    ghostId: harness.ghostId,
+    providerId,
+    name: harness.name,
+    iconDataUrl: harness.iconDataUrl,
+  };
+  const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
   const listed = engineModels(harness).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
       : model;
   });
+  const pureHostRouted = isPureHostRoutedPluginEngine({
+    hostModelRouting: harness.hostModelRouting,
+    hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
+    models: listed,
+    accounts: harness.accounts,
+  });
+  // Pure host-routed harnesses are no longer managed in Settings → Model providers (they are
+  // enabled/disabled via the plugin itself in Settings → Plugins). Ignore stale hidden/suspended
+  // prefs from earlier builds so previously suspended pure harnesses are never stuck disabled.
+  const suspended = pureHostRouted ? undefined : settings.suspended;
+  const hidden = pureHostRouted ? undefined : settings.hidden;
   const off = settings.disabledModels?.length ? new Set(settings.disabledModels) : null;
   const disabledModels = off ? listed.filter((model) => off.has(model.id)) : [];
+  const customName = settings.name && settings.name !== declared ? settings.name : undefined;
   return {
     key,
-    providerId: pluginEngineProviderId(key),
+    providerId,
     ghostId: harness.ghostId,
     harnessId: harness.harnessId,
-    name: settings.name ?? declared,
+    name: customName ?? declared,
+    ...(isAntigravityEngine(branding) ? { harnessBrand: 'antigravity' as const } : {}),
     ...(harness.description ? { description: harness.description } : {}),
-    ...(harness.iconDataUrl ? { iconDataUrl: harness.iconDataUrl } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
     // Turned off by the user: reported like an engine its plugin cannot run, which every reader
     // (older phones and computers included) already keeps out of new tasks.
-    availability: settings.suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
+    availability: suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
     ...(harness.reportsUsage ? { reportsUsage: true } : {}),
+    ...(key === harness.key && harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
     models: off ? listed.filter((model) => !off.has(model.id)) : listed,
     ...enginePermissionModes(harness),
     remoteUse: remoteUseAccess?.read(harness) ?? {
@@ -185,12 +243,21 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
       shareSupported: harness.remoteWorkspace === true && harness.guestWorkspace === true,
     },
     ...(off ? { defaultModelAllowed: false } : {}),
-    ...(settings.hidden ? { hidden: true as const } : {}),
-    ...(settings.suspended ? { suspended: true as const } : {}),
-    ...(settings.name ? { declaredName: declared } : {}),
+    ...(hidden ? { hidden: true as const } : {}),
+    ...(suspended ? { suspended: true as const } : {}),
+    ...(customName ? { declaredName: declared } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.hostModelRouting ? {
+      hostModelRouting: {
+        protocols: [...harness.hostModelRouting.protocols],
+        ...(harness.hostModelRouting.providers ? { providers: [...harness.hostModelRouting.providers] } : {}),
+      },
+    } : {}),
+    ...(harness.hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+    ...(harness.standaloneProvider || (disabledModels.length > 0 && disabledModels.length === listed.length && harness.hostModelRoutingDeclared)
+      ? { standaloneProvider: true as const } : {}),
   };
 }
 
@@ -201,15 +268,39 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
  */
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
-  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => ({
-    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${harness.name} · ${identity}` : `${harness.name} ${index + 2}`),
-    accountProviderOf: harness.key,
-    remoteUse: { supported: false, enabled: false, shareSupported: false },
-  }));
+  const baseName = defaultProviderNameOf(harness);
+  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
+    const {
+      hostModelRouting: _omitHostModelRouting,
+      hostModelRoutingDeclared: _omitHostModelRoutingDeclared,
+      ...view
+    } = toView(
+      harness,
+      `${harness.key}~${suffix}`,
+      identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
+    );
+    return {
+      ...view,
+      accountProviderOf: harness.key,
+      remoteUse: { supported: false, enabled: false, shareSupported: false },
+    };
+  });
 }
 
 export function listPluginEngineViews(): PluginEngineView[] {
   return getPluginHarnessRegistry().list().flatMap((harness) => [toView(harness), ...separateProviderViews(harness)]);
+}
+
+/** The live ACP details stay out of shared catalogues and quota refresh triggers. */
+function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
+  if (view.availability.state === 'unavailable') return view;
+  const reportedModelDetails = getReportedPluginEngineModelDetails(view.providerId);
+  return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
+}
+
+/** Local views enriched with live ACP reported model details (never sent over remote catalogues). */
+export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
+  return listPluginEngineViews().map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
@@ -270,13 +361,13 @@ const REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS = 512 * 1024;
  * of plugin artwork, and leaves out what only this computer's settings page shows (the declared
  * name behind a display name, the models the user turned off).
  */
-export function remotePluginEngineViews(views: readonly PluginEngineView[]): PluginEngineView[] {
+export function remotePluginEngineViews(views: readonly PluginEngineView[], includeIcons = true): PluginEngineView[] {
   let remainingIconChars = REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS;
   return views.map((listed) => {
     const view = withoutSettingsDetails(listed);
     if (!view.iconDataUrl) return view;
     const size = view.iconDataUrl.length;
-    if (size <= REMOTE_PLUGIN_ENGINE_ICON_MAX_CHARS && size <= remainingIconChars) {
+    if (includeIcons && size <= REMOTE_PLUGIN_ENGINE_ICON_MAX_CHARS && size <= remainingIconChars) {
       remainingIconChars -= size;
       return view;
     }
@@ -296,7 +387,7 @@ export function pluginEngineDescriptors(views: readonly PluginEngineView[] = lis
   message?: string;
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }> {
-  return views.map((view) => ({
+  return views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
     name: view.name,
     available: view.availability.state !== 'unavailable'
@@ -336,6 +427,12 @@ export interface RegisterPluginEnginesIpcOpts {
    * no account yet (or the engine keeps none). Absent = every read is the engine's original login.
    */
   readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
+  /**
+   * Called when the remote-visible plugin engine view changes (excludes settings-only details
+   * such as `declaredName`, `disabledModels`, `modelEfforts`, and live `reportedModelDetails`).
+   * Hosts tap an empty `maker:plugin-engines:changed` device-link invalidation here.
+   */
+  notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
 
@@ -365,10 +462,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
-  opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event) => {
-    if (remote()) return remotePluginEngineViews(listPluginEngineViews());
+  opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
+    if (remote()) {
+      const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
+        && (input as { includeIcons?: unknown }).includeIcons === false;
+      return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
+    }
     opts.assertTrusted(event);
-    return listPluginEngineViews();
+    return listPluginEngineViewsWithDetails();
   });
   // Picker opened: ask engine plugins to republish their models (cooldown per plugin in the registry).
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
@@ -389,10 +490,23 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     // A task of this computer names itself (2026-11-23): its account's usage, not the original
     // login's. A phone or another computer may name a task this computer does not know (its Agent
     // runs elsewhere); that keeps the engine-level read. Older hosts ignore the argument.
-    const sessionId = task && typeof task === 'object' ? (task as { sessionId?: unknown }).sessionId : undefined;
+    const request = task && typeof task === 'object' ? task as { sessionId?: unknown; hosted?: unknown; hostedForDeviceId?: unknown } : undefined;
+    const sessionId = request?.sessionId;
     if (typeof sessionId === 'string' && sessionId && sessionId.length <= 256 && opts.readTaskUsage) {
       const engine = getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
-      if (engine?.accounts?.methods.length) return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+      if (engine?.accounts?.methods.length) {
+        if (request?.hosted === true) {
+          if (!isRemote) {
+            const peer = request.hostedForDeviceId;
+            if (!isPluginTaskAgentDeviceId(peer) || isProviderShareAgentDeviceId(peer)) return null;
+            return opts.readTaskUsage(key, hostSessionIdFor(peer, sessionId), { fallbackToOriginal: false });
+          }
+          const caller = getDeviceLinkInvokeContext();
+          if (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
+          return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true });
+        }
+        return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+      }
     }
     return readPluginHarnessUsage(key, undefined, { reportWorkerFailure: isRemote });
   });
@@ -441,8 +555,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
-    // The plugin's own name is the default, not a display name to remember.
-    if (harness && engineKey === key && patch.name === harness.name) patch.name = null;
+    // The default provider name is the default, not a custom display name to remember.
+    if (harness && engineKey === key && patch.name === defaultProviderNameOf(harness)) patch.name = null;
     try {
       await access.update(key, patch);
     } catch {
@@ -450,15 +564,34 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('INTERNAL', 'Plugin engine settings could not be saved');
     }
     publish();
-    return harness ? listPluginEngineViews().find((view) => view.key === key) ?? null : null;
+    const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
+    return updated ? withReportedModelDetails(updated) : null;
   });
+  let lastWindowPayload = '';
+  const publishToWindows = (engines: PluginEngineView[]): void => {
+    const views = engines.map(withReportedModelDetails);
+    const payload = JSON.stringify(views);
+    if (payload === lastWindowPayload) return;
+    lastWindowPayload = payload;
+    opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, views);
+  };
   let lastPayload = '';
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   const publish = (): void => {
     const engines = listPluginEngineViews();
     const payload = JSON.stringify(engines);
     if (payload === lastPayload) return;
     lastPayload = payload;
-    opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, engines);
+    publishToWindows(engines);
+    const remotePayload = JSON.stringify(remotePluginEngineViews(engines, true));
+    if (remotePayload !== lastRemotePayload) {
+      lastRemotePayload = remotePayload;
+      try {
+        opts.notifyRemoteChanged?.();
+      } catch {
+        // Isolate remote invalidation tap errors from local IPC broadcast and listeners.
+      }
+    }
     for (const listener of [...viewListeners]) {
       try {
         listener();
@@ -469,6 +602,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   };
   const offRegistry = getPluginHarnessRegistry().onChange(publish);
   const offModels = onPluginHarnessModelsChanged(publish);
+  const offDetails = onReportedPluginEngineModelDetailsChanged(() => publishToWindows(listPluginEngineViews()));
   const offRemoteUse = remoteUseAccess?.onChange(publish);
   const offSettings = settingsAccess?.onChange(publish);
   const offAccountProviders = accountProvidersAccess?.onChange(publish);
@@ -479,6 +613,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     activeIpcPublishers = Math.max(0, activeIpcPublishers - 1);
     offRegistry();
     offModels();
+    offDetails();
     offRemoteUse?.();
     offSettings?.();
     offAccountProviders?.();

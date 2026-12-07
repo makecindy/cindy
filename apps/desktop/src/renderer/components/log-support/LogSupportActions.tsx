@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { FolderOpen, Upload } from 'lucide-react';
+import { Eye, FolderOpen, Upload } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
@@ -8,6 +8,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 import { LEGAL_TERMS_VERSION } from '../../../shared/legalTermsVersion';
+import { LogUploadPreviewDialog } from './LogUploadPreviewDialog';
 import { useManualLogUpload } from './useManualLogUpload';
 
 interface LogSupportRowProps {
@@ -91,6 +92,7 @@ export function UploadLogsActionRow({
   const { state, acceptManualConsent } = useLogUploadSettings();
   const { uploading, uploadCode, handleUpload } = upload;
   const [accepting, setAccepting] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const focusUploadOnConsent = useRef(false);
   const uploadButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -212,22 +214,46 @@ export function UploadLogsActionRow({
             </p>
           )}
         </div>
-        <Button
-          ref={uploadButtonRef}
-          variant="secondary"
-          size="sm"
-          type="button"
-          onClick={() => void handleUpload()}
-          disabled={!uploadAvailable || uploading || state.loading}
-          loading={uploading}
-          palette={inDialog ? 'confirmation' : 'default'}
-          className={inDialog ? 'px-3' : '-mr-1 px-2.5'}
-          title={t('settings.about.logUpload.uploadTooltip')}
-        >
-          {!inDialog && <Upload size={13} />}
-          {t('settings.about.logUpload.uploadButton')}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+            disabled={uploading}
+            palette={inDialog ? 'confirmation' : 'default'}
+            className={inDialog ? 'px-3' : 'px-2.5'}
+            title={t('settings.about.logUpload.previewTooltip')}
+          >
+            {!inDialog && <Eye size={13} />}
+            {t('settings.about.logUpload.previewButton')}
+          </Button>
+          <Button
+            ref={uploadButtonRef}
+            variant="secondary"
+            size="sm"
+            type="button"
+            onClick={() => void handleUpload()}
+            disabled={!uploadAvailable || uploading || state.loading}
+            loading={uploading}
+            palette={inDialog ? 'confirmation' : 'default'}
+            className={inDialog ? 'px-3' : '-mr-1 px-2.5'}
+            title={t('settings.about.logUpload.uploadTooltip')}
+          >
+            {!inDialog && <Upload size={13} />}
+            {t('settings.about.logUpload.uploadButton')}
+          </Button>
+        </div>
       </div>
+      <LogUploadPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        uploadAvailable={uploadAvailable}
+        unavailableReason={unavailableReason}
+        uploading={uploading}
+        nested={inDialog}
+        onConfirmUpload={(previewToken) => handleUpload({ previewToken })}
+      />
     </div>
   );
 }

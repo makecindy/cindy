@@ -24,10 +24,20 @@
  * 不接受 URL、不直接打开系统设置/请求 OS 授权、不修改开关;系统权限按钮仅本机可信
  * Renderer 可调用。它由业务 dispatch 拦截,绝不放行通用 UI / shell IPC。
  */
+import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
+import {
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
+  DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
+} from './deviceRemoteSettings.js';
+import { WOL_WAKE_CHANNEL, WOL_WAKE_TIMEOUT_MS } from './wol.js';
+import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
+import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -36,6 +46,7 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from './orcaRemoteWorker.js';
 import { TASK_MIGRATION_CHANNEL } from './taskMigration.js';
@@ -51,7 +62,13 @@ import {
   COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   COMPANION_CLOUD_TARGETS_CHANNEL,
 } from './companionCloud.js';
-import { TASK_ACTIVITY_SNAPSHOT, SESSION_ACTIVITY_CHANNEL, SESSION_SYNC_CHANNEL } from './topics.js';
+import {
+  TASK_ACTIVITY_SNAPSHOT,
+  SESSION_ACTIVITY_CHANNEL,
+  SESSION_SYNC_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+} from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -190,6 +207,20 @@ export const DL_VOICE_DICTIONARY_LEARNING_CHANNEL = 'device-link:voice:dictionar
 export const DL_VOICE_DICTIONARY_GET_CHANNEL = 'device-link:voice:dictionary:get';
 
 /**
+ * 手机端语音词典编辑 channel（新增 / 修改词条与别名 / 删除）。
+ *
+ * 准入判据：
+ *  1. 不依赖 event.sender / 窗口对象；
+ *  2. 无本机 UI / shell / 对话框副作用，也不涉及凭证或通用全局设置；
+ *  3. 词典 CRDT 真相在桌面端：移动端直接将修改请求交给同账号在线桌面执行并取回最新快照，
+ *     桌面再借既有 CRDT 通道同步给其它电脑和手机，避免移动端维护可写副本导致分叉。
+ *
+ * 仅允许同账号本人控制端（共享任务访客与供应商分享受邀者在 dispatch 拒绝）。
+ * 老被控端不识别 → CHANNEL_NOT_ALLOWED，手机端降级为只读缓存浏览并提示升级电脑版。
+ */
+export const DL_VOICE_DICTIONARY_MUTATE_CHANNEL = 'device-link:voice:dictionary:mutate';
+
+/**
  * M3 核心集:远程会话全生命周期(新建/发消息/事件流/审批/中断/运行时切换)+ 基础读模型。
  * M4 将扩展 scheduler / orca worker / rewind / usage 等完整控制面。
  */
@@ -201,6 +232,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:send',
   // Task-bound official MCP App bridge. No credentials or arbitrary endpoint selection.
   'maker:mcp-apps:v1',
+  // Answer-component plugin calls: the task's computer resolves the plugin, runs the
+  // task's own permission check and executes; a viewer cannot pick another computer.
+  'maker:answer-plugin-call:v1',
   DL_SESSION_HANDOFF_CHANNEL,
   'maker:steer',
   // 控制端输入框开始打字时，请被控端提前启动该任务的 Agent。被控端只对普通任务、
@@ -238,6 +272,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
   // device-link:auth error 重试失败/放弃时控制端调此补落被控端 DB;被控端 main 执行无 sender 依赖。
   'maker:persist-turn-error-deferred',
@@ -292,6 +327,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'model-groups:resolve',
   'model-groups:commit',
   'model-groups:bind-session',
+  'model-groups:unbind-session',
+  'model-groups:get-session-binding',
+  'model-groups:switch-offer',
   'model-groups:route-note',
   // —— 能力查询 ——
   'maker:get-capabilities',
@@ -316,6 +354,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 无本机 UI 副作用)。老被控端无此 handler → 控制端收 CHANNEL_NOT_ALLOWED → 只显示内置角色、不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   // device-link 草稿「每个模型 effort/fast」写穿(控制端 → 被控端):控制端在远程项目草稿里改
   // 选中 / 非选中模型的 effort/fast 时通知被控端,被控端调它原来的本地 setter(setEffortForModel /
   // setFastModeForModel)写真实草稿;被控端 newMakerDraft 变更自动经既有 maker:sync-new-maker-draft
@@ -370,6 +409,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:sessions:list',
   'local-db:task-tags:execute',
   'local-db:sessions:get',
+  // Only authorized same-account controllers can check a committed deletion.
+  SESSION_DELETE_STATUS_CHANNEL,
   // Bounded metadata reconciliation. Old hosts reject this; controllers fall back to GET.
   'local-db:sessions:get-many',
   // Read-only indexed task search for the remote Composer @ palette and the
@@ -445,6 +486,29 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 拦截执行，只给同账号电脑(共享任务访客与供应商分享受邀者再拒一次)。打开后必须在期限内经 Agent-Net
   // 收到同一发起端的确认，否则被控端自己退回。老版本无 handler → CHANNEL_NOT_ALLOWED,发起端显示需要更新。
   AGENT_NET_SWITCH_CHANNEL,
+  // 允许我的其他设备 SSH 到这台电脑(docs/dev-rules/protocol-compatibility/device-link-ssh-access.md，2026-11-26 用户确认):
+  // 同账号电脑读这台电脑的 SSH 状态与连接地址，登记 / 撤回它自己的 Cindy 专用 ed25519 公钥。准入论证同 desktop-cmd:run:
+  // 同账号 + 被控端打开「允许同账号设备控制本机」且未撤销时，控制端本就能在这台电脑上执行任意命令(包括自己往
+  // authorized_keys 写公钥)，SSH 不多给权限；被控端只改 Cindy 管理的那一段，本机 SSH 设置关着时拒绝登记。被控端 dispatch
+  // 拦截执行，只给同账号电脑：共享任务访客、供应商分享受邀者与手机返回 CHANNEL_NOT_ALLOWED。老版本无此 channel →
+  // CHANNEL_NOT_ALLOWED，控制端按对方版本记住「需要更新」，版本变化前不再重试。
+  SSH_ACCESS_CHANNEL,
+  // 远程检查并触发同账号电脑的应用更新(2026-11-26 用户确认):只提供 status 只读检查与锁定
+  // expectedVersion 的 install 触发，走对端既有的 updateService 内置更新链路；裸 update-* IPC
+  // 仍然永不放行。被控端 dispatch 拦截执行，只给同账号电脑(共享任务访客与供应商分享受邀者再拒一次)。
+  // 老版本无 handler → CHANNEL_NOT_ALLOWED，卡片不显示更新图标。
+  PEER_APP_UPDATE_CHANNEL,
+  // 远程读写同账号电脑的 Cindy 设置（通用、个性化、供应商、IM 机器人、工具、存储等）：复用既有
+  // host-settings 修订号/操作日志与 management 票据模型，被控端 dispatch 拦截执行，只给同账号电脑
+  // （共享任务访客与供应商分享受邀者返回 CHANNEL_NOT_ALLOWED）。老版本无 handler → CHANNEL_NOT_ALLOWED，
+  // 控制端降级只展示既有可用页签（定时任务、插件与技能）。
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
+  // 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环（被控端 dispatch 拦截执行，不落 ipcMain handler）：
+  // 仅同账号设备可用，共享任务访客与供应商分享受邀者在 dispatch 拒绝并返回 CHANNEL_NOT_ALLOWED；
+  // 代理端只接受当前账号已登记且已缓存合法单播 MAC、处于同一私有 IPv4 子网的 targetDeviceId，
+  // 禁止向任意未知 MAC 广播，内置频控；远程休眠/重启默认关闭，须由目标电脑显式开启。
+  // 旧代理端无 handler → CHANNEL_NOT_ALLOWED，控制端明确提示升级代理端 Cindy。
+  WOL_WAKE_CHANNEL,
   // 远程 Agent(被控端 dispatch 拦截执行，不落 ipcMain handler)：在被控端用它自己的登录与
   // 供应商运行 Agent，文件、命令与 Cindy 工具回到控制端执行。准入同 fs:list-dir 的论证：
   // 同账号 + 被控端显式打开远程控制时，控制端本就能驱动被控端的 Agent；不进共享任务白名单。
@@ -461,6 +525,18 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 手机拉取被控桌面的词典只读快照(被控端 dispatch 拦截执行,不落 ipcMain handler;
   // 老被控端不识别时回 CHANNEL_NOT_ALLOWED,手机据此回退到「无词典」而不是报错)。
   DL_VOICE_DICTIONARY_GET_CHANNEL,
+  // 手机编辑被控桌面的个人词典（增/改/删词条与别名），由桌面 CRDT 落盘并同步全端；
+  // 仅同账号本人，老被控端回 CHANNEL_NOT_ALLOWED，手机降级为只读缓存视图。
+  DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  // 手机端发起同账号电脑上伙伴的原生实时语音通话(被控端 dispatch 拦截执行，不落通用
+  // voice-conversation:* ipcMain；模型凭证与任务上下文始终留在被控电脑 Main)。
+  // 仅同账号本人；共享任务访客与供应商分享受邀者由 dispatch 拒绝；老被控端回
+  // CHANNEL_NOT_ALLOWED，手机据此提示升级电脑版。
+  DL_VOICE_CALL_CHANNEL,
+  // 手机端原生轻量远程终端(被控端 dispatch 拦截执行，不落通用 terminal:* ipcMain)。
+  // 仅同账号本人且被控电脑显式开启「允许远程终端」与「允许远程控制」开关；共享任务访客与
+  // 供应商分享受邀者由 dispatch 拒绝；老被控端回 CHANNEL_NOT_ALLOWED，手机提示升级电脑版。
+  DL_REMOTE_TERMINAL_CHANNEL,
 ];
 
 /**
@@ -518,6 +594,9 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:project-automation:remove-schedule',
   // —— Orca 协同(Lead 控多 Worker;在被控端进程内编排)——
   'maker:worker:create',
+  // Same-account controllers may read the Lead computer's project context; directory and
+  // worktree reads are already admitted in this trust domain. Project labels stay local-only.
+  'maker:worker:project-context',
   'maker:worker:dispatch-ui-assignment',
   'maker:worker:list',
   'maker:worker:switch-focus',
@@ -541,6 +620,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   // 远程控制 Lead 所在电脑时，读取那台视角下可选的运行设备(只读，真相在被控端)。
   ORCA_EXECUTION_DEVICES_CHANNEL,
@@ -651,6 +731,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:usage:xai-subscription',
   // Same-account read-only Kimi quota; no secrets, arbitrary endpoints, shared-task or share guests.
   // Old hosts reject the channel; callers never fall back to their local account.
+  'maker:usage:zhipu-coding-plan',
   'maker:usage:kimi-coding',
   'maker:usage:opencode-go',
   // cc 默认路由会话的生效计费路由观察值(只读,'gateway' | 'subscription' | null):
@@ -827,6 +908,7 @@ export const REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS: ReadonlySet<string> = new Se
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
 ]);
 
@@ -859,6 +941,12 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // Device-level runtime Agent roster changes; controllers refresh their local availability cache.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+  // Empty invalidation push when this device's remote-visible plugin engine view changes.
+  // The full local `maker:plugin-engines-changed` broadcast carries icons and settings-only fields and stays local.
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  // Non-forwardable routed plugin-engine invalidation emitted by a task host for sibling source changes.
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   // Host-owned resource provider 的通用失效通知；payload 只含 collection/ref/revision。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   'maker:status-changed',
@@ -1006,6 +1094,10 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // Persist drain + credentials refresh + 12s model request + return delivery.
   // Shared by desktop/mobile; only this invoke gets the longer wait, no peer reset.
   'maker:predict-prompt': 45_000,
+  // A component call can wait for the user to confirm on any device, then for the
+  // plugin (the task's computer stops at 5 min); a shorter wait would report a
+  // delivered submission as failed and invite a duplicate click.
+  'maker:answer-plugin-call:v1': 5 * 60_000 + 30_000,
   // 被控端先等 Lead history 最多 30s，再 resume/queue Worker；默认 30s 会与服务端
   // deadline 对撞，把边沿成功误报成 DEVICE_LINK_TIMEOUT。留出派发和回程余量。
   'maker:worker:dispatch-ui-assignment': 65_000,
@@ -1023,11 +1115,15 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 要等那台电脑上的人确认(最多 2 分钟),再逐台连接 SSH 服务器授权新公钥。
   [SETUP_TRANSFER_CHANNEL]: SETUP_TRANSFER_TIMEOUT_MS,
   [AGENT_NET_SWITCH_CHANNEL]: AGENT_NET_SWITCH_TIMEOUT_MS,
+  [PEER_APP_UPDATE_CHANNEL]: PEER_APP_UPDATE_TIMEOUT_MS,
+  [DEVICE_REMOTE_SETTINGS_CHANNEL]: DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
+  [WOL_WAKE_CHANNEL]: WOL_WAKE_TIMEOUT_MS,
   // listing tier 轻量 DB 读:毫秒级查询,12s 仍等不到只能是链路问题,快速失败喂给熔断器。
   // 12s 同时覆盖被控端冷启动 DB 迁移的常见时长(那类失败是快速返回的 DbClient not ready,
   // 不吃满超时),不会误伤首拉重试。
   'local-db:sessions:list': 12_000,
   'local-db:sessions:get': 12_000,
+  [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
 };
 

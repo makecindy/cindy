@@ -23,6 +23,9 @@ import { ServerApiError } from '../serverApiClient.desktop.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { createGeminiImageChannel } from '../cindy-brain/geminiImageClient.js';
+import { decodeImageResponse } from '../cindy-brain/imageChannelRegistry.js';
 import {
   fetchMediaInvocationGuide,
   getMediaGuide,
@@ -33,9 +36,16 @@ import {
 } from '../model-access/mediaModels.js';
 import * as blobStore from './blobStore.desktop.js';
 import { ingestMedia } from './ingest.js';
+import { resolveImageResultUrl } from './imageResultUrl.js';
 import { downloadMediaResult, MediaDownloadError, type MediaDownloadContext } from './mediaDownload.js';
 import { mediaErrorForLog, mediaErrorStackForLog, mediaRequestParamsForLog, mediaRequestUrlForLog } from './mediaRequestLog.js';
-import { normalizeBase64Payload, parseDataUrl } from './dataUrl.js';
+import {
+  isCanonicalBase64,
+  normalizeBase64Payload,
+  parseBase64DataUrl,
+  parseDataUrl,
+  replaceInlineBase64DataUrls,
+} from './dataUrl.js';
 import {
   invokeProviderMedia,
   resolveProviderMediaModel,
@@ -321,8 +331,16 @@ function providerErrorMessage(buffer: Buffer, managedHeaders: Record<string, str
       .flatMap((value) => [value, value.replace(/^Bearer\s+/i, '')])
       .filter(Boolean).sort((a, b) => b.length - a.length);
     for (const credential of credentials) redacted = redacted.replaceAll(credential, '[已脱敏凭证]');
-    return redacted
-      .replace(/data:[^,\s]{1,128};base64,[A-Za-z0-9+/=\s]+/gi, '[已脱敏 data URL]')
+    return replaceInlineBase64DataUrls(
+      redacted,
+      {
+        caseInsensitive: true,
+        headerPattern: /^[^\s,]{1,128}$/,
+        maxHeaderLength: 128,
+        payloadMode: 'loose-whitespace',
+      },
+      () => '[已脱敏 data URL]',
+    )
       .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, '[已脱敏 URL]')
       .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}\b/gi, 'Bearer [已脱敏]')
       .replace(/\b[A-Za-z0-9+/_-]{80,}={0,2}\b/g, '[已脱敏长值]')
@@ -865,15 +883,15 @@ async function mediaBytes(
       throw error;
     }
   } else {
-    const dataUrl = /^data:([^;,]+);base64,(.+)$/s.exec(raw);
-    const encoded = (dataUrl ? dataUrl[2] : raw).replace(/\s/g, '');
-    headerMime = dataUrl?.[1]?.toLowerCase() ?? null;
+    const dataUrl = parseBase64DataUrl(raw, /^data:([^;,]+);base64$/, {
+      allowLineTerminators: true,
+    });
+    const encoded = (dataUrl ? dataUrl.payload : raw).replace(/\s/g, '');
+    headerMime = dataUrl?.header[1]?.toLowerCase() ?? null;
     if (encoded.length > Math.ceil((maxResultBytes(extractor.kind) * 4) / 3) + 16) {
       throw new MediaInvocationError('MEDIA_RESULT_TOO_LARGE', '上游 base64 媒体超过大小限制');
     }
-    // Repeating four-character groups exhausts V8's regexp stack on large images.
-    // Check quartet length separately so the alphabet scan uses constant stack space.
-    if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+    if (!isCanonicalBase64(encoded)) {
       throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游 base64 媒体编码不合法');
     }
     buffer = Buffer.from(encoded, 'base64');
@@ -896,6 +914,7 @@ async function materializeResults(
   scope: MediaAuthScope,
   db: DbClient,
   binding: MediaInvocationBinding,
+  imageBaseUrl?: string,
 ): Promise<Record<string, unknown>> {
   const found: Array<{ raw: string; extractor: MediaResultExtractor }> = [];
   const seen = new Set<string>();
@@ -929,7 +948,9 @@ async function materializeResults(
       // A local Guide describes the response; it cannot approve its own CDN.
       const extractor = 'guideSource' in binding && binding.guideSource === 'custom'
         ? { ...item.extractor, allowedUrlHosts: [] } : item.extractor;
-      media = await mediaBytes(item.raw, extractor, scope);
+      const raw = imageBaseUrl && extractor.kind === 'image' && extractor.encoding === 'url'
+        ? resolveImageResultUrl(item.raw, imageBaseUrl) : item.raw;
+      media = await mediaBytes(raw, extractor, scope);
     } catch (error) {
       // 账号切换与下载失败同时发生时，账号边界优先，避免旧账号结果继续落状态。
       assertAuthScope(scope);
@@ -1048,13 +1069,26 @@ async function submitProviderInvocation(
 ): Promise<Record<string, unknown>> {
   const providerId = invocation.guide.binding.providerId;
   const shared = resolveSharedImageSource(providerId);
-  const providerModel = shared && invocation.capability === 'image.generate'
+  const providerModel: Pick<ProviderMediaRuntimeModel, 'id' | 'imageProtocol' | 'sourceAgent' | 'sourceAgents'> | null =
+    shared && invocation.capability === 'image.generate'
     ? ({ id: invocation.modelId, imageProtocol: 'openai' } as const)
     : resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
   if (!providerModel) {
     return failure('MODEL_NOT_AVAILABLE', '该第三方媒体模型或执行来源已不可用，本次生成未发出');
   }
-  const input = await providerImageRequest(invocation, body, providerModel);
+  const binding = invocation.guide.binding;
+  const imageBinding = binding.executor === 'provider-image' && 'sourceAgent' in binding ? binding : undefined;
+  const sourceAgent = imageBinding?.sourceAgent;
+  const connection = sourceAgent
+    ? await resolveProviderHttpConnection(providerId, invocation.modelId, invocation.capability, sourceAgent)
+    : null;
+  assertAuthScope(scope, invocation.owner);
+  if (imageBinding && (connection?.imageProtocol !== 'gemini' ||
+      connection.revision !== imageBinding.connectionRevision ||
+      !(providerModel.sourceAgents ?? [providerModel.sourceAgent]).includes(imageBinding.sourceAgent))) {
+    return failure('CONNECTION_CHANGED', '图像连接已改变，请重新 prepare，本次生成未发出', false, { outcomeKnown: true });
+  }
+  const input = await providerImageRequest(invocation, body, connection ? { ...providerModel, imageProtocol: 'gemini' } : providerModel);
   assertAuthScope(scope, invocation.owner);
   const claimed = await transitionMediaInvocation(
     {
@@ -1074,9 +1108,39 @@ async function submitProviderInvocation(
     );
   }
   assertAuthScope(scope, invocation.owner);
+  let dispatchBlocked: MediaInvocationError | undefined;
   try {
     const signal = AbortSignal.timeout(invocation.guide.request.timeoutMs);
-    const result = shared ? await generateSharedImage(async command => {
+    const channel = connection && createGeminiImageChannel({
+      getApiKey: () => connection.headers['x-goog-api-key'] ?? null,
+      fetchImplementation: (async (url, init) => {
+        const headers = new Headers(connection.headers);
+        for (const [name, value] of new Headers(init?.headers)) headers.set(name, value);
+        const response = await outboundFetch(url as string, { ...init, headers, redirect: 'error' }, () => {
+          try {
+            assertAuthScope(scope, invocation.owner);
+            connection.assertCurrent();
+            const current = resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
+            if (!current || !(current.sourceAgents ?? [current.sourceAgent]).includes(sourceAgent)) {
+              throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用，本次生成未发出');
+            }
+          } catch (error) {
+            dispatchBlocked = error instanceof MediaInvocationError ? error
+              : new MediaInvocationError('CONNECTION_CHANGED', '图像连接已改变，本次生成未发出');
+            throw dispatchBlocked;
+          }
+        });
+        const bytes = await readBoundedResponse(response, invocation.guide.request.maxResponseBytes);
+        return new Response(bytes.length ? new Uint8Array(bytes) : null, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }) as typeof fetch,
+    });
+    const imageRequest = { model: providerModel.id, ...input, signal };
+    const result = channel ? decodeImageResponse(await (
+      invocation.capability === 'image.edit' ? channel.editImage(imageRequest) : channel.generateImage(imageRequest)
+    )) : shared ? await generateSharedImage(async command => {
       const assertCurrent = () => {
         assertAuthScope(scope, invocation.owner);
         const current = resolveSharedImageSource(providerId);
@@ -1170,10 +1234,11 @@ async function submitProviderInvocation(
         id: invocation.id,
         owner: invocation.owner,
         from: 'submitting',
-        to: 'unknown',
+        to: dispatchBlocked ? 'failed' : 'unknown',
       },
       db,
     ).catch(() => false);
+    if (dispatchBlocked) return failure(dispatchBlocked.code, dispatchBlocked.message, false, { outcomeKnown: true });
     log.warn('provider media submission failed after claim', {
       providerId,
       modelId: providerModel.id,
@@ -1192,6 +1257,7 @@ async function materializeSyncInvocation(
   response: unknown,
   scope: MediaAuthScope,
   db: DbClient,
+  connection?: MediaConnection,
 ): Promise<Record<string, unknown>> {
   const responseGuide = invocation.guide.response;
   if (responseGuide.mode !== 'sync') {
@@ -1204,7 +1270,11 @@ async function materializeSyncInvocation(
     const extractors: readonly MediaResultExtractor[] = isClientProviderInvocation(invocation)
       ? [{ path: ['url'], encoding: 'url', kind: 'image' }, ...responseGuide.media]
       : responseGuide.media;
-    const media = await materializeResults(response, extractors, scope, db, invocation.guide.binding);
+    const { binding } = invocation.guide;
+    const imageBaseUrl = binding.executor === 'provider-http' &&
+      (invocation.capability === 'image.generate' || invocation.capability === 'image.edit')
+      ? connection?.baseUrl : undefined;
+    const media = await materializeResults(response, extractors, scope, db, binding, imageBaseUrl);
     assertAuthScope(scope, invocation.owner);
     return persistCompletedInvocation(invocation, media, scope, db);
   } catch (error) {
@@ -1270,6 +1340,15 @@ async function prepareInvocation(
     });
   }
   if (!model) {
+    if (capability === 'image.generate' && providerId &&
+        getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'user')) {
+      return failure('MODEL_NOT_AVAILABLE', '指定供应商的可用生图型号中没有找到目标型号', false, {
+        outcomeKnown: true,
+        target: { providerId, modelId, ...(sourceAgent && { agent: sourceAgent }) },
+        allowedActions: ['inspect_model_connection_and_media_declaration', 'use_another_tool'],
+        guidance: '先用 cindy_helper.list_model_providers 核对供应商和型号是否启用，以及型号是否属于所选 runtime 的连接。确认目标连接支持文生图且声明缺失时，用 configure_model_connection 为该型号补齐 mode=image_generation、modalities.input 包含 text、modalities.output 包含 image，再查模型和 Guide。',
+      });
+    }
     return failure('MODEL_NOT_AVAILABLE', '该模型或指定 Provider 当前不可见，或不是请求的媒体类型');
   }
   const resolvedModelId = model.id;
@@ -1312,7 +1391,10 @@ async function prepareInvocation(
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
       binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source };
       // Public adapter Guides keep their existing executor; local Guides describe HTTP directly.
-      if (resolved.source === 'official' && resolved.protocol === 'openai') {
+      if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
+        binding = { providerId: model.providerId, executor: 'provider-image', connectionRevision: connection.revision,
+          sourceAgent: agent, guideSource: 'official' };
+      } else if (resolved.source === 'official' && resolved.protocol === 'openai') {
         if (providerModel.imageProtocol !== 'openai') return failure('GUIDE_NOT_AVAILABLE',
           '公开 Guide 依赖的图片通道不适用于所选连接；请根据接口资料补齐本地 HTTP Guide，再重新 prepare', false,
           { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
@@ -1524,6 +1606,12 @@ async function submitInvocation(
       return failure('MEDIA_RESULT_INVALID', '第三方媒体调用保存的结果不合法');
     }
     if ('url' in media) {
+      // Older channel receipts saved the path alone. Today's model connection
+      // cannot establish which origin actually handled the paid request.
+      if (typeof media.url === 'string' && media.url.startsWith('/') && !media.url.startsWith('//')) {
+        return { ...failure('MEDIA_RESULT_INVALID', '这份回执只有相对路径，无法确认原供应商源站。已保留原结果，请勿重复生成', false),
+          invocation_id: invocation.id };
+      }
       return materializeSyncInvocation(invocation, media, scope, db);
     }
     return persistCompletedInvocation(invocation, media as Record<string, unknown>, scope, db);
@@ -1533,12 +1621,13 @@ async function submitInvocation(
     invocation.guide.response.mode === 'sync' &&
     invocation.responseJson
   ) {
+    let connection: MediaConnection | undefined;
     if (usesProviderReceipt(invocation)) {
-      const connection = await resolveInvocationConnection(invocation);
+      connection = await resolveInvocationConnection(invocation);
       scope.assertSourceCurrent = connection.assertCurrent;
       assertAuthScope(scope, invocation.owner);
     }
-    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db);
+    return materializeSyncInvocation(invocation, persistedResponse(invocation), scope, db, connection);
   }
   if (invocation.state !== 'prepared') {
     return failure(
@@ -1692,6 +1781,7 @@ async function submitInvocation(
           response,
           scope,
           db,
+          connection,
         );
       }
       const responseJson = usesProviderReceipt(invocation)

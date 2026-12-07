@@ -279,7 +279,7 @@ export function SelectionQuoteButton({
   containerRef: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
-  const annotationsEnabled = !sourcePath && !getStickySessionDeviceId(sessionId);
+  const annotationsEnabled = !sourcePath && !window.electronAPI?.hostClientMode && !!window.electronAPI?.localDb?.messageAnnotations && !getStickySessionDeviceId(sessionId);
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const pillRef = useRef<HTMLDivElement>(null);

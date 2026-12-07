@@ -2,7 +2,8 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createElement, useSyncExternalStore, type ComponentProps } from 'react';
+import { createElement, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -26,6 +27,7 @@ vi.mock('@/lib/agent-actions/workActivityProjection', async (importOriginal) => 
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { buildMessageStreamRenderProjection, WorkGroupRenderItemView, snapRenderWindowStartIdx, RENDER_WINDOW_INITIAL_ITEMS } from '@/components/chat/MessageStream';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { projectWorkActivities } from '@/lib/agent-actions/workActivityProjection';
 import { createWorkGroupProjection } from '@/components/chat/streamingMessageProjection';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
@@ -33,6 +35,10 @@ import type { RenderItem } from '@/components/chat/messageWorkGroups';
 import type { HistoryChatMessage } from '@/lib/makerChatStore';
 
 type Group = Extract<RenderItem, { type: 'work_group' }>;
+function ChatProviders({ children }: { children: ReactNode }) {
+  return <MemoryRouter><ConfirmDialogProvider>{children}</ConfirmDialogProvider></MemoryRouter>;
+}
+
 const context: ComponentProps<typeof WorkGroupRenderItemView>['context'] = {
   pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
   workingDir: '/project',
@@ -164,7 +170,7 @@ describe('remote running work preview', () => {
         ? <WorkGroupRenderItemView key={item.key} item={item} context={context} compact={false} />
         : <div key={item.key}>{item.type === 'message' ? String(item.message.content) : null}</div>);
     }
-    const mounted = render(<WindowedStream />);
+    const mounted = render(<WindowedStream />, { wrapper: ChatProviders });
     try {
       await waitFor(() => expect(view.getSnapshot().expanded.size).toBe(1));
       fireEvent.click(mounted.container.querySelector('[data-scroll-disclosure-header]')!);
@@ -292,14 +298,16 @@ describe('remote running work preview', () => {
         ? <WorkGroupRenderItemView key={item.key} item={item} context={context} compact={false} />
         : <div key={item.key}>{item.type === 'message' ? String(item.message.content) : null}</div>);
     }
+    const mounted = render(<RemoteStream />, { wrapper: ChatProviders });
+    const { container } = mounted;
     try {
-      const { container } = render(<RemoteStream />);
       await waitFor(() => expect([...view.getSnapshot().expanded]).toEqual(['preview']));
       fireEvent.click(container.querySelector('[data-scroll-disclosure-header]')!);
       await waitFor(() => expect(screen.getByText('Checking the build')).toBeTruthy());
-      expect([...container.querySelectorAll('[data-render-item-key]')]
-        .map((node) => node.getAttribute('data-render-item-key'))).toEqual(['work-c2', 'work-c6']);
+      const summary = container.querySelector('[data-render-item-key="work-summary-c2"]');
+      expect(summary?.querySelector('[data-work-fold-tail]')?.textContent).toContain('step 8');
     } finally {
+      mounted.unmount();
       view.setActive(false);
     }
   });

@@ -1,17 +1,19 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { pluginMarketCategories, type PluginMarketCategory } from '@cindy/maker-shared/plugin-market-categories';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
 import { extractIpcError } from '@/utils/ipcError';
 import { DEFAULT_PLUGIN_MARKET_SORT, type PluginMarketCounts, type PluginMarketItem, type PluginMarketMetric, type PluginMarketPage, type PluginMarketQuery } from '../../../shared/pluginMarket';
 import type { InstalledGhost } from '../../../shared/ghost';
-import { marketItemMatchesInstalledGhost, publicPublisherFilter, simulatorMigrationCounterpart, type PluginCatalogFilter } from './lib/pluginMarketPresentation';
-import { CatalogSectionHeader } from './PluginManagementLayout';
+import { marketItemMatchesInstalledGhost, simulatorMigrationCounterpart, type PluginCatalogFilter } from './lib/pluginMarketPresentation';
+import { CatalogSectionHeader, CatalogSourceTabs } from './PluginManagementLayout';
 import { PluginVirtualGrid } from './PluginVirtualGrid';
 import { pluginMarketOrganizationAccessErrorKey } from './lib/pluginMarketErrorKey';
-import { emptyPluginBrowserCache, mergePluginItems, pluginBrowserKey, pluginCatalogPageLimit, pluginPageSize, samePluginValue,
+import { emptyPluginBrowserCache, mergePluginItems, pluginBrowserKey, pluginCatalogPageLimit, pluginPageSize, visiblePageSize, visiblePageItems, samePluginValue,
   PLUGIN_CACHED_PAGES, PLUGIN_VISIBLE_CACHED_PAGES, PLUGIN_CATALOG_REFRESH_MS, trimPluginPages, type PluginBrowserCache } from './lib/pluginBrowserCache';
 export { emptyPluginBrowserCache, PLUGIN_PAGE_SIZE, type PluginBrowserCache } from './lib/pluginBrowserCache';
 import { readPluginCatalogAnchor, restorePluginCatalogAnchor, type PluginCatalogAnchor } from './lib/pluginCatalogAnchor';
@@ -98,6 +100,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const [, rerender] = useReducer(n => n + 1, 0);
   const publisher = filter === 'official' || filter === 'community' ? filter : undefined;
   const scope = filter === 'official' || filter === 'community' ? 'public' : filter;
+  const [selectedCategory, setCategory] = useState<PluginMarketCategory>(() => cacheRef.current.gridCategory ?? 'all');
+  const showCategories = scope === 'all' || scope === 'public';
+  const category = showCategories ? selectedCategory : 'all';
   const pageLimit = pluginCatalogPageLimit(scope, query);
   const excludeInstalled = Boolean(query.trim());
   const countsKey = JSON.stringify([ownerKey, catalogKey, query.trim()]);
@@ -120,10 +125,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     countsFlight: sameCountsKey ? previousCache.countsFlight : undefined,
   };
   cache.partitionKey = partitionKey; cache.variants = variants;
-  if (cache.gridPublisher !== publisher) {
+  if (cache.gridPublisher !== publisher || (cache.gridCategory ?? 'all') !== category) {
     delete cache.grid.restore;
     delete cache.grid.offset;
     cache.gridPublisher = publisher;
+    cache.gridCategory = category;
   }
   if (sameCountsKey && previousCache.countsAt > cache.countsAt) {
     cache.counts = previousCache.counts; cache.countsAt = previousCache.countsAt;
@@ -192,6 +198,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const anchor = useRef<PluginCatalogAnchor | null>(null);
   const restartCursors = useRef(false);
   const visiblePages = useRef({ first: 0, last: 0 });
+  const prefetchedRange = useRef({ cache, offset: 0 });
   useLayoutEffect(() => {
     if (scrollRef.current && anchor.current) restorePluginCatalogAnchor(scrollRef.current, anchor.current);
     anchor.current = null;
@@ -521,9 +528,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           if (saved && anchorPage !== undefined) {
             const publisher = cache.gridPublisher;
             const anchorItems = publishedPages.get(anchorPage);
-            const visibleItems = publisher ? anchorItems?.filter(item => publicPublisherFilter(item) === publisher) : anchorItems;
+            const visibleItems = visiblePageItems(anchorItems, publisher, cache.gridCategory);
             let offset = 0;
-            for (let page = 0; page < anchorPage; page++) offset += sizes.get(page)?.[publisher ?? 'all'] ?? 0;
+            for (let page = 0; page < anchorPage; page++) offset += visiblePageSize(sizes.get(page), publisher, cache.gridCategory);
             const withinPage = visibleItems?.findIndex(item => item.pluginId === anchorId) ?? 0;
             restore = { anchor: saved, index: offset + Math.max(0, withinPage) };
           }
@@ -673,10 +680,10 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
             let offset = 0;
             for (let page = 0; page <= cache.last; page++) {
               const items = cache.pages.get(page);
-              const visibleItems = cache.gridPublisher ? items?.filter(item => publicPublisherFilter(item) === cache.gridPublisher) : items;
+              const visibleItems = visiblePageItems(items, cache.gridPublisher, cache.gridCategory);
               const index = visibleItems?.findIndex(item => item.pluginId === anchor.current!.id) ?? -1;
               if (index >= 0) { cache.grid.restore = { anchor: anchor.current, index: offset + index }; break; }
-              offset += cache.sizes.get(page)?.[cache.gridPublisher ?? 'all'] ?? 0;
+              offset += visiblePageSize(cache.sizes.get(page), cache.gridPublisher, cache.gridCategory);
             }
           }
           rerender();
@@ -724,9 +731,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       const timer = setTimeout(() => { if (cacheRef.current === cache) void read(nextPage); }, 0);
       return () => clearTimeout(timer);
     }
+    // Start one viewport before the loaded boundary. The existing reader still
+    // coalesces repeated intersections and reads only the next cursor page.
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) { void read(cache.last + 1); rerender(); }
-    }, { root: scrollRef.current, rootMargin: '80px' });
+    }, { root: scrollRef.current, rootMargin: `${scrollRef.current.clientHeight}px 0px` });
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [visible, scope, query, publicTotal, hasPublisherCounts, pageLimit, cache, cacheRef, cache.hasNext, cache.last, cache.error, restartingSort, cache.metadata?.unavailableReason, scrollRef, read]);
@@ -736,16 +745,15 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   for (let page = 0; page <= display.last; page++) {
     if (filteredPreview) {
       // Keep the warm page usable during the search debounce without pruning its cache.
-      const rows = display.pages.get(page)?.filter(item =>
-        !isInstalled.current(item) && (!publisher || publicPublisherFilter(item) === publisher)) ?? [];
+      const rows = visiblePageItems(display.pages.get(page), publisher, category)?.filter(item => !isInstalled.current(item)) ?? [];
       filteredPreview.set(page, rows);
       offsets.push(offsets[page] + rows.length);
     } else {
-      offsets.push(offsets[page] + (display.sizes.get(page)?.[publisher ?? 'all'] ?? 0));
+      offsets.push(offsets[page] + visiblePageSize(display.sizes.get(page), publisher, category));
     }
   }
   const itemCount = offsets[display.last + 1];
-  const publisherPages = new Map<number, PluginMarketItem[]>();
+  const filteredPages = new Map<number, PluginMarketItem[]>();
   const pageAt = (index: number) => {
     let low = 0, high = display.last;
     while (low < high) {
@@ -778,30 +786,16 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     ? { ...selectedMetric, icon: 'download' }
     : selectedMetric;
   const filterMenuClass = 'w-max min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] [&_[role=option]]:justify-between';
-  const filterMetaClass = 'text-right text-12 font-normal tabular-nums text-[var(--text-tertiary)]';
-  const sourceCount = filterCount(filter);
-  const sourceLabel = t('settings.ghosts.page.filtersAria');
+  // Every source stays in view as a flat text choice. Browsing, they stand in for the section
+  // title; search keeps the title and puts them beside the sort.
+  const searching = Boolean(query.trim());
+  const sourceTabs = (
+    <CatalogSourceTabs label={t('settings.ghosts.page.filtersAria')} value={filter} compact={searching}
+      options={filters.map(value => ({ value, label: filterLabel(value), count: filterCount(value) }))}
+      onValueChange={onScope} />
+  );
   const filtersView = <>
-    <Select
-      label={sourceCount === undefined ? sourceLabel : `${sourceLabel} · ${filterLabel(filter)} ${sourceCount}`}
-      size="compact"
-      className="plugin-catalog-borderless-control"
-      value={filter}
-      triggerAdornment={sourceCount === undefined ? undefined : (
-        <span className="-ml-0.5 font-normal tabular-nums text-[var(--text-tertiary)]">{sourceCount}</span>
-      )}
-      contentClassName={filterMenuClass}
-      options={filters.map(value => {
-        const count = filterCount(value);
-        return {
-          value,
-          label: filterLabel(value),
-          title: count?.toString(),
-          endAdornment: count === undefined ? undefined : <span className={filterMetaClass}>{count}</span>,
-        };
-      })}
-      onValueChange={value => onScope(value as PluginCatalogFilter)}
-    />
+    {searching ? sourceTabs : null}
     {activeSort && sortOptions ? (
       <Select
         label={t('settings.ghosts.page.marketSort.label')}
@@ -821,8 +815,17 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   </>;
   const catalogView = <section hidden={!visible} className="mt-6 min-w-0">
     <CatalogSectionHeader region="market"
-      title={t(query.trim() ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
-      controls={!query.trim() && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
+      title={t(searching ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
+      titleControl={searching ? undefined : sourceTabs}
+      controls={!searching && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
+    {showCategories ? <SegmentedControl
+      aria-label={t('settings.ghosts.page.categories.label')}
+      className="plugin-market-categories mb-3"
+      optionClassName="px-2.5 text-13 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      value={category}
+      onValueChange={setCategory}
+      options={pluginMarketCategories.map(value => ({ value, label: t(`settings.ghosts.page.categories.${value}`) }))}
+    /> : null}
     {cache.metadata?.unavailableReason ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.market.unavailable')}</p> : null}
     {cache.metadata?.organizationAccessError ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t(pluginMarketOrganizationAccessErrorKey(cache.metadata.organizationAccessError)!)}</p> : null}
     {cache.metadata?.unavailableCustomSourceNames.length ? <p className="mb-4 text-13 text-[var(--text-secondary)]">
@@ -842,13 +845,23 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         for (let page = pageAt(first); page <= pageAt(last); page++) {
           if (!cache.pages.has(page) && cache.error !== page) void read(page);
         }
+        // Estimated heights can displace the footer. Prefetch one rendered
+        // range ahead, once per downward scroll position: a page arrival also
+        // invokes onRange and must not start a chain of further reads.
+        if (prefetchedRange.current.cache !== cache) prefetchedRange.current = { cache, offset: 0 };
+        const offset = scrollRef.current?.scrollTop ?? 0;
+        if (first > 0 && offset > prefetchedRange.current.offset && cache.hasNext && cache.error === null && !restartingSort &&
+            last + (last - first + 1) >= itemCount) {
+          prefetchedRange.current.offset = offset;
+          void read(cache.last + 1);
+        }
       }} renderItem={index => {
         const page = pageAt(index);
         const items = display.pages.get(page);
         let rows = filteredPreview?.get(page) ?? items;
-        if (!filteredPreview && publisher && items) {
-          if (!publisherPages.has(page)) publisherPages.set(page, items.filter(row => publicPublisherFilter(row) === publisher));
-          rows = publisherPages.get(page);
+        if (!filteredPreview && (publisher || category !== 'all') && items) {
+          if (!filteredPages.has(page)) filteredPages.set(page, visiblePageItems(items, publisher, category)!);
+          rows = filteredPages.get(page);
         }
         const item = rows?.[index - offsets[page]];
         return item ? <CatalogCard item={iconCache ? readReusedMarketIcon(iconCache, item) : item} installState={installStateFor(item)}
@@ -862,7 +875,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           else { void read(cache.error!); rerender(); }
         }}>{t('commonUi.retry')}</Button></>
         : !cache.metadata ? showLoading ? <><Spinner /><span>{t(query.trim() ? 'settings.ghosts.page.searching' : 'ccAgent.common.loading')}</span></> : null
-          : itemCount === 0 ? (publisher && cache.hasNext) || cache.metadata?.organizationAccessError || cache.metadata?.unavailableCustomSourceNames.length ? null : <span>{t('settings.ghosts.page.emptyFiltered')}</span>
+          : itemCount === 0 ? ((publisher || category !== 'all') && cache.hasNext) || cache.metadata?.organizationAccessError || cache.metadata?.unavailableCustomSourceNames.length ? null : <span>{t('settings.ghosts.page.emptyFiltered')}</span>
             : !cache.hasNext ? <span>{t('settings.ghosts.page.allLoaded', { count: itemCount })}</span> : null}
     </div>
   </section>;

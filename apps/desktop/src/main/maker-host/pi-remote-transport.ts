@@ -32,6 +32,8 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { RemoteHost, ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { probeRemoteAgent, probePiManager } from '@cindy/maker-remote-ssh';
 
+import { shellQuote } from './remote-agent-file-ops.js';
+export { shellQuote, createRemoteAgentFileOps as createRemotePiFileOps } from './remote-agent-file-ops.js';
 import { piManagerEnsure, piManagerKill } from './pi-manager-client.js';
 import type {
   PiTransport,
@@ -39,7 +41,6 @@ import type {
   PiLineHandler,
   PiCloseHandler,
   PiOversizedFrameHandler,
-  PiRemoteFileOps,
 } from '@cindy/maker-core';
 
 interface Logger {
@@ -98,13 +99,6 @@ const SSH_JSONL_MAX_BUFFER_CHARS = 16 * 1024 * 1024;
 // 请求, 偶发并发)远低于此。
 const MAX_PENDING_WRITES = 256;
 
-/**
- * Conservative POSIX single-quote escape(与 ssh-keys.ts / codex-remote-transport 同款)。
- */
-export function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
 /** per-host 远端 pi 二进制路径 cache(probe 一次,后续命中)。 */
 const remotePiBinaryPathCache = new Map<string, string>();
 
@@ -125,208 +119,6 @@ export async function resolveRemotePiBinaryPath(host: RemoteHost): Promise<strin
   }
   remotePiBinaryPathCache.set(hostId, probe.binaryPath);
   return probe.binaryPath;
-}
-
-/**
- * 远端 pi agentHome 文件操作原语(host 侧 SSH 实现)。
- *
- * 所有路径都是远端机器上的绝对路径。文件内容经 SSH stdin 管道写(cat > 原子写 +
- * chmod,内容绝不进命令行 —— 与 cc-manager bundle 上传同模式),stat 走 bash 脚本,
- * 删走 rm。pi 进程在远端读这些文件,host 侧必须把写/读/删落到远端机器。
- */
-export function createRemotePiFileOps(remoteHost: RemoteHost): PiRemoteFileOps {
-  async function readBounded(file: string, maxBytes: number, fromEnd: boolean): Promise<string> {
-    const boundedBytes = Math.max(1, Math.min(Math.trunc(maxBytes), 4_194_304));
-    const script = `P=${shellQuote(file)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\$HOME}" != "$P" ] && P="\${H}\${P#\\$HOME}";; esac; [ -f "$P" ] || exit 44; ${fromEnd ? 'tail' : 'head'} -c ${boundedBytes} "$P"`;
-    const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-      timeoutMs: 10_000,
-      label: 'agent-remote-read-file',
-    });
-    if (result.exitCode !== 0) {
-      throw new Error(`remote read failed (exit ${result.exitCode})`);
-    }
-    return result.stdout;
-  }
-  return {
-    async mkdirp(dir: string): Promise<void> {
-      // 轮 22 CRITICAL:远端 agentHome 是字面 $HOME/... —— 必须用**远端** HOME
-      // 展开。bash 双引号只展开一次参数(值里的 $HOME 不再递归展开), 且
-      // ${P/#$HOME/$HOME} 右侧在单引号内不展开 —— 本地 JS 插值会把 Windows
-      // 本地 HOME 拼进去(建出 /c/Users/... 字面目录), 字面 \$HOME 又得不到
-      // 远端值。
-      // 轮 43 P1(codex-connector):eval "P=$P" 对路径内 shell 语法(如 $(...)/反引号)
-      // 无防护, 会执行命令替换。改用 H=\$(printf ...) 取远端 HOME + 参数替换
-      // ${P#\$HOME} 剥离前缀(无 eval, 无注入风险)。
-      const script = `P=${shellQuote(dir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; mkdir -p "$P"`;
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 15_000,
-        label: 'pi-remote-mkdirp',
-      });
-      if (result.exitCode !== 0) {
-        throw new Error(`remote mkdir failed (exit ${result.exitCode}): ${result.stderr.trim().slice(0, 200)}`);
-      }
-    },
-
-    async writeFile(file: string, content: string, mode?: number): Promise<void> {
-      const script = [
-        `REMOTE_PATH=${shellQuote(file)}`,
-        // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
-        `case "$REMOTE_PATH" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${REMOTE_PATH#\\\$HOME}" != "$REMOTE_PATH" ] && REMOTE_PATH="\${H}\${REMOTE_PATH#\\\$HOME}";; esac`,
-        `mkdir -p "$(dirname "$REMOTE_PATH")"`,
-        // 原子写:内容只经 stdin 进入,不进 argv(ps / ssh audit log / 错误消息都看不到)。
-        // (umask 077 && cat >) 而非 cat > + chmod:后者在 chmod 执行前文件已按
-        // 默认 umask(常见 022)创建,同机其他用户存在短暂读取窗口(R5 安全审计 H-1)。
-        // umask 077 让文件从创建那一刻起就是 600。
-        `(umask 077 && cat > "$REMOTE_PATH")`,
-        mode !== undefined ? `chmod ${mode.toString(8)} "$REMOTE_PATH"` : '',
-      ].join('\n');
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        input: content,
-        timeoutMs: 30_000,
-        label: 'pi-remote-write-file',
-      });
-      if (result.exitCode !== 0) {
-        throw new Error(`remote write failed (exit ${result.exitCode}): ${result.stderr.trim().slice(0, 200)}`);
-      }
-    },
-
-    async stat(file: string): Promise<{ isFile: boolean } | null> {
-      // Shell -f/-e cannot distinguish ENOENT from an unsearchable parent.
-      // Bootstrap can reach this before bundled Node is installed. Use the
-      // platform stat utility (GNU/Linux or BSD/macOS), with C-locale errno
-      // suffixes, and only treat an explicit ENOENT diagnostic as missing.
-      // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
-      const script = `
-P=${shellQuote(file)}
-case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac
-if stat -c '%F' / >/dev/null 2>&1; then
-  RESULT=$(LC_ALL=C stat -L -c '%F' -- "$P" 2>&1)
-else
-  RESULT=$(LC_ALL=C stat -L -f '%HT' -- "$P" 2>&1)
-fi
-STATUS=$?
-if [ "$STATUS" -ne 0 ]; then
-  case "$RESULT" in
-    *': No such file or directory') printf 'MISSING\\n' ;;
-    *': Permission denied') printf 'EACCES' >&2; exit 1 ;;
-    *) exit 1 ;;
-  esac
-else
-  case "$RESULT" in
-    'regular file'|'regular empty file'|'Regular File') printf 'FILE\\n' ;;
-    # BSD stat -L falls back to lstat only when the link target is missing.
-    'Symbolic Link') printf 'MISSING\\n' ;;
-    *) printf 'DIR\\n' ;;
-  esac
-fi
-`;
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 10_000,
-        label: 'pi-remote-stat',
-      });
-      if (result.exitCode !== 0) {
-        const code = result.stderr.trim();
-        const reason = /^E[A-Z0-9]+$/.test(code) ? `: ${code}` : '';
-        throw new Error(`remote stat failed (exit ${result.exitCode})${reason}`);
-      }
-      const kind = result.stdout.trim();
-      if (kind === 'FILE') return { isFile: true };
-      if (kind === 'DIR') return { isFile: false };
-      if (kind === 'MISSING') return null;
-      throw new Error('remote stat returned an invalid response');
-    },
-
-    async lstat(file: string): Promise<{ isSymbolicLink: boolean } | null> {
-      // No `-L`: the only question is whether the namespace entry itself is a
-      // link, so a broken link still reports `symbolic link` instead of ENOENT.
-      const script = `
-P=${shellQuote(file)}
-case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\$HOME}" != "$P" ] && P="\${H}\${P#\\$HOME}";; esac
-if stat -c '%F' / >/dev/null 2>&1; then
-  RESULT=$(LC_ALL=C stat -c '%F' -- "$P" 2>&1)
-else
-  RESULT=$(LC_ALL=C stat -f '%HT' -- "$P" 2>&1)
-fi
-STATUS=$?
-if [ "$STATUS" -ne 0 ]; then
-  case "$RESULT" in
-    *': No such file or directory') printf 'MISSING\\n' ;;
-    *': Permission denied') printf 'EACCES' >&2; exit 1 ;;
-    *) exit 1 ;;
-  esac
-else
-  case "$RESULT" in
-    'symbolic link'|'Symbolic Link') printf 'SYMLINK\\n' ;;
-    *) printf 'OTHER\\n' ;;
-  esac
-fi
-`;
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 10_000,
-        label: 'pi-remote-lstat',
-      });
-      if (result.exitCode !== 0) {
-        const code = result.stderr.trim();
-        const reason = /^E[A-Z0-9]+$/.test(code) ? `: ${code}` : '';
-        throw new Error(`remote lstat failed (exit ${result.exitCode})${reason}`);
-      }
-      const kind = result.stdout.trim();
-      if (kind === 'SYMLINK') return { isSymbolicLink: true };
-      if (kind === 'OTHER') return { isSymbolicLink: false };
-      if (kind === 'MISSING') return null;
-      throw new Error('remote lstat returned an invalid response');
-    },
-
-    readFile: (file, maxBytes = 1_048_576) => readBounded(file, maxBytes, false),
-    readFileTail: (file, maxBytes) => readBounded(file, maxBytes, true),
-
-    async sha256File(file: string): Promise<string> {
-      const script = [
-        `P=${shellQuote(file)}`,
-        `case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\$HOME}" != "$P" ] && P="\${H}\${P#\\$HOME}";; esac`,
-        `[ -f "$P" ] || exit 44`,
-        `if command -v sha256sum >/dev/null 2>&1; then sha256sum "$P" | awk '{print $1}'; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$P" | awk '{print $1}'; elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$P" | awk '{print $NF}'; else exit 45; fi`,
-      ].join('\n');
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 30_000,
-        label: 'agent-remote-sha256-file',
-      });
-      const digest = result.stdout.trim().split(/\r?\n/).pop()?.toLowerCase() ?? '';
-      if (result.exitCode !== 0 || !/^[a-f0-9]{64}$/.test(digest)) {
-        throw new Error(`remote sha256 failed (exit ${result.exitCode})`);
-      }
-      return digest;
-    },
-
-    async rm(fileOrDir: string, opts?: { recursive?: boolean }): Promise<void> {
-      const flag = opts?.recursive === true ? ' -rf' : ' -f';
-      // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
-      const script = `P=${shellQuote(fileOrDir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; rm${flag} "$P"`;
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 10_000,
-        label: 'pi-remote-rm',
-      });
-      if (result.exitCode !== 0) {
-        // rm -f 对不存在路径不报错;这里只对真正异常(权限等)抛。
-        const msg = result.stderr.trim().slice(0, 200);
-        if (msg) throw new Error(`remote rm failed (exit ${result.exitCode}): ${msg}`);
-      }
-    },
-
-    async listDir(dir: string): Promise<string[]> {
-      // 轮 43 P1(codex-connector):eval 换 H=$(printf) + 参数替换, 无注入风险。
-      const script = `P=${shellQuote(dir)}; case "$P" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${P#\\\$HOME}" != "$P" ] && P="\${H}\${P#\\\$HOME}";; esac; ls -1 "$P" 2>/dev/null || true`;
-      const result = await remoteHost.exec(`bash -c ${shellQuote(script)}`, {
-        timeoutMs: 10_000,
-        label: 'pi-remote-listdir',
-      });
-      if (result.exitCode !== 0) return [];
-      return result.stdout
-        .trim()
-        .split(/\r?\n/)
-        .filter((s) => s.length > 0 && s !== '.');
-    },
-  };
 }
 
 /**
@@ -579,6 +371,19 @@ function createSshPiChannelTransport(
   // 跨 chunk 的多字节 UTF-8 字符会被切成 U+FFFD。改用 onStdoutBytes +
   // StringDecoder(与 attachJsonlReader 同款), 保证 JSONL 帧内中文/emoji 不损坏。
   let stdoutDecoder = new StringDecoder('utf8');
+  // 还没拼进 stdoutBuffer 的无换行文本块。大帧被 SSH channel 切成几十 KB 的块,
+  // 每块都 `stdoutBuffer += text; indexOf('\n')` 会把整行反复拍平、从头扫描,
+  // 一帧 O(长度²/块大小)。无换行、未超限、未在丢帧的块先记下,出现换行、超限
+  // 或 flush 时一次拼接,再走原分帧逻辑(与本地 attachJsonlReader 同款)。
+  let stdoutPendingParts: string[] = [];
+  let stdoutPendingChars = 0;
+  const takeStdoutPending = (text: string): string => {
+    if (stdoutPendingParts.length === 0) return stdoutBuffer + text;
+    const joined = `${stdoutBuffer}${stdoutPendingParts.join('')}${text}`;
+    stdoutPendingParts = [];
+    stdoutPendingChars = 0;
+    return joined;
+  };
 
   /** stdout 尾部 flush(幂等):channel 关闭/主动 close 前把 stdoutBuffer 里
    *  残留的未换行尾帧(pi 崩溃前输出半行 / 最后一行无 \n)吐给 lineHandlers,
@@ -589,7 +394,7 @@ function createSshPiChannelTransport(
   const flushStdoutTail = (): void => {
     if (flushedTail) return;
     flushedTail = true;
-    const tail = stdoutBuffer + stdoutDecoder.end();
+    const tail = takeStdoutPending(stdoutDecoder.end());
     stdoutBuffer = '';
     if (!skippingOversizedLine && tail.trim().length > 0 && tail.length <= SSH_JSONL_MAX_BUFFER_CHARS) {
       fireLine(tail.endsWith('\r') ? tail.slice(0, -1) : tail);
@@ -791,7 +596,21 @@ function createSshPiChannelTransport(
       ch.onStdoutBytes((chunk: Buffer) => {
         if (closed) return;
         if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
-        stdoutBuffer += stdoutDecoder.write(chunk);
+        const text = stdoutDecoder.write(chunk);
+        if (
+          !skippingOversizedLine &&
+          !text.includes('\n') &&
+          stdoutBuffer.length + stdoutPendingChars + text.length <= SSH_JSONL_MAX_BUFFER_CHARS
+        ) {
+          // 与下方循环等价:无换行且未超限时循环不产出任何行。
+          if (text.length > 0) {
+            stdoutPendingParts.push(text);
+            stdoutPendingChars += text.length;
+          }
+          drainPending();
+          return;
+        }
+        stdoutBuffer = takeStdoutPending(text);
         // 与本地 attachJsonlReader 对齐:超限丢掉当前行并resync 到下一个 \n。
         // 合法 get_entries 带图历史可以超过 16MB;关 transport 会把整段会话打死。
         while (true) {

@@ -1,6 +1,6 @@
 import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import type { AgentKind, UserMessage } from '../../types/common.js';
+import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
 import {
@@ -331,7 +331,7 @@ export function annotatePermissionRequestForAutoReview<
  */
 export interface AutoReviewRequest {
   sessionId?: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   providerId?: string | null;
   model: string;
   userIntent: AutoReviewUserIntent;
@@ -339,10 +339,19 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
   agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */
   delegatedTask?: {
@@ -520,7 +529,8 @@ export function getAutoReviewActionTextLength(action: ReviewableAction): number 
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
     case 'network':
-      return (action.target?.length ?? 0) + (action.operation?.length ?? 0);
+      return (action.target?.length ?? 0) + (action.operation?.length ?? 0)
+        + (action.request?.length ?? 0);
     case 'other':
       return action.description?.length ?? 0;
     default:
@@ -733,7 +743,10 @@ export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | unde
   if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
   // The authenticated Host snapshot already includes this input; never append it twice.
   if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
-    return normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]);
+    return intentProjection.withReferences(
+      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
+    );
   }
   const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
   // Only Main's Symbol carries authenticated channel text, never decorated assistant replies.
@@ -813,6 +826,22 @@ export function createAutoReviewAgentTextTracker() {
       return Object.keys(context).length ? context : undefined;
     },
   };
+}
+
+/**
+ * Two auto-review authority snapshots share the same principal when both are the
+ * owner (desktop default `undefined` or explicit `requesterAuthority: 'owner'`),
+ * or when their serialized authority matches verbatim. Guests and unknown senders
+ * stay strictly isolated from owner intent.
+ */
+export function sameAutoReviewAuthority(
+  previous: AutoReviewRequest['authorizationContext'] | null | undefined,
+  next: AutoReviewRequest['authorizationContext'] | null | undefined,
+): boolean {
+  const prevRole = previous?.requesterAuthority ?? 'owner';
+  const nextRole = next?.requesterAuthority ?? 'owner';
+  if (prevRole === 'owner' && nextRole === 'owner') return true;
+  return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
 }
 
 /** Keep actual denied actions across one user follow-up, without assistant explanations or grants. */

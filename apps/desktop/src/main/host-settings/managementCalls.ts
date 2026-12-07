@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { isBuiltinApiKeyProviderId } from '../../shared/providerSecrets.js';
+import type { HostIpcProxy } from '../host-ipc-proxy.js';
 import type { IpcHandler, IpcHandlerRegistry } from '../maker-ipc/ipcHandlerRegistry.js';
 import type { ManagementExecution } from './management.js';
 import { CLOUD_IM_SETTINGS_CALLS } from '../../shared/cloudImSettings.js';
 import { CLOUD_STORAGE_USAGE_CALLS } from '../../shared/cloudStorageUsage.js';
-import { getInstanceConfig } from '../instance-runtime/config.js';
 
 // A closed, compiled service adapter. None of these names is accepted from the web.
 const channels = new Set([
@@ -88,9 +90,9 @@ const channels = new Set([
   ...CLOUD_STORAGE_USAGE_CALLS,
 ]);
 const registered = new Map<string, IpcHandler>();
-/** Ordinary desktops keep the table empty: only a managed cloud instance serves these calls. */
+/** Every desktop captures only the compiled allowlist for authorized same-account remote settings. */
 function capture(channel: string, handler: IpcHandler): void {
-  if (getInstanceConfig() && channels.has(channel)) registered.set(channel, handler);
+  if (channels.has(channel)) registered.set(channel, handler);
 }
 const events = new WeakMap<object, ManagementExecution>();
 const context = new AsyncLocalStorage<ManagementExecution>();
@@ -104,6 +106,34 @@ export function cloudManagementProviderRegistry(native: IpcHandlerRegistry): Ipc
     },
   };
 }
+/** In client mode the native renderer handler is already installed by the Host proxy. */
+export function registerBuiltinApiKeyCall(
+  native: IpcHandlerRegistry,
+  channel: 'builtin-api-key-has' | 'builtin-api-key-store' | 'builtin-api-key-remove',
+  local: IpcHandler,
+  proxy?: Pick<HostIpcProxy, 'invoke'>,
+): void {
+  if (!proxy) {
+    cloudManagementProviderRegistry(native).handle(channel, local);
+    return;
+  }
+  const entry = findHostIpcEntry(channel);
+  if (!entry) throw new Error('Missing builtin API key presence contract');
+  registerPrivateCloudManagementCall(channel, async (event, ...args) => {
+    const execution = cloudManagementExecution();
+    if (!execution || !isCloudManagementInvocation(event)) throw new Error('MANAGEMENT_UNAVAILABLE');
+    execution.signal.throwIfAborted();
+    if (channel === 'builtin-api-key-has' && !isBuiltinApiKeyProviderId(args[0])) return false;
+    try {
+      const result = await proxy.invoke(entry, args, { signal: execution.signal });
+      return channel === 'builtin-api-key-has' ? result === true : undefined;
+    } finally {
+      execution.assertCurrent();
+      execution.signal.throwIfAborted();
+    }
+  });
+}
+
 /** IM package handlers are domain functions, before the Electron sender adapter. */
 export function registerCloudImCall(channel: string, handler: (payload: unknown) => unknown): void {
   capture(channel, (_event, payload) => handler(payload));

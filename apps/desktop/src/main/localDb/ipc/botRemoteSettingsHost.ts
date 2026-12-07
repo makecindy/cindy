@@ -1,4 +1,4 @@
-import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse } from '@cindy/device-link';
+import { resolveRemoteText, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
 import {
   BOT_SETTINGS_HOST_OPS,
   BOT_SETTINGS_PROTOCOL_VERSION,
@@ -9,8 +9,11 @@ import {
   type BotSettingsResult,
 } from '../../../shared/botRemoteSettings.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { OfficialTelegramStatus } from '../../../shared/hookControlIpc.js';
 import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../device-link/remoteResourceRegistry.js';
+import { pickOfficialTelegramStatus } from '../../hook-control/officialTelegramStatus.js';
+import { editorCopy } from './botRemoteEditors.js';
 
 /** What an operation sees: the validated teammate (null for host-wide operations) and its arguments. */
 export interface BotSettingsCall {
@@ -28,6 +31,7 @@ export interface BotSettingsHostDeps {
   isOwnerCurrent(owner: string): boolean;
   /** Same-account controller that is still authorized to control this computer. */
   controllerAllowed(controllerDeviceId: string): boolean;
+  readOfficialTelegram?(): OfficialTelegramStatus | undefined;
   /** Hidden and archived teammates are recoverable on the local Desktop only. */
   botVisible(botId: string): Promise<boolean>;
 }
@@ -75,7 +79,18 @@ export function createBotRemoteSettingsHost(deps: BotSettingsHostDeps) {
         throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
     };
     try {
-      if (op === 'caps') return { ok: true, value: caps() };
+      if (op === 'caps') {
+        assertCurrent();
+        const value = caps();
+        const official = deps.readOfficialTelegram?.();
+        if (official) {
+          value.officialTelegram = {
+            ...pickOfficialTelegramStatus(official),
+            managementLabel: resolveRemoteText(editorCopy.officialInherited, request.client.locale ?? 'en'),
+          };
+        }
+        return { ok: true, value };
+      }
       const handler = deps.ops[op];
       if (!handler) return failure('UNSUPPORTED_CAPABILITY', 'Update Cindy on the buddy’s computer');
       if (botId && !(await deps.botVisible(botId))) {

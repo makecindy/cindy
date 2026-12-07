@@ -13,12 +13,14 @@ describe('mobile session header desktop-first surface', () => {
     const nativeBranch = source.slice(start, source.indexOf('/> : (', start));
     expect(start).toBeGreaterThan(-1);
     for (const prop of ['syncing={syncing}', 'syncingImmediately={syncingImmediately}',
-      'pinned={!messageOnly && !!currentSession?.pinnedAt}', 'notice={notice}']) {
+      'automation={automation}', 'notice={notice}']) {
       expect(nativeBranch).toContain(prop);
     }
+    expect(nativeBranch).not.toContain('pinned=');
     const native = readTextLf(resolve(process.cwd(), 'src/session/SessionHeaderNativeControls.ios.tsx'), 'utf8');
     expect(native).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
-    expect(native).toContain('{pinned ? <Pin');
+    expect(native).not.toContain('<Pin');
+    expect(native).toContain('testID="session.headerAutomation"');
     expect(native).toContain('testID="session.headerNotice"');
     expect(native).toContain('flexShrink: 1');
   });
@@ -50,7 +52,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).not.toContain("if (queueCount > 0) return `队列 ${queueCount}`;");
     expect(source).toContain('if (!session) return null;');
     // Routine work uses the trailing title indicator, without an extra subtitle.
-    expect(source).toContain('const showSyncingIndicator = !showConnectionBanner && !showCachedHistoryNotice');
+    expect(source).toContain('const showSyncingIndicator = localNetworkStatus !== \'unavailable\' && !showConnectionBanner && !showCachedHistoryNotice');
     expect(source).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
     expect(source).not.toContain("if (syncing) return i18n.t('session.screen.syncing');");
     expect(source).toContain("if (queuePaused) return i18n.t('session.screen.queuePausedNotice');\n  return null;");
@@ -65,7 +67,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('const goBackOneLevel = useGuardedBack();');
     expect(source).toContain('const goBackToHome = companionChat && !companionEntry.threadRootSessionId ? backToTaskList : goBackOneLevel;');
     expect(source).toContain("import { useGuardedBack } from '@/utils/useGuardedBack';");
-    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : goBackToHome}');
+    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}');
     expect(source).toContain('<Icon color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />');
     expect(source).toContain('testID="session.controlsToggle"');
     expect(source).toContain('const insets = adaptiveWindow.insets;');
@@ -82,7 +84,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(chromeStyle).toContain("backgroundColor: 'transparent'");
     expect(source).toContain('<BlurBackdrop intensity={50} overlayColor={colors.surfaceTranslucent} />');
     expect(source).toContain('<SessionChromeLayer');
-    expect(source).toContain("topInset={Platform.OS === 'android' ? 0 : topOverlayHeight}");
+    expect(source).toContain("topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}");
     // 输入区同理:安卓整块经根浮层盖在消息层上,外框高度取键盘避让容器的实测高度。
     expect(source).toContain("const androidFrostedComposer = Platform.OS === 'android' && !companionChat;");
     expect(source).toContain('bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}');
@@ -131,7 +133,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('iosPad: Platform.OS === \'ios\' && Platform.isPad,');
     expect(source).toContain('platform: Platform.OS,');
     expect(source).toContain('{systemBack || listOnly ? null : nativeHeader ? (');
-    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : goBackToHome}');
+    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}');
     // 抽屉切任务只替换当前 route params：不压栈，也不派发会创建新 route key 的
     // NativeStack REPLACE（后者正是 Android crash / 白屏仍存的生命周期入口）。
     expect(source).toContain('const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {');
@@ -159,7 +161,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('const action = pendingDrawerNavigationRef.current;\n    sessionListDrawerClosingRef.current = false;\n    setSessionListDrawerOpen(false);\n    setSessionListDrawerPulling(false);\n    setSessionListDrawerOverlayMounted(false);');
     expect(source).toContain('pendingDrawerNavigationRef.current = null;\n    action();');
     expect(source).toContain('queueDrawerNavigation(() => {\n      // 必须早于 replaceParams');
-    expect(source).toContain('queueDrawerNavigation(() => {\n      guardedPush({');
+    expect(source).toMatch(/queueDrawerNavigation\(\(\) => \{\s+guardedPush\(\{ pathname: '\/sessions\/new'/);
     expect(source).not.toContain('handleDrawerGoHome');
     // 旋转 / 分屏收窄回窄屏时抽屉必须自动收起(没有入口的悬空 overlay)。
     expect(source).toContain('if (!enabled && sessionListDrawerOverlayMounted) closeSessionListDrawer();');

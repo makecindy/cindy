@@ -17,6 +17,7 @@ const USER_DATA_REFERENCES = [
   'libraryMeta',
   'workdirPreferences',
   'cindyPreferences',
+  'companionPayloadPreferences',
   'errandPreferences',
   'pickedDirectories',
   'media',

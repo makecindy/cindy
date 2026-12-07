@@ -110,6 +110,72 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
     } finally { unmount(); focus.mockRestore(); hidden.mockRestore(); vi.useRealTimers(); }
   });
 
+  // Unit: verify requests from the provider timer, including mixed and fully merged sessions.
+  it('polls every unresolved reference and rechecks merged references on focus and reconnect', async () => {
+    vi.useFakeTimers();
+    const api = installElectronApi();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let reconnect!: () => void;
+    Object.assign(api.gitContext, { onGithubConnected: (callback: () => void) => { reconnect = callback; } });
+    const statuses = ['merged', 'open', 'draft', 'closed', 'failure'];
+    const refs = statuses.map((_, i) => makeRef('mixed', i + 1));
+    const terminal = makeRef('terminal', 11);
+    api.gitContext.listAllPrRefs.mockResolvedValue([...refs, terminal]);
+    api.gitContext.getPrStatuses.mockImplementation(async queries => queries.map((query: SessionPrRef) => ({
+      ...query, ok: query.prNumber !== 5, status: statuses[query.prNumber - 1] ?? 'merged',
+    })));
+    const { result, unmount } = renderHook(() => usePrActions(), { wrapper });
+    const queried = () => api.gitContext.getPrStatuses.mock.calls.flatMap(([batch]) =>
+      batch.map((ref: SessionPrRef) => ref.prNumber)).sort((a, b) => a - b);
+    try {
+      await act(async () => {});
+      await act(async () => {
+        result.current.registerPrConsumer('mixed');
+        result.current.registerPrConsumer('terminal');
+      });
+      expect(queried()).toEqual([1, 2, 3, 4, 5, 11]);
+      api.gitContext.getPrStatuses.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+      expect(queried()).toEqual([2, 3, 4, 5]);
+      for (const trigger of [() => window.dispatchEvent(new Event('focus')), reconnect]) {
+        api.gitContext.getPrStatuses.mockClear();
+        await act(async () => { trigger(); });
+        expect(queried()).toEqual([1, 2, 3, 4, 5, 11]);
+      }
+      api.gitContext.getPrStatuses.mockClear();
+      api.gitContext.listPrRefs.mockResolvedValue([terminal, makeRef('terminal', 12)]);
+      await act(async () => { api.emitPrRefsChanged('terminal'); });
+      expect(queried()).toEqual([11, 12]);
+    } finally { unmount(); vi.useRealTimers(); }
+  });
+
+  // Unit: the remote reference-list completion also schedules status reads.
+  it('discovers remote refs each interval without re-querying an all-merged list', async () => {
+    vi.useFakeTimers();
+    const api = installElectronApi();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const ref = makeRef('remote', 1);
+    api.invoke.mockImplementation(async (_device, channel) => channel === 'git-context:pr-refs:list'
+      ? [{ ...ref, lastSeenAt: Date.now() }] : [{ ...ref, ok: true, status: 'merged' }]);
+    const { result, unmount } = renderHook(() => usePrActions(), { wrapper });
+    try {
+      await act(async () => { result.current.registerPrConsumer('remote', 'host'); });
+      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+      api.invoke.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list']);
+      api.invoke.mockResolvedValueOnce([]);
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+      // Missing result: the previous merged badge remains visible, but the next timer must retry.
+      api.invoke.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    } finally { unmount(); vi.useRealTimers(); }
+  });
+
   it('coalesces repeated focus and registration while remote PR reads are queued or running', async () => {
     const api = installElectronApi();
     let finishRefs!: (refs: SessionPrRef[]) => void;

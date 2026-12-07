@@ -8,9 +8,10 @@
  */
 
 import type { ChildProcess } from 'node:child_process';
+import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
-import { canonicalSkillPath, isSkillDisabled } from './shared/skill-activation.js';
+import { filterDisabledSkillEntries } from './shared/skill-activation.js';
 
 import type {
   AgentEvent,
@@ -150,6 +151,22 @@ export interface PiMcpServerRef {
   };
 }
 
+/** One Host MCP `tools/call` output recorded for ACP empty-result / media backfill. */
+export interface McpToolResultReceipt {
+  fullText: string;
+  isError: boolean;
+  processMedia?: NativeToolMedia[];
+}
+
+export interface McpToolResultQuery {
+  serverName: string;
+  toolName: string;
+  input?: unknown;
+  requireExactInput?: boolean;
+}
+
+export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
+
 /** pi spawn 附加配置:host 的 MCP HTTP bridge / 外部 HTTP MCP 出口。 */
 export interface PiExtraSpawnConfig {
   mcpBridge?: {
@@ -167,6 +184,11 @@ export interface PiExtraSpawnConfig {
   disposeSessionCtx?: () => void;
   /** Close only the transports owned by a confirmed Agent process instance. */
   closeSessionInstance?: () => void;
+  /**
+   * Consumes one Host MCP `tools/call` result recorded for this session instance.
+   * Present only when `recordMcpToolResults: true` was requested (ACP engines).
+   */
+  takeMcpToolResult?: TakeMcpToolResult;
 }
 
 /** pi models.json 原生 provider 的 api 形态(BYOM 用;不过 anthropic-compat 代理)。 */
@@ -377,6 +399,11 @@ export interface PiExtraSpawnConfigContext {
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
   mcpCallerAttested?: boolean;
+  /**
+   * Record Host MCP `tools/call` responses for this session so ACP engines that omit
+   * `content`/`rawOutput` on `tool_call_update` can still backfill `tool_result_full`.
+   */
+  recordMcpToolResults?: boolean;
   /** SSH remote 会话的 host id;host 据此把 bridge URL 改成 remote-forward 地址。 */
   remoteHostId?: string | null;
 }
@@ -389,6 +416,7 @@ export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-defa
  */
 export interface CodexSessionMcpConfigInput {
   vendorOptions?: Record<string, unknown>;
+  workingDir?: string;
 }
 
 export interface CodexDownshiftModelRejection {
@@ -406,7 +434,7 @@ export interface CodexDownshiftModelRejection {
  * Intentionally carries no raw upstream body or user text.
  */
 export interface CodexUpstreamCapacitySignal {
-  code: 'server_is_overloaded' | 'slow_down' | 'at_capacity';
+  code: 'server_is_overloaded' | 'server_overloaded' | 'slow_down' | 'at_capacity';
   status?: number;
   retryAfterMs?: number;
   observedAt: number;
@@ -539,6 +567,14 @@ export interface ClaudeSubagentTaskRegistration {
 }
 
 export interface ClaudeSubagentTaskUsage {
+  billing?: {
+    sdkSessionId: string;
+    /** Local monotonic reservation time and the invocation known when the request started. */
+    segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
+      reservedAt: number;
+      parentToolUseId?: string;
+    })[];
+  };
   totalTokens: number;
 }
 
@@ -559,15 +595,25 @@ export interface TurnChangeCaptureHooks {
   /** Capture one known target before the provider is allowed to mutate it. */
   beforeKnownFileWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     targetPath: string;
+    remote?: boolean;
+  }): Promise<void>;
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
+  recordKnownFilePreimage?(input: {
+    sessionId: string;
+    provider: 'claude-code' | 'pi' | 'acp';
+    cwd: string;
+    targetPath: string;
+    beforeExists: boolean;
+    beforeText: string;
     remote?: boolean;
   }): Promise<void>;
   /** Record a tool whose filesystem effects cannot be known before execution. */
   noteOpaqueWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     remote?: boolean;
   }): void;
@@ -721,11 +767,16 @@ export interface PiSubagentRunnerLaunchRequest {
   env: NodeJS.ProcessEnv;
 }
 
+export type CodexNativeRequestCatalog =
+  | { kind: 'default' }
+  | { kind: 'pinned'; catalogPath: string; extraArgs: string[] }
+  | { kind: 'unconfirmed' };
+
 export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   /** Cindy-only local Skill overrides. Freeze at native runtime startup; never apply to SSH. */
-  getDisabledSkillPaths?: () => readonly string[];
+  getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   /** Optional host isolation for SkillHub discovery; native runtime discovery is unaffected. */
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
@@ -1062,6 +1113,19 @@ export interface AgentDeps {
     codexHome?: string,
   ) => Promise<CodexContextWindowInfo | null>;
 
+  /** Pin a configured model catalog in the native app-server startup arguments. */
+  prepareCodexNativeRequestCatalog?: (
+    codexHome: string, extraArgs: string[],
+  ) => Promise<CodexNativeRequestCatalog>;
+
+  /** Local evidence from the concrete Codex app-server's execution catalog. */
+  supportsCodexNativeRequestTier?: (route: {
+    codexHome: string;
+    model: string;
+    pinnedCatalogPath?: string;
+    tier: 'priority' | 'ultrafast';
+  }) => Promise<boolean>;
+
   /** Private native catalog with executable edit tools removed for a host-owned conversation. */
   prepareCodexHostToolCatalog?: (modelId: string, contextWindow: number | null) => Promise<string>;
 
@@ -1075,6 +1139,7 @@ export interface AgentDeps {
   resolveVerifiedContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
+    workingBudget?: number,
   ) => number | null;
 
   /**
@@ -1266,6 +1331,8 @@ export interface AgentDeps {
     threadId: string,
     expectedSessionInstanceId?: string,
   ) => void;
+  /** Release instance-owned MCP transports on handle termination, not on thread replacement. */
+  closeCodexMcpSessionInstance?: (sessionInstanceId: string) => void;
 
   /**
    * Codex 专用:为远端机器构造一个 codex app-server transport。
@@ -1548,7 +1615,7 @@ export interface AgentDeps {
 
   /** Host bridge for repairing Claude Code subagent usage when provider usage is zero. */
   registerClaudeSubagentTask?: (task: ClaudeSubagentTaskRegistration) => void;
-  getClaudeSubagentTaskUsage?: (taskId: string) => ClaudeSubagentTaskUsage | undefined;
+  getClaudeSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => ClaudeSubagentTaskUsage | undefined;
 
   /**
    * Claude Code 专用:为远端机器构造一个 SDK `Query` (实际是 cc-mgr daemon 端
@@ -1938,11 +2005,47 @@ export const PI_REQUEST_BODY_RECOVERY_EXHAUSTED = 'PI_REQUEST_BODY_RECOVERY_EXHA
 /** The provider explicitly rejected the turn before accepting any work. */
 export class TurnDispatchRejectedError extends Error {
   readonly code = 'TURN_DISPATCH_REJECTED';
-  readonly diagnostic?: 'pi-retry-history-frame-too-large';
+  /**
+   * Bounded rejection cause for the host to act on. Only host-selected enums
+   * live here — never SDK/CLI text, prompts or task output.
+   * - `pi-retry-history-frame-too-large`: the history read needed to replay a
+   *   retry hit the local 16 MiB frame limit.
+   * - `pi-retry-history-unavailable`: the same history read failed for another
+   *   reason (upstream refused it, RPC error). The message was never accepted
+   *   by the provider, so the host must say "not sent" rather than "reply
+   *   failed".
+   * - `shared-turn-busy`: the computer running the shared Agent was still
+   *   admitting or running the previous turn.
+   * - `shared-turn-stopped`: that computer stopped the turn before dispatch.
+   */
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'shared-turn-busy'
+    | 'shared-turn-stopped';
+  /**
+   * Bounded HTTP status the upstream answered with (400–599), when the
+   * rejection carries one. A number only — never the upstream body.
+   */
+  readonly upstreamStatus?: number;
 
-  constructor(msg: string, options?: ErrorOptions & { diagnostic?: TurnDispatchRejectedError['diagnostic'] }) {
+  constructor(
+    msg: string,
+    options?: ErrorOptions & {
+      diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      upstreamStatus?: number;
+    },
+  ) {
     super(msg, options);
     this.diagnostic = options?.diagnostic;
+    this.upstreamStatus =
+      typeof options?.upstreamStatus === 'number' &&
+      Number.isInteger(options.upstreamStatus) &&
+      options.upstreamStatus >= 400 &&
+      options.upstreamStatus <= 599
+        ? options.upstreamStatus
+        : undefined;
     this.name = 'TurnDispatchRejectedError';
   }
 }
@@ -2004,6 +2107,12 @@ export interface DeviceHostedSession {
    * 不提供时按固定上限。
    */
   linkActivity?: () => DeviceHostedLinkActivity;
+  /**
+   * 本机 Claude Code 子进程实际使用的配置目录(含多账号订阅 profile 的 CLAUDE_CONFIG_DIR)。
+   * 仅进程内回调，不跨网络；runHost 据此只允许当前任务经 cindy_exec Read 读取本机自己落盘的
+   * tool-results 溢出文件。
+   */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /**
@@ -2016,6 +2125,8 @@ export interface DeviceHostedLinkActivity {
    * 执行环境主动推的通知(后台命令输出等)不算。还没有往来时为 null。
    */
   lastActivityAt: number | null;
+  /** 最近一次由本机审批续期、且隧道核对过的时间。 */
+  lastWalkApprovalAt?: number;
   /** Agent 发给执行环境(Codex exec-server)的请求数，与其中已收到回复的数量。 */
   execRequests: number;
   execResponses: number;
@@ -2065,7 +2176,21 @@ export interface LocalAgentClient {
 export const TASK_SYSTEM_PROMPT = Symbol('cindy.task-system-prompt');
 export interface HostSessionSkill { name: string; description: string; path: string; filePath: string; pluginRoot: string }
 
+export interface RemoteRuntimeAxes {
+  effort: Effort | null;
+  fastMode: boolean | 'ultrafast';
+}
+
+/** Engine-owned result of this operation, independent of optimistic session state. */
+export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
+  model: string;
+}
+
 export interface StartSessionOptions {
+  /** Execution-side opt-in to collecting native evidence for the initial thread. */
+  confirmHostedRuntimeSelection?: true;
+  requireRemoteRuntimeSelection?: true;
+  remoteRuntimeWireModelId?: string;
   /** Host-owned task instructions, appended after the native fixed prompt. */
   readonly [TASK_SYSTEM_PROMPT]?: string;
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
@@ -2147,7 +2272,7 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant: 'standard' | 'priority'; model?: string } | undefined;
+  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
   /** Pi + thinking-toggle 模型：false 时启动即关思考。缺省保持模型默认（开）。 */
   thinkingEnabled?: boolean;
   /**
@@ -2165,6 +2290,12 @@ export interface StartSessionOptions {
    * the task cannot work without (collaboration Workers) travel this way. Other engines ignore it.
    */
   pluginEngineBriefing?: string;
+  /** Bind the host's pending discovery note to a successfully opened local ACP conversation. */
+  bindPluginEngineOrcaDiscoveryBriefing?: (
+    opened: { nativeId: string; fresh: boolean; hasOrca: boolean },
+  ) => (() => { text: string; onSent: () => void } | undefined) | undefined;
+  /** Host-owned role briefing that survives replacing a native session handle. */
+  readPluginEngineRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   /**
    * Plugin engines only: Cindy cannot tell the engine's own sub-agents from the engine itself.
    * true = the host trusts the engine as a whole, so its tool calls count as the task's own
@@ -2245,6 +2376,12 @@ export interface StartSessionOptions {
    * read-only even if a later control request tries to widen permissions.
    */
   reviewMode?: true;
+  /**
+   * Host-owned read-only project mode (e.g. group companion guest read-only access):
+   * keeps the companion's profile prompt and read-only project directories while
+   * enforcing hard read-only tool/sandbox boundaries and refusing permission widening.
+   */
+  readOnlyTools?: true;
   /**
    * Exact local files or directories that a host-owned Review may inspect in
    * addition to workingDir. Adapters must treat files as exact grants and
@@ -2358,11 +2495,14 @@ export interface ModelRequestRoute {
 export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
   request?: Record<string, unknown>;
+  /** Oversized string fields externalized by Pi bridge; `file` is stripped before plugins see it. */
+  retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   /** Host transport failed before plugin delivery; no partial request is exposed. */
   failure?: 'request-too-large';
 }
 export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   skip?: true;
+  degraded?: true;
   route?: ModelRequestRoute;
   request?: Record<string, unknown>;
 }>;
@@ -2484,7 +2624,7 @@ export class TurnPermissionPolicyUnsupportedError extends Error {
   readonly code = 'TURN_PERMISSION_POLICY_UNSUPPORTED';
 
   constructor(
-    /** 'acp' = a plugin engine, which cannot enforce a per-turn policy in any mode. */
+    /** 'acp' = a plugin engine (enforces per-turn policies only when it advertises permissionGate outside bypassPermissions). */
     readonly agentKind: EngineKind,
     readonly permissionMode: PermissionMode,
   ) {
@@ -2634,6 +2774,14 @@ export interface AgentMcpServerToolsReport {
 }
 
 export interface AgentSessionHandle {
+  /** Freeze a remote connection after its provider confirmed this exact run stopped. */
+  guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
+  /** Native startup reply for a hosted selection that requested confirmation. */
+  readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
+  /** Apply and confirm the complete configuration on the current native session. */
+  applyHostedRuntimeSelection?(
+    model: string, options: RemoteRuntimeAxes & { providerId: string },
+  ): Promise<AppliedRemoteRuntimeSelection>;
   /** The sharing computer confirmed that it reclaimed this idle native run. */
   hasReclaimedSharedRun?(): boolean;
   /** Canonical physical Skill identities frozen at native runtime startup. */
@@ -2658,11 +2806,19 @@ export interface AgentSessionHandle {
    * agent-level set. Built-in engines leave it undefined.
    */
   readonly negotiatedCapabilities?: Capabilities;
+  /**
+   * Subscribe to per-session negotiated capability changes (for example, an ACP
+   * engine revoking steering after returning method-not-found or updating config
+   * options). Returns an idempotent disposer.
+   */
+  onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
   /** Pi-only, per-session runtime command catalog. Undefined for other agents. */
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /** ACP-only: whether the negotiated session accepted the given MCP server name. */
+  hasAcceptedMcpServer?(name: string): boolean;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */
@@ -2671,6 +2827,7 @@ export interface AgentSessionHandle {
   ): () => void;
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
   readonly codexProxyActive?: boolean;
+  readonly appliedClaudeToolSearch?: string;
   /** Local runtime identity, never serialized to the remote wire protocol. */
   readonly codexHostKey?: string;
   /**
@@ -2739,7 +2896,8 @@ export interface AgentSessionHandle {
   stopBackgroundTask?(taskId: string): Promise<void>;
 
   /** Resume a terminal durable child on its existing provider session. */
-  resumeBackgroundTask?(taskId: string, message: string, childId?: string): Promise<void>;
+  resumeBackgroundTask?(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void>;
 
   /**
    * 当前仍在运行的后台任务快照(含 local_bash)。事件流(agent_task_update)是
@@ -2747,6 +2905,13 @@ export interface AgentSessionHandle {
    * 不支持的 agent 留空(Session 层回退为空数组)。
    */
   listBackgroundTasks?(): BackgroundTaskSnapshot[];
+
+  /**
+   * 后台任务的输出文件(SDK task_started 的 output_file):仍在运行的任务,以及本会话
+   * 最近结束的少量任务(有界)。宿主据此读取后台命令结束后的最终输出;路径只来自
+   * 任务登记,调用方不能自带。不支持的 agent 留空(宿主回退到 listBackgroundTasks)。
+   */
+  findBackgroundTaskOutputFile?(taskId: string): string | undefined;
 
   /**
    * Native continuation count: wake claims and bounded completion-to-start
@@ -2776,6 +2941,9 @@ export interface AgentSessionHandle {
    * Agents whose background work is fully covered by listBackgroundTasks omit it.
    */
   hasLiveBackgroundWork?(): Promise<boolean>;
+
+  /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
+  hasActiveBackgroundWork?(): boolean;
 
   /**
    * Whether closing this runtime keeps the conversation: the next send can reopen
@@ -2815,6 +2983,9 @@ export interface AgentSessionHandle {
   /** 事件流（streaming + 翻译后的统一事件） */
   events(): AsyncIterable<AgentEvent>;
 
+  /** Optional redacted diagnostics explaining why the handle's event stream ended (for crash triage). */
+  getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
+
   /** 当前 usage 快照 */
   getUsageSnapshot(): UsageSnapshot;
   /** Replayable authoritative usage for Host-synthesized terminal events. */
@@ -2844,6 +3015,10 @@ export interface AgentSessionHandle {
     opts?: {
       providerId?: string | null;
       effort?: Effort;
+      remoteRuntimeAxes?: RemoteRuntimeAxes;
+      remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限
@@ -2867,7 +3042,7 @@ export interface AgentSessionHandle {
    */
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes },
   ): boolean | Promise<boolean>;
 
   /** 运行时切换 effort */
@@ -2906,7 +3081,8 @@ export interface AgentSessionHandle {
   /**
    * 手动压缩会话上下文(可带聚焦指令,由 agent 调 LLM 生成摘要,压缩边界经事件流
    * 上报 —— pi 为 compaction_start/end → compact_boundary)。仅
-   * Capabilities.manualCompact 支持的 agent(pi)实现;不支持的 agent 不实现。
+   * Capabilities.manualCompact 支持的 agent(pi / codex)实现;不支持的 agent 不实现。
+   * acp 总是实现：对端未上报自己的 `compact` 命令时抛 NotSupportedError(见 AcpSession)。
    */
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
@@ -2926,7 +3102,18 @@ export interface AgentSessionHandle {
    * 运行时增删 extraDirs(覆盖式)。Claude 与 Codex 都更新 closure，在下一 turn 生效。
    * remote 只由宿主提供目标 SSH 主机已验证的项目子集；不把旧控制端路径当远端授权。
    */
-  setExtraDirs?(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void>;
+  setExtraDirs?(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    options?: { rollback: true },
+  ): Promise<void>;
+
+  /**
+   * 附加只读目录变更后是否需要回收并重建运行时（例如 ACP 的 `additionalDirectories`
+   * 仅在 `session/new` / `session/resume` / `session/load` 握手期生效）。缺省 false。
+   */
+  requiresRuntimeRecycleForExtraDirs?(): boolean;
 
   /** 运行时增删附加可读写目录(覆盖式)，下一 turn 生效。 */
   setWritableDirs?(dirs: string[], remote?: { hostId: string; directories: string[] }): Promise<void>;
@@ -3002,7 +3189,13 @@ export abstract class BaseAgent {
    * 子类的 startSession (CC: buildQuery options.settings; Codex: experimentalFeature/enablement/set)
    * 都从这里读, 保证 "构造期 runtimeConfig.memoryEnabled" 与 "运行时 setMemory" 是同一份事实。
    */
-  protected memoryOverride: boolean | undefined;
+  private savedMemoryOverride: boolean | undefined;
+  protected get memoryOverride(): boolean | undefined {
+    return this.deps.runtimeConfig.readNativeMemoryEnabled?.() ?? this.savedMemoryOverride;
+  }
+  protected set memoryOverride(enabled: boolean | undefined) {
+    this.savedMemoryOverride = enabled;
+  }
 
   constructor(protected deps: AgentDeps) {
     // Hosts may supply a live getter: local browsing must work before an
@@ -3109,11 +3302,10 @@ export abstract class BaseAgent {
   }
 
   /** Filter only the palette projection; management discovery retains disabled sources. */
-  filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): ListAgentSkillsResult {
-    const disabled = remoteHostId ? [] : snapshot ?? current ?? this.deps.getDisabledSkillPaths?.() ?? [];
+  async filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): Promise<ListAgentSkillsResult> {
+    const disabled = remoteHostId ? [] : snapshot ?? current ?? await this.deps.getDisabledSkillPaths?.() ?? [];
     if (disabled.length === 0) return result;
-    return { ...result, skills: result.skills.filter((skill) => !skill.path || !(snapshot
-      ? disabled.includes(canonicalSkillPath(skill.path)) : isSkillDisabled(skill.path, disabled))) };
+    return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
 

@@ -11,7 +11,18 @@
  *    pending 状态可从 DB 确定性重建(无额外状态列)。
  */
 
-import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
+import { replaceInlineBase64DataUrls } from '@cindy/maker-shared';
+import { projectPersistedAgentFacingUserText, readAgentInputReferences, visibleAgentReferenceLabel } from '@cindy/maker-shared/agent-input-projection';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import { answeredAsyncQuestionRequestId, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay, isAsyncQuestionReplyClientId, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
+import { resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
+import { isProviderSafetyRefusalError, isSafetyRefusalStopReason } from '@cindy/maker-shared/error-redaction';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
+import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import {
   describeMessageSourceSender,
   formatSourceRef,
@@ -33,6 +44,7 @@ export interface HandoffSourceMessage {
   role: string;
   content: unknown;
   createdAt: number; // unix ms
+  rowid?: number;
   /** 生产 tool_result 的关联列；content 经常是纯字符串，不能靠信封里的 toolUseId。 */
   toolUseId?: string | null;
   /**
@@ -71,8 +83,14 @@ export interface BuildHandoffOptions {
   targetContextWindow?: number | null;
   /** Known outbound text sent together with the replay, for overflow recovery. */
   nextInputChars?: number;
+  /** 可选的 UTF-8 字节硬上限（如 ACP 插件引擎单轮 prompt 上限）；超限时进一步缩减重放预算。 */
+  maxUtf8Bytes?: number;
   /** 默认保留带调用关联的文本结果；显式 false 可省略。调用记录不代表成功。 */
   includeToolResults?: boolean;
+  /** Ordinary tasks switching engines transfer only their visible conversation. */
+  visibleProgressOnly?: boolean;
+  /** Parked engine's departure time, for review cards resolved in place after departure. */
+  deltaWatermarkCreatedAt?: number;
   /**
    * 交接触发原因。message-deletion 表示同一引擎因本地消息被删除而重建原生
    * 上下文；message-rewind 表示回退/编辑的目标之前没有可续接的 Claude 回复，
@@ -120,6 +138,22 @@ const ASCII_TOKEN_UNITS = 4; // 2.5 chars/token reserves more than the usual 3�
 const NON_ASCII_TOKEN_UNITS = TOKEN_UNITS; // Count UTF-16 units, including both halves of emoji.
 const HANDOFF_MAX_TOKENS = 100_000;
 const HANDOFF_MAX_CHARS = 250_000; // 100K tokens of all-ASCII text.
+/**
+ * 已知单轮 `<USER_REQUEST>` 存在 192,000 UTF-8 字节硬截断的 ACP 插件引擎（Antigravity `agy`）：
+ * 将交接文本控制在 100 KB UTF-8 内，保证给首轮宿主 briefing 与用户本轮新消息留足余量，避免截断丢消息。
+ */
+export const ACP_HANDOFF_MAX_UTF8_BYTES = 100_000;
+
+/** 为已知存在单轮 prompt UTF-8 字节上限的插件引擎（如 Antigravity `agy`）返回交接字节上限。 */
+export function resolvePluginHandoffMaxUtf8Bytes(
+  providerId: string | null | undefined,
+): number | undefined {
+  if (typeof providerId !== 'string' || !providerId.startsWith('acp-plugin:')) return undefined;
+  const raw = providerId.slice('acp-plugin:'.length);
+  const tilde = raw.lastIndexOf('~');
+  const engineKey = tilde < 0 ? raw : raw.slice(0, tilde);
+  return engineKey.endsWith(':agy') ? ACP_HANDOFF_MAX_UTF8_BYTES : undefined;
+}
 const HANDOFF_UNKNOWN_WINDOW_CHARS = 16_000;
 const IDLE_GAP_MAX_CHARS = 16_000;
 const HANDOFF_BUDGET_RETRIES = 2;
@@ -148,6 +182,16 @@ function handoffTokenBudget(opts: BuildHandoffOptions): number | null {
   const knownInputBudget = opts.nextInputChars === undefined ? budget
     : Math.max(0, Math.floor(window * (1 - OVERFLOW_RESERVED_WINDOW_FRACTION)) - Math.ceil(opts.nextInputChars));
   return Math.min(budget, HANDOFF_MAX_TOKENS, knownInputBudget);
+}
+
+function handoffByteBudget(opts: BuildHandoffOptions): number | null {
+  const limit = opts.maxUtf8Bytes;
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return null;
+  return Math.floor(limit);
+}
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
 }
 
 function tokenUnits(text: string): number {
@@ -386,8 +430,9 @@ function isStringifyUserContentEnvelope(
     && Array.isArray(record.files);
 }
 
-/** 岛上预览正文:只解开 stringifyUserContent 信封,JSON 原文提示保持原样。 */
+/** 岛上预览正文:只解开 stringifyUserContent 信封,JSON 原文提示保持原样,隐藏合成指令不进岛。 */
 export function extractAgentIslandPromptText(content: unknown): string | null {
+  let text = '';
   if (typeof content === 'string') {
     const trimmed = content.trim();
     if (!trimmed) return null;
@@ -395,21 +440,24 @@ export function extractAgentIslandPromptText(content: unknown): string | null {
       try {
         const parsed: unknown = JSON.parse(trimmed);
         if (isStringifyUserContentEnvelope(parsed)) {
-          const text = parsed.text.trim();
-          return text || null;
+          text = parsed.text.trim();
+        } else {
+          text = trimmed;
         }
       } catch {
         // 用户原文就是 JSON 形字符串。
+        text = trimmed;
       }
+    } else {
+      text = trimmed;
     }
-    return trimmed;
+  } else if (isStringifyUserContentEnvelope(content)) {
+    text = content.text.trim();
+  } else {
+    text = extractPlainText(content).trim();
   }
-  if (isStringifyUserContentEnvelope(content)) {
-    const text = content.text.trim();
-    return text || null;
-  }
-  const text = extractPlainText(content).trim();
-  return text || null;
+  if (!text || isSyntheticTriggerText(text)) return null;
+  return text;
 }
 
 /**
@@ -559,7 +607,11 @@ function toolResultText(content: unknown, serializeInput = false): string {
 }
 
 function withoutImageData(text: string): string {
-  return text.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, '[image omitted]');
+  return replaceInlineBase64DataUrls(
+    text,
+    { headerPattern: /^image\/[\w.+-]+$/, payloadMode: 'loose' },
+    () => '[image omitted]',
+  );
 }
 
 /** Restore separately stored IM background without turning it into user instructions. */
@@ -595,6 +647,153 @@ interface ReplayRecord {
   text: string;
   marker?: string;
   outcome?: string;
+}
+
+/** Present answered cards at their delivery slot, including a delta whose card predates the watermark.
+ * Never use the hidden reply body, or match a card across a terminal refusal. */
+function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[]): HandoffSourceMessage[] {
+  const cards = new Map<string, HandoffSourceMessage>();
+  const deliveries = new Map<string, string>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) {
+      cards.clear();
+      deliveries.clear();
+    } else if (row.role === 'ask_user') {
+      const card = asRecord(row.content);
+      if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
+    } else if (row.role === 'user' && row.clientId) {
+      const id = answeredAsyncQuestionRequestId(row.clientId);
+      if (id && cards.has(id) && !deliveries.has(id)) deliveries.set(id, row.clientId);
+    }
+  }
+  return messages.flatMap(row => {
+    const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
+    if (id) return deliveries.get(id) === row.clientId ? [cards.get(id)!] : [];
+    const cardId = row.role === 'ask_user' && asRecord(row.content)?.requestId;
+    return typeof cardId === 'string' && deliveries.has(cardId) ? [] : [row];
+  });
+}
+
+function visibleDecisionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
+  // The original card and its eventual feedback belong to the same turn.
+  // Never move a pre-refusal card across a terminal boundary.
+  const reviews = new Map<string, HandoffSourceMessage>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) reviews.clear();
+    if ((row.role === 'plan_review' || row.role === 'ask_user') && row.clientId) reviews.set(row.clientId, row);
+  }
+  const updated = new Map<string, HandoffSourceMessage>();
+  for (const [id, row] of reviews) {
+    const receipt = asRecord(asRecord(parseJsonObjectString(row.agentMeta))?.autoReviewUserText);
+    const acceptedAt = receipt?.acceptedAt;
+    if (typeof acceptedAt !== 'number' || !Number.isFinite(acceptedAt) || acceptedAt <= row.createdAt) continue;
+    // Resolution updates the row without a new rowid. Include the time tie
+    // so a decision recorded in the departure millisecond cannot disappear.
+    if (watermark !== undefined && acceptedAt < watermark) continue;
+    updated.set(id, { ...row, createdAt: acceptedAt });
+  }
+  if (!updated.size) return messages;
+  return [...messages.filter(row => !row.clientId || !updated.has(row.clientId)), ...updated.values()]
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefined {
+  const meta = asRecord(parseJsonObjectString(msg.agentMeta));
+  if (hasSubagentParent({ agentMeta: meta })) return;
+  if (msg.role === 'plan_review') {
+    const card = asRecord(msg.content);
+    const status = card?.status;
+    if (status !== 'approved' && status !== 'revised' && status !== 'cancelled') return;
+    return { label: `[Plan review: ${status}; historical decision only, no permission to execute]`,
+      text: status === 'revised' && typeof card?.feedback === 'string' ? card.feedback : '' };
+  }
+  if (msg.role === 'ask_user') {
+    const card = asRecord(msg.content);
+    if (card?.status !== 'answered') return;
+    const questions = normalizeAskQuestions(card.questions);
+    const answers = Object.fromEntries(Object.entries(asRecord(card.answers) ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const marker = userAttachmentMarker({ images: card.images });
+    const displayQuestions = questions.length ? questions
+      : typeof card.question === 'string' ? [{ question: card.question }] : [];
+    const displayAnswers = !questions.length && typeof card.question === 'string' && typeof card.reply === 'string'
+      ? { [card.question]: card.reply } : answers;
+    const text = formatAsyncQuestionReplyDisplay(displayQuestions, displayAnswers, { hasAttachments: Boolean(marker) });
+    return text || marker ? { label: '[Answered question]', text, marker } : undefined;
+  }
+  if (msg.role === 'error') {
+    return { label: '[Error]', text: 'The earlier turn stopped. This record does not request a retry.' };
+  }
+  if (msg.role !== 'assistant' && (!isEditableVisibleUserRow(msg) || isRemoteExecBackgroundWakeupClientId(msg.clientId))) return;
+  let body = msg.content;
+  let text = '';
+  if (msg.role === 'assistant') {
+    // These rows render a host card or an unconfirmed sampling attempt. Their
+    // stored body can contain a private dispatch or a structured app payload.
+    if (meta && (meta.botCollaboration || meta.botDirectMessage || meta.botAuthorization
+      || meta.mcpApp || meta.modelChange || meta.contextRebuild || meta.taskMove || meta.sessionImport
+      || meta.systemCardType || meta.goalNotice || meta.goalCompletion || meta.cindyMakeCompletion
+      || meta.voiceCall || meta.pluginModelRoute || meta.failedSamplingAttempt
+      || (meta.samplingAttemptPending !== undefined && meta.samplingAttemptPending !== false))) return;
+    const raw = typeof body === 'string' ? body : extractPlainText(body);
+    text = richAnswerText(stripGoalVerdictBlock(stripInternalWebCitations(raw)));
+  } else {
+    // A verbatim user receipt may still be a serialized attachment envelope
+    // or SDK block list. Decode only known formats, preserving literal JSON.
+    if (typeof body === 'string' && (body.startsWith('{') || body.startsWith('['))) {
+      try {
+        const parsed: unknown = JSON.parse(body);
+        const verbatim = meta?.autoReviewUserText === body;
+        const envelope = asRecord(parsed);
+        if (isStringifyUserContentEnvelope(parsed) && (!verbatim
+          || (Array.isArray(envelope?.images) && envelope.images.length)
+          || (Array.isArray(envelope?.files) && envelope.files.length))) body = parsed;
+        if (Array.isArray(parsed) && parsed.length && parsed.every(block => typeof asRecord(block)?.type === 'string')) {
+          // Even a legacy verbatim receipt may wrap attachment bytes. Require
+          // transport fields on an actual attachment before decoding such a receipt.
+          const containsMedia = parsed.some(block => {
+            const item = asRecord(block);
+            return (item?.type === 'image' || item?.type === 'file') && (item.source != null
+              || item.data != null || item.url != null || item.path != null);
+          });
+          if (!verbatim || containsMedia) body = parsed;
+        }
+      } catch { /* Literal user text. */ }
+    }
+    const content = asRecord(body);
+    let raw = typeof body === 'string' ? body : typeof content?.text === 'string' ? content.text
+      : content && isOrcaCommunicationRecord(content) ? content.content
+      : Array.isArray(body) ? extractPlainText(body) : '';
+    if (isSyntheticTriggerText(raw)) return;
+    const references = readAgentInputReferences(content?.agentReferences, raw);
+    for (const ref of references.reverse()) {
+      raw = raw.slice(0, ref.start) + visibleAgentReferenceLabel(ref, 'Referenced message', 'Referenced conversation') + raw.slice(ref.end);
+    }
+    const hook = asRecord(meta?.imSource) ?? asRecord(meta?.hookSource);
+    const origin = asRecord(meta?.origin);
+    text = resolveUserDisplayText({
+      content: isAsyncQuestionReplyClientId(msg.clientId) ? asyncQuestionReplyDisplayText(raw) : raw,
+      hookSource: hook ? { im: typeof hook.im === 'string' ? hook.im : undefined,
+        userText: typeof hook.userText === 'string' ? hook.userText : undefined } : undefined,
+      automationOrigin: typeof origin?.kind === 'string' ? { kind: origin.kind } : undefined,
+    });
+    if (content?.quotesEncoded === true) text = stripChatQuoteMarkerLines(text);
+  }
+  const marker = msg.role === 'user' ? userAttachmentMarker(body) : '';
+  if ((!text && !marker) || isSyntheticTriggerText(text)) return;
+  const source = describeHandoffUserSource(msg);
+  const role = msg.role === 'user' ? 'User' : 'Assistant';
+  return { label: source ? `[${role} · ${source}]` : `[${role}]`, text, marker };
+}
+
+/** Do not transfer a refused turn to another engine, even as abbreviated history. */
+export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
+  if (msg.role !== 'error') return false;
+  const error = asRecord(parseJsonObjectString(msg.content));
+  const text = typeof error?.message === 'string' ? error.message : typeof msg.content === 'string' ? msg.content : '';
+  return isSafetyRefusalStopReason(error?.stopReason) || error?.sdkError === 'content_filter'
+    || error?.codexErrorInfo === 'cyberPolicy' || error?.codexErrorInfo === 'misalignmentPolicyViolation'
+    || isProviderSafetyRefusalError(text, error?.reason);
 }
 
 function replayRecord(msg: HandoffSourceMessage, includeToolResults: boolean): ReplayRecord | undefined {
@@ -867,60 +1066,118 @@ export type HandoffCoverage = 'complete' | 'condensed';
 
 export function buildHandoff(
   messages: HandoffSourceMessage[],
-  opts: BuildHandoffOptions,
+  options: BuildHandoffOptions,
 ): { handoff: string; handoffCoverage: HandoffCoverage } {
+  // Omit both indirect paths to technical records: the full-history ledger
+  // on a parked resume and retrieval pointers in the budgeted fallback.
+  const opts = options.visibleProgressOnly ? { ...options, workStateMessages: [], sessionId: undefined } : options;
   const tokens = handoffTokenBudget(opts);
+  const maxBytes = handoffByteBudget(opts);
   const framing = assembleHandoffSections(messages, opts);
   const heading = opts.mode === 'delta'
     ? '== Conversation while you were away =='
     : '== Conversation replay ==';
   const entries: ReplayEntry[] = [];
-  for (const message of messages) {
-    const record = replayRecord(message, opts.includeToolResults !== false);
+  const history = opts.mode === 'delta' ? options.workStateMessages ?? messages : messages;
+  const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(
+    visibleDecisionTimeline(messages, opts.mode === 'delta' && opts.deltaWatermarkCreatedAt !== undefined ? history : messages,
+      opts.mode === 'delta' ? opts.deltaWatermarkCreatedAt : undefined), history,
+  ) : messages;
+  for (const message of timeline) {
+    if (opts.visibleProgressOnly && isHandoffSafetyRefusal(message)) {
+      entries.length = 0;
+      entries.push({ role: 'error', record: { label: '[Error]', text: 'The provider refused the earlier turn. It is closed.' } });
+      continue;
+    }
+    const record = opts.visibleProgressOnly
+      ? visibleProgressRecord(message)
+      : replayRecord(message, opts.includeToolResults !== false);
+    // Claude parses image @mentions even inside historical tool calls. Encode the
+    // affected record reversibly: an @ can be a meaningful shell argument.
+    if (record && opts.reason === 'model-window-switch' && opts.toLabel === 'Claude Code' &&
+        /(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/i.test(record.text)) {
+      record.text = 'Original text (JSON string): ' + JSON.stringify(record.text).replace(/@/g, '\\u0040');
+    }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      entries.push({ role: message.role, record });
+      // Human answers and review decisions receive the same budget priority as typed input.
+      const role = opts.visibleProgressOnly && (message.role === 'ask_user' || message.role === 'plan_review') ? 'user' : message.role;
+      entries.push({ role, record });
     }
   }
 
+  const fits = (text: string): boolean =>
+    (tokens === null || estimateHandoffTokens(text) <= tokens)
+    && (maxBytes === null || utf8Bytes(text) <= maxBytes);
   const build = (budget: number, completeOnly = false) =>
     buildHandoffWithinChars(entries, opts, framing, heading, budget, tokens, completeOnly);
-  if (tokens === null) return build(HANDOFF_UNKNOWN_WINDOW_CHARS);
+  if (tokens === null) {
+    if (maxBytes === null) return build(HANDOFF_UNKNOWN_WINDOW_CHARS);
+    let budget = Math.min(HANDOFF_UNKNOWN_WINDOW_CHARS, maxBytes);
+    const conservativeChars = Math.min(HANDOFF_UNKNOWN_WINDOW_CHARS, Math.floor(maxBytes / 3));
+    for (let attempt = 0; attempt <= HANDOFF_BUDGET_RETRIES && budget > conservativeChars; attempt++) {
+      const result = build(budget);
+      const actualBytes = utf8Bytes(result.handoff);
+      if (actualBytes <= maxBytes) return result;
+      budget = Math.max(0, Math.min(budget - 1, Math.floor(budget * maxBytes / actualBytes)));
+    }
+    return buildAtConservativeBudget(build, Math.min(budget, conservativeChars), null, maxBytes, opts);
+  }
   if (opts.reason === 'idle-gap') {
-    return buildAtConservativeBudget(build, Math.min(IDLE_GAP_MAX_CHARS, tokens), tokens, opts);
+    const idleChars = maxBytes !== null
+      ? Math.min(IDLE_GAP_MAX_CHARS, tokens, Math.floor(maxBytes / 3))
+      : Math.min(IDLE_GAP_MAX_CHARS, tokens);
+    return buildAtConservativeBudget(build, idleChars, tokens, maxBytes, opts);
   }
 
   const frame = [...framing.before, heading, REPLAY_CONTEXT, ...framing.after].join('\n');
   let chars = frame.length;
   let units = tokenUnits(frame);
+  let bytes = maxBytes !== null ? utf8Bytes(frame) : 0;
   let markerChars = 0;
   let markerUnits = 0;
+  let markerBytes = 0;
   for (const { record } of entries) {
     if (!record) continue;
     const separators = record.text ? 2 : 1;
     chars += record.label.length + record.text.length + separators;
     units += tokenUnits(record.label) + tokenUnits(record.text)
       + separators * ASCII_TOKEN_UNITS;
+    if (maxBytes !== null) {
+      bytes += utf8Bytes(record.label) + utf8Bytes(record.text) + separators;
+    }
     if (record.marker) {
       markerChars += record.marker.length + 1;
       markerUnits += tokenUnits(record.marker) + ASCII_TOKEN_UNITS;
+      if (maxBytes !== null) markerBytes += utf8Bytes(record.marker) + 1;
     }
   }
-  const charBudget = (chars: number, units: number) => Math.min(HANDOFF_MAX_CHARS, Math.floor(tokens * TOKEN_UNITS * chars / units));
+  const charBudget = (c: number, u: number, b: number) => {
+    const byTokens = Math.floor(tokens * TOKEN_UNITS * c / u);
+    const byBytes = maxBytes !== null && b > 0 ? Math.floor(maxBytes * c / b) : HANDOFF_MAX_CHARS;
+    return Math.min(HANDOFF_MAX_CHARS, byTokens, byBytes);
+  };
   if (markerChars > 0) {
-    const full = build(charBudget(chars + markerChars, units + markerUnits), true);
-    if (full.handoffCoverage === 'complete') return full;
+    const full = build(charBudget(chars + markerChars, units + markerUnits, bytes + markerBytes), true);
+    if (full.handoffCoverage === 'complete' && fits(full.handoff)) return full;
   }
   // Optional markers must not change the budget used to select user text.
-  let budget = charBudget(chars, units);
+  let budget = charBudget(chars, units, bytes);
+  const conservativeChars = maxBytes !== null ? Math.min(tokens, Math.floor(maxBytes / 3)) : tokens;
   // The selected suffix may be denser than the whole history. Validate the
   // exact outgoing text, including ledger and source labels, after every build.
-  for (let attempt = 0; attempt <= HANDOFF_BUDGET_RETRIES && budget > tokens; attempt++) {
+  for (let attempt = 0; attempt <= HANDOFF_BUDGET_RETRIES && budget > conservativeChars; attempt++) {
     const result = build(budget);
     const estimated = estimateHandoffTokens(result.handoff);
-    if (estimated <= tokens) return result;
-    budget = Math.min(budget - 1, Math.floor(budget * tokens / estimated));
+    const actualBytes = maxBytes !== null ? utf8Bytes(result.handoff) : 0;
+    if (estimated <= tokens && (maxBytes === null || actualBytes <= maxBytes)) return result;
+    let nextBudget = budget - 1;
+    if (estimated > tokens) nextBudget = Math.min(nextBudget, Math.floor(budget * tokens / estimated));
+    if (maxBytes !== null && actualBytes > maxBytes) {
+      nextBudget = Math.min(nextBudget, Math.floor(budget * maxBytes / actualBytes));
+    }
+    budget = Math.max(0, nextBudget);
   }
-  return buildAtConservativeBudget(build, Math.min(budget, tokens), tokens, opts);
+  return buildAtConservativeBudget(build, Math.min(budget, conservativeChars), tokens, maxBytes, opts);
 }
 
 export interface UserReplayHandoff {
@@ -939,15 +1196,19 @@ export function buildUserReplayHandoff(
 function buildAtConservativeBudget(
   build: (budget: number) => { handoff: string; handoffCoverage: HandoffCoverage },
   chars: number,
-  tokens: number,
+  tokens: number | null,
+  maxBytes: number | null,
   opts: BuildHandoffOptions,
 ): { handoff: string; handoffCoverage: HandoffCoverage } {
+  const fitsLimits = (text: string): boolean =>
+    (tokens === null || estimateHandoffTokens(text) <= tokens)
+    && (maxBytes === null || utf8Bytes(text) <= maxBytes);
   const result = build(chars);
-  if (result.handoff.length <= chars && estimateHandoffTokens(result.handoff) <= tokens) return result;
+  if (result.handoff.length <= chars && fitsLimits(result.handoff)) return result;
   // If even the compact framing cannot fit, never send a replay that would
   // exceed the target budget. Every non-empty replay keeps its terminator.
   const terminator = handoffTerminator(opts);
-  return { handoff: terminator.length <= chars && estimateHandoffTokens(terminator) <= tokens ? terminator : '', handoffCoverage: 'condensed' };
+  return { handoff: terminator.length <= chars && fitsLimits(terminator) ? terminator : '', handoffCoverage: 'condensed' };
 }
 
 function buildHandoffWithinChars(
@@ -1407,7 +1668,7 @@ export interface AgentHandoffPendingRegistry {
   /** 取当前 clear 纪元(只由 `/clear` 推进),配合 `set` 的 `expectedGeneration` 使用。 */
   readGeneration(sessionId: string): number;
   peek(sessionId: string, retryClientId?: string): Promise<string | null>;
-  consume(sessionId: string): void;
+  consume(sessionId: string, assertCommit?: () => void): void;
   /**
    * 丢弃内存里的待注入交接并推进 clear 纪元,**允许后续 peek 回落 DB 重建**。
    *
@@ -1456,7 +1717,7 @@ export interface AgentHandoffPendingRegistry {
 
 export function createAgentHandoffPendingRegistry(
   queryPending: (sessionId: string) => Promise<string | null>,
-  onConsume?: (sessionId: string) => void,
+  onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   /**
    * 内存命中时的补充组合钩子。存在的理由:交接不只由 queryPending 产出——
    * agent-switch / 消息删除会直接 `set` 进内存(register.ts 的 setPendingHandoff),
@@ -1539,10 +1800,12 @@ export function createAgentHandoffPendingRegistry(
       pending.set(sessionId, { text: fromDb, decorated: true });
       return fromDb;
     },
-    consume(sessionId) {
+    consume(sessionId, assertCommit) {
+      assertCommit?.();
       pending.set(sessionId, { text: null });
       // 不推进 clear 纪元:消费的是"这一份"交接,不代表别处正在构造的新交接作废。
-      onConsume?.(sessionId);
+      if (assertCommit) onConsume?.(sessionId, assertCommit);
+      else onConsume?.(sessionId);
     },
     clear(sessionId) {
       pending.delete(sessionId);

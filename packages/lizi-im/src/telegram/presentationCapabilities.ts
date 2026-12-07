@@ -34,7 +34,7 @@ export interface TelegramDriverCapabilities {
    *
    * **覆盖面是"答案这条路",不是全部出站**:正文/过程消息的发送、分段发送与编辑
    * (含 HTML 解析失败后的纯文本回落)都带上它;**卡片消息、rich 主路径
-   * (`rich_message` payload)、陌生人提示、主人通知不带**。新增出站路径时要自己
+   * (`rich_message` payload)、陌生人提示、用户通知不带**。新增出站路径时要自己
    * 决定挂不挂,不会被这个字段自动覆盖。
    */
   linkPreviewDisabled: boolean;

@@ -8,7 +8,7 @@ import { createGuestSupportReader, readSharedGroupStatus, SHARED_GROUP_STATUS_TI
 function setup(states: ProviderGroupMemberState[] = ['available', 'full', 'cooling', 'offline', 'paused', 'unavailable']) {
   let current = true;
   let config: ProviderGroupConfig | null = {
-    strategy: 'least', autoSwitch: true,
+    strategy: 'expiring', autoSwitch: true,
     members: states.map((state, index) => ({
       key: `private-key-${index}`, label: `Secret Computer ${index}`, kind: index === 0 ? 'local' : 'device',
       agentDeviceId: index === 0 ? null : `private-device-${index}`, providerId: 'anthropic',
@@ -235,7 +235,7 @@ describe('anonymous shared group status', () => {
     expect(await readSharedGroupStatus(env.deps, 'anthropic')).toEqual(['available', 'busy']);
   });
 
-  // 转分享(provider-sharing.md §4.3)：主人没同意过读状态的这个人时，分享来的电脑对他显示暂不可用，与实际分配一致。
+  // 转分享(provider-sharing.md §4.3)：用户没同意过读状态的这个人时，分享来的电脑对他显示暂不可用，与实际分配一致。
   it('shows a shared-in computer as unavailable to a shared user its owner has not agreed to', async () => {
     const env = setup(['available', 'available', 'offline']);
     env.view.config!.members[1].kind = 'share';

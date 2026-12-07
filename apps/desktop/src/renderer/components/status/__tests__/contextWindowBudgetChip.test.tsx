@@ -356,6 +356,27 @@ describe('ContextWindowBudgetChip', () => {
     expect(container.querySelector('span')?.textContent).toBe(`${pct}%`);
   });
 
+  // #16167: a configured local window alone is not a usage reading. The next
+  // request and a later compacted request replace the count in the open panel.
+  it('shows unknown before a sample and updates remaining local context per request', async () => {
+    const ring = (contextTokens: number) => <ContextCapacityRing sessionId={SESSION_ID}
+      model="local" vendorKey="pi" sdkContextWindow={40960} contextTokens={contextTokens} />;
+    const view = render(ring(0));
+    const trigger = document.querySelector('[data-context-window-budget-chip]')!;
+    expect(trigger.textContent).toBe('—');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('ccAgent.contextRingPanel.unknownHint')).toBeTruthy();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    for (const [used, remaining, percent] of [[33375, 7585, 81], [41007, 0, 100], [5200, 35760, 13]]) {
+      view.rerender(ring(used));
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(percent));
+      const text = screen.getByText(/ccAgent.contextRingPanel.tokens#/).textContent!;
+      expect(JSON.parse(text.slice(text.indexOf('#') + 1))).toMatchObject({
+        used: used.toLocaleString(), remaining: remaining.toLocaleString(), total: (40960).toLocaleString(),
+      });
+    }
+  });
+
   it('keeps budget choices inside the ring details and compacts only on explicit action', async () => {
     // User decision 2026-10-27: one ring entry, with budget controls inside its details.
     // Existing tests only covered the standalone chip; this exercises the merged surface.
@@ -1466,6 +1487,58 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-24 三条 P2', () => {
     // 整卡转只读：所有档位行 disabled，不再可反复提交。
     await waitFor(() => {
       expect(screen.queryAllByRole('radio').every((row) => (row as HTMLButtonElement).disabled)).toBe(true);
+    });
+  });
+
+  it('offers 400K default, 700K midpoint, and 1M tiers for Claude 1M models and lets users raise or restore default', async () => {
+    const claudeCatalog = {
+      providers: [
+        {
+          id: 'anthropic',
+          routing: { 'claude-code': {} },
+          models: {
+            'claude-code': [
+              {
+                id: 'claude-opus-5-5',
+                contextWindow: 400_000,
+                contextWindowMax: 1_000_000,
+                contextWindowVerified: true,
+              },
+            ],
+          },
+        },
+      ],
+    } as unknown as React.ComponentProps<typeof ContextWindowBudgetChip>['providers'];
+
+    renderChip({
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentKind: 'cc',
+      providers: claudeCatalog,
+    });
+    const options = await openTierCard();
+    expect(options.map((el) => el.getAttribute('data-token'))).toEqual([
+      '400000',
+      '700000',
+      '1000000',
+    ]);
+    const defaultRow = options.find((el) => el.getAttribute('data-token') === '400000')!;
+    const midpointRow = options.find((el) => el.getAttribute('data-token') === '700000')!;
+    expect(defaultRow.textContent).toContain('"percent":40');
+    expect(defaultRow.textContent).toContain('400K');
+    expect(defaultRow.textContent).toContain('optionDefault');
+    expect(midpointRow.textContent).toContain('"percent":70');
+    expect(midpointRow.textContent).toContain('700K');
+    expect(defaultRow.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(options.find((el) => el.getAttribute('data-token') === '1000000')!);
+    await waitFor(() => {
+      expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 1_000_000 });
+    });
+
+    fireEvent.click(defaultRow);
+    await waitFor(() => {
+      expect(mockUpdate).toHaveBeenLastCalledWith(SESSION_ID, { contextWindowBudget: null });
     });
   });
 });

@@ -16,7 +16,6 @@ import { createProviderGroupRemoteClient } from '../remoteClient';
 import { handleProviderGroupRemote } from '../remoteHandler';
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { readSharedGroupStatus, SHARED_GROUP_STATUS_TIMEOUT_MS } from '../sharedStatus';
-import type { ProviderGroupOwnerScope } from '../runtime';
 
 // Isolate the catalog reader's local preference port; never read the test runner's owner profile.
 vi.mock('../../maker-host/model-disable-store.js', () => ({
@@ -83,6 +82,32 @@ function deps(overrides: Partial<ProviderGroupDirectoryDeps> = {}): ProviderGrou
 }
 
 describe('listCandidates', () => {
+  it('offers a pooled provider once on an own computer and preserves explicit shares of merged connections', async () => {
+    const pool = view('openai', 'OpenAI', { auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true });
+    const aliases = ['old-1', 'old-2'].map(id => ({
+      ...pool, id, subscriptionPoolAlias: true as const, subscriptionPoolTarget: pool.id,
+    }));
+    const independent = { ...pool, id: 'independent' };
+    const received = share('s1', { providerId: aliases[0].id });
+    const directory = createProviderGroupDirectory(deps({
+      listLocalProviders: async () => [pool],
+      listDevices: async () => [device('mini')],
+      listReceivedShares: () => [received],
+      readDeviceProviders: id => readDeviceProviderViews(async () => ({ ok: true, result: {
+        providers: id === 'mini' ? [pool, ...aliases, independent] : [aliases[0]],
+      } }), id, { groupMember: true }),
+    }));
+    const config: ProviderGroupConfig = {
+      strategy: 'expiring', autoSwitch: true,
+      members: [{ key: 'device:mini:openai', kind: 'device', agentDeviceId: 'mini', providerId: pool.id, limit: 4, weight: 1, paused: false }],
+    };
+    expect((await directory.listCandidates(pool.id, config)).map(c => [c.key, c.blocked])).toEqual([
+      ['device:mini:openai', 'member'],
+      ['device:mini:independent', undefined],
+      ['share:s1:old-1', undefined],
+    ]);
+  });
+
   // Unit regression for provider-groups.md §3: use the real authorized catalog reader,
   // directory, config serializer and router. Existing native:claude fixtures hid the bug.
   // Minimum failure: two openai-sub connections on one host, with no auth.native field.
@@ -117,7 +142,7 @@ describe('listCandidates', () => {
       kind === 'device' ? 'one-host' : `share:s${i}`, account.id, account.name,
     ]));
     // Same normalization runs when saving and reading group settings; JSON is the persisted shape.
-    const config = normalizeProviderGroupConfig(JSON.parse(JSON.stringify({ strategy: 'round',
+    const config = normalizeProviderGroupConfig(JSON.parse(JSON.stringify({ strategy: 'rotate',
       members: candidates.map((candidate) => ({ ...candidate, limit: 4, weight: 1, paused: false })),
     })), 'openai')!;
     expect(config.members.map((m) => m.key)).toEqual(candidates.map((c) => c.key));
@@ -125,7 +150,7 @@ describe('listCandidates', () => {
     expect((await directory.listCandidates('openai', { ...config, members: config.members.slice(0, 1) }))
       .map((c) => c.blocked ?? null)).toEqual(['member', null]);
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
-      listBindings: () => ({}), isTurnRunning: () => false, now: () => 0, random: () => 0 });
+      listBindings: () => ({}), isTurnRunning: () => false, now: () => 0 });
     const input = { providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-5.4', localTask: true as const };
     const first = await router.pick(input);
     const second = await router.pick(input);
@@ -191,7 +216,7 @@ describe('listCandidates', () => {
   it('marks computers already in the group', async () => {
     const directory = createProviderGroupDirectory(deps());
     const config: ProviderGroupConfig = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [{ key: 'device:mini:anthropic-1a2b3c4d', kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic-1a2b3c4d', limit: 4, weight: 1, paused: false }],
     };
@@ -221,7 +246,7 @@ describe('resolveMembers', () => {
       readClaudeUsage: async () => { await quota; return { updatedAt: 1_000, fiveHour: { utilization: 100 } }; },
     }));
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
-      listBindings: () => ({}), isTurnRunning: () => false, now: () => 1_000, random: () => 0 });
+      listBindings: () => ({}), isTurnRunning: () => false, now: () => 1_000 });
     const externalLoad = createProviderGroupExternalLoad({ now: () => 1_000 });
     const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
       ok: true,
@@ -251,7 +276,7 @@ describe('resolveMembers', () => {
       { key: 'off', kind: 'device', agentDeviceId: 'off', providerId: 'anthropic', limit: 4, weight: 1, paused: false },
       { key: 'share', kind: 'share', agentDeviceId: 'share:s1', providerId: 'anthropic', limit: 4, weight: 1, paused: false },
     ];
-    const resolved = await directory.resolveMembers('anthropic', { strategy: 'least', autoSwitch: true, members });
+    const resolved = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true, members });
     expect(resolved.map((m) => m.appVersion)).toEqual(['0.1.104-beta', '1.0.0', '1.0.0', undefined]);
     expect(resolved[2].state).toBe('offline');
   });
@@ -266,7 +291,7 @@ describe('resolveMembers', () => {
     });
     const members = [member('local', null, 'anthropic'), member('device', 'mini', 'anthropic-1a2b3c4d'),
       member('device', 'mini', 'deepseek'), member('device', 'off', 'anthropic'), member('share', 'share:s1', 'anthropic')];
-    const result = await directory.resolveMembers('anthropic', { strategy: 'usage', autoSwitch: true, members });
+    const result = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true, members });
     expect(readClaudeUsage).toHaveBeenCalledTimes(2);
     expect(readClaudeUsage).toHaveBeenCalledWith(members[0]);
     expect(readClaudeUsage).toHaveBeenCalledWith(members[1]);
@@ -289,7 +314,7 @@ describe('resolveMembers', () => {
     const member = (providerId: string) => ({
       key: `mini:${providerId}`, kind: 'device' as const, agentDeviceId: 'mini', providerId, limit: 4, weight: 1, paused: false,
     });
-    const result = await directory.resolveMembers('anthropic', { strategy: 'usage', autoSwitch: true,
+    const result = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true,
       members: [member('anthropic-sub-0000abcd'), member('openai-sub-0000abcd')] });
     expect(result.map(entry => entry.state)).toEqual(['ok', 'ok']);
     expect(readClaudeUsage).not.toHaveBeenCalled();
@@ -313,7 +338,7 @@ describe('resolveMembers', () => {
     const members = [member('local', null, 'openai'), member('device', 'mini', 'openai'),
       member('device', 'mini', 'openai-api'), member('device', 'off', 'openai'),
       member('share', 'share:s1', 'openai'), member('local', null, 'openai-disabled')];
-    await directory.resolveMembers('openai', { strategy: 'least', autoSwitch: true, members });
+    await directory.resolveMembers('openai', { strategy: 'expiring', autoSwitch: true, members });
     expect(readCodexUsage.mock.calls.map(([entry]) => entry.key)).toEqual(members.slice(0, 2).map((m) => m.key));
   });
 
@@ -322,7 +347,7 @@ describe('resolveMembers', () => {
       listReceivedShares: () => [share('s1'), share('s2', { status: 'paused' })],
     }));
     const config: ProviderGroupConfig = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [
         { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
@@ -360,7 +385,7 @@ describe('resolveMembers', () => {
       key, kind, agentDeviceId, providerId, limit: 4, weight: 1, paused: false,
     });
     const resolved = await directory.resolveMembers('anthropic', {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [
         member('device:mini:anthropic-1a2b3c4d', 'device', 'mini', 'anthropic-1a2b3c4d'),
@@ -391,7 +416,7 @@ describe('resolveMembers', () => {
       key, kind, agentDeviceId, providerId, limit: 4, weight: 1, paused: false,
     });
     const resolved = await directory.resolveMembers('anthropic', {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [
         member('local', 'local', null, 'anthropic'),
@@ -409,7 +434,7 @@ describe('resolveMembers', () => {
   it('leaves the local count out when it cannot be read', async () => {
     const directory = createProviderGroupDirectory(deps({ localRunning: async () => { throw new Error('db busy'); } }));
     const [resolved] = await directory.resolveMembers('anthropic', {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false }],
     });
@@ -429,7 +454,7 @@ describe('resolveMembers', () => {
       }));
       const done = vi.fn();
       void directory.resolveMembers('anthropic', {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false }],
       }).then(done);
@@ -462,7 +487,7 @@ describe('resolveMembers', () => {
     const d = deps();
     const directory = createProviderGroupDirectory(d);
     const config: ProviderGroupConfig = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [{ key: 'device:mini:anthropic-1a2b3c4d', kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic-1a2b3c4d', limit: 4, weight: 1, paused: false }],
     };
@@ -566,7 +591,7 @@ describe('anonymous status with partial member reads', () => {
   // Real anonymous-status -> router -> directory entry, unit tier, in-memory
   // local accounts: 512 unpaused members must not cause 512 store checks.
   it('keeps configuration reads constant for a 512-member refresh', async () => {
-    const config: ProviderGroupConfig = { strategy: 'least', autoSwitch: true,
+    const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true,
       members: Array.from({ length: 512 }, (_, index) => ({
         key: `local-${index}`, kind: 'local', agentDeviceId: null, providerId: 'anthropic',
         limit: 4, weight: 1, paused: false,
@@ -575,9 +600,10 @@ describe('anonymous status with partial member reads', () => {
     const readGroup = vi.fn(() => config);
     const directory = createProviderGroupDirectory(deps({ localRunning: async () => 0 }));
     const router = createProviderGroupRouter({ directory, readGroup,
-      listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now(), random: () => 0 });
+      listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now() });
+    const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
     const statusDeps = {
-      scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+      scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup, readCaps: vi.fn(), isIncapable: () => false,
     };
     expect(await readSharedGroupStatus(statusDeps, 'anthropic')).toEqual(['available']);
@@ -593,7 +619,7 @@ describe('anonymous status with partial member reads', () => {
       try {
         let recover!: () => void;
         const delayed = new Promise<void>((resolve) => { recover = resolve; });
-        const config: ProviderGroupConfig = { strategy: 'least', autoSwitch: true, members: [
+        const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [
           { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
           ...['mini', 'other'].map((id): ProviderGroupMember => ({
             key: `device:${id}:anthropic`, kind: 'device', agentDeviceId: id, providerId: 'anthropic', limit: 4, weight: 1, paused: false,
@@ -613,13 +639,14 @@ describe('anonymous status with partial member reads', () => {
           },
         }));
         const router = createProviderGroupRouter({ directory, readGroup: () => config,
-          listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now(), random: () => 0 });
+          listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now() });
         const readCaps = vi.fn(async () => ({
           version: 1, agents: [{ kind: 'claude-code', available: true }], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096,
           virtualWorkspace: true, guestRelay: true,
         } satisfies RemoteAgentCaps));
+        const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
         const statusDeps = {
-          scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+          scope: () => ({ router, externalLoad, isCurrent: () => true }),
           readGroup: () => config, readCaps, isIncapable: () => false,
         };
         const first = readSharedGroupStatus(statusDeps, 'anthropic');
@@ -681,7 +708,7 @@ describe('probe (waiting for a computer to come back, §6.1)', () => {
     const d = deps({ listDevices: async () => [device('self', { isSelf: true }), device('mini', { online: miniOnline })] });
     const directory = createProviderGroupDirectory(d);
     const config: ProviderGroupConfig = {
-      strategy: 'least',
+      strategy: 'expiring',
       autoSwitch: true,
       members: [{ key: 'device:mini:anthropic-1a2b3c4d', kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic-1a2b3c4d', limit: 4, weight: 1, paused: false }],
     };
@@ -741,7 +768,7 @@ describe('resolving members quickly when choosing a computer (2026-10-11)', () =
         readClaudeUsage: vi.fn(async (member: ProviderGroupMember) => member.key === MINI.key ? usage : null),
       }));
       const done = vi.fn();
-      void directory.resolveMembers('anthropic', { strategy: 'usage', autoSwitch: true, members: [MINI, OTHER] }, {
+      void directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true, members: [MINI, OTHER] }, {
         quickMs: 3_000,
         enough: (r) => r.state === 'ok',
       }).then(done);
@@ -910,5 +937,82 @@ describe('shared computers that refuse or stay offline', () => {
     expect(await directory.offlineForMs!('share:s6')).toBe(150_000);
     online = true;
     expect(await directory.offlineForMs!('share:s6')).toBeNull();
+  });
+
+  // Unit: remote plugin engines (`acp`) live in `maker:plugin-engines:list` rather than built-in
+  // `maker:provider:list`. `probe(..., { agentKind: 'acp' })` must distinguish ok / offline / unavailable.
+  it('probes remote plugin engines (acp) across ok, offline, and terminal refusal states', async () => {
+    const readDevicePluginEngines = vi.fn()
+      .mockResolvedValueOnce([{
+        key: 'cindy-antigravity:agy',
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        ghostId: 'cindy-antigravity',
+        harnessId: 'agy',
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+      }])
+      .mockRejectedValueOnce(Object.assign(new Error('peer offline'), { code: 'DEVICE_OFFLINE' }))
+      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))
+      .mockResolvedValueOnce([]);
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: () => [share('s7')],
+      readDevicePluginEngines,
+    }));
+
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('ok');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+  });
+
+  // Regression (R6-B #1): same-account remote built-in tasks may omit `providerId` (`null`/`''`),
+  // resolving their default source from the remote device's catalog by `agentKind` + `model`.
+  it('probes default source for same-account remote built-in tasks when providerId is empty', async () => {
+    let online = false;
+    let remoteControlEnabled = true;
+    const codexView = view('openai', 'OpenAI', {
+      agents: ['codex'],
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4' }] as ProviderView['models']['codex'] },
+      routing: { codex: {} } as ProviderView['routing'],
+    });
+    const readDeviceProviders = vi.fn()
+      .mockResolvedValueOnce([codexView as unknown as ProviderView])
+      .mockResolvedValueOnce([view('anthropic', 'Claude')]);
+    const directory = createProviderGroupDirectory(deps({
+      listDevices: async () => [device('mini', { online, remoteControlEnabled })],
+      readDeviceProviders,
+    }));
+
+    // Offline device -> 'offline' (bounded wait keeps waiting).
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('offline');
+    // Online with matching default source -> 'ok'.
+    online = true;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('ok');
+    // Online with only an unrelated connected provider (no codex / gpt-5.4) -> 'unavailable'.
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+    // Online with remote control disabled -> 'unavailable'.
+    remoteControlEnabled = false;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+  });
+
+  // Regression (Carbon P2-1): transient received-share list unavailability must yield 'offline'
+  // (keeping bounded waits alive) when the retained view still shows an active share, while
+  // paused or genuinely removed shares remain 'unavailable'.
+  it('treats transiently unavailable retained active shares as offline during live probes', async () => {
+    const retainedActive = share('s-transient', { status: 'active' });
+    const retainedPaused = share('s-paused', { status: 'paused' });
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: (opts) => (opts?.retainUnavailable ? [retainedActive, retainedPaused] : []),
+      readDevicePluginEngines: vi.fn(async () => []),
+    }));
+
+    expect(await directory.probe('share:s-transient', 'openai')).toBe('offline');
+    expect(await directory.probe('share:s-transient', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s-paused', 'openai')).toBe('unavailable');
+    expect(await directory.probe('share:s-paused', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s-removed', 'openai')).toBe('unavailable');
   });
 });

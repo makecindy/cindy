@@ -6,6 +6,7 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
   parseOrcaRemoteWorkerOpenRequest,
@@ -30,15 +31,31 @@ describe('parseOrcaRemoteWorkerBridgeRequest', () => {
   it('accepts legacy requests and copies bounded input correlation', () => {
     expect(parseOrcaRemoteWorkerBridgeRequest(request)).toEqual(request);
     const ids = ['a', 'a', 'b'];
-    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids });
+    const parsed = parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids, senderMessageClientId: 'a' });
     ids.push('c');
     expect(parsed.reportedInputClientIds).toEqual(['a', 'b']);
+    expect(parsed.senderMessageClientId).toBe('a');
+  });
+  it.each(['../x', 'unsafe anchor', 'x'.repeat(129)])('drops the invalid navigation anchor without blocking the report', (anchor) => {
+    expect(parseOrcaRemoteWorkerBridgeRequest({ ...request, senderMessageClientId: anchor })).toEqual(request);
   });
   it.each([null, 'a', ['../x'], Array.from({ length: 65 }, (_, i) => `input-${i}`)])(
     'rejects invalid input correlation %j', (ids) => {
       expect(() => parseOrcaRemoteWorkerBridgeRequest({ ...request, reportedInputClientIds: ids })).toThrow(/INVALID_PARAMS/);
     },
   );
+});
+
+// #13225: the receiving computer must preserve the explicit ACP route instead of rejecting it
+// as an unknown agent. Unit tier, existing wire parser, no network required.
+it('keeps the plugin-engine route separate from the Worker execution computer', () => {
+  expect(parseOrcaRemoteWorkerOpenRequest({
+    ...base, agentKind: 'acp', providerId: 'acp-plugin:example:engine',
+    model: 'plugin-model', agentDeviceId: 'model-computer',
+  })).toMatchObject({
+    agentKind: 'acp', providerId: 'acp-plugin:example:engine',
+    model: 'plugin-model', agentDeviceId: 'model-computer',
+  });
 });
 
 describe('orca remote worker channels', () => {
@@ -49,6 +66,7 @@ describe('orca remote worker channels', () => {
       ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
       ORCA_REMOTE_WORKER_MODELS_CHANNEL,
       ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+      ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
       ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
@@ -90,8 +108,19 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, model: '  ', workingDir: '' })).toEqual(base);
   });
 
+  it('preserves optional companion botId and model default flag', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, botId: 'bot_win_1', useCompanionModelDefaults: true })).toEqual({
+      ...base,
+      botId: 'bot_win_1',
+      useCompanionModelDefaults: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
+    ['unsafe bot id', { ...base, botId: '../bot' }],
+    ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],

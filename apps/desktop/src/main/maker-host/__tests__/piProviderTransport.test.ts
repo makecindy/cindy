@@ -36,7 +36,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const model = provider.models[agent]![0];
     const row = invocationModelRecord(model, upstream)!;
     const frames = [
-      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon-call',
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon|call',
         type: 'function', function: { name: 'lookup', arguments: '{"key":"fixture"}' } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
     ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
@@ -53,7 +53,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         requests.push(body);
         expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
         expect(body).not.toHaveProperty('store');
-        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(body.reasoning_effort).toBe('high');
         expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
         return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -66,7 +66,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const events = first.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
     const call = events.find(event => event.type === 'response.completed')?.response.output
       .find((item: { type: string }) => item.type === 'function_call');
-    expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon-call', name: 'lookup', arguments: '{"key":"fixture"}' });
+    expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon|call', name: 'lookup', arguments: '{"key":"fixture"}' });
     // Pi tools are non-strict; supportsStrictMode permits the SDK's explicit
     // false rather than forcing strict validation on arbitrary agent tools.
     expect(requests[0].tools[0].function.strict).toBe(false);
@@ -74,7 +74,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
       input: [...input, call, { type: 'function_call_output', call_id: call.call_id, output: 'fixture result' }],
     }) })).text();
     expect(requests).toHaveLength(2);
-    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'carbon-call', content: 'fixture result' }));
+    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'carbon|call', content: 'fixture result' }));
     expect(second).toContain('response.completed');
     expect(second).toContain('Hello');
     expect(second).not.toContain('response.failed');
@@ -207,16 +207,26 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
   // PR server#1096 P1: route-label checks missed the SDK appending /v1/messages
   // to a versioned base. Exercise the production default and official serializer.
-  it.each(['agnes', 'openhubs', 'tokenrhythm'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
+  it.each(['agnes', 'openhubs', 'tokenrhythm', 'command-code'].flatMap(id => (['claude-code', 'pi', 'codex'] as const).map(agent => [id, agent] as const)))
   ('sends %s %s defaults to a single version prefix', async (id, agent) => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === id)!;
     const runtime = preset.runtimes[agent]!;
-    const host = id === 'agnes' ? 'apihub.agnes-ai.com' : id === 'openhubs' ? 'openhubs.zhidemai.com' : 'tokenrhythm.studio';
+    const roots: Record<string, string> = {
+      agnes: 'https://apihub.agnes-ai.com',
+      openhubs: 'https://openhubs.zhidemai.com',
+      tokenrhythm: 'https://tokenrhythm.studio',
+      'command-code': 'https://api.commandcode.ai/provider',
+    };
+    const root = roots[id];
     const provider = buildUserProvider({ id: 'agnes-request', name: 'Agnes', runtimes: {
-      [agent]: { ...runtime, catalogPresetId: id, models: id === 'tokenrhythm' ? [{ id: 'tokenrhythm-fixture', name: 'Simulated account model' }] : runtime.models },
+      [agent]: { ...runtime, catalogPresetId: id, models: runtime.models.length ? runtime.models : [{ id: 'vendor/model-fixture', name: 'Simulated account model' }] },
     } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
     const model = provider.models[agent]![0];
-    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl)!;
+    const api = id === 'command-code'
+      ? { 'claude-code': 'anthropic-messages', codex: 'openai-responses', pi: 'openai-completions' } as const
+      : undefined;
+    const row = invocationModelRecord(model, model.route?.baseUrl ?? runtime.baseUrl, api?.[agent])!;
+    expect(row).toBeDefined();
     let destination = '';
     const decision = buildRouteDecision(provider.routing[agent]!, null, agent, 'fixture-key')!;
     const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key', headers: decision.headerOverride, fetchImpl: async (url, init) => {
@@ -236,10 +246,10 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const result = await (await send('https://unused.invalid', { body: JSON.stringify({
       model: model.id, input: 'Hello', max_output_tokens: 1024, stream: true,
     }) })).text();
-    expect(destination.split('?')[0]).toBe(`https://${host}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
+    expect(destination.split('?')[0]).toBe(`${root}/v1/${agent === 'pi' ? 'chat/completions' : agent === 'codex' ? 'responses' : 'messages'}`);
     expect(result).toContain('response.completed');
     expect(result).not.toContain('response.failed');
-    expect(runtime.modelsUrl).toBe(`https://${host}/v1/models`);
+    expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
   // Tier 2: exercise official serializers, not just selected API labels. Responses
@@ -412,6 +422,55 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
 });
 
+it('routes native Gemini probes and harness turns through the selected outbound transport', async () => {
+  const { createServer, request } = await import('node:http');
+  const { once } = await import('node:events');
+  const { createOutboundTransport } = await import('../outbound-fetch.js');
+  const upstreamPaths: string[] = [];
+  const destinations: string[] = [];
+  const upstream = createServer((req, res) => {
+    upstreamPaths.push(req.url!);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+    res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fixture reply"}]},"finishReason":"STOP"}]}\n\n');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const port = (upstream.address() as import('node:net').AddressInfo).port;
+  const proxy = createServer((req, res) => {
+    const target = new URL(req.url!);
+    destinations.push(target.host);
+    const forwarded = request({ hostname: '127.0.0.1', port, method: req.method,
+      path: target.pathname + target.search, headers: req.headers }, response => {
+      res.writeHead(response.statusCode!, response.headers);
+      response.pipe(res);
+    });
+    req.pipe(forwarded);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyPort = (proxy.address() as import('node:net').AddressInfo).port;
+  const transport = createOutboundTransport(() => `http://127.0.0.1:${proxyPort}`, { warn: vi.fn(), debug: vi.fn() });
+  const row = PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!;
+  const options = { row, upstream: 'http://gemini.invalid/v1beta', providerId: 'google', apiKey: 'fixture-key', fetchImpl: transport.outboundFetch };
+  try {
+    const probe = await probePiProvider(options, AbortSignal.timeout(3000));
+    const result = await createPiProviderFetch(options)('http://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: 'ping', stream: true }), signal: AbortSignal.timeout(3000),
+    });
+    const turn = await result.text();
+    expect({ probe: probe.content, turn, destinations, upstreamPaths }).toMatchObject({
+      probe: [{ type: 'text', text: 'fixture reply' }], turn: expect.stringContaining('fixture reply'),
+      destinations: ['gemini.invalid', 'gemini.invalid'],
+      upstreamPaths: Array(2).fill(`/v1beta/models/${row.id}:streamGenerateContent?alt=sse`),
+    });
+  } finally {
+    transport.resetOutboundFetchStateForTest();
+    proxy.close();
+    upstream.close();
+  }
+});
+
 it('keeps native Gemini tool signatures across two turns through Responses history', async () => {
   const { createServer } = await import('node:http');
   const { once } = await import('node:events');
@@ -434,7 +493,7 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
       upstream: `http://127.0.0.1:${address.port}/v1beta` };
     const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
-      fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+      fetchImpl: globalThis.fetch });
     const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
     const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
     const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
@@ -582,7 +641,7 @@ describe('imported Gemini native image capability', () => {
     });
     try {
       const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
-        fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+        fetchImpl: globalThis.fetch });
       const response = await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: [{ role: 'user', content: [
         { type: 'input_text', text: 'describe the image' },
         // Existing bridge fixture bytes; this checks serialization, not real recognition.
@@ -631,6 +690,60 @@ it('keeps an undeclared active catalog model closed when its native descriptor e
 });
 
 
+// #16250: exercise the installed Responses adapter in both directions. The item
+// IDs intentionally share their first 427 bytes, while the call IDs share 28.
+it.each([true, false])('round-trips short Copilot call IDs separately from long Responses item IDs (native history=%s)', async keepNativeHistory => {
+  const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
+  const calls = ['A', 'B', 'C'].map(suffix => ({
+    type: 'function_call', id: 'fc_'.padEnd(427, 'i') + suffix,
+    call_id: 'call_'.padEnd(28, 'c') + suffix, name: 'exec', arguments: JSON.stringify({ code: 'text(1)' }),
+  }));
+  const rounds = [calls.slice(0, 2), calls.slice(2), []];
+  const requests: { input: { type: string; id?: string; call_id?: string; output?: string }[] }[] = [];
+  const send = createPiProviderFetch({ row, providerId: 'github-copilot', apiKey: 'fixture-token',
+    fetchImpl: async (_url, init) => {
+      const output = rounds[requests.length];
+      requests.push(JSON.parse(String(init?.body)));
+      const frames = [
+        ...output.map((item, output_index) => ({ type: 'response.output_item.added', output_index, item: { ...item, arguments: '' } })),
+        ...output.map((item, output_index) => ({ type: 'response.output_item.done', output_index, item })),
+        { type: 'response.completed', response: { id: 'fixture', status: 'completed', output, usage: { input_tokens: 1, output_tokens: 1 } } },
+      ];
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  const input: Record<string, unknown>[] = [{ role: 'user', content: 'Run text(1)' }];
+  for (const expected of rounds) {
+    const response = await send('https://unused.invalid', { body: JSON.stringify({ model: 'gpt-6.2-sol', stream: true, input,
+      tools: [{ type: 'namespace', name: 'functions', tools: [
+        { type: 'function', name: 'exec', parameters: { type: 'object', properties: { code: { type: 'string' } } } },
+      ] }] }) });
+    const events = (await response.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const output = events.find(event => event.type === 'response.completed')?.response.output;
+    expect(output).toBeDefined();
+    const visibleCalls = output.filter((item: { type: string }) => item.type === 'function_call');
+    const expectedIds = expected.map(item => item.call_id);
+    expect(visibleCalls.map((item: { call_id: string }) => item.call_id)).toEqual(expectedIds);
+    for (const type of ['response.output_item.added', 'response.output_item.done']) {
+      const streamedCalls = events.filter(event => event.type === type && event.item.type === 'function_call');
+      expect(streamedCalls.map(event => event.item.call_id)).toEqual(expectedIds);
+      expect(streamedCalls.map(event => event.item.id)).toEqual(visibleCalls.map((item: { id: string }) => item.id));
+    }
+    input.push(...(keepNativeHistory ? output : visibleCalls));
+    for (const item of visibleCalls.reverse()) {
+      input.push({ type: 'function_call_output', call_id: item.call_id, output: `result for ${item.call_id}` });
+    }
+  }
+  for (const [index, expected] of [[1, calls.slice(0, 2)], [2, calls]] as const) {
+    const history = requests[index].input;
+    const replayed = history.filter(item => item.type === 'function_call');
+    expect(replayed.map(item => item.call_id)).toEqual(expected.map(item => item.call_id));
+    if (keepNativeHistory) expect(replayed.map(item => item.id)).toEqual(expected.map(item => item.id));
+    const results = history.filter(item => item.type === 'function_call_output');
+    expect(results).toHaveLength(expected.length);
+    for (const { call_id } of expected) expect(results).toContainEqual(expect.objectContaining({ call_id, output: `result for ${call_id}` }));
+  }
+});
+
 it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses editor headers to the %s host', async account => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
   let captured = false;
@@ -656,25 +769,30 @@ it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses edito
 // #11326, unit: the bundled-model tests cannot catch missing defaults for a newly
 // discovered Responses model. Observe the transparent route and the SDK's fetch input.
 it.each([
-  ['official account', 'https://api.business.githubcopilot.com', true],
-  ['edited endpoint', 'https://api.business.githubcopilot.com.example.org', false],
-] as const)('scopes discovered Copilot Responses headers to the %s', async (_label, upstream, applies) => {
-  const discoveryBase = 'https://api.individual.githubcopilot.com';
-  const id = 'gpt-6.2-sol';
+  ['individual', '/chat/completions', true],
+  ['business', '/responses', true],
+  ['enterprise', '/v1/messages', true],
+  ['business', '/responses', false],
+  ['enterprise', '/v1/messages', false],
+  ['individual', '/chat/completions', false],
+] as const)('routes discovered Copilot %s %s (official destination=%s)', async (account, path, applies) => {
+  const discoveryBase = `https://api.${account}.githubcopilot.com`;
+  const upstream = applies ? discoveryBase : discoveryBase + '.example.org';
+  const id = 'future-unlisted-model';
   const discovered = parseModelsListResponse(
-    { data: [{ id, supported_endpoints: ['/responses'] }] }, discoveryBase + '/models',
+    { data: [{ id, supported_endpoints: [path] }] }, discoveryBase + '/models',
   );
   const models = mergeDiscoveredRuntimeModels([], discovered!);
   const config = {
     id: 'discovered-copilot',
     name: 'Copilot',
-    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'anthropic-messages' as const, catalogPresetId: 'github-copilot', models } },
+    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'openai-responses' as const, catalogPresetId: 'github-copilot', models } },
   };
   const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
   const defaults = providerPresetModelRecord('github-copilot', 'gpt-6.1-sol', 'openai-responses')!.execution.pi.headers!;
-  const route = { upstreamOverride: upstream, pathOverride: '/v1/responses' };
+  const route = { upstreamOverride: upstream, pathOverride: path };
   const forward = withCopilotForwardHeaders(route, true, {
-    reqId: 1, method: 'POST', url: '/responses', headers: { 'editor-version': 'custom-editor' },
+    reqId: 1, method: 'POST', url: path, headers: { 'editor-version': 'custom-editor' },
   });
   expect(forward?.pathOverride).toBe(route.pathOverride);
   const forwardHeaders = new Headers(forward?.headerOverride);
@@ -692,7 +810,7 @@ it.each([
   });
   await (await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: 'ping', max_output_tokens: 16 }) })).text();
   const [url, init] = outbound.mock.calls[0];
-  expect(String(url)).toBe(upstream + '/responses');
+  expect(String(url)).toBe(upstream + path + (path === '/v1/messages' ? '?beta=true' : ''));
   const requestHeaders = new Headers(init?.headers);
   expect(requestHeaders.get('editor-version')).toBe('custom-editor');
   expect(requestHeaders.get('editor-plugin-version')).toBe(applies ? defaults['Editor-Plugin-Version'] : null);

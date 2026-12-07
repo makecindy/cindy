@@ -7,6 +7,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { OperationBudget } from '../../utils/operationBudget';
 import { enqueueGitRepoWrite } from '../../git-snapshot/gitRepoWriteQueue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('node:child_process', () => ({ execFile: mocks.execFile, spawn: mocks.spawn }));
@@ -26,16 +28,19 @@ vi.mock('../../device-link/crossProcessLock', () => ({
   withCrossProcessLock: mocks.withCrossProcessLock,
 }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => mocks.logger,
 }));
 
 import {
+  getGitAvailableEpoch,
   gitExec,
   GitExecError,
   isGitProcessTreeAlive,
   normalizeSafeDirectorySpelling,
   safeDirectorySpellings,
 } from '../gitExec';
+import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
+import { runWithLowPriorityGit } from '../gitPriority';
 
 const realPlatform = process.platform;
 
@@ -179,6 +184,10 @@ beforeEach(() => {
   });
   mocks.killProcessTree.mockReset();
   mocks.withCrossProcessLock.mockReset();
+  mocks.logger.debug.mockReset();
+  mocks.logger.info.mockReset();
+  mocks.logger.warn.mockReset();
+  mocks.logger.error.mockReset();
   // 默认按「持锁成功」直通, 让 dubious-ownership 的 read+add 序列可逐步驱动;
   // 需要验证锁被使用时单独断言 mock 调用即可。
   mocks.withCrossProcessLock.mockImplementation(
@@ -226,6 +235,18 @@ describe('gitExec timeoutMs', () => {
     await expect(pending).rejects.toMatchObject({
       cleanupUnconfirmed: false, cause: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' },
     });
+  });
+
+  // A ~1M-file repository prints 100+ MB from `ls-files --stage`; recycling such worktrees always
+  // failed at the default ceiling. Minimal input: one byte over 16 MiB with the listing ceiling.
+  it('accepts index-sized listing output up to the caller-provided ceiling', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['ls-files', '--stage', '-z'], '/repo', { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    state.child.stdout.emit('data', Buffer.alloc(16 * 1024 * 1024 + 1, 0x61));
+    state.child.emit('close', 0, null);
+    const { stdout } = await pending;
+    expect(stdout.length).toBe(16 * 1024 * 1024 + 1);
   });
 
   // #7259: unit tier. Explicit abort must kill the tree, not only drop its
@@ -1050,5 +1071,174 @@ describe('safe.directory path spelling', () => {
     setPlatform('win32');
     expect(safeDirectorySpellings('C:\\repo\\s1')).toEqual(['C:/repo/s1', 'C:\\repo\\s1']);
     expect(safeDirectorySpellings('C:/repo/s1')).toEqual(['C:/repo/s1']);
+  });
+});
+
+describe('lowPriority OS process scheduling', () => {
+  it.each(['darwin', 'win32'] as const)(
+    'lowers spawned git priority on %s when lowPriority is enabled or inside runWithLowPriorityGit',
+    async (platform) => {
+      setPlatform(platform);
+      const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {});
+      try {
+        // Default call does not touch process priority.
+        const normal = installExecFileMock();
+        const pNormal = gitExec(['status'], '/repo');
+        normal.gitCb!(null, '', '');
+        await pNormal;
+        expect(prioritySpy).not.toHaveBeenCalled();
+
+        // Explicit lowPriority: true sets PRIORITY_BELOW_NORMAL.
+        const explicit = installExecFileMock();
+        const pExplicit = gitExec(['status'], '/repo', { lowPriority: true });
+        expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        explicit.gitCb!(null, '', '');
+        await pExplicit;
+
+        // AsyncLocalStorage scope applies automatically; lowPriority: false opts out.
+        prioritySpy.mockClear();
+        await runWithLowPriorityGit(async () => {
+          const scoped = installExecFileMock();
+          const pScoped = gitExec(['worktree', 'prune'], '/repo');
+          expect(prioritySpy).toHaveBeenCalledWith(4242, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          scoped.gitCb!(null, '', '');
+          await pScoped;
+
+          prioritySpy.mockClear();
+          const optedOut = installExecFileMock();
+          const pOptOut = gitExec(['status'], '/repo', { lowPriority: false });
+          expect(prioritySpy).not.toHaveBeenCalled();
+          optedOut.gitCb!(null, '', '');
+          await pOptOut;
+        });
+      } finally {
+        prioritySpy.mockRestore();
+      }
+    },
+  );
+
+  it('swallows os.setPriority failures (e.g. ESRCH when child exits immediately)', async () => {
+    setPlatform('darwin');
+    const esrch = Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    const prioritySpy = vi.spyOn(os, 'setPriority').mockImplementation(() => {
+      throw esrch;
+    });
+    try {
+      const state = installExecFileMock();
+      const p = gitExec(['status'], '/repo', { lowPriority: true });
+      state.gitCb!(null, 'ok', '');
+      await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
+      expect(prioritySpy).toHaveBeenCalledOnce();
+    } finally {
+      prioritySpy.mockRestore();
+    }
+  });
+});
+
+// Unit tier: verify spawnEnoentDiagnosticLevel quiets expected missing-git ENOENT
+// only when requested by read-only probes, never masking write-path ENOENT or
+// non-ENOENT execution anomalies (EACCES, timeout), and verify gitAvailableEpoch.
+describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
+  it.each([
+    { level: undefined, expectWarn: true, expectInfo: false },
+    { level: 'info' as const, expectWarn: false, expectInfo: true },
+    { level: 'silent' as const, expectWarn: false, expectInfo: false },
+  ])(
+    'routes spawn ENOENT diagnostics for spawnEnoentDiagnosticLevel=$level without advancing epoch',
+    async ({ level, expectWarn, expectInfo }) => {
+      setPlatform('win32');
+      const state = installExecFileMock();
+      const epochBefore = getGitAvailableEpoch();
+      const pending = gitExec(
+        ['rev-parse', '--show-toplevel'],
+        '/repo',
+        level ? { spawnEnoentDiagnosticLevel: level } : undefined,
+      );
+      const enoent = Object.assign(new Error('spawn git ENOENT'), {
+        code: 'ENOENT',
+        syscall: 'spawn git',
+      });
+      state.gitCb!(enoent, '', '');
+      await expect(pending).rejects.toMatchObject({ exitCode: null, cause: { code: 'ENOENT' } });
+      expect(getGitAvailableEpoch()).toBe(epochBefore);
+      expect(mocks.logger.warn.mock.calls.length > 0).toBe(expectWarn);
+      expect(mocks.logger.info.mock.calls.length > 0).toBe(expectInfo);
+    },
+  );
+
+  it('keeps non-ENOENT spawn errors and timeouts at warn even when ENOENT is downgraded', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    const pendingEacces = gitExec(['rev-parse', '--show-toplevel'], '/repo', {
+      spawnEnoentDiagnosticLevel: 'silent',
+    });
+    const eacces = Object.assign(new Error('spawn git EACCES'), {
+      code: 'EACCES',
+      syscall: 'spawn git',
+    });
+    state.gitCb!(eacces, '', '');
+    await expect(pendingEacces).rejects.toMatchObject({ exitCode: null, cause: { code: 'EACCES' } });
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git', code: 'EACCES', syscall: 'spawn' }),
+    );
+    expect(mocks.logger.info).not.toHaveBeenCalled();
+
+    mocks.logger.warn.mockReset();
+    const state2 = installExecFileMock();
+    mocks.killProcessTree.mockImplementation((_pid: unknown, _child: unknown, cb?: () => void) => cb?.());
+    const pendingTimeout = gitExec(['--version'], undefined, {
+      timeoutMs: 100,
+      spawnEnoentDiagnosticLevel: 'silent',
+    });
+    const settledTimeout = expect(pendingTimeout).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(100);
+    state2.gitCb!(Object.assign(new Error('killed'), { code: null }), '', '');
+    await vi.advanceTimersByTimeAsync(3_500);
+    await settledTimeout;
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git' }),
+    );
+  });
+
+  it('advances gitAvailableEpoch on any numeric exit code (0 and non-zero)', async () => {
+    setPlatform('win32');
+    const initial = getGitAvailableEpoch();
+
+    const okState = installExecFileMock();
+    const ok = gitExec(['--version']);
+    okState.gitCb!(null, 'git version 2.45.0\n', '');
+    await expect(ok).resolves.toEqual({ stdout: 'git version 2.45.0\n', stderr: '' });
+    expect(getGitAvailableEpoch()).toBe(initial + 1);
+
+    const errState = installExecFileMock();
+    const nonZero = gitExec(['rev-parse', '--show-toplevel'], '/non-repo');
+    errState.gitCb!(Object.assign(new Error('exit 128'), { code: 128 }), '', 'fatal: not a git repository');
+    await expect(nonZero).rejects.toMatchObject({ exitCode: 128 });
+    expect(getGitAvailableEpoch()).toBe(initial + 2);
+  });
+
+  it('streams CR/LF-delimited stderr lines via onStderrLine and flushes trailing tail on close', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const lines: string[] = [];
+    const pending = gitExec(['multibox', 'add', '/wt', 'main'], '/repo', {
+      onStderrLine: (line) => {
+        lines.push(line);
+        if (line.includes('throw-test')) throw new Error('listener boom');
+      },
+    });
+    state.child.stderr.emit('data', Buffer.from('multibox: cloning 10 files ...\rmultibox: 50.0%'));
+    state.child.stderr.emit('data', Buffer.from('  5/10 files\nthrow-test\nmultibox: checking out ...'));
+    state.child.stdout.emit('data', Buffer.from('{"ok":true}\n'));
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toMatchObject({ stdout: '{"ok":true}\n' });
+    expect(lines).toEqual([
+      'multibox: cloning 10 files ...',
+      'multibox: 50.0%  5/10 files',
+      'throw-test',
+      'multibox: checking out ...',
+    ]);
   });
 });

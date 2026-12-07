@@ -194,6 +194,38 @@ export function parseMainLogText(
 }
 
 /**
+ * Validate the skipped prefix of a sentinel-checked file before trusting a
+ * later window. endOffset must include the newline ending the last skipped
+ * line, including a line that crosses into the window.
+ */
+export async function validateMainLogPrefix(
+  file: RandomAccessFile,
+  endOffset: number,
+): Promise<boolean> {
+  const chunkBytes = 64 * 1024;
+  let lineParts: Buffer[] = [];
+  for (let offset = 0; offset < endOffset;) {
+    const chunk = await file.read(offset, Math.min(chunkBytes, endOffset - offset));
+    if (chunk.length === 0) return false;
+    offset += chunk.length;
+
+    let start = 0;
+    for (let newline = chunk.indexOf(10); newline >= 0; newline = chunk.indexOf(10, start)) {
+      const lastPart = chunk.subarray(start, newline);
+      // Continuations need only their first byte; assemble split headers once.
+      if ((lineParts[0] ?? lastPart)[0] !== 32) {
+        const line = lineParts.length ? Buffer.concat([...lineParts, lastPart]) : lastPart;
+        if (!MAIN_LOG_RECORD_HEAD_RE.test(line.toString('utf8'))) return false;
+      }
+      lineParts = [];
+      start = newline + 1;
+    }
+    if (start < chunk.length) lineParts.push(chunk.subarray(start));
+  }
+  return lineParts.length === 0;
+}
+
+/**
  * 从一整行里解出 epoch ms 时间戳；解不出返回 null。
  *
  * 定位读取对 main（纯文本）与 agent（NDJSON）两种流用不同的解析器 —— 早先只有一个写死的

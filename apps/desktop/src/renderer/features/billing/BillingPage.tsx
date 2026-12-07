@@ -18,6 +18,7 @@ import {
 import { Trans, useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -47,6 +48,7 @@ import {
   type BillingPendingPlanChange,
   type BillingPurchasedGiftCard,
   type BillingSubscription,
+  type BillingTaxInvoice,
 } from '../../../shared/billing';
 import type {
   ModelAccessBalance,
@@ -69,6 +71,7 @@ import { GiftCardPurchaseDialog } from './GiftCardPurchaseDialog';
 import { GiftCardEmailDialog } from './GiftCardEmailDialog';
 import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
 import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
+import { isActiveTaxInvoice, TaxInvoiceDialog } from './TaxInvoiceDialog';
 import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
@@ -80,6 +83,7 @@ import {
   type PlanChangeCandidate,
 } from './PlanChangeDialog';
 import { isGiftCardCheckout, useBillingCheckout } from './useBillingCheckout';
+import { useBillingRequestEmail } from './useBillingRequestEmail';
 import { usePlanChange, type PlanChangeSettledKind } from './usePlanChange';
 import { SETTINGS_SECTION_TITLE_CLASS, SettingsPageHeader } from '@/components/ui/settings-rows';
 import appI18n from 'i18next';
@@ -127,6 +131,20 @@ function maskedOrderId(orderId: string): string {
   if (orderId.length <= 2) return '*'.repeat(orderId.length);
   const visibleEdgeLength = Math.min(8, Math.floor((orderId.length - 1) / 2));
   return `${orderId.slice(0, visibleEdgeLength)}****${orderId.slice(-visibleEdgeLength)}`;
+}
+
+function isCurrentTaxInvoice(
+  candidate: BillingTaxInvoice | null | undefined,
+  current: BillingTaxInvoice | null | undefined,
+): candidate is BillingTaxInvoice {
+  // Both timestamps are validated as canonical UTC ISO strings in main.
+  return Boolean(candidate && (!current || candidate.updatedAt >= current.updatedAt));
+}
+
+function mergeTaxInvoice(order: BillingPaymentHistoryRecord, candidate?: BillingTaxInvoice | null) {
+  return isCurrentTaxInvoice(candidate, order.taxInvoice) && candidate !== order.taxInvoice
+    ? { ...order, taxInvoice: candidate }
+    : order;
 }
 
 function decimalParts(value: string): { value: bigint; scale: number } | null {
@@ -292,6 +310,7 @@ export function BillingPage() {
       key={`billing:${dataOwnerId ?? 'none'}`}
       accountId={dataOwnerId}
       accountName={user?.name ?? null}
+      accountEmail={user?.email ?? null}
     />
   );
 }
@@ -299,10 +318,13 @@ export function BillingPage() {
 export function BillingSettingsSection({
   accountId,
   accountName = null,
+  accountEmail = null,
 }: {
   accountId: string | null;
   /** 账号昵称，礼品卡署名默认用它。 */
   accountName?: string | null;
+  /** 账号邮箱，自助开票默认预填接收邮箱。 */
+  accountEmail?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -329,8 +351,11 @@ export function BillingSettingsSection({
   }>({ records: [], nextCursor: null, previousCursors: [] });
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
-  const ordersGenerationRef = useRef(0);
-  const ordersRequestRef = useRef<{ cursor?: string; previousCursors: (string | undefined)[] }>({ previousCursors: [] });
+  const ordersRequestRef = useRef<{
+    cursor?: string;
+    previousCursors: (string | undefined)[];
+    invoiceChanges?: Map<string, BillingTaxInvoice>;
+  }>({ previousCursors: [] });
   const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
   const [topupDialogOpen, setTopupDialogOpen] = useState(false);
   const [giftCardDialog, setGiftCardDialog] = useState<{ open: boolean; code: string | null }>({
@@ -449,22 +474,36 @@ export function BillingSettingsSection({
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
-    const generation = ++ordersGenerationRef.current;
-    ordersRequestRef.current = { cursor, previousCursors };
+    // Only the active read collects write receipts that arrive while it is pending.
+    const invoiceChanges = new Map<string, BillingTaxInvoice>();
+    const request = { cursor, previousCursors, invoiceChanges };
+    ordersRequestRef.current = request;
     setLoadingOrders(true);
     setOrdersError(false);
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
-      if (generation !== ordersGenerationRef.current) return;
-      setOrderHistory({ ...list, cursor, previousCursors });
+      if (ordersRequestRef.current !== request) return;
+      setOrderHistory((current) => ({
+        ...list,
+        records: list.records.map((order) => {
+          const displayed = current.records.find(({ recordId }) => recordId === order.recordId);
+          return mergeTaxInvoice(mergeTaxInvoice(order, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
+        }),
+        ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
+        cursor,
+        previousCursors,
+      }));
     } catch {
-      if (generation === ordersGenerationRef.current) setOrdersError(true);
+      if (ordersRequestRef.current === request) setOrdersError(true);
     } finally {
-      if (generation === ordersGenerationRef.current) setLoadingOrders(false);
+      if (ordersRequestRef.current === request) {
+        ordersRequestRef.current = { cursor, previousCursors };
+        setLoadingOrders(false);
+      }
     }
   }, []);
 
-  useEffect(() => () => { ordersGenerationRef.current += 1; }, []);
+  useEffect(() => () => { ordersRequestRef.current = { previousCursors: [] }; }, []);
 
   const loadSubscription = useCallback(async (fallback: BillingSubscription | null = null) => {
     setLoadingSubscription(true);
@@ -1278,9 +1317,9 @@ export function BillingSettingsSection({
                 description={t('billing.giftCardPurchase.list.description')}
                 badge={
                   giftCards.state.nextCursor === null ? (
-                    <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
+                    <Badge size="xs">
                       {t('billing.giftCardPurchase.list.count', { count: giftCards.state.cards.length })}
-                    </span>
+                    </Badge>
                   ) : undefined
                 }
               >
@@ -1324,30 +1363,35 @@ export function BillingSettingsSection({
 
           {creditUsage && <PromotionalGrantsCard usage={creditUsage} />}
 
-          {(orderHistory.records.length > 0 || ordersError) && <BillingGroup
-            title={t('billing.orders.title')}
-            description={t('billing.orders.description')}
-            badge={
-              <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
-                {t('billing.orders.count', { count: orderHistory.records.length })}
-              </span>
-            }
-          >
-            <OrderHistoryCard
-              orders={orderHistory.records}
-              hasMore={orderHistory.nextCursor !== null}
-              page={orderHistory.previousCursors.length + 1}
-              loading={loadingOrders}
-              error={ordersError}
-              onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
-              onNext={() => {
-                if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
-              }}
-              onPrevious={orderHistory.previousCursors.length > 0 ? () => {
-                void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
-              } : undefined}
-            />
-          </BillingGroup>}
+          <OrderHistoryCard
+            showHeading
+            orders={orderHistory.records}
+            taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
+            defaultInvoiceEmail={accountEmail ?? ''}
+            hasMore={orderHistory.nextCursor !== null}
+            page={orderHistory.previousCursors.length + 1}
+            loading={loadingOrders}
+            error={ordersError}
+            onTaxInvoiceChange={(recordId, invoice) => {
+              const pendingChanges = ordersRequestRef.current.invoiceChanges;
+              if (pendingChanges && isCurrentTaxInvoice(invoice, pendingChanges.get(recordId))) {
+                pendingChanges.set(recordId, invoice);
+              }
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((item) =>
+                  item.recordId === recordId ? mergeTaxInvoice(item, invoice) : item,
+                ),
+              }));
+            }}
+            onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+            onNext={() => {
+              if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
+            }}
+            onPrevious={orderHistory.previousCursors.length > 0 ? () => {
+              void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
+            } : undefined}
+          />
         </div>
 
         <p className="mt-6 text-12 leading-5 text-[var(--text-secondary)]">
@@ -1584,9 +1628,9 @@ function SubscriptionOverviewCard({
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-14 font-medium text-[var(--text-primary)]">{facts.name}</h4>
-                <span className="select-none rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
+                <Badge size="xs">
                   {t(`billing.subscriptionStatus.${facts.status}`)}
-                </span>
+                </Badge>
               </div>
               {(facts.price || facts.includedCredits) && facts.interval && (
                 <p className="mt-1.5 text-12 text-[var(--text-secondary)]">
@@ -2040,9 +2084,9 @@ function PromotionalGrantsCard({ usage }: { usage: ModelAccessCreditUsage }) {
       title={t('billing.usage.promotionalDetails.title')}
       badge={
         <div className="flex flex-wrap items-center gap-2">
-          <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2.5 py-1 text-10 font-medium text-[var(--text-secondary)]">
+          <Badge size="xs">
             {t('billing.usage.promotionalDetails.count', { count: usage.promotionalGrants.length })}
-          </span>
+          </Badge>
           {pageCount > 1 && (
             <div className="flex items-center gap-2">
               <Button
@@ -2140,9 +2184,9 @@ function PromotionalGrantsCard({ usage }: { usage: ModelAccessCreditUsage }) {
 function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantState }) {
   const { t } = useTranslation();
   return (
-    <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 text-[var(--text-secondary)]">
+    <Badge size="xs">
       {t(`billing.usage.promotionalDetails.states.${state}`)}
-    </span>
+    </Badge>
   );
 }
 
@@ -2159,19 +2203,27 @@ type BillingRequest = {
 
 export function OrderHistoryCard({
   orders,
+  showHeading = false,
+  taxInvoiceSupported = false,
+  defaultInvoiceEmail = '',
   hasMore,
   page,
   loading,
   error,
+  onTaxInvoiceChange,
   onNext,
   onPrevious,
   onRetry,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
+  showHeading?: boolean;
+  taxInvoiceSupported?: boolean;
+  defaultInvoiceEmail?: string;
   hasMore: boolean;
   page: number;
   loading: boolean;
   error: boolean;
+  onTaxInvoiceChange?: (recordId: string, invoice: BillingTaxInvoice) => void;
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
@@ -2179,7 +2231,37 @@ export function OrderHistoryCard({
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  const orderHistoryRef = useRef<HTMLElement>(null);
+  const invoiceOpenerRef = useRef<string | null>(null);
+  const orderDialogOpen = selectedInvoiceOrder !== null || request !== null;
+  const orderDialogOpenRef = useRef(orderDialogOpen);
+  useLayoutEffect(() => {
+    orderDialogOpenRef.current = orderDialogOpen;
+  }, [orderDialogOpen]);
+
+  const invoiceReturnFocus = () => {
+    // Radix also calls this when a view is replaced inside the open flow.
+    if (orderDialogOpenRef.current || invoiceOpenerRef.current === null) return null;
+    const recordId = invoiceOpenerRef.current;
+    invoiceOpenerRef.current = null;
+    const history = orderHistoryRef.current;
+    if (!history) return null;
+    return Array.from(history.querySelectorAll<HTMLButtonElement>('[data-invoice-opener]'))
+      .find((button) => button.dataset.invoiceOpener === recordId) ?? history;
+  };
+
+  const latestInvoiceOrder = selectedInvoiceOrder
+    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId)
+    : undefined;
+  const viewingInvoice = isActiveTaxInvoice(selectedInvoiceOrder?.taxInvoice);
+  const activeTaxInvoiceOrder = viewingInvoice ? latestInvoiceOrder ?? selectedInvoiceOrder : selectedInvoiceOrder;
+  // Keep the request form mounted when a refresh discovers an existing invoice.
+  const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
+    ? latestInvoiceOrder
+    : undefined;
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
+    if (kind === 'refund') invoiceOpenerRef.current = null;
     setRequest({
       kind,
       order: {
@@ -2187,6 +2269,14 @@ export function OrderHistoryCard({
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
+  };
+  const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = order.recordId;
+    if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
+      setSelectedInvoiceOrder(order);
+      return;
+    }
+    openRequest(order, 'invoice');
   };
   const copyOrderId = async (orderId: string) => {
     try {
@@ -2197,8 +2287,12 @@ export function OrderHistoryCard({
     }
   };
   const showPaymentMethod = orders.some((order) => isSupportedBillingProvider(order.provider ?? undefined));
-  return (
-    <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+  const history = (
+    <section
+      ref={orderHistoryRef}
+      tabIndex={-1}
+      className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+    >
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
           <p className="text-12 text-[var(--text-secondary)]">{t('billing.orders.history.loadFailed')}</p>
@@ -2282,15 +2376,25 @@ export function OrderHistoryCard({
                     : order.amountPaidMinor === 0 ? 'billing.orders.history.noPayment'
                       : 'billing.orders.states.completed')}
               </span>
-              {order.amount !== null && (
+              {isActiveTaxInvoice(order.taxInvoice) ? (
                 <Button
                   variant="secondary"
-                  onClick={() => openRequest(order, 'invoice')}
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  {t(`billing.orders.invoice.selfService.statuses.${order.taxInvoice.status}`)}
+                </Button>
+              ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED')) ? (
+                <Button
+                  variant="secondary"
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
                   {t('billing.orders.invoice.action')}
                 </Button>
-              )}
+              ) : null}
               <Button
                 variant="secondary"
                 onClick={() => openRequest(order, 'refund')}
@@ -2311,22 +2415,59 @@ export function OrderHistoryCard({
           </div>
         </div>
       )}
-      <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
     </section>
+  );
+
+  const showHistory = orders.length > 0 || error;
+  return (
+    <>
+      {showHeading ? (
+        showHistory && (
+          <BillingGroup
+            title={t('billing.orders.title')}
+            description={t('billing.orders.description')}
+            badge={<Badge size="xs">{t('billing.orders.count', { count: orders.length })}</Badge>}
+          >
+            {history}
+          </BillingGroup>
+        )
+      ) : history}
+      <TaxInvoiceDialog
+        order={activeTaxInvoiceOrder}
+        defaultEmail={defaultInvoiceEmail}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          invoiceReturnFocus()?.focus({ preventScroll: true });
+        }}
+        onViewExistingInvoice={existingInvoiceOrder ? () => setSelectedInvoiceOrder(existingInvoiceOrder) : undefined}
+        onClose={() => setSelectedInvoiceOrder(null)}
+        onInvoiceChange={(recordId, invoice) => {
+          onTaxInvoiceChange?.(recordId, invoice);
+        }}
+        onRefresh={onRetry}
+        onFallbackToMail={(fallbackOrder) => {
+          setSelectedInvoiceOrder(null);
+          openRequest(fallbackOrder, 'invoice');
+        }}
+      />
+      <BillingRequestDialog request={request} onClose={() => setRequest(null)} restoreFocusTarget={invoiceReturnFocus} />
+    </>
   );
 }
 
 function BillingRequestDialog({
   request,
   onClose,
+  restoreFocusTarget,
 }: {
   request: BillingRequest | null;
   onClose: () => void;
+  restoreFocusTarget: () => HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
-  const sendLockRef = useRef(false);
+  const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
@@ -2377,52 +2518,21 @@ function BillingRequestDialog({
       toast.error(t('billing.orders.invoice.emailCopyFailed'));
     }
   };
-  const openGmailFallback = async () => {
-    if (!gmailComposeUrl) return false;
-    try {
-      const confirmed = await confirm({
+  const sendRequest = () => {
+    if (!requestMailto) return;
+    void send({
+      mailto: requestMailto,
+      gmailComposeUrl,
+      confirmGmail: (signal) => confirm({
         title: t('billing.orders.invoice.gmailFallbackTitle'),
         description: t(`${translationPrefix}.gmailFallbackDescription`),
         confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
         cancelText: t('billing.actions.close'),
         autoFocusConfirm: true,
-      });
-      if (!confirmed) return false;
-      const result = await window.electronAPI.openExternal(gmailComposeUrl);
-      return result.success;
-    } catch {
-      return false;
-    }
-  };
-  const showSendFailed = () => {
-    toast.error(t('billing.orders.invoice.sendFailed', { email: recipient }));
-  };
-  const sendRequest = () => {
-    if (!order || !requestMailto || sendLockRef.current) return;
-    sendLockRef.current = true;
-    void window.electronAPI
-      .openExternal(requestMailto)
-      .then(async (result) => {
-        if (result.success) {
-          onClose();
-          return;
-        }
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .catch(async () => {
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .finally(() => {
-        sendLockRef.current = false;
-      });
+      }, signal),
+      onOpened: onClose,
+      onFailed: () => toast.error(t('billing.orders.invoice.sendFailed', { email: recipient })),
+    });
   };
 
   const requestContent = order ? (
@@ -2490,8 +2600,9 @@ function BillingRequestDialog({
   return (
     <ConfirmDialog
       open={request !== null}
+      restoreFocusTarget={restoreFocusTarget}
       onOpenChange={(open) => {
-        if (open || sendLockRef.current) return;
+        if (open || isSending()) return;
         onClose();
       }}
       title={t(`${translationPrefix}.title`)}
@@ -2863,16 +2974,16 @@ function BillingOfferDialog({
                                 {(currentPlan || unavailableReason) && (
                                   <div className="min-w-0">
                                     {currentPlan && (
-                                      <span className="rounded-full bg-[var(--surface)] px-2 py-0.5 text-10 font-medium text-[var(--text-secondary)]">
+                                      <Badge size="xs" className="bg-[var(--surface)]">
                                         {t('billing.catalog.currentPlan')}
-                                      </span>
+                                      </Badge>
                                     )}
                                     {unavailableReason && (
-                                      <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-10 font-medium text-[var(--text-secondary)]">
+                                      <Badge size="xs">
                                         {t(
                                           `billing.catalog.unavailableReasons.${unavailableReason}`,
                                         )}
-                                      </span>
+                                      </Badge>
                                     )}
                                   </div>
                                 )}

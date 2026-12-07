@@ -114,11 +114,26 @@ describe('task digest assembly', () => {
   });
 
   it('reads another computer without a route suggestion, and reports offline or missing tasks explicitly', async () => {
-    const { read } = setup();
+    const { read, deps } = setup();
     expect(await read({ sessionId: 'laptop::s-1', callerSessionId: 'bot-main' })).toMatchObject({
       ok: true,
       digest: { session_id: 'laptop::s-1', device: 'MacBook', phase: 'running', pr_status: 'PR o/r#3 open', suggested_route: null, runtime_generation: null, queued_count: null, idle_minutes: null },
     });
+    // 跨电脑摘要在远端提供 runtimeGeneration 与队列投影时直接回填，支持不重查直接调用 set_session_runtime。
+    const origReadSession = deps.remote!.readSession;
+    deps.remote!.readSession = async () => ({ title: '跑测试', status: 'active', route, runtimeGeneration: 7 });
+    deps.remote!.readQueueState = async () => ({ queuedCount: 3, queuePaused: true });
+    expect(await read({ sessionId: 'laptop::s-1', callerSessionId: 'bot-main' })).toMatchObject({
+      ok: true,
+      digest: { session_id: 'laptop::s-1', device: 'MacBook', runtime_generation: 7, queued_count: 3, queue_paused: true, suggested_route: null },
+    });
+    // 共享给访客的跨电脑任务仍不透出 queue_paused。
+    deps.remote!.readSession = async () => ({ title: '共享', status: 'active', route, runtimeGeneration: 9, shared: true });
+    const sharedRemote = await read({ sessionId: 'laptop::s-shared', callerSessionId: 'bot-main' });
+    expect(sharedRemote).toMatchObject({ ok: true, digest: { runtime_generation: 9, queued_count: 3, shared_task: true } });
+    if (sharedRemote.ok) expect(sharedRemote.digest).not.toHaveProperty('queue_paused');
+    deps.remote!.readSession = origReadSession;
+
     expect(await read({ sessionId: 'offline::s-1' })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNAVAILABLE' });
     expect(await read({ sessionId: 'gone' })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
     expect(await read({ sessionId: 'nope' })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
@@ -131,6 +146,7 @@ describe('task digest assembly', () => {
         title: 't',
         status: 'active',
         pinnedAt: 1,
+        runtimeGeneration: 5,
         agentKind: 'cc',
         model: 'claude-opus-5-5',
         providerId: null,
@@ -141,6 +157,7 @@ describe('task digest assembly', () => {
       pinned: true,
       title: 't',
       status: 'active',
+      runtimeGeneration: 5,
       route: {
         harness: 'claude-code',
         model: 'claude-opus-5-5',
@@ -168,5 +185,96 @@ describe('task digest assembly', () => {
       ]),
     ).toBe('MR git.example.com/team/subgroup/project!7 状态未知');
     expect(formatPrStatuses([])).toBeNull();
+  });
+
+  // Value: digest projects provider_device_id, privacy-safe provider_device_name (null for share:,
+  // omitted for shared_task), and last_route_change for both local and remote tasks.
+  // Gap: prior digest tests omitted agentDeviceId and runtimeLastRouteChange.
+  // Minimal input: local/device/share/shared rows with runtimeLastRouteChange; tier: unit.
+  it('projects provider_device_id, redacted device names, and last_route_change while isolating shared tasks', async () => {
+    const remoteChange = {
+      at: '2026-11-28T10:00:00.000Z',
+      by: 'model-group' as const,
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'studio-2' },
+    };
+    const remoteFacts = sessionFactsFromRow({
+      title: '远程任务',
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: 'studio-2',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+      runtimeLastRouteChange: remoteChange,
+    });
+    expect(remoteFacts).toMatchObject({
+      route: { provider_device_id: 'studio-2', source_kind: 'device' },
+      lastRouteChange: {
+        by: 'model-group',
+        reason: 'provider_safety_refusal',
+        from: { harness: 'claude-code', provider_device_id: 'local' },
+        to: { harness: 'codex', provider_device_id: 'studio-2' },
+      },
+    });
+
+    const shareFacts = sessionFactsFromRow({
+      title: '分享源任务',
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: 'share:team-alpha',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(shareFacts?.route).toMatchObject({ provider_device_id: 'share:team-alpha', source_kind: 'share' });
+
+    const sharedGuestFacts = sessionFactsFromRow({
+      title: '访客共享任务',
+      status: 'active',
+      source: 'shared',
+      agentKind: 'codex',
+      agentDeviceId: 'studio-2',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+      runtimeLastRouteChange: remoteChange,
+    });
+    expect(sharedGuestFacts?.shared).toBe(true);
+    expect(sharedGuestFacts?.lastRouteChange).toBeUndefined();
+
+    const deviceNames: Record<string, string> = { laptop: 'MacBook', 'studio-2': 'Mac Studio' };
+    const { read, deps } = setup();
+    deps.remote!.deviceName = async (id) => deviceNames[id] ?? null;
+    deps.remote!.readSession = async (_dev, sid) =>
+      sid === 'share-s' ? shareFacts : sid === 'shared-guest' ? sharedGuestFacts : remoteFacts;
+
+    // Remote own-device delegation resolves peer name & preserves last_route_change.
+    expect(await read({ sessionId: 'laptop::s-1' })).toMatchObject({
+      ok: true,
+      digest: {
+        device: 'MacBook',
+        current_route: { provider_device_id: 'studio-2', source_kind: 'device', provider_device_name: 'Mac Studio' },
+        last_route_change: { by: 'model-group', reason: 'provider_safety_refusal' },
+      },
+    });
+    // Share source strictly yields provider_device_name: null (never sharer computer name).
+    expect(await read({ sessionId: 'laptop::share-s' })).toMatchObject({
+      ok: true,
+      digest: {
+        current_route: { provider_device_id: 'share:team-alpha', source_kind: 'share', provider_device_name: null },
+      },
+    });
+    // Shared-with-guest task omits host device name and route-change history.
+    const guestDigest = await read({ sessionId: 'laptop::shared-guest' });
+    expect(guestDigest).toMatchObject({ ok: true, digest: { shared_task: true } });
+    if (guestDigest.ok) {
+      expect(guestDigest.digest).not.toHaveProperty('last_route_change');
+      expect(guestDigest.digest.current_route).not.toHaveProperty('provider_device_name');
+    }
   });
 });

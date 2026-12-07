@@ -1264,6 +1264,10 @@
       "light": "component.defaults.quota-bar-crit.light",
       "dark": "component.defaults.quota-bar-crit.dark"
     },
+    "quota-bar-spare": {
+      "light": "component.defaults.quota-bar-spare.light",
+      "dark": "component.defaults.quota-bar-spare.dark"
+    },
     "quota-bar-track": {
       "light": "component.defaults.quota-bar-track.light",
       "dark": "component.defaults.quota-bar-track.dark"
@@ -2131,6 +2135,10 @@
     "form-field-hint": {
       "light": "component.defaults.form-field-hint.light",
       "dark": "component.defaults.form-field-hint.dark"
+    },
+    "search-input-bg": {
+      "light": "component.defaults.search-input-bg.light",
+      "dark": "component.defaults.search-input-bg.dark"
     },
     "slider-track": {
       "light": "component.defaults.slider-track.light",
@@ -3483,6 +3491,7 @@
       "motion-enter": "semantic.foundations.motion-enter",
       "motion-exit": "semantic.foundations.motion-exit",
       "motion-spinner-cycle": "semantic.foundations.motion-spinner-cycle",
+      "motion-stream-word": "semantic.foundations.motion-stream-word",
       "motion-sidebar-title-marquee-per-viewport": "semantic.foundations.motion-sidebar-title-marquee-per-viewport",
       "motion-ease-out": "semantic.foundations.motion-ease-out",
       "motion-ease-in": "semantic.foundations.motion-ease-in",
@@ -3650,6 +3659,7 @@
       "enter": "semantic.foundations.motion-enter",
       "exit": "semantic.foundations.motion-exit",
       "spinner-cycle": "semantic.foundations.motion-spinner-cycle",
+      "stream-word": "semantic.foundations.motion-stream-word",
       "sidebar-title-marquee-per-viewport": "semantic.foundations.motion-sidebar-title-marquee-per-viewport",
       "ease-out": "semantic.foundations.motion-ease-out",
       "ease-in": "semantic.foundations.motion-ease-in",
@@ -4030,6 +4040,7 @@
     "quota-bar-fill",
     "quota-bar-warn",
     "quota-bar-crit",
+    "quota-bar-spare",
     "quota-bar-track"
   ]
 }

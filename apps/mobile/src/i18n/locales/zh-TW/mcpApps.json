@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "此任務所屬的插件已停用。",
+  "sessionUninstalled": "此任務所屬的插件已解除安裝。",
+  "sessionPluginDetails": "管理插件",
+  "sessionSource": "任務來源",
+  "sessionSource_all": "所有任務",
+  "sessionSource_ordinary": "一般任務",
+  "sessionSource_plugins": "插件任務",
+  "sessionOffline": "提供此頁面的電腦目前離線。",
   "sharedTaskReadOnly": "此卡片僅任務擁有者可操作。",
   "retry": "重新載入",
   "viewLimit": "同時開啟的頁面太多。捲動或收合其他頁面後，這裡會自動開啟。",

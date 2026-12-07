@@ -18,6 +18,8 @@
 
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PiPackageCommandRuntimeStatus } from '@/../shared/piPackages';
 import { isCindyBuiltInSkillMetadata } from '@/../shared/cindyBuiltInSkills';
 import type { BuiltInSkillDraftIntent } from './composerDraftStore';
@@ -25,6 +27,7 @@ import type { BuiltInSkillDraftIntent } from './composerDraftStore';
 export { leadingSlashInvocation };
 
 import { createLogger } from '@/lib/logger';
+import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 
 const log = createLogger('SlashCommands');
 // Diagnostics only: retain at most 256 name/kind conflicts per renderer lifetime.
@@ -275,6 +278,7 @@ export function mergeCommands(
   desktop: UnifiedCommand[],
   agentBuiltin: UnifiedCommand[],
   agentSkill: UnifiedCommand[],
+  hostClientMode = false,
 ): UnifiedCommand[] {
   const seen = new Set<string>();
   const result: UnifiedCommand[] = [];
@@ -292,7 +296,11 @@ export function mergeCommands(
   ];
   for (const tier of tiers) {
     for (const cmd of tier) {
-      if (seen.has(cmd.name)) {
+      // A palette selection distinguishes a window command from a same-name Agent command.
+      const key = hostClientMode && isWindowSlashCommand(cmd.name)
+        ? `${cmd.kind === 'desktop' ? 'desktop' : 'agent'}:${cmd.name.toLowerCase()}`
+        : cmd.name;
+      if (seen.has(key)) {
         if (isSlashCommandUnavailable(cmd)) {
           shadowedUnavailableSkills.add(cmd.name.toLowerCase());
         } else {
@@ -304,7 +312,7 @@ export function mergeCommands(
         }
         continue;
       }
-      seen.add(cmd.name);
+      seen.add(key);
       result.push(cmd);
     }
   }
@@ -312,6 +320,21 @@ export function mergeCommands(
     shadowedUnavailableSkillsByCommands.set(result, shadowedUnavailableSkills);
   }
   return result;
+}
+
+export function findSelectedWindowCollision(
+  name: string,
+  selection: UnifiedCommand | undefined,
+  commands: readonly UnifiedCommand[],
+): UnifiedCommand | undefined {
+  if (!selection || selection.kind === 'desktop' || selection.name.toLowerCase() !== name) return;
+  return commands.find((command) =>
+    command.kind === selection.kind && command.name === selection.name &&
+    !isSlashCommandUnavailable(command) &&
+    (command.kind !== 'agent-skill' || (selection.kind === 'agent-skill' &&
+      command.source === selection.source && command.path === selection.path &&
+      command.runtimeCommandName === selection.runtimeCommandName)),
+  );
 }
 
 function hasShadowedUnavailableSkill(
@@ -375,6 +398,22 @@ export function pluginSkillSetupName(command: UnifiedCommand): string | undefine
   return pluginSkillSetupCommands.get(command);
 }
 
+export interface SlashCommandBuddy {
+  id: string;
+  name: string;
+}
+
+/** The host uses the sanitized folder name for the native buddy Skill namespace. */
+export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBuddy): string | undefined {
+  if (!buddy || command.kind !== 'agent-skill' || command.source !== 'skill') return undefined;
+  const folder = teammateFolderName(buddy.id);
+  const prefix = `cindy-bot-${folder}:`;
+  if (!folder || !command.name.startsWith(prefix) || command.name.length === prefix.length) return undefined;
+  const skillName = command.name.slice(prefix.length);
+  const buddyName = buddy.name.trim();
+  return buddyName ? `${buddyName}:${skillName}` : skillName;
+}
+
 /**
  * 包含过滤(case-insensitive); 精确匹配优先,其次是前缀匹配,最后是普通包含匹配。
  *
@@ -385,6 +424,7 @@ export function filterSlashCommands(
   commands: UnifiedCommand[],
   query: string,
   limit = 25,
+  buddy?: SlashCommandBuddy,
 ): UnifiedCommand[] {
   const q = query.trim().toLowerCase();
   const rankOf = (text: string): number => {
@@ -400,6 +440,8 @@ export function filterSlashCommands(
         ranks.push(rankOf(command.runtimeCommandName));
       }
       if (command.kind === 'desktop' && command.label) ranks.push(rankOf(command.label));
+      const buddyLabel = buddySkillLabel(command, buddy);
+      if (buddyLabel) ranks.push(rankOf(buddyLabel));
       const matched = ranks.filter((r) => r >= 0);
       const rank = q ? (matched.length > 0 ? Math.min(...matched) : -1) : 0;
       const officialPriority = isCindyOfficialSlashCommand(command) ? 0 : 1;
@@ -416,11 +458,15 @@ export function filterSlashCommands(
 }
 
 type SkillListResult = { success: boolean; skills?: unknown[] };
-const pendingSkillLists = new WeakMap<object, Map<string, Promise<SkillListResult>>>();
+interface PendingSkillList {
+  result: Promise<SkillListResult>;
+  queued: boolean;
+}
+const pendingSkillLists = new WeakMap<object, Map<string, PendingSkillList>>();
 
 /** Share only outstanding reads; edits and activation changes remain live. */
 function loadPendingSkills(
-  key: string | null,
+  key: string,
   forceReload: boolean,
   load: () => Promise<SkillListResult>,
 ): Promise<SkillListResult> {
@@ -430,16 +476,23 @@ function loadPendingSkills(
     pending = new Map();
     pendingSkillLists.set(owner, pending);
   }
-  if (key !== null && !forceReload) {
-    const existing = pending.get(key);
-    if (existing) return existing;
-  }
-  const request = load().catch(() => ({ success: false })).finally(() => {
-    // An older request must not evict an in-flight forced refresh.
-    if (key !== null && pending.get(key) === request) pending.delete(key);
-  });
-  if (key !== null) pending.set(key, request);
-  return request;
+  const existing = pending.get(key);
+  if (existing && (!forceReload || existing.queued)) return existing.result;
+  const generation = getDataOwnerGeneration();
+  const start = () => {
+    flight.queued = false;
+    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false });
+  };
+  // Changes during a read need one fresh scan. Further notifications can join
+  // that scan until it starts, including when the preceding read fails.
+  const flight: PendingSkillList = {
+    queued: !!existing,
+    result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false })).finally(() => {
+      if (pending.get(key) === flight) pending.delete(key);
+    }),
+  };
+  pending.set(key, flight);
+  return flight.result;
 }
 
 /**
@@ -476,7 +529,7 @@ export async function loadAllCommands(
 ): Promise<UnifiedCommand[]> {
   if (opts?.contextReady === false) return [];
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
-  const api = window.electronAPI.maker;
+  const { maker: api, hostClientMode } = window.electronAPI;
   // 用 unknown[] 收口三源的不同原生形状(隧道返 unknown、本地返各自命令/技能类型),
   // 末尾统一 `as UnifiedCommand[]`(与改造前同款收口)。
   type CmdRes = {
@@ -521,7 +574,7 @@ export async function loadAllCommands(
   };
   const skillP: Promise<SkillListResult> = shouldLoadSkills
     ? loadPendingSkills(
-        opts?.sessionId ? JSON.stringify([skillAgentKind, deviceId || null, workingDir || null, opts.sessionId]) : null,
+        JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
         opts?.forceReload === true,
         () => deviceId
           ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-skills', [
@@ -538,7 +591,11 @@ export async function loadAllCommands(
   }
 
   const rawDesktop = (desktopRes.success && desktopRes.commands ? desktopRes.commands : []) as UnifiedCommand[];
-  const agentSkill = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const skills = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const agentSkill = hostClientMode && !deviceId
+    ? skills.filter((command) =>
+        command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
+    : skills;
   // Learn 已迁成可开关的官方 Skill。本地/Device Link 能读 Skill 清单时只展示
   // 实际可用的 agent-skill；SSH 显式跳过扫描、扫描失败或尚未发现 Skill 时，
   // 保留仍可路由 Learn host 的 Desktop 兼容入口。
@@ -549,7 +606,7 @@ export async function loadAllCommands(
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
-  return mergeCommands(desktop, agentBuiltin, agentSkill);
+  return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
 }
 
 /**

@@ -1,4 +1,5 @@
 import { composerSlashInvocationName, leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
@@ -8,6 +9,7 @@ import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
+import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
@@ -25,8 +27,9 @@ import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
 import type { RemoteSession } from './types';
+import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
-export type NewSessionAgentKind = 'claude-code' | 'codex' | 'pi';
+export type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 export type NewSessionWorkspaceKind = 'project' | 'dialogue';
 
 export const NEW_SESSION_AGENT_OPTIONS: readonly { kind: NewSessionAgentKind; label: string }[] = [
@@ -78,6 +81,22 @@ export interface NewSessionDraft {
    * agentKind / model / providerId / Fast 不发；engine 只来自被控电脑的 listPluginEngines。
    */
   pluginEngine?: NewSessionPluginEngine | null;
+  /**
+   * 提交/失败恢复期间附带的本机自定义路由（含可选的「仅本次任务」强度覆盖）；
+   * 不经 buildRemoteCreateSessionOptions 发给 maker:create-session，仅用于校验与返回编辑恢复。
+   */
+  modelGroup?: NewSessionDraftModelGroup | null;
+}
+
+/** 记住的某台被控电脑自定义路由选择（仅路由身份与展示名，不含一次性任务强度覆盖）。 */
+export interface NewSessionModelGroupSelection {
+  id: string;
+  name?: string;
+}
+
+/** 提交/失败恢复期间附带在草稿上的自定义路由选择。 */
+export interface NewSessionDraftModelGroup extends NewSessionModelGroupSelection {
+  effort?: string;
 }
 
 /** 新任务选中的插件引擎(已按引擎规则校准：模型、思考深度、权限模式)。 */
@@ -87,21 +106,26 @@ export interface NewSessionPluginEngine {
   /** '' = 引擎自己决定。 */
   effort: string;
   permissionMode: string;
+  /** 远程 / 共享插件引擎所在电脑或分享 id；缺省 / null = 被控电脑本机。 */
+  agentDeviceId?: string | null;
 }
 
-/** 提交时把选中的插件引擎写进要创建的草稿；没有选插件引擎时原样返回。 */
+/** 提交时把选中的插件引擎写进要创建的草稿；没有选插件引擎时清掉残留的插件引擎覆盖。 */
 export function applyPluginEnginePick(
   draft: NewSessionDraft,
   pick: NewSessionPluginEngine | null,
 ): NewSessionDraft {
-  if (!pick) return draft;
-  // 插件引擎只在被控电脑本机运行：不带另一台电脑的 Agent 位置。
-  return { ...draft, pluginEngine: pick, agentDeviceId: null };
+  if (!pick) {
+    if (!draft.pluginEngine) return draft;
+    const { pluginEngine: _pluginEngine, agentDeviceId: _agentDeviceId, ...rest } = draft;
+    return rest;
+  }
+  return { ...draft, pluginEngine: pick, agentDeviceId: pick.agentDeviceId ?? null };
 }
 
 export async function lookupMobileSkillInvocation(
   maker: Pick<MobileMakerTransport, 'listAgentSkills'>,
-  agentKind: NewSessionAgentKind,
+  agentKind: NewSessionAgentKind | 'acp',
   workingDir: string,
   name: string,
 ): Promise<string> {
@@ -122,13 +146,19 @@ export async function resolveNewSessionSkillDraft(
   const token = leadingSlashInvocation(draft.firstMessage);
   if (!token || (token.name !== skill.name && token.name !== skill.invocation)) return draft;
   const workingDir = draft.workspaceKind === 'project' ? draft.workingDir.trim() : '';
-  const context = buildComposerPaletteCacheKey(draft.agentDeviceId || deviceId, draft.agentKind, workingDir);
+  const targetAgentKind = draft.pluginEngine ? ('acp' as const) : draft.agentKind;
+  const targetAgentDeviceId = draft.pluginEngine
+    ? (draft.pluginEngine.agentDeviceId ?? null)
+    : (draft.agentDeviceId ?? null);
+  const context = buildComposerPaletteCacheKey(targetAgentDeviceId || deviceId, targetAgentKind, workingDir);
   let invocation = skill.invocation;
   if (context !== skill.context) {
     // The controlled computer's catalog describes only its own engine.
     invocation = skill.name;
-    if (!draft.agentDeviceId) {
-      invocation = await lookupMobileSkillInvocation(maker, draft.agentKind, workingDir, skill.name);
+    if (!targetAgentDeviceId) {
+      invocation = targetAgentKind === 'acp'
+        ? await lookupMobileSkillInvocation(maker, targetAgentKind, workingDir, skill.name).catch(() => skill.name)
+        : await lookupMobileSkillInvocation(maker, targetAgentKind, workingDir, skill.name);
     }
   }
   return {
@@ -157,8 +187,9 @@ export function applyRemoteAgentPick(
   pick: NewSessionRemoteAgentPick | null,
 ): NewSessionDraft {
   if (!pick) return draft;
+  const { pluginEngine: _pluginEngine, ...base } = draft;
   return {
-    ...draft,
+    ...base,
     agentKind: pick.agentKind,
     model: pick.model,
     providerId: pick.providerId,
@@ -170,17 +201,23 @@ export function applyRemoteAgentPick(
 
 export interface CreateSessionResult {
   sessionId: string;
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
   usedProjectContext?: boolean;
 }
 
-export interface RecentWorkspaceOption {
-  workingDir: string;
-  title: string;
-  sessionCount: number;
-  lastActivityAt: string;
+/** Ordinary local non-collaborative dialogues can persist before lazy first-send startup. */
+export function shouldDeferDialogueRuntimeStart(
+  draft: Pick<NewSessionDraft, 'workspaceKind' | 'agentDeviceId' | 'pluginEngine'>,
+  options?: { hasPrecreatedWorktree?: boolean; hasOrcaEnable?: boolean },
+): boolean {
+  return draft.workspaceKind === 'dialogue'
+    && !draft.agentDeviceId
+    && !draft.pluginEngine
+    && !options?.hasPrecreatedWorktree
+    && !options?.hasOrcaEnable;
 }
 
 export interface NewSessionDeviceOption {
@@ -188,11 +225,34 @@ export interface NewSessionDeviceOption {
   name: string;
 }
 
+export const BUILTIN_AGENT_PERMISSION_MODES: Record<NewSessionAgentKind, readonly string[]> = {
+  'claude-code': ['ask', 'acceptEdits', 'auto', 'bypassPermissions'],
+  codex: ['ask', 'auto', 'bypassPermissions'],
+  pi: ['ask', 'auto', 'bypassPermissions'],
+};
+
+/** 将跨引擎统一的权限选择解析为指定内置 Agent 支持的权限档（ask <-> default，不支持时安全回落）。 */
+export function resolvePermissionModeForNewSessionAgent(
+  agentKind: NewSessionAgentKind,
+  preferred: string | null | undefined,
+  supportedIds?: readonly string[],
+): string {
+  const options = supportedIds && supportedIds.length > 0
+    ? supportedIds
+    : BUILTIN_AGENT_PERMISSION_MODES[agentKind];
+  return resolvePermissionModeForOptions(preferred, options, 'ask');
+}
+
 export interface NewSessionStoredPreferences {
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
   /** 上次显式选择的项目/对话模式；null 表示尚未选择，沿用入口默认。 */
   workspaceKind: NewSessionWorkspaceKind | null;
+  /**
+   * 跨内置 Harness / 插件引擎统一的最近一次新建任务权限选择；
+   * 切换任意内置引擎或插件引擎时优先沿用它，不支持时按目标引擎安全回落。
+   */
+  lastPermissionMode?: string | null;
   /**
    * 每个 agent 上次在新建页显式选过的权限档(对齐桌面 lastByVendor 的权限记忆语义);
    * 没选过 = 缺失,回落该 agent 的安全种子默认。'plan' 不入记忆(计划模式是独立开关)。
@@ -205,11 +265,26 @@ export interface NewSessionStoredPreferences {
    */
   workingDirByDevice: Record<string, string>;
   /**
+   * 每台被控电脑上次在新建页显式选择的工作区模式(deviceId → 'project' | 'dialogue')。
+   * 按账号与设备保存，切换电脑时按目标电脑自己的记忆恢复项目或对话。
+   */
+  workspaceKindByDevice: Record<string, NewSessionWorkspaceKind>;
+  /**
    * 每台被控电脑上、每个 agent 上次在新建页显式选的另一台电脑或分享来的模型
    * (被控电脑 deviceId → agent → 选择)。选回被控电脑自己的模型即清掉;打开新建页时恢复,
    * 那台电脑 / 那个分享此刻用不了时回到被控电脑的默认。与 workingDirByDevice 同样按账号存。
    */
   remoteAgentByDevice: Record<string, Partial<Record<NewSessionAgentKind, NewSessionRemoteAgentPick>>>;
+  /**
+   * 每台被控电脑上次在新建页显式选中的插件引擎（本机、同账号远程或分享）；
+   * 选回内置模型或模型组时清掉。按账号保存，与 remoteAgentByDevice 同口径。
+   */
+  pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
+  /**
+   * 每台被控电脑上次在新建页选中的本机自定义路由（不含一次性任务强度覆盖）；
+   * 选回内置模型、远程模型或插件引擎时清掉。按账号保存，并与支持同步的主机默认双向对齐。
+   */
+  modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
 }
 
 export interface NewSessionDraftSummary {
@@ -229,6 +304,7 @@ export interface NewSessionCreatePreview {
 
 export interface NewSessionDraftContentState {
   attachmentCount?: number;
+  failedAttachmentName?: string;
 }
 
 export function serializeNewSessionDeviceOptions(
@@ -309,7 +385,12 @@ export function validateNewSessionDraft(
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) {
     return i18n.t('session.new.enterProjectPath');
   }
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) {
+    return i18n.t('session.new.enterModel');
+  }
+  if (content.failedAttachmentName !== undefined) {
+    return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
+  }
   if (!hasFirstMessagePayload(draft, content)) return i18n.t('session.new.enterFirstMessageOrAttachment');
   return null;
 }
@@ -326,7 +407,7 @@ export function isNewSessionDraftMissingPayloadOnly(
   content: NewSessionDraftContentState = {},
 ): boolean {
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) return false;
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return false;
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) return false;
   return !hasFirstMessagePayload(draft, content);
 }
 
@@ -335,9 +416,23 @@ export function summarizeNewSessionDraft(
   content: NewSessionDraftContentState = {},
 ): NewSessionDraftSummary {
   const validationMessage = validateNewSessionDraft(draft, content);
-  const agentLabel = draft.agentKind === 'codex' ? 'Codex' : draft.agentKind === 'pi' ? 'Pi' : 'Claude';
-  const model = draft.model.trim() || i18n.t('session.new.noModelSelected');
-  const effort = draft.effort.trim();
+  const agentLabel = draft.pluginEngine
+    ? i18n.t('models.pluginEngines.genericName')
+    : draft.agentKind === 'codex' ? 'Codex' : draft.agentKind === 'pi' ? 'Pi' : 'Claude';
+  const rawModel = draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.name?.trim() || draft.modelGroup.id.trim())
+    : draft.pluginEngine ? draft.pluginEngine.model.trim() : draft.model.trim();
+  const model = !draft.modelGroup?.id?.trim() && draft.pluginEngine && rawModel === 'default'
+    ? i18n.t('models.pluginEngines.defaultModel')
+    : rawModel || i18n.t('session.new.noModelSelected');
+  const effort = (draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.effort ?? '')
+    : draft.pluginEngine ? (draft.pluginEngine.effort ?? '') : draft.effort).trim();
+  const fastLabel = draft.modelGroup?.id?.trim() || draft.pluginEngine
+    ? null
+    : draft.fastMode === 'ultrafast'
+      ? i18n.t('models.options.speed.ultrafast')
+      : draft.fastMode ? 'Fast' : null;
   const workspaceLabel = draft.workspaceKind === 'dialogue'
     ? i18n.t('session.new.workspaceDialogue')
     : i18n.t('session.new.workspaceProject');
@@ -346,7 +441,7 @@ export function summarizeNewSessionDraft(
   return {
     agentLabel,
     canCreate: validationMessage === null,
-    runtimeLabel: [agentLabel, model, effort || null, draft.fastMode === 'ultrafast' ? i18n.t('models.options.speed.ultrafast') : draft.fastMode ? 'Fast' : null].filter(Boolean).join(' · '),
+    runtimeLabel: [agentLabel, model, effort || null, fastLabel].filter(Boolean).join(' · '),
     scopeLabel: draft.workspaceKind === 'dialogue'
       ? i18n.t('session.new.assignedDialogueDir')
       : trimmedWorkingDir
@@ -482,16 +577,75 @@ export function buildRecentWorkspaceOptions(
     .slice(0, Math.max(0, limit));
 }
 
-export interface NewSessionRuntime {
-  agentKind: NewSessionAgentKind;
-  model: string;
-  effort: string;
-  /**
-   * 来源(供应商)id;null = 跟随被控端默认路由。跟随最近会话 / 取模型列表首项时连同
-   * model 一起带出 —— 只带 model 不带来源会把自定义供应商模型(如 deepseek-v4-flash)
-   * 回落到默认网关,网关无该裸 id → 400 Invalid model name(#1898)。
-   */
-  providerId: string | null;
+/** 被控端登记的项目行(`local-db:recent-workdirs:list` 的返回元素)。 */
+export interface RegisteredProjectRow {
+  path: string;
+  lastUsedAt: string;
+}
+
+/**
+ * 新建页的项目候选 = 会话推导的最近项目 + 被控端登记的项目目录(按项目目录去重)。
+ *
+ * 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,只从会话推导的清单里
+ * 就没有这个项目了,新建页选不到它(#13362)。被控端登记的项目目录与任务归档无关,
+ * 合并后这个项目仍能被选中新建任务。
+ *
+ * 会话列表还没到时(冷启动只有旧快照)用 `cached` 顶上:上游口径是「没有活的会话行
+ * 才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+ *
+ * 完整清单不受快捷项的条数上限约束(快捷选择由调用方另取前几条)。
+ */
+export function buildNewSessionProjectOptions(input: {
+  sessions: readonly RemoteSession[];
+  deviceId?: string;
+  projectAliases?: ProjectAliasDisplayIndex;
+  registered?: readonly RegisteredProjectRow[];
+  /** 冷启动缓存里的最近项目(上一次打开新建页时的快照)。 */
+  cached?: readonly RecentWorkspaceOption[];
+}): RecentWorkspaceOption[] {
+  const sessionOptions = buildRecentWorkspaceOptions(
+    input.sessions,
+    input.deviceId,
+    Number.POSITIVE_INFINITY,
+    input.projectAliases,
+  );
+  const byPath = new Map<string, RecentWorkspaceOption>();
+  for (const option of sessionOptions) {
+    byPath.set(normalizeProjectOrderPath(option.workingDir), { ...option });
+  }
+  for (const row of input.registered ?? []) {
+    const path = row.path?.trim();
+    if (!path) continue;
+    // 与上面会话推导那条路同一个谓词:队友工作区只从队友进入,不进项目选择器。
+    if (isTeammateProjectPath(path)) continue;
+    const lastActivityAt = typeof row.lastUsedAt === 'string' ? row.lastUsedAt : '';
+    const key = normalizeProjectOrderPath(path);
+    const current = byPath.get(key);
+    if (current) {
+      // 同一个项目目录:保留会话侧的标题与任务数,只把更近的活跃时间补上。
+      if (lastActivityAt > current.lastActivityAt) current.lastActivityAt = lastActivityAt;
+      continue;
+    }
+    byPath.set(key, {
+      workingDir: path,
+      // 登记项目也可能被改过名:按「当前电脑 + 项目目录」取别名,取不到才用目录名,
+      // 免得归档掉最后一个任务后新建页显示原始目录名、和首页对不上。
+      title: remoteProjectAlias(input.projectAliases, input.deviceId, path) ?? projectTitle(path),
+      sessionCount: 0,
+      lastActivityAt,
+    });
+  }
+  // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目继续留着:上游口径是
+  // 「没有活的会话行才用缓存」,登记目录先到不等于缓存里的项目就该消失。
+  if (!sessionOptions.length) {
+    for (const option of input.cached ?? []) {
+      const key = normalizeProjectOrderPath(option.workingDir);
+      if (byPath.has(key)) continue;
+      byPath.set(key, { ...option });
+    }
+  }
+  return [...byPath.values()]
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));
 }
 
 type NewSessionDefaultModel = {
@@ -835,6 +989,38 @@ export function isHostDraftDefaultsReady(defaults: unknown): boolean {
     && Object.prototype.hasOwnProperty.call(defaults, 'worktreeEnabled');
 }
 
+const CUSTOM_MODEL_GROUP_ID_MAX_LEN = 64;
+
+/** 仅接受本机自定义路由 id（排除 `src:` / `auto:` 供应商合并路由与超长/空白值）。 */
+export function sanitizeCustomModelGroupId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('src:') || id.startsWith('auto:')) {
+    return null;
+  }
+  return id;
+}
+
+/**
+ * 从被控电脑 `maker:get-new-maker-defaults` 回包解析本机自定义路由默认：
+ * - `{ type: 'route', id }` = 新主机当前选中了该自定义路由；
+ * - `null` = 新主机明确未选中自定义路由；
+ * - `undefined` = 旧主机未提供该字段，或值畸形/非本机自定义路由（保守保留本地记忆）。
+ */
+export function hostDraftModelGroupFromDefaults(
+  defaults: unknown,
+): { type: 'route'; id: string } | null | undefined {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(defaults, 'selectedModelGroup')) return undefined;
+  const raw = (defaults as { selectedModelGroup?: unknown }).selectedModelGroup;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const item = raw as { type?: unknown; id?: unknown; deviceId?: unknown };
+  if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
+  const id = sanitizeCustomModelGroupId(item.id);
+  return id ? { type: 'route', id } : undefined;
+}
+
 /**
  * 被控电脑「新建任务默认」(maker:get-new-maker-defaults 回包)→ 该 agent 的默认运行配置。
  * 与桌面远程新建同一读源(deviceLinkDraftDefaults):在某台电脑上新建任务,默认就是那台电脑上
@@ -1159,12 +1345,68 @@ export function pickInitialNewSessionWorkspace(
   return recentWorkspaces[0]?.workingDir ?? null;
 }
 
+/**
+ * Resolve the initial workspace mode when the new-task screen opens for a settled device.
+ * Uses the device's own remembered workspace mode first, falling back to the legacy global
+ * workspaceKind when that device has no per-device entry.
+ */
+export function resolveInitialNewSessionWorkspaceKind(input: {
+  deviceId: string;
+  preferences: Pick<NewSessionStoredPreferences, 'workspaceKind' | 'workspaceKindByDevice'> | null;
+  workspaceKindOverrides?: Record<string, NewSessionWorkspaceKind>;
+}): NewSessionWorkspaceKind | null {
+  const deviceId = input.deviceId.trim();
+  if (deviceId) {
+    const deviceKind =
+      input.workspaceKindOverrides?.[deviceId]
+      ?? input.preferences?.workspaceKindByDevice?.[deviceId]
+      ?? null;
+    if (deviceKind) return deviceKind;
+  }
+  return input.preferences?.workspaceKind ?? null;
+}
+
+/**
+ * Resolve the target device's workspace when switching computers in the new-task form.
+ * Restores that device's own last chosen project or explicit dialogue instead of letting
+ * another computer's dialogue mode hide this device's remembered project.
+ */
+export function resolveWorkspaceForDeviceSwitch(input: {
+  currentWorkspaceKind: NewSessionWorkspaceKind;
+  targetDeviceId: string;
+  preferences: Pick<NewSessionStoredPreferences, 'workingDirByDevice' | 'workspaceKindByDevice'> | null;
+  workingDirOverrides?: Record<string, string>;
+  workspaceKindOverrides?: Record<string, NewSessionWorkspaceKind>;
+}): { workspaceKind: NewSessionWorkspaceKind; workingDir: string } {
+  const rememberedKind =
+    input.workspaceKindOverrides?.[input.targetDeviceId]
+    ?? input.preferences?.workspaceKindByDevice?.[input.targetDeviceId]
+    ?? null;
+  const rememberedDir =
+    input.workingDirOverrides?.[input.targetDeviceId]
+    ?? input.preferences?.workingDirByDevice?.[input.targetDeviceId]
+    ?? null;
+  if (rememberedKind === 'dialogue') {
+    return { workspaceKind: 'dialogue', workingDir: '' };
+  }
+  if (rememberedDir?.trim()) {
+    return { workspaceKind: 'project', workingDir: rememberedDir };
+  }
+  if (rememberedKind === 'project') {
+    return { workspaceKind: 'project', workingDir: '' };
+  }
+  return {
+    workspaceKind: input.currentWorkspaceKind,
+    workingDir: '',
+  };
+}
+
 export function buildRemoteCreateSessionOptions(draft: NewSessionDraft, projectDir?: string): CreateSessionOptions {
   const extraDirs = normalizeExtraDirs(draft.extraDirs);
   const effort = draft.effort.trim();
   const providerId = draft.providerId?.trim();
   const engine = draft.pluginEngine;
-  // 插件引擎任务：Desktop 只接受带 acp-plugin: 标识、不带远程字段的 'acp'；没有 Fast。
+  // 插件引擎任务：Desktop 接受带 acp-plugin: 标识的 'acp'（远程/共享引擎附带 agentDeviceId）；没有 Fast。
   const base = engine ? {
     agentKind: 'acp' as const,
     workspaceKind: draft.workspaceKind,
@@ -1173,6 +1415,7 @@ export function buildRemoteCreateSessionOptions(draft: NewSessionDraft, projectD
     fastMode: false,
     effort: engine.effort,
     providerId: engine.providerId,
+    ...(engine.agentDeviceId ? { agentDeviceId: engine.agentDeviceId } : {}),
   } : {
     agentKind: draft.agentKind,
     workspaceKind: draft.workspaceKind,
@@ -1200,8 +1443,19 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
   const record = value as Record<string, unknown>;
   const sessionId = record.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  const candidate = record.session && typeof record.session === 'object' && !Array.isArray(record.session)
+    ? record.session as RemoteSession
+    : null;
+  const session = candidate
+    && candidate.id === sessionId
+    && typeof candidate.workingDir === 'string'
+    && candidate.workingDir.length > 0
+    && candidate.workingDir === record.workDir
+    ? candidate
+    : undefined;
   return {
     sessionId,
+    ...(session ? { session } : {}),
     agentKind: readString(record.agentKind),
     workDir: readString(record.workDir),
     capabilities: record.capabilities,
@@ -1211,7 +1465,7 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
 
 export function sessionFromCreateResult(
   result: CreateSessionResult,
-  fallback: Pick<NewSessionDraft, 'agentKind' | 'workspaceKind' | 'model' | 'effort' | 'permissionMode' | 'fastMode' | 'workingDir' | 'providerId' | 'agentDeviceId'> & {
+  fallback: Pick<NewSessionDraft, 'agentKind' | 'workspaceKind' | 'model' | 'effort' | 'permissionMode' | 'fastMode' | 'workingDir' | 'providerId' | 'agentDeviceId' | 'pluginEngine'> & {
     firstMessage?: string;
     attachments?: readonly { name?: string; originalName?: string; path?: string; category?: string }[];
   },
@@ -1219,6 +1473,8 @@ export function sessionFromCreateResult(
 ): RemoteSession {
   const iso = now.toISOString();
   const first = fallback.attachments?.[0];
+  const engine = fallback.pluginEngine ?? null;
+  const resolvedAgentDeviceId = engine ? (engine.agentDeviceId ?? fallback.agentDeviceId ?? null) : (fallback.agentDeviceId ?? null);
   const optimisticTitle = deriveOptimisticSessionTitle({
     text: fallback.firstMessage,
     fileNames: (fallback.attachments ?? [])
@@ -1235,20 +1491,22 @@ export function sessionFromCreateResult(
     title: optimisticTitle || DEFAULT_DRAFT_SESSION_TITLE,
     workingDir: result.workDir ?? fallback.workingDir,
     workspaceKind: fallback.workspaceKind,
-    model: fallback.model,
-    effort: fallback.effort,
-    permissionMode: fallback.permissionMode,
-    fastMode: fallback.fastMode,
+    model: engine ? (engine.model || 'default') : fallback.model,
+    effort: engine ? engine.effort : fallback.effort,
+    permissionMode: engine ? engine.permissionMode : fallback.permissionMode,
+    fastMode: engine ? false : fallback.fastMode,
     status: 'active',
-    agentKind: fallback.agentKind === 'claude-code' ? 'cc' : fallback.agentKind,
+    agentKind: engine || result.agentKind === 'acp'
+      ? 'acp'
+      : fallback.agentKind === 'claude-code' ? 'cc' : fallback.agentKind,
     userSendAt: iso,
     createdAt: iso,
     updatedAt: iso,
     // 兜底/乐观会话必须带出来源:buildQueuedTextMessage 从这里复制 providerId 进
     // createOpts,缺了它,创建确认前排队的首条消息会丢来源路由(codex review P1)。
-    providerId: fallback.providerId ?? null,
+    providerId: engine ? engine.providerId : (fallback.providerId ?? null),
     // 乐观行就带上 Agent 所在电脑:会话页的模型药丸与目录从一开始就按那台显示。
-    ...(fallback.agentDeviceId ? { agentDeviceId: fallback.agentDeviceId } : {}),
+    ...(resolvedAgentDeviceId ? { agentDeviceId: resolvedAgentDeviceId } : {}),
     _count: { messages: 0 },
   };
 }

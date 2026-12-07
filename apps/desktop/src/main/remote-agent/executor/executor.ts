@@ -36,8 +36,16 @@ import {
 } from './files';
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
+import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { piGrep, type PiGrepInput } from './search';
-import { resolveExecutorShell, runOnce, ShellSession } from './shell';
+import {
+  resolveExecutorShell,
+  runOnce,
+  ShellSession,
+  type LocalBackgroundJobReconnectSummary,
+  type LocalBackgroundTaskLifecycleUpdate,
+} from './shell';
+import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
 import { ExecutorPathError, type ExecutorWorkspace } from './workspace';
 
@@ -56,9 +64,16 @@ export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
   gate: ExecutorGate;
   rgPath: string;
+  compactToolCatalog?: boolean;
+  /** 允许 `Read` 直接返回短视频 MCP 嵌入资源（仅对支持原生视频的远程引擎开启）。 */
+  allowVideoRead?: boolean;
+  /** 仅用于测试覆盖 `Read` 的视频体积上限。 */
+  videoMaxBytes?: number;
   capture?: ExecutorCaptureHooks;
   /** 后台命令输出文件所在目录。 */
   tempDir?: string;
+  /** 工作类后台命令的默认运行上限（毫秒；缺省为 60 分钟，单测可覆写）。 */
+  backgroundWorkTimeoutMs?: number;
   /** Read 读 PDF 时取文字；缺省时 PDF 不能用 Read 读取。 */
   extractPdfText?: PdfTextExtractor;
   /** 提供 WebFetch(在本机抓取网页)所用的出站通道；缺省时不提供这个工具。 */
@@ -76,6 +91,21 @@ export interface RemoteExecutorOptions {
    * 回收重建后据此恢复；缺省时只在本执行器内有效。
    */
   credentialGrant?: { remember(): void; forget(): void; watch?(revoke: () => void): () => void };
+  /**
+   * 访问本机工作树（文件读写 / 搜索 / shell 执行）前的就绪钩子：
+   * 如延迟检出的托管 worktree 仍在后台 full checkout，在此等待其完成（失败时抛错，绝不在半检出树上执行）。
+   */
+  beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
+  /** 后台命令启动时读取当前停止代次，用于隔离停止前启动的作业。 */
+  backgroundNotificationEpoch?: () => number;
+  /** 工作类后台命令自然退出时触发自动续跑唤醒。 */
+  onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
+  /** 模型通过 BashOutput 读到完成态或经 KillShell 结束后台命令时去重/撤回待发续跑。 */
+  onBackgroundJobObserved?: (id: string) => void;
+  /** 仍在运行、退出时会唤醒会话的后台命令数变化(见 ShellSessionOptions.onBackgroundWorkChanged)。 */
+  onBackgroundWorkChanged?: (workingCount: number) => void;
+  /** 本机后台命令的开始/结束生命周期变更（用于向事件流发出 agent_task_update）。 */
+  onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
 export class ExecutorRequestError extends Error {
@@ -118,6 +148,7 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
 /** Claude Code 风格工具名(与自带工具同名，模型和界面看到的都是这些名字)。WebFetch 只在启用时提供。 */
 export const EXECUTOR_CC_TOOL_NAMES = ['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'WebFetch'] as const;
 export type ExecutorCcToolName = (typeof EXECUTOR_CC_TOOL_NAMES)[number];
+const WORKTREE_ACCESS_CC_TOOLS = new Set<ExecutorCcToolName>(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit']);
 
 export class RemoteExecutor {
   readonly workspace: ExecutorWorkspace;
@@ -142,6 +173,12 @@ export class RemoteExecutor {
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
+      ...(opts.backgroundWorkTimeoutMs !== undefined ? { backgroundWorkTimeoutMs: opts.backgroundWorkTimeoutMs } : {}),
+      ...(opts.backgroundNotificationEpoch ? { backgroundNotificationEpoch: opts.backgroundNotificationEpoch } : {}),
+      ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
+      ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
+      ...(opts.onBackgroundWorkChanged ? { onBackgroundWorkChanged: opts.onBackgroundWorkChanged } : {}),
+      ...(opts.onBackgroundTaskUpdate ? { onBackgroundTaskUpdate: opts.onBackgroundTaskUpdate } : {}),
     });
     this.writeHooks = {
       beforeWrite: async (absPath) => {
@@ -182,6 +219,31 @@ export class RemoteExecutor {
     return this.shell.getCwd();
   }
 
+  /** 停止代次变化后重新统计仍会唤醒会话的后台命令(见 ShellSession.syncBackgroundWork)。 */
+  syncBackgroundWork(): void {
+    this.shell.syncBackgroundWork();
+  }
+
+  /** 当前仍在运行的本机后台命令快照（供控制端 listBackgroundTasks 合并）。 */
+  listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
+    return this.shell.listActiveBackgroundTasks();
+  }
+
+  /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
+  stopBackgroundTask(taskId: string): boolean {
+    return this.shell.stopBackgroundTask(taskId);
+  }
+
+  /** 本执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    return this.shell.findBackgroundTaskOutputFile(taskId);
+  }
+
+  /** 远端重连后需同步给模型的本机后台命令摘要。 */
+  listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
+    return this.shell.listLocalBackgroundJobsForReconnectNotice();
+  }
+
   /** 权限上限检查(Codex exec-server 中继用；本执行器自己的操作在内部检查)。 */
   check(action: ExecutorAction): ExecutorGateDecision {
     if (this.closed) return { ok: false, reason: 'The task has ended on the computer where it runs.' };
@@ -193,7 +255,7 @@ export class RemoteExecutor {
    * 分享凭证卡；Git 命令核实后可免凭证确认，普通上限仍要批准时先用普通卡。上限本就放行、没有确认
    * 通道、任务已结束或用户没有允许时返回 false。
    */
-  async confirm(action: ExecutorAction, signal?: AbortSignal): Promise<boolean> {
+  async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
     if (this.closed || signal?.aborted || !confirm) return false;
     const credential = this.gate.needsCredentialConsent(action);
@@ -227,10 +289,10 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => Promise.race([
-      confirm(action, confirmationSignal, credential).catch(() => false),
-      aborted,
-    ]);
+    const ask = (credential: boolean) => {
+      onPrompt?.();
+      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+    };
     const isApproved = (answer: ExecutorConfirmation) => isCurrent() && (answer === true || answer === 'session');
     try {
       if (previous) await Promise.race([previous, aborted]);
@@ -297,7 +359,20 @@ export class RemoteExecutor {
 
   /** 给 Claude Code 的工具定义(cindy_exec 的 tools/list)。 */
   toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
-    return executorCcToolDefinitions(process.platform, { webFetch: this.opts.webFetch !== undefined });
+    const tools = executorCcToolDefinitions(process.platform, {
+      webFetch: this.opts.webFetch !== undefined,
+      backgroundExitNotification: this.opts.onBackgroundJobExit !== undefined,
+    });
+    if (!this.opts.compactToolCatalog) return tools;
+    return tools.map(tool => {
+      if (tool.name === 'WebFetch') return tool;
+      const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
+        .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
+      const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
+        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
+        : ANTIGRAVITY_HELP[tool.name];
+      return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
+    });
   }
 
   private ensureOpen(): void {
@@ -324,6 +399,7 @@ export class RemoteExecutor {
     this.ensureOpen();
     const body = record(rawBody);
     try {
+      await this.opts.beforeWorktreeAccess?.(signal);
       switch (op) {
         case 'fs.read': {
           const target = this.resolvePath(str(body, 'path'));
@@ -427,10 +503,16 @@ export class RemoteExecutor {
     } catch {
       return textResult('Tool arguments must be an object.', true);
     }
+    const bashStartedEpoch = name === 'Bash'
+      ? (this.opts.backgroundNotificationEpoch?.() ?? 0)
+      : undefined;
     try {
+      if (WORKTREE_ACCESS_CC_TOOLS.has(name as ExecutorCcToolName)) {
+        await this.opts.beforeWorktreeAccess?.(signal);
+      }
       switch (name as ExecutorCcToolName) {
         case 'Bash':
-          return await this.bash(args, signal);
+          return await this.bash(args, signal, bashStartedEpoch);
         case 'BashOutput': {
           const id = optionalString(args, 'bash_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'shell_id');
           if (!id) return textResult('bash_id is required.', true);
@@ -451,7 +533,10 @@ export class RemoteExecutor {
             offset: optionalNumber(args, 'offset'),
             limit: optionalNumber(args, 'limit'),
             pages: optionalString(args, 'pages'),
-          }, this.readState, this.workspace.toAgentPath(this.workspace.workingDir), this.opts.extractPdfText, this.workspace.toAgentPath(target)));
+          }, this.readState, this.workspace.toAgentPath(this.workspace.workingDir), this.opts.extractPdfText, this.workspace.toAgentPath(target), {
+            allowVideo: this.opts.allowVideoRead === true,
+            ...(this.opts.videoMaxBytes !== undefined ? { videoMaxBytes: this.opts.videoMaxBytes } : {}),
+          }));
         }
         case 'Write': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
@@ -534,16 +619,20 @@ export class RemoteExecutor {
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
   }
 
-  private async bash(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+  private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {
     const rawCommand = args.command;
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
     const command = this.workspace.mapCommand(rawCommand, resolveExecutorShell().dialect);
     const cwd = await this.shell.resolveCwd();
     await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
     const timeout = optionalNumber(args, 'timeout');
+    // Agent 给命令写的一句话说明:后台任务列表用它当标题,命令原文另行保留。
+    const label = typeof args.description === 'string' && args.description.trim()
+      ? args.description.trim()
+      : undefined;
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd)
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {
@@ -559,14 +648,24 @@ class ExecutorDenied extends Error {
   }
 }
 
+const ANTIGRAVITY_HELP = {
+  Bash: 'Run a workspace command. Timeout in ms (fg max 600000; bg work 60m, max 2h; services never time out).',
+  BashOutput: 'Read new background output; filter is a regex.',
+  KillShell: 'Stop a background command.',
+  Read: 'Read absolute paths: text, images, PDFs, short videos. Lines or PDF pages.',
+  Write: 'Write complete file contents. Read first if it exists.',
+  Edit: 'Read first. Replace unique exact text; omit Read line numbers.',
+  NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',
+} satisfies Record<Exclude<ExecutorCcToolName, 'WebFetch'>, string>;
+
 /** 给 Claude Code 的工具定义(参数名与自带工具一致；说明是 Cindy 自己写的)。 */
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
-  options: { webFetch?: boolean } = {},
+  options: { webFetch?: boolean; backgroundExitNotification?: boolean } = {},
 ): Array<{
   name: ExecutorCcToolName;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: Record<string, unknown> & { properties: Record<string, Record<string, unknown>> };
 }> {
   const where = 'in the current workspace';
   const shellNote = platform === 'win32'
@@ -598,15 +697,17 @@ export function executorCcToolDefinitions(
       description: [
         `Run a shell command ${where}. ${shellNote}`,
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
-        'Default timeout is 120000 ms (max 600000). Output longer than 30000 characters is shortened in the middle.',
-        'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
+        'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
+        options.backgroundExitNotification
+          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
+          : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
         'Use the dedicated Read, Edit and Write tools for file contents instead of cat, sed or echo redirection.',
       ].join(' '),
       inputSchema: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command to execute' },
-          timeout: { type: 'number', description: 'Optional timeout in milliseconds (max 600000)' },
+          timeout: { type: 'number', description: 'Optional timeout in milliseconds (foreground max 600000; finite background work defaults to 3600000, extendable up to 7200000)' },
           description: { type: 'string', description: 'A short description of what the command does, in plain words' },
           run_in_background: { type: 'boolean', description: 'Run the command in the background' },
         },

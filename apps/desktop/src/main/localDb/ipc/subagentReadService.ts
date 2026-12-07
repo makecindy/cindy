@@ -22,6 +22,7 @@ import {
 import {
   getDeviceLinkInvokeContext,
   isDeviceLinkInvoke,
+  readDeviceLinkModelSelectionOrigin,
 } from '../../device-link/invoke-context.js';
 
 import {
@@ -33,14 +34,21 @@ import {
 } from '../../utils/ipcValidate.js';
 import {
   getSubagentRunDetail,
+  getCodexSubagentParentThread,
+  readClaudeSubagentTranscript,
   listSubagentRuns,
   persistSubagentTaskUpdate,
 } from '../subagentRuns.js';
+
+import { readHistorySessionRevision } from './localHistoryViewReader.js';
+import { readStoredSubagentTranscript } from '../subagentTranscriptStore.js';
+import { describeCodexChild, readCodexChildTranscript, type CodexChildStorage } from '../codexChildTranscript.js';
 
 export type DurableWriteEnqueue = <T>(label: string, fn: () => Promise<T> | T) => Promise<T>;
 export type ParentPiSessionLivePredicate = (sessionId: string) => boolean;
 export interface SubagentReadServicePorts {
   getUserDataDir(): string;
+  locateCodexChild?: CodexChildStorage;
   activeOwnerScopeKey(): string;
   isBoundaryPending?(): boolean;
   enqueueDurableWrite?: DurableWriteEnqueue;
@@ -369,6 +377,7 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
 
   const SUBAGENT_PROVIDERS = [
     'claude-code',
+    'acp',
     'codex',
     'pi',
   ] as const satisfies readonly SubagentProvider[];
@@ -412,10 +421,12 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     const limit = body.limit === undefined ? undefined : requireNonNegativeInt(body.limit, 'limit');
     await reconcilePiDurableRuns(sessionId, assertCurrent);
     assertCurrent();
+    const origin = readDeviceLinkModelSelectionOrigin();
+    const providers: SubagentProvider[] | undefined = origin === 'scoped' ? ['pi'] : undefined;
     const page = await listSubagentRuns(sessionId, {
       cursor,
       limit,
-      ...(isDeviceLinkInvoke() ? { provider: 'pi' as const } : {}),
+      ...(providers ? { providers } : {}),
     });
     assertCurrent();
     return {
@@ -434,7 +445,8 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     const body = requireObject(input, 'subagent run detail input');
     const sessionId = requireString(body.sessionId, 'sessionId');
     const provider = requireEnum(body.provider, SUBAGENT_PROVIDERS, 'provider');
-    if (isDeviceLinkInvoke() && provider !== 'pi') {
+    if (isDeviceLinkInvoke() && provider !== 'pi'
+      && readDeviceLinkModelSelectionOrigin() !== 'owner') {
       return { supported: false, run: null } satisfies SubagentRunDetailResponse;
     }
     const runIdOrAlias = requireString(body.runIdOrAlias, 'runIdOrAlias');
@@ -447,11 +459,39 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     const run = await getSubagentRunDetail(sessionId, provider, runIdOrAlias);
     assertCurrent();
     let projectedRun = run;
+    if (run && (provider === 'acp' || provider === 'claude-code' && run.parentToolUseId)) {
+      projectedRun = {
+        ...run,
+        capabilities: { ...run.capabilities, viewFullTranscript: true },
+        ...(provider === 'claude-code' ? { transcriptRevision: await readHistorySessionRevision(sessionId) } : {}),
+      };
+      assertCurrent();
+    }
+    if (run && provider === 'codex' && run.capabilities.viewFullTranscript && run.providerRunIds.length > 1) {
+      projectedRun = { ...run, children: run.providerRunIds.map(id => ({ id, role: id, status: 'unknown' as const })) };
+    }
+    if (run && provider === 'codex' && (!run.capabilities.viewFullTranscript || run.providerRunIds.length > 1) && ports.locateCodexChild && run.providerRunIds.length) {
+      const parent = await getCodexSubagentParentThread(run);
+      assertCurrent();
+      if (parent) {
+        const children = [];
+        for (const id of run.providerRunIds) {
+          const child = await describeCodexChild(ports.locateCodexChild, parent, id);
+          assertCurrent();
+          if (child) children.push({ ...child, role: child.title, status: 'unknown' as const });
+          else if (run.capabilities.viewFullTranscript) children.push({ id, role: id, status: 'unknown' as const });
+        }
+        if (children.length) projectedRun = {
+          ...run, capabilities: { ...run.capabilities, viewFullTranscript: true },
+          ...(run.providerRunIds.length > 1 ? { children } : {}),
+        };
+      }
+    }
     if (run && provider === 'pi') {
       assertCurrent();
-    const agentHome = path.join(ports.getUserDataDir(), 'pi-agent-home');
+      const agentHome = path.join(ports.getUserDataDir(), 'pi-agent-home');
       const statuses = await listPiSubagentRuns(piSubagentRunRoot(agentHome, sessionId));
-    assertCurrent();
+      assertCurrent();
       const belongsToRun = (candidate: { runId: string; taskId: string }): boolean =>
         candidate.runId === run.id ||
         candidate.taskId === run.logicalAgentId ||
@@ -547,12 +587,12 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     } satisfies SubagentRunDetailResponse;
   }
 
-  async function transcript(input: unknown) {
+  async function transcript(input: unknown): Promise<SubagentTranscriptPageResponse> {
     const assertCurrent = captureReadScope();
     const body = requireObject(input, 'subagent transcript input');
     const sessionId = requireString(body.sessionId, 'sessionId');
     const provider = requireEnum(body.provider, SUBAGENT_PROVIDERS, 'provider');
-    if (isDeviceLinkInvoke() && provider !== 'pi') {
+    if (isDeviceLinkInvoke() && provider !== 'pi' && readDeviceLinkModelSelectionOrigin() !== 'owner') {
       return { supported: false, entries: [] } satisfies SubagentTranscriptPageResponse;
     }
     const runIdOrAlias = requireString(body.runIdOrAlias, 'runIdOrAlias');
@@ -563,6 +603,29 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     assertCurrent();
     const run = await getSubagentRunDetail(sessionId, provider, runIdOrAlias);
     assertCurrent();
+    const pageLimit = Math.max(1, Math.min(limit ?? 50, 100));
+    const storedCodex = run && provider === 'codex' && run.capabilities.viewFullTranscript && (!cursor || /^\d+$/.test(cursor));
+    if (run && (provider === 'acp' || storedCodex)) {
+      const page = await readStoredSubagentTranscript(run.id, cursor, pageLimit);
+      assertCurrent();
+      return page;
+    }
+    if (run && provider === 'claude-code') {
+      const page = await readClaudeSubagentTranscript(run, cursor, pageLimit);
+      assertCurrent();
+      return page;
+    }
+    if (run && provider === 'codex' && ports.locateCodexChild) {
+      const parent = await getCodexSubagentParentThread(run);
+      assertCurrent();
+      if (parent) {
+        const page = await readCodexChildTranscript(ports.locateCodexChild, parent, run.providerRunIds, cursor, pageLimit);
+        assertCurrent();
+        const visible = await getSubagentRunDetail(sessionId, provider, run.id);
+        assertCurrent();
+        return visible ? page : { supported: false, entries: [] };
+      }
+    }
     if (!run || provider !== 'pi' || !run.capabilities.viewFullTranscript) {
       return { supported: false, entries: [] } satisfies SubagentTranscriptPageResponse;
     }

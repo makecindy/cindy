@@ -1,4 +1,12 @@
 // @vitest-environment jsdom
+import { createElement } from 'react';
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+// 混合余额是菜单用量的辅助读取，不在这几条用例的范围里：读不到时菜单照旧按单个账号显示。
+vi.mock('@/session/useSessionMixedBalance', () => ({ useSessionMixedBalance: () => null }));
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
@@ -74,6 +82,8 @@ vi.mock("react-native", async () => {
     useWindowDimensions: () => ({ height: 800, width: 400 }),
   };
 });
+vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
+vi.mock('@legendapp/list/react-native', () => ({ LegendList: () => null }));
 vi.mock("@/components/AppText", async () => {
   const rn = await import("react-native");
   return { Text: rn.Text, TextInput: rn.TextInput };
@@ -86,6 +96,9 @@ vi.mock("lucide-react-native", () =>
       "ChevronRight",
       "Copy",
       "Folder",
+      "File",
+      "FileImage",
+      "Bot", "Crown", "Forward", "Ghost", "MessageSquare", "Send", "Timer",
       "GitBranch",
       "GitMerge",
       "GitPullRequest",

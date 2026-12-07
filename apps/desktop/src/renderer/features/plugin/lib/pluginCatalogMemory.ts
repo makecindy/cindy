@@ -10,6 +10,7 @@ import type { PluginCatalogFilter } from './pluginMarketPresentation';
 function emptyCatalogMemory() {
   return {
     query: '', catalogTab: 'installed' as 'installed' | 'market', originFilter: 'all' as PluginCatalogFilter,
+    searchScope: 'all' as PluginCatalogFilter,
     installedLimit: 10, marketTotal: null as number | null,
     browser: { current: emptyPluginBrowserCache() },
     marketIcons: new Map() as MarketIconCache,
@@ -47,7 +48,30 @@ export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMe
   return memory;
 }
 
-export function usePluginCatalogState<K extends 'query' | 'catalogTab' | 'originFilter' | 'installedLimit' | 'marketTotal' | 'todayPool' | 'consumedToday' | 'todayLoaded' | 'recommendationBatch' | 'snapshot' | 'remoteSnapshot' | 'catalogPaging' | 'catalogRevision'>(
+/** A new page visit starts at Installed; data stays warm across route changes. */
+export function usePluginCatalogMemory(ownerKey: string, target: string): CatalogMemory {
+  const memory = pluginCatalogMemory(ownerKey, target);
+  const visit = useRef<CatalogMemory | null>(null);
+  if (visit.current !== memory) {
+    visit.current = memory;
+    memory.query = '';
+    memory.catalogTab = 'installed';
+    memory.originFilter = 'all';
+    memory.searchScope = 'all';
+    memory.installedLimit = 10;
+    memory.scroll = { offset: 0, anchor: null };
+    // Keep page contents and measurements, but never scroll a fresh visit to
+    // an anchor belonging to the page that was closed.
+    for (const grid of [memory.installedGrid, memory.browser.current.grid,
+      ...[...(memory.browser.current.variants?.values() ?? [])].map(cache => cache.grid)]) {
+      delete grid.offset;
+      delete grid.restore;
+    }
+  }
+  return memory;
+}
+
+export function usePluginCatalogState<K extends 'query' | 'catalogTab' | 'originFilter' | 'searchScope' | 'installedLimit' | 'marketTotal' | 'todayPool' | 'consumedToday' | 'todayLoaded' | 'recommendationBatch' | 'snapshot' | 'remoteSnapshot' | 'catalogPaging' | 'catalogRevision'>(
   memory: CatalogMemory, key: K,
 ): [CatalogMemory[K], Dispatch<SetStateAction<CatalogMemory[K]>>] {
   const [state, setState] = useState({ memory, value: memory[key] });
@@ -103,13 +127,12 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
   const missing = [...renewed].filter(([item, cached]) => item === cached).map(([item]) => item);
   if (missing.length) {
     const result = await window.electronAPI.pluginMarket.recommendations(missing.map(item => item.pluginId));
-    const currentById = new Map(result.map(item => [item.pluginId, item]));
+    const iconsById = new Map(result.map(({ pluginId, releaseId, icon }) => [pluginId, { releaseId, icon }]));
     for (const item of missing) {
-      const current = currentById.get(item.pluginId);
-      // A withdrawn or iconless release should not keep an expired URL in the timer.
-      renewed.set(item, current?.icon
-        ? reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, current, true))
-        : { ...item, icon: null });
+      const current = iconsById.get(item.pluginId);
+      // The recommendation snapshot owns the card. Use a renewed URL only for its release.
+      const icon = current?.releaseId === item.releaseId ? current.icon : null;
+      renewed.set(item, reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, { ...item, icon }, true)));
     }
   }
   return memory.todayPool.map(item => renewed.get(item) ?? item);

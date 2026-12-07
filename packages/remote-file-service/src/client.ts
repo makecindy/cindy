@@ -136,11 +136,12 @@ export class FileServiceClient {
   ): Promise<FsRpcMethods[M]['result']> {
     if (this.dead) return Promise.reject(this.dead);
     const id = this.nextId++;
+    const timeoutMs = method === 'postSlackFile' ? Math.max(this.requestTimeoutMs, 125_000) : this.requestTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new FileServiceRpcError('TIMEOUT', `${String(method)} timed out after ${this.requestTimeoutMs}ms`));
-      }, this.requestTimeoutMs);
+        reject(new FileServiceRpcError('TIMEOUT', `${String(method)} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,

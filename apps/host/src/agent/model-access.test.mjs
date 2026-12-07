@@ -18,6 +18,7 @@ function fixture(request) {
     readKey: () => key, writeKey: value => { key = value; return true; },
     request: (...args) => { requests++; return request(...args); },
     publish: status => statuses.push(status), onKeyChanged: () => { changed++; },
+    isProfileHeld: () => false, profileHoldGeneration: () => 0,
   });
   return { service, profile, statuses, get key() { return key; }, get changed() { return changed; },
     get requests() { return requests; },

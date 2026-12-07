@@ -12,6 +12,7 @@ import {
   CINDY_VIEW_STATE_SDK_PATH,
   CINDY_VIEW_STATE_REACT_SDK_PATH,
   CINDY_COMPOSER_ATTACHMENT_SDK_PATH,
+  MCP_APP_RESOURCE_PRESENTED_SCRIPT,
   type McpAppDocument,
 } from '../../shared/mcpApps.js';
 import { mcpAppDirectSandboxDocument } from './sandboxBridge.js';
@@ -95,8 +96,9 @@ const themeScript = (context: McpAppThemeContext): string => {
 };
 
 /** Inject the first-frame theme separately from SDK/document preparation. */
-export function withMcpAppTheme(html: string, context: McpAppThemeContext): string {
-  if (context.theme !== 'light' && context.theme !== 'dark') return html.replace(headEndMarker, '');
+export function withMcpAppTheme(html: string, context: McpAppThemeContext, reportDocumentLoad = false): string {
+  const resourceScript = reportDocumentLoad ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : '';
+  if (context.theme !== 'light' && context.theme !== 'dark') return html.replace(headEndMarker, resourceScript);
   const declared = new Set<string>();
   for (const match of html.matchAll(/color-scheme\s*:\s*([^;}"']+)/gi)) {
     for (const value of match[1].toLowerCase().split(/\s+/))
@@ -115,7 +117,7 @@ export function withMcpAppTheme(html: string, context: McpAppThemeContext): stri
     for (const value of content.toLowerCase().split(/\s+/))
       if (value === 'light' || value === 'dark') declared.add(value);
   }
-  return html.replace(headEndMarker, () => declared.size === 1 ? '' : themeScript(context));
+  return html.replace(headEndMarker, () => resourceScript + (declared.size === 1 ? '' : themeScript(context)));
 }
 // Electron throws this from any WebFrameMain getter (`contents.focusedFrame`, `frame.url`,
 // `frame.parent`, `event.frame`) once the render frame is gone, which is routine while an
@@ -148,7 +150,7 @@ export function supplyMcpAppDocument(
   dispose?: () => void, hostContext?: McpAppThemeContext,
 ): void {
   documents.set(document.viewId, {
-    html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}),
+    html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load'),
     fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, local: caller?.startsWith('renderer:'), dispose,
     bridge: invoke ? { key: randomUUID(), invoke } : undefined,
   });

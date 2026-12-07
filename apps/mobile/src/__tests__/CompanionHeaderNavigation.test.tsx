@@ -28,7 +28,8 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
-vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ online }: { online: boolean }) =>
+  createElement('div', { 'data-testid': 'companion.avatar', 'data-online': String(online) }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -126,6 +127,14 @@ it('allows profile inspection from the header', async () => {
   expect(h.glance.visible).toBe(true);
 });
 
+it('keeps the header optimistic while the avatar waits for a usable connection', async () => {
+  for (const avatarOnline of [false, true]) {
+    await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online avatarOnline={avatarOnline} onBack={() => {}} onSearch={() => {}} />));
+    expect(host.querySelector('[data-testid="companion.avatar"]')?.getAttribute('data-online')).toBe(String(avatarOnline));
+    expect(host.textContent).not.toContain('devices.resources.hostOffline');
+  }
+});
+
 // Execute the production page header state and JSX, following the existing page-hook tests.
 const source = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -160,13 +169,13 @@ const moduleConstant = (name: string) => source.statements.find(n => ts.isVariab
   && n.declarationList.declarations.some(d => d.name.getText(source) === name))!.getText(source);
 const compiled = ts.transpileModule(`${moduleConstant('COMPANION_NATIVE_HEADER_OPTIONS')}
 function PageHost({ bindings }) {
-  const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, goBackToHome, companionWorkingLabel } = bindings;
+  const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, deferredGoBackToHome, companionWorkingLabel } = bindings;
   const currentSession = null;
   const isSideChatSheet = false;
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
   const companionSettingsRequest = bindings.companionSettingsRequest;
-  const deviceName = 'PC', remoteUnavailableReason = null, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
+  const deviceName = 'PC', remoteUnavailableReason = null, companionOnline = true, companionAvatarOnline = true, sessionListDrawerOverlayMounted = false, stackGestureEnabled = true;
   ${statements.slice(stateStart, stateEnd).map(n => n.getText(source)).join('\n')}
   ${statements[declaration('companionHeaderShown')].getText(source)}
   ${relevantJsx(header)}
@@ -178,7 +187,7 @@ const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'Com
 const pageBindings = () => ({ auth: h.auth, deviceId: 'pc', sessionId: 'session-a', shareSelectionActive: false, nativeHeader: false,
   companionEntry: { ready: true },
   companionResource: { ref: { kind: 'bot', collectionId: 'bots', id: 'bot-a' }, display: { title: 'Cindy' } } as RemoteResource | null,
-  setSearchOpen: vi.fn(), goBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
+  setSearchOpen: vi.fn(), deferredGoBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
 const showPage = (bindings: ReturnType<typeof pageBindings>) => act(async () => { root.render(<PageHost bindings={bindings} />); });
 
 it.each([false, true])('keeps profile controls stable across entry validation, with Back and working breath (native=%s)', async nativeHeader => {
@@ -201,7 +210,7 @@ it.each([false, true])('keeps profile controls stable across entry validation, w
   expect(button('companion.identity').disabled).toBe(false);
   expect(h.glance.onCheckTodos).toBeUndefined();
   await act(async () => button('companion.back').click());
-  expect(bindings.goBackToHome).toHaveBeenCalledOnce();
+  expect(bindings.deferredGoBackToHome).toHaveBeenCalledOnce();
   // Replace the ordinary task title once the companion resolves, in either header host.
   expect(h.screenOptions).toContainEqual(expect.objectContaining({ headerShown: nativeHeader, headerTitle: '' }));
   if (nativeHeader) expect(h.screenOptions.some(options => options.headerShown === false)).toBe(false);

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { parseHookMessage, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision } from '@cindy/maker-core';
 import { createHookQuestionPublisher } from '../questionPublisher';
-import { imText } from '../../im/shared/imText';
+import { imText } from '../../im/shared/imText.desktop';
 
 // Exercise actual wire validation and Host reply pairing; no simulated success at the answer gate.
 describe('generic Hook question publisher', () => {
@@ -152,6 +152,18 @@ describe('sequential Hook question cards', () => {
     expect(h.cards()).toHaveLength(1);
     expect(h.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question',
       answers: { env: '测试环境', lang: JSON.stringify(['中文']) } });
+  });
+
+  // 线上实踩(2026-12-02, 官方飞书群): 异步提问没有短标签(Codex 原生异步提问写死空串, ask_user_question_async
+  // 没有这个字段), 卡片标题只剩「❓」; 服务端把标题画成正文第一行粗体, 群里看到的就是机器人回了个问号。
+  // 入口: open(无短标签的异步提问); 可观察结果: 单题卡和异步多题合卡的标题都是文字。
+  // 最小失败输入: 一道没有短标签、没有选项的异步题 / 两道这样的题(unit, 真实协议解析)。
+  it.each([1, 2])('titles an async card in words when %i question(s) have no short label', async count => {
+    const h = harness();
+    await h.publisher.open({ kind: 'ask_user_question', requestId: 'q', delivery: 'async',
+      questions: Array.from({ length: count }, (_, i) => ({ id: `q${i}`, question: `请提供项目仓库链接？${i}` })) }, h.controls);
+    expect(h.cards()).toHaveLength(1);
+    expect(h.latest(h.cards()[0]!).title).toBe(imText('imBot.text.questions.fallbackTitle'));
   });
 
   // 评审 #11136: 单题版式在选项没有说明时不把选项写进正文, 而按钮超过 24 个时又不发选项按钮,

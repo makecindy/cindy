@@ -12,7 +12,7 @@ import type {
 
 import type { MenubarView } from '../../shared/menubarQuota.js';
 import { familyLogo, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import type { MenubarFamily, MenubarModelSeries } from '../menubar/snapshot.js';
+import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
 const FAMILIES = ['claude', 'codex', 'grok', 'kimi'] as const satisfies readonly MenubarFamily[];
@@ -25,22 +25,40 @@ const UI_KEYS = [
 ];
 const DURATION_KEYS = ['daysHours', 'days', 'hoursMinutes', 'hours', 'minutes'];
 
+/** Keeps older mobile widgets on colors they already know (`fill2`/`fill3` → `ink3`, `codex2` → `codex`). */
+function widgetColor(color: string): string {
+  if (color === 'fill2' || color === 'fill3') return 'ink3';
+  if (color === 'codex2') return 'codex';
+  return color;
+}
+
 export function buildUsageWidgetSnapshot(
   view: MenubarView,
   nowMs: number,
   raw: (key: string) => string | null,
   series?: MenubarModelSeries,
+  target: 'mobile' | 'desktop' = 'mobile',
+  sourceInputs: readonly MenubarSourceInput[] = [],
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
     FAMILIES.map(family => [familyLogo(family), family]),
   );
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
+  const desktopOnly = new Set(sourceInputs.flatMap(source =>
+    source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
   const sources: MobileUsageWidgetSource[] = [];
   for (const cell of view.sources) {
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
+    if (target === 'mobile' && desktopOnly.has(cell.id)) continue;
     const detail = view.details[cell.id];
+    const defaultGroup = detail?.groups && detail.groups.length >= 2
+      ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
+      : undefined;
+    const widgetPlan = detail
+      ? (defaultGroup ? (detail.plan ? `${detail.plan} · ${defaultGroup.label}` : defaultGroup.label) : detail.plan)
+      : '';
     sources.push({
       id: cell.id,
       kind: cell.kind,
@@ -52,23 +70,26 @@ export function buildUsageWidgetSnapshot(
       label: cell.valueLabel,
       level: cell.level,
       fill: cell.fill,
+      ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
-      when: cell.when,
+      // The iPhone lock-screen accessibility label treats nonempty timing text as a reset.
+      when: target === 'mobile' && cell.resetsAtMs == null && !cell.stale
+        && cell.logoSvg === familyLogo('stepfun-plan') ? '' : cell.when,
       resetsAtMs: cell.resetsAtMs ?? null,
       ...(cell.stale ? { stale: true } : {}),
       ...(cell.unusedAtReset ? { unusedAtReset: true } : {}),
       ...(detail ? {
         detail: {
           title: detail.title,
-          plan: detail.plan,
-          rings: detail.rings,
+          plan: widgetPlan,
+          rings: detail.rings.map(ring => ({ fraction: ring.fraction, color: widgetColor(ring.color) })),
           bigValue: detail.bigValue,
           bigUnit: detail.bigUnit,
-          bigColor: detail.bigColor,
+          bigColor: detail.bigColor ? widgetColor(detail.bigColor) : null,
           bigCompact: detail.bigCompact,
           bigCaption: detail.bigCaption,
-          legend: detail.legend,
+          legend: detail.legend.map(item => ({ label: item.label, color: widgetColor(item.color) })),
         },
       } : {}),
     });
@@ -91,10 +112,21 @@ export function buildUsageWidgetSnapshot(
   }
   const resetsIn = raw('menubar.cell.resetsIn');
   if (resetsIn !== null) strings.resetsIn = resetsIn;
+  let updatedAtMs = view.updatedAtMs;
+  if (target === 'mobile' && desktopOnly.size > 0) {
+    // An excluded desktop reading cannot make the quota rows on the phone look fresh.
+    const retained = new Set(sources.map(source => source.id));
+    updatedAtMs = null;
+    for (const source of sourceInputs) {
+      if (!retained.has(source.id)) continue;
+      const at = source.kind === 'subscription' ? source.updatedAtMs : source.kind === 'balance' ? source.observedAtMs : null;
+      if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
+    }
+  }
   return {
     version: 1,
     generatedAtMs: nowMs,
-    updatedAtMs: view.updatedAtMs,
+    updatedAtMs,
     locale: view.locale,
     moneySymbol: view.moneySymbol,
     sources,
@@ -104,7 +136,7 @@ export function buildUsageWidgetSnapshot(
       daily: count > 0 && data ? data.daily.slice(-count).map((day, i) => {
         const models = seriesDaily?.[i];
         const modelTokens = seriesTokens?.[i];
-        return { money: day.money, paid: day.paid, tokens: day.tokens, ...(models && modelTokens ? { models, modelTokens } : {}) };
+        return { ...day, ...(models && modelTokens ? { models, modelTokens } : {}) };
       }) : [],
       ...(seriesDaily ? { models: series!.models } : {}),
     },

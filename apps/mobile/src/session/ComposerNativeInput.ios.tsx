@@ -22,8 +22,9 @@ import {
 } from "./composerNativeDocument";
 import { composerNodesForBoundedPlainTextPaste } from "./composerPaste";
 import { COMPOSER_PASTED_IMAGE_FILE_PREFIX } from "./pastedImageAttachment";
+import { useIosKeyboardFocusRecovery } from "./useIosKeyboardFocusRecovery";
 
-type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes> };
+type Payload = { ack: number; nodes: ReturnType<typeof nativeComposerNodes>; caret?: number };
 type NativeHandle = {
   resolveLink(href: string, semantic: object): Promise<void>;
   focus(): Promise<void>;
@@ -67,8 +68,13 @@ type Props = ViewProps & {
   ): void;
   onPasteImages(event: Event<{ images: string[] }>): void;
 };
-export const nativeComposerAvailable =
-  !!requireOptionalNativeModule("CindyComposer");
+const nativeComposerModule = requireOptionalNativeModule<{
+  available?: boolean;
+  keyboardRecovery?: boolean;
+}>("CindyComposer");
+export const nativeComposerAvailable = !!nativeComposerModule;
+const nativeKeyboardRecoveryAvailable =
+  nativeComposerModule?.keyboardRecovery === true;
 const NativeInput = nativeComposerAvailable
   ? requireNativeView<Props>("CindyComposer")
   : null;
@@ -88,6 +94,19 @@ export const ComposerNativeInput = forwardRef<
   const rememberedSelection = useRef<{ draft: string; start: number; end: number } | null>(null);
   const mounted = useRef(true);
   const pendingImages = useRef(new Set<string>());
+  const onBlurRef = useRef(props.onBlur);
+  onBlurRef.current = props.onBlur;
+  const keyboardRecovery = useIosKeyboardFocusRecovery({
+    // New native binaries handle alert/window hides and tap recovery on UIKit directly;
+    // keep this fallback active for older native builds receiving JS OTA updates.
+    enabled: !nativeKeyboardRecoveryAvailable,
+    editable: props.editable !== false,
+    blur: () => { void native.current?.blur(); },
+    focus: () => { void native.current?.focus(); },
+    onBlurFallback: () => onBlurRef.current?.(),
+  });
+  const keyboardRecoveryRef = useRef(keyboardRecovery);
+  keyboardRecoveryRef.current = keyboardRecovery;
   current.current = props.document;
   const payload = (document: ComposerDocument): Payload => ({
     ack: revision.current,
@@ -125,9 +144,12 @@ export const ComposerNativeInput = forwardRef<
       rememberedSelection.current = { draft, ...value };
     },
     focus() {
-      void native.current?.focus();
+      if (!keyboardRecoveryRef.current.recoverIfNeeded()) {
+        void native.current?.focus();
+      }
     },
     blur() {
+      keyboardRecoveryRef.current.reset();
       void native.current?.blur();
     },
     applyDocumentAndSetSelectionToEnd(document) {
@@ -167,15 +189,24 @@ export const ComposerNativeInput = forwardRef<
     },
   }), []);
   if (!NativeInput) return null;
+  // Dictation writes text while the editor is unfocused, so UIKit will not
+  // scroll to it. Hand native the insertion point to place and reveal.
+  const remembered = rememberedSelection.current;
+  const documentPayload = payload(props.document);
+  if (remembered && remembered.draft === composerDocumentProjectedText(props.document))
+    documentPayload.caret = composerOffsetToNative(props.document, remembered.end);
   return (
     <Animated.View
+      onTouchCancel={keyboardRecovery.onTouchCancel}
+      onTouchEnd={keyboardRecovery.onTouchEnd}
+      onTouchStart={keyboardRecovery.onTouchStart}
       style={[{ width: "100%", opacity: props.hidden ? 0 : 1 }, animatedStyle]}
     >
       <NativeInput
         ref={native}
         style={{ flex: 1 }}
         colorScheme={mode}
-        document={payload(props.document)}
+        document={documentPayload}
         editable={props.editable !== false}
         placeholder={props.placeholder}
         inputHint={props.accessibilityHint ?? ""}
@@ -197,9 +228,14 @@ export const ComposerNativeInput = forwardRef<
           if (nativeEvent.revision >= revision.current)
             selection.current = nativeEvent;
         }}
-        onFocusChange={({ nativeEvent }) =>
-          nativeEvent.focused ? props.onFocus?.() : props.onBlur?.()
-        }
+        onFocusChange={({ nativeEvent }) => {
+          if (nativeEvent.focused) {
+            keyboardRecovery.onFocus();
+            props.onFocus?.();
+          } else if (!keyboardRecovery.onBlur()) {
+            props.onBlur?.();
+          }
+        }}
         onContentHeight={({ nativeEvent }) =>
           props.onHeightChange?.(nativeEvent.height)
         }

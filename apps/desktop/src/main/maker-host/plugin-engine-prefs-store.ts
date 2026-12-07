@@ -25,7 +25,11 @@
 import { isPluginEngineEffort, type PluginEnginePrefsInput, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { createOverrideSettingsFile } from './override-settings-file.js';
+import {
+  createOverrideSettingsFile,
+  portableOverrideSettings,
+  type PortableOverrideSettings,
+} from './override-settings-file.js';
 
 export interface PluginEnginePrefs {
   name?: string;
@@ -221,5 +225,21 @@ export async function updatePluginEnginePrefs(key: string, patch: PluginEnginePr
   }
   return value.engines[key] ?? EMPTY;
 }
+
+const basePortableSettings = portableOverrideSettings(store);
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const pluginEnginePrefsPortableSettings: PortableOverrideSettings = {
+  readCustomized: () => basePortableSettings.readCustomized(),
+  async applyPatch(select) {
+    const written = await basePortableSettings.applyPatch(select);
+    if (written) {
+      for (const listener of listeners) {
+        try { listener(); } catch { log.warn('plugin engine settings listener failed'); }
+      }
+    }
+    return written;
+  },
+};
 
 export const __testing = { normalize };

@@ -168,8 +168,7 @@ export function PluginManagementHeader({
       role="tablist"
       aria-label={t('sidebar.horizontalTabbarAria')}
       style={WINDOW_NO_DRAG_STYLE}
-      height={stacked ? 38 : 32}
-      optionHeight={stacked ? 32 : 28}
+      density={stacked ? 'lg' : 'md'}
       optionClassName={cn('text-13', stacked && 'plugin-management-tab px-4')}
       value={activeTab}
       onValueChange={(tab) =>
@@ -394,7 +393,7 @@ export function CatalogHeading({ title, target, tabs, searching = false, anchor 
   );
   return <>
     <div ref={anchor} aria-hidden="true" />
-    <header className="plugin-catalog-heading" data-catalog-region="heading">
+    <header className="plugin-catalog-heading wallpaper-sticky-header" data-catalog-region="heading">
       {tabs ? (
         <div className="plugin-catalog-heading-navigation">
           {heading}
@@ -418,6 +417,8 @@ export function CatalogHeadingTabs({ value, onValueChange, installedCount, marke
       role="tablist"
       aria-label={t('settings.ghosts.page.secondaryTabsAria')}
       className="plugin-catalog-heading-tabs"
+      // Underline-styled heading tabs keep an explicit size so the underline covers the heading
+      // divider; density presets would lift it (DESIGN.md §4 Tabs).
       height={44}
       optionHeight={44}
       optionClassName="text-15"
@@ -440,28 +441,78 @@ function CatalogTabLabel({ title, count }: { title: string; count: number | null
   );
 }
 
+/**
+ * Flat catalog source filter: every source stays visible as a text choice, with no track,
+ * plate or underline. It can stand in for the section heading.
+ */
+export function CatalogSourceTabs<T extends string>({ value, options, onValueChange, label, compact = false }: {
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string; count?: number }>;
+  onValueChange(value: T): void;
+  label: string;
+  /** Beside a visible section title, the filter steps down a size so it does not read as a second title. */
+  compact?: boolean;
+}) {
+  return (
+    <SegmentedControl
+      aria-label={label}
+      className={cn('plugin-catalog-source-tabs', compact && 'plugin-catalog-source-tabs-compact')}
+      optionClassName={cn(
+        // globals.css removes outlines from focused elements, so keyboard focus is a ring (DESIGN.md §14.2).
+        'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        compact ? 'text-14' : 'text-16',
+      )}
+      value={value}
+      onValueChange={onValueChange}
+      options={options.map(option => ({
+        value: option.value,
+        label: (
+          <span className="inline-flex items-baseline gap-1.5">
+            <span>{option.label}</span>
+            {option.count === undefined ? null : (
+              <span className={cn('plugin-catalog-source-count font-normal tabular-nums', compact ? 'text-12' : 'text-13')}>
+                {option.count}
+              </span>
+            )}
+          </span>
+        ),
+      }))}
+    />
+  );
+}
+
 export function CatalogSectionHeader({
   region,
   title,
   count,
   controls,
+  titleControl,
 }: {
   region: 'installed' | 'market';
   title: string;
   count?: number;
   controls?: ReactNode;
+  /** Shown in place of the title, which stays the accessible heading. */
+  titleControl?: ReactNode;
 }) {
   return (
     <header
       className="mb-4 flex min-h-8 flex-wrap items-center justify-between gap-3"
       data-catalog-region={region}
     >
-      <div className="flex items-baseline gap-2">
-        <h2 className="text-16 font-medium leading-tight text-[var(--text-primary)]">{title}</h2>
-        {count !== undefined ? (
-          <span className="text-13 tabular-nums text-[var(--text-tertiary)]">{count}</span>
-        ) : null}
-      </div>
+      {titleControl ? (
+        <div className="flex min-w-0 max-w-full items-center" style={WINDOW_NO_DRAG_STYLE}>
+          <h2 className="sr-only">{title}</h2>
+          {titleControl}
+        </div>
+      ) : (
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-16 font-medium leading-tight text-[var(--text-primary)]">{title}</h2>
+          {count !== undefined ? (
+            <span className="text-13 tabular-nums text-[var(--text-tertiary)]">{count}</span>
+          ) : null}
+        </div>
+      )}
       {controls ? (
         <div
           className="plugin-catalog-filters ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2"

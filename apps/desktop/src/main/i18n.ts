@@ -1,10 +1,6 @@
-import esCommon from '../renderer/i18n/locales/es/common.json';
-import frCommon from '../renderer/i18n/locales/fr/common.json';
-import deCommon from '../renderer/i18n/locales/de/common.json';
-import ptPTCommon from '../renderer/i18n/locales/pt-PT/common.json';
-import ptBRCommon from '../renderer/i18n/locales/pt-BR/common.json';
-import lzhCommon from '../renderer/i18n/locales/zh-Hant-x-lzh/common.json';
-import lzhHansCommon from '../renderer/i18n/locales/zh-Hans-x-lzh/common.json';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import {
   defaultClassicalReplyStyleFor,
@@ -14,30 +10,91 @@ import {
 import {
   DEFAULT_LOCALE,
   resolvePreferredSystemLocale,
+  SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../shared/locale.js';
+import {
+  setForwardedRequestCopyTable,
+  type ForwardedRequestCopy,
+  type ForwardedRequestCopyTable,
+} from '../shared/forwardedRequest.js';
 
-import { withCloudStrings } from './cloudStrings.js';
+import { withCloudStringsForLocale } from './cloudStrings.js';
 import enCommon from '../renderer/i18n/locales/en/common.json';
-import zhCNCommon from '../renderer/i18n/locales/zh-CN/common.json';
-import zhTWCommon from '../renderer/i18n/locales/zh-TW/common.json';
-import jaCommon from '../renderer/i18n/locales/ja/common.json';
-import koCommon from '../renderer/i18n/locales/ko/common.json';
+import crossLocaleStrings from '../renderer/i18n/crossLocaleStrings.generated.json';
 
-const resources: Record<SupportedLocale, Record<string, unknown>> = withCloudStrings({
-  es: esCommon as Record<string, unknown>,
-  fr: frCommon as Record<string, unknown>,
-  de: deCommon as Record<string, unknown>,
-  'pt-PT': ptPTCommon as Record<string, unknown>,
-  'pt-BR': ptBRCommon as Record<string, unknown>,
-  'zh-Hant-x-lzh': lzhCommon as Record<string, unknown>,
-  'zh-Hans-x-lzh': lzhHansCommon as Record<string, unknown>,
-  en: enCommon as Record<string, unknown>,
-  'zh-CN': zhCNCommon as Record<string, unknown>,
-  'zh-TW': zhTWCommon as Record<string, unknown>,
-  ja: jaCommon as Record<string, unknown>,
-  ko: koCommon as Record<string, unknown>,
-});
+type LocaleBundle = Record<string, unknown>;
+
+// Only English is bundled statically in the main process; the remaining 12
+// renderer catalogs (~19 MB UTF-8 -> ~90+ MB UTF-16 script source + parsed V8
+// heap objects) are read synchronously on first lookup so main keeps only the
+// active locale(s) in memory.
+const enBundle: LocaleBundle = withCloudStringsForLocale('en', enCommon as LocaleBundle);
+const loadedBundles = new Map<SupportedLocale, LocaleBundle>([['en', enBundle]]);
+
+function resolveCurrentDir(): string {
+  if (typeof __dirname === 'string' && __dirname.length > 0) return __dirname;
+  return path.dirname(fileURLToPath(import.meta.url));
+}
+
+function loadLocaleBundleFromDisk(locale: SupportedLocale): LocaleBundle {
+  const dir = resolveCurrentDir();
+  const candidates = [
+    // Bundled Desktop (.vite/build/i18n-locales/<locale>.json) and packaged Host (bin/i18n-locales/<locale>.json).
+    path.join(dir, 'i18n-locales', `${locale}.json`),
+    // Source / Vitest / Host tsx execution (apps/desktop/src/main/i18n.ts -> ../renderer/i18n/locales/<locale>/common.json).
+    path.resolve(dir, '../renderer/i18n/locales', locale, 'common.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = JSON.parse(raw) as LocaleBundle;
+      if (parsed && typeof parsed === 'object') {
+        return withCloudStringsForLocale(locale, parsed);
+      }
+    } catch {
+      // Try next candidate; missing files fall back cleanly to DEFAULT_LOCALE via FALLBACK_CHAIN.
+    }
+  }
+  return {};
+}
+
+function getLocaleBundle(locale: SupportedLocale): LocaleBundle {
+  const cached = loadedBundles.get(locale);
+  if (cached) return cached;
+  const loaded = loadLocaleBundleFromDisk(locale);
+  loadedBundles.set(locale, loaded);
+  return loaded;
+}
+
+const crossLocaleTable: Partial<Record<string, Record<string, string>>> = crossLocaleStrings;
+
+function forwardedRequestCopyOf(locale: SupportedLocale): ForwardedRequestCopy {
+  const entries = crossLocaleTable[locale];
+  const read = (key: keyof ForwardedRequestCopy): string => {
+    const value = entries?.[`forwardedRequest.${key}`];
+    if (typeof value !== 'string') {
+      throw new Error(`forwardedRequest.${key} missing in ${locale}`);
+    }
+    return value;
+  };
+  return {
+    sourcePresent: read('sourcePresent'),
+    sourceMissing: read('sourceMissing'),
+    userPrefix: read('userPrefix'),
+    agentPrefix: read('agentPrefix'),
+  };
+}
+
+/**
+ * Receipt wording for every dialect, for the shared formatter. Built from the compact generated
+ * cross-locale table (~21 KB) so loading all 13 full catalogs into Main heap is avoided.
+ */
+export const forwardedRequestCopyTable: ForwardedRequestCopyTable = Object.fromEntries(
+  SUPPORTED_LOCALES.map(locale => [locale, forwardedRequestCopyOf(locale)]),
+) as ForwardedRequestCopyTable;
+
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 /**
  * 与 renderer i18next 的 fallbackLng 对齐:缺 key 先落本 locale 再落 en。
@@ -49,6 +106,7 @@ const FALLBACK_CHAIN: Record<SupportedLocale, readonly SupportedLocale[]> = {
   de: ['de', 'en'],
   'pt-PT': ['pt-PT', 'en'],
   'pt-BR': ['pt-BR', 'en'],
+  id: ['id', 'en'],
   // 文言版缺 key 先落其现代底本，再落英文。
   'zh-Hant-x-lzh': ['zh-Hant-x-lzh', 'zh-TW', 'en'],
   'zh-Hans-x-lzh': ['zh-Hans-x-lzh', 'zh-CN', 'en'],
@@ -133,10 +191,10 @@ export function createMainI18n(resolveSystemLanguages: () => string[]) {
     const loc = locale ?? getMainLocale();
     let raw: string | null = null;
     for (const chainLocale of FALLBACK_CHAIN[loc]) {
-      raw = lookup(resources[chainLocale], key);
+      raw = lookup(getLocaleBundle(chainLocale), key);
       if (raw !== null) break;
     }
-    raw ??= lookup(resources[DEFAULT_LOCALE], key) ?? key;
+    raw ??= lookup(getLocaleBundle(DEFAULT_LOCALE), key) ?? key;
     return raw.replaceAll('{{appName}}', BRAND_NAME);
   }
 
@@ -183,7 +241,7 @@ export function createMainI18n(resolveSystemLanguages: () => string[]) {
   function rawMainString(key: string, locale?: SupportedLocale): string | null {
     const loc = locale ?? getMainLocale();
     for (const chainLocale of FALLBACK_CHAIN[loc]) {
-      const raw = lookup(resources[chainLocale], key);
+      const raw = lookup(getLocaleBundle(chainLocale), key);
       if (raw !== null) return raw.replaceAll('{{appName}}', BRAND_NAME);
     }
     return null;
@@ -191,7 +249,7 @@ export function createMainI18n(resolveSystemLanguages: () => string[]) {
 
   /** Leaf keys under `prefix` in the default locale, relative to `prefix` (dot-separated). */
   function mainStringKeysUnder(prefix: string): string[] {
-    let cur: unknown = resources[DEFAULT_LOCALE];
+    let cur: unknown = getLocaleBundle(DEFAULT_LOCALE);
     for (const part of prefix.split('.')) {
       if (typeof cur !== 'object' || cur === null) return [];
       cur = (cur as Record<string, unknown>)[part];

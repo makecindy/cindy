@@ -13,7 +13,7 @@ if (import.meta.hot) import.meta.hot.dispose(unsubscribeOwner);
 
 export function updateMessageAnnotations(request: MessageAnnotationRequest): Promise<readonly MessageAnnotation[]> {
   const owner = getDataOwnerGeneration();
-  // A focus refresh must not overtake a save waiting for plugin approval/SQLite.
+  // A focus refresh must not overtake a save waiting for SQLite.
   // Invalidate read deduplication so a read requested after a mutation joins behind it.
   if (request.action !== 'list') pending.delete(request.sessionId);
   const previous = operations.get(request.sessionId);
@@ -46,7 +46,7 @@ export function useMessageAnnotations(sessionId: string | null | undefined) {
   const snapshot = useCallback(() => sessionId ? records.get(sessionId) ?? empty : empty, [sessionId]);
   const annotations = useSyncExternalStore(subscribe, snapshot);
   useEffect(() => {
-    if (!sessionId || !window.electronAPI?.localDb?.messageAnnotations) return;
+    if (!sessionId || window.electronAPI?.hostClientMode || !window.electronAPI?.localDb?.messageAnnotations) return;
     const refresh = () => { void loadMessageAnnotations(sessionId).catch(() => {}); };
     refresh();
     const unsubscribeQueue = window.electronAPI.maker?.onInputProjection?.(projection => {

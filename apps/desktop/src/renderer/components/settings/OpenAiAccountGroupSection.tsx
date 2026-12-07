@@ -1,34 +1,37 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
-import { SortableList } from '@/components/sidebar/SortableList';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { ProviderGroupLimitSelect, ProviderGroupStrategyControl, ProviderGroupWeightSelect } from '@/features/provider-group/ProviderGroupAllocationControls';
+import { ProviderGroupLimitSelect, ProviderGroupWeightSelect } from '@/features/provider-group/ProviderGroupAllocationControls';
 import { providerManagementErrorKey } from '@/features/provider-group/providerManagement';
 import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupProbeResult } from '../../../shared/openAiAccountGroup';
 import { withLocalProviderGroupAccounts, type ProviderGroupAccountAllocation } from '../../../shared/providerGroup';
 import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
 import { providersSettings } from './ProvidersSection.settings-search';
+import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
+import { RouteStrategyControl } from './RouteStrategyControl';
+import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
 import { buildSubscriptionAccountUsageCard } from '../status/usageCardModel';
+import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
+import { useProvidersPageApi } from './providersPageApi';
 
 function SubscriptionQuota({ providerId, accountId }: { providerId: string; accountId: string }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
-  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage'>[]>();
+  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage' | 'capacity' | 'apiKey'>[]>();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const generation = useRef(0);
   useEffect(() => {
     const current = ++generation.current;
-    void window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: accountId }).then(next => {
+    void pageApi.subscriptionAccounts.command({ action: 'read', providerId: accountId }).then(next => {
       if (generation.current === current) setAccounts(next.accounts);
     }).catch(() => {});
     return () => { ++generation.current; };
@@ -38,7 +41,7 @@ function SubscriptionQuota({ providerId, accountId }: { providerId: string; acco
     inFlight.current = true;
     const current = generation.current;
     setBusy(true);
-    void window.electronAPI.providerGroup.command({ action: 'account-quota', providerId, accountId }).then(next => {
+    void pageApi.providerGroup.command({ action: 'account-quota', providerId, accountId }).then(next => {
       if (generation.current === current) setAccounts(next);
     }).catch(() => {
       if (generation.current === current) setAccounts(undefined);
@@ -53,7 +56,13 @@ function SubscriptionQuota({ providerId, accountId }: { providerId: string; acco
       return <div key={account.id}>
         {account.identity && <p className="break-words text-12 text-[var(--text-secondary)]">{account.identity}</p>}
         {card?.windows.length
-          ? <QuotaHoverCard account={card} variant="embedded" hideIdentity />
+          ? (
+            <QuotaHoverCard account={card} variant="embedded" hideIdentity>
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+              ) : null}
+            </QuotaHoverCard>
+          )
           : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}
       </div>;
     }) : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}
@@ -68,6 +77,7 @@ export function openAiGroupFailureKey(code: OpenAiGroupProbeResult['code']): str
 }
 
 export function useOpenAiAccountGroup(providerId: string | undefined) {
+  const pageApi = useProvidersPageApi();
   const [snapshot, setSnapshot] = useState<{ id: string; owner: ReturnType<typeof getDataOwnerGeneration>;
     detail?: OpenAiGroupAccountDetail; loading: boolean; failed: boolean }>();
   const generation = useRef(0);
@@ -80,7 +90,7 @@ export function useOpenAiAccountGroup(providerId: string | undefined) {
       previous?.id === providerId && previous.owner === owner ? previous.detail : undefined;
     const currentRead = () => generation.current === current && isDataOwnerGenerationCurrent(owner);
     setSnapshot(previous => ({ id: providerId, owner, detail: detailFor(previous), loading: true, failed: false }));
-    void window.electronAPI.providerGroup.command({ action: 'account-detail', providerId }).then(next => {
+    void pageApi.providerGroup.command({ action: 'account-detail', providerId }).then(next => {
       if (currentRead()) setSnapshot({ id: providerId, owner, detail: next, loading: false, failed: false });
     }).catch(() => {
       if (currentRead()) setSnapshot(previous => ({ id: providerId, owner, detail: detailFor(previous), loading: false, failed: true }));
@@ -90,9 +100,9 @@ export function useOpenAiAccountGroup(providerId: string | undefined) {
     if (!providerId) return;
     active.current = providerId;
     refresh();
-    const offGroup = window.electronAPI.providerGroup.onChanged?.(refresh);
-    const offProviders = window.electronAPI.maker?.onProvidersChanged?.(refresh);
-    const offSubscriptions = window.electronAPI.subscriptionAccounts?.onChanged?.(refresh);
+    const offGroup = pageApi.providerGroup.onChanged?.(refresh);
+    const offProviders = pageApi.maker?.onProvidersChanged?.(refresh);
+    const offSubscriptions = pageApi.subscriptionAccounts?.onChanged?.(refresh);
     const offOwner = subscribeDataOwnerGeneration(refresh);
     return () => {
       ++generation.current;
@@ -114,11 +124,11 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
   mergeAction?: ReactNode;
   settingsAnchor?: boolean;
 }) {
+  const pageApi = useProvidersPageApi();
   const accountSetting = useSettingDefinition(providersSettings.subscriptionAccounts);
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const { accounts, allocation, targets, readFailed, loading, refresh } = group;
-  const reducedMotion = useReducedMotion();
   const groupProviderId = allocation?.providerId ?? providerId;
   const mixedConfig = allocation?.config;
   const localMembers = mixedConfig ? withLocalProviderGroupAccounts(mixedConfig, groupProviderId).members
@@ -136,7 +146,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     operations.current.add(key);
     setBusy(new Set(operations.current));
     try {
-      const result = await window.electronAPI.providerGroup.command(action === 'account-test'
+      const result = await pageApi.providerGroup.command(action === 'account-test'
         ? { action, providerId: groupProviderId, accountId: id, agent }
         : { action, providerId: groupProviderId, accountId: id });
       if (isDataOwnerGenerationCurrent(owner)) {
@@ -168,14 +178,18 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     return account ? [account] : [];
   }) : [...accountById.values()];
   const blocked = saving || loading || readFailed;
-  const ordered = mixedConfig?.strategy === 'order' && membership.length === localMembers.length;
+  // 账号的先后在这里直接拖(2026-11-28 用户裁决：排序放在供应商页，用手柄不用上下箭头)：先后就是「按顺序」时先用谁，
+  // 也是「自动」里一样急、一样闲时的先后，所以不论选法都能排。有账号读不到时不给排：存下去的顺序必须是全部账号。
+  const sortable = !!mixedConfig && membership.length === localMembers.length;
+  // 这几个账号按账号进了合并路由时，用哪个、谁先谁后在路由里定：这里不放选择框与手柄。
+  const accountsRoute = useAccountsRoute(mixedConfig ? groupProviderId : null);
   const saveAllocation = async (edit: ProviderGroupAccountAllocation) => {
     if (!mixedConfig || blocked || allocationInFlight.current) return;
     const owner = getDataOwnerGeneration();
     allocationInFlight.current = true;
     setSaving(true);
     try {
-      await window.electronAPI.providerGroup.command({
+      await pageApi.providerGroup.command({
         action: 'account-allocation', providerId: groupProviderId, expectedConfig: mixedConfig, edit,
       });
     } catch (error) {
@@ -187,12 +201,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
       setSaving(false);
     }
   };
-  const move = (index: number, target: number) => {
-    const order = membership.map(row => row.id);
-    [order[index], order[target]] = [order[target]!, order[index]!];
-    void saveAllocation({ order });
-  };
-  const renderAccount = (account: OpenAiGroupAccount, index: number) => {
+  const renderAccount = (account: OpenAiGroupAccount, _index: number, handle?: ReactNode) => {
     const settings = localSettings.get(account.id);
     const checks = account.checks ?? [];
     const pending = busy.has(account.id) || checks.some(check => busy.has(`${account.id}:${check.agent}`));
@@ -201,7 +210,8 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     return <div key={account.id} className="flex flex-col gap-2 py-3" data-testid="openai-group-account">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {mixedConfig && <div className="flex min-w-0 items-center gap-2">
-          {ordered && <span data-account-drag className="touch-none text-[var(--text-tertiary)]" aria-hidden="true"><GripVertical size={16} /></span>}
+          {/* 手柄自带向左 8px 的收边(为了贴着卡片内边距)，这里的行没有内边距，抵掉。 */}
+          {handle && <span className="ml-2 flex shrink-0">{handle}</span>}
           <div className="min-w-0 space-y-1">
             <div className="break-words text-13 font-medium">{account.name}</div>
             <div className="text-12 text-[var(--text-secondary)]">{t(account.kind === 'apiKey' ? 'settings.providers.custom.authMode.apiKey' : 'subscriptionAccounts.title')}</div>
@@ -211,18 +221,12 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           {settings && <ProviderGroupLimitSelect name={account.name} member={settings} disabled={blocked} compact
             onChange={limit => void saveAllocation({ accountId: account.id, limit })} />}
-          {mixedConfig?.strategy === 'weight' && settings &&
+          {mixedConfig?.strategy === 'weighted' && settings &&
             <ProviderGroupWeightSelect name={account.name} weight={settings.weight} disabled={blocked}
               onChange={next => void saveAllocation({ accountId: account.id, weight: next })} />}
           {settings && <Switch {...accountSetting.controlProps} checked={!settings.paused} disabled={blocked}
             aria-label={t('providerGroup.member.assignAria', { name: account.name })}
             onCheckedChange={checked => void saveAllocation({ accountId: account.id, paused: !checked })} />}
-          {ordered && <>
-            <Button {...accountSetting.controlProps} variant="secondary" tone="quiet" compact size="sm" aria-label={t('modelGroups.settings.moveUp')}
-              disabled={blocked || index === 0} onClick={() => move(index, index - 1)}><ArrowUp size={15} /></Button>
-            <Button {...accountSetting.controlProps} variant="secondary" tone="quiet" compact size="sm" aria-label={t('modelGroups.settings.moveDown')}
-              disabled={blocked || index === membership.length - 1} onClick={() => move(index, index + 1)}><ArrowDown size={15} /></Button>
-          </>}
           {(checks.length > 0 || account.id !== groupProviderId) && (
             <div data-testid="openai-group-account-actions" className="flex shrink-0 items-center gap-1.5">
               {checks.map(check => {
@@ -280,13 +284,15 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
         {targets.map(target => <Link key={target.id} className="text-13 text-[var(--text-primary)] underline"
           to={`/settings?tab=providers&connect=${encodeURIComponent(target.id)}`}>{target.name}</Link>)}
       </div>}
-      {mixedConfig && <ProviderGroupStrategyControl localAccounts strategy={mixedConfig.strategy} disabled={blocked}
+      {/* 这几个账号怎么分就在这里设置(2026-11-28 用户裁决)，旁边留一个去智能路由看整张图的入口；每个账号的并发、权重、开关与先后在下面。 */}
+      {mixedConfig && <RouteStrategyControl strategy={mixedConfig.strategy} providerId={groupProviderId} disabled={blocked} routedBy={accountsRoute?.name}
         onChange={strategy => void saveAllocation({ strategy })} />}
-      {mixedConfig && (ordered
-        ? <SortableList items={membership} getId={account => account.id} renderItem={renderAccount}
-            disabled={blocked} reducedMotion={reducedMotion} handle="[data-account-drag]"
-            onReorder={order => void saveAllocation({ order })} className="divide-y divide-[var(--border-default)]" />
-        : <div className="divide-y divide-[var(--border-default)]">{membership.map(renderAccount)}</div>)}
+      {mixedConfig && (sortable && !accountsRoute
+        ? <SortableSettingsRows<OpenAiGroupAccount> items={membership} getId={account => account.id} nameOf={account => account.name}
+            busy={blocked} onReorder={order => saveAllocation({ order })}
+            listClassName="divide-y divide-[var(--border-default)]" rowClassName="provider-account-sortable-row"
+            renderRow={renderAccount} />
+        : <div className="divide-y divide-[var(--border-default)]">{membership.map((account, index) => renderAccount(account, index))}</div>)}
     </section>
   );
 }

@@ -1,8 +1,9 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-import { withCopilotResponsesHeaders } from './copilot-account-url.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
@@ -15,7 +16,7 @@ import * as googleVertex from '@earendil-works/pi-ai/api/google-vertex';
 import * as azureOpenaiResponses from '@earendil-works/pi-ai/api/azure-openai-responses';
 import * as bedrockConverseStream from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import * as mistralConversations from '@earendil-works/pi-ai/api/mistral-conversations';
-import { PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
+import { copilotModelsUrl, PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
 
 export function invocationModelRecord(model: CatalogModel, upstream: string, api?: PiModelApi): ProviderModelRecord | undefined {
   const selected = model.api ?? api;
@@ -84,9 +85,16 @@ const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tot
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 const HISTORY_PREFIX = 'cindy-pi-history-v1:';
-function visibleHistoryKey(content: AssistantMessage['content']): string {
+// Pi Responses identifies a tool block as call_id|item_id. Only the first
+// field identifies the invocation in a harness tool result.
+function harnessCallId(id: string, api: Api): string {
+  if (api !== 'openai-responses' && api !== 'azure-openai-responses') return id;
+  const separator = id.indexOf('|');
+  return separator > 0 ? id.slice(0, separator) : id;
+}
+function visibleHistoryKey(content: AssistantMessage['content'], api: Api): string {
   return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
-    calls: content.filter(block => block.type === 'toolCall').map(block => [block.id, block.name, block.arguments]) });
+    calls: content.filter(block => block.type === 'toolCall').map(block => [harnessCallId(block.id, api), block.name, block.arguments]) });
 }
 function validHistoryContent(value: unknown): value is AssistantMessage['content'] {
   return Array.isArray(value) && value.every(block => block && typeof block === 'object' && (
@@ -101,7 +109,7 @@ export function sanitizePiAssistantContent(content: AssistantMessage['content'])
   return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
 }
 
-function nativeHistory(request: ResponsesRequest, identity: string): Map<string, AssistantMessage['content'][]> {
+function nativeHistory(request: ResponsesRequest, identity: string, api: Api): Map<string, AssistantMessage['content'][]> {
   const saved = new Map<string, AssistantMessage['content'][]>();
   for (const item of Array.isArray(request.input) ? request.input : []) {
     const encrypted = (item as Record<string, unknown>).encrypted_content;
@@ -111,7 +119,7 @@ function nativeHistory(request: ResponsesRequest, identity: string): Map<string,
       if (value.identity !== identity || !validHistoryContent(value.content)) continue;
       const content = sanitizePiAssistantContent(value.content);
       if (content.length === 0) continue;
-      const key = visibleHistoryKey(content);
+      const key = visibleHistoryKey(content, api);
       saved.set(key, [...(saved.get(key) ?? []), content]);
     } catch { /* Foreign or incomplete opaque history never becomes native content. */ }
   }
@@ -219,7 +227,11 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const destination = options.upstream ?? row.upstream;
   assertHostCredentialEndpoint(row.execution.pi.api, destination, options.apiKey);
   const headers = withProviderAppAttribution(destination, options.headers, row.execution.pi.headers);
-  const model: Model<Api> = { id: modelId, name: row.name, provider: providerModelAdapterId(row) ?? options.providerId,
+  const adapter = providerModelAdapterId(row);
+  const api = row.execution.pi.api;
+  const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
+  const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
+  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (copilotChat ? 'github-copilot' : options.providerId),
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
     maxTokens: row.maxOutput ?? Math.min(4096, row.contextWindow ?? 200_000), reasoning: row.reasoning ?? (row.efforts?.length ?? 0) > 0,
     input: (row.supportsImageInput ?? row.modalities?.input.includes('image') ?? true) ? ['text', 'image'] : ['text'],
@@ -229,8 +241,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     compat: row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
-      ? withCopilotResponsesHeaders(destination, headers)
+    headers: (copilot && api === 'openai-responses') || copilotChat
+      ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
   return model;
@@ -247,7 +259,7 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
     env: options.env,
     headers: cloudflare ? cloudflareGatewayHeaders(options.apiKey, options.headers)
       : withProviderAppAttribution(model.baseUrl, options.headers),
-    ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+    ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
       ? { fetch: options.fetchImpl } : {}),
     signal, maxRetries: 0, maxTokens: Math.min(maxTokens ?? 16, model.maxTokens),
     ...(maxTokens !== undefined ? { reasoning: nativeThinkingLevel(undefined, options.row, model) } : {}),
@@ -262,9 +274,9 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     } });
     const model = nativeInvocationModel(options, request.model);
     const identity = createHash('sha256').update(JSON.stringify([options.providerId, model.api, model.baseUrl, model.id])).digest('hex');
-    const savedHistory = nativeHistory(request, identity);
+    const savedHistory = nativeHistory(request, identity, model.api);
     const context: Context = { messages: [] };
-    const toolNames = new Map<string, string>();
+    const nativeTools = new Map<string, { id: string; name: string }>();
     for (const message of converted.request.messages) {
       if (message.role === 'system' || message.role === 'developer') {
         context.systemPrompt = [context.systemPrompt, message.content].filter(Boolean).join('\n\n');
@@ -273,8 +285,10 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           ? [{ type: 'text', text: message.content }] : message.content.map(part => {
             if (part.type === 'text') return { type: 'text', text: part.text };
             if (part.type === 'image_url') {
-              const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(part.image_url.url);
-              if (match) return { type: 'image', mimeType: match[1], data: match[2] };
+              const parsed = parseBase64DataUrl(part.image_url.url, /^data:([^;,]+);base64$/, {
+                allowLineTerminators: true,
+              });
+              if (parsed) return { type: 'image', mimeType: parsed.header[1], data: parsed.payload };
             }
             throw new Error('This native API requires inline text or image content');
           });
@@ -284,16 +298,23 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
         if (message.reasoning_content) content.push({ type: 'thinking', thinking: message.reasoning_content });
         if (message.content) content.push({ type: 'text', text: message.content });
         for (const tool of message.tool_calls ?? []) {
-          toolNames.set(tool.id, tool.function.name);
           content.push({ type: 'toolCall', id: tool.id, name: tool.function.name, arguments: JSON.parse(tool.function.arguments) });
         }
         const sanitized = sanitizePiAssistantContent(content);
         if (sanitized.length === 0) continue;
+        const restored = savedHistory.get(visibleHistoryKey(sanitized, model.api))?.shift() ?? sanitized;
+        for (const block of restored) {
+          if (block.type !== 'toolCall') continue;
+          // Older transcripts return the full Pi ID. New results return the call ID.
+          nativeTools.set(block.id, block);
+          nativeTools.set(harnessCallId(block.id, model.api), block);
+        }
         context.messages.push({ role: 'assistant', api: model.api, provider: model.provider,
-          model: model.id, content: savedHistory.get(visibleHistoryKey(sanitized))?.shift() ?? sanitized, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
+          model: model.id, content: restored, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
       } else if (message.role === 'tool') {
-        context.messages.push({ role: 'toolResult', toolCallId: message.tool_call_id,
-          toolName: toolNames.get(message.tool_call_id) ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
+        const tool = nativeTools.get(message.tool_call_id);
+        context.messages.push({ role: 'toolResult', toolCallId: tool?.id ?? message.tool_call_id,
+          toolName: tool?.name ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
       }
     }
     context.tools = converted.request.tools?.map(tool => ({ name: tool.function.name,
@@ -364,9 +385,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       apiKey: cloudflareGateway ? undefined : options.apiKey, env: options.env,
       headers: cloudflareGateway ? cloudflareGatewayHeaders(options.apiKey, routeHeaders) : routeHeaders,
       ...(sessionId ? { sessionId } : {}),
-      // Pi's Google SDK rejects injected fetch. Its native transport must be used; all other
-      // adapters that support injection use Cindy's existing outbound route.
-      ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+      ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
       ...(options.row.supportsFastMode === true && request.service_tier === 'priority' &&
@@ -407,7 +426,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
             if (event.type === 'text_delta') chunk({ content: event.delta });
             else if (event.type === 'thinking_delta') chunk({ reasoning_content: event.delta });
             else if (event.type === 'toolcall_end') chunk({ tool_calls: [{ index: event.contentIndex,
-              id: event.toolCall.id, type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
+              id: harnessCallId(event.toolCall.id, model.api), type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
             else if (event.type === 'done') {
               const usage = event.message.usage;
               chunk({}, event.reason === 'toolUse' ? 'tool_calls' : event.reason === 'length' ? 'length' : 'stop',
@@ -428,7 +447,8 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                 }
               }
               emit(closingEvents);
-              if (event.message.content.some(block => ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
+              if (event.message.content.some(block => (block.type === 'toolCall' && harnessCallId(block.id, model.api) !== block.id)
+                || ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
                 historyItem = { type: 'reasoning', id: `rs_${randomUUID().replaceAll('-', '')}`, summary: [],
                   encrypted_content: HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
                 const output_index = lastOutputIndex + 1;

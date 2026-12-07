@@ -1,5 +1,5 @@
 import type { Session } from '@cindy/maker-core';
-import { t } from '../../i18n.desktop';
+import { imText as t } from './imText.js';
 
 // One actual channel owner per runtime. A product terminal does not unsubscribe:
 // retirement can fail afterwards. Runtime termination/replacement releases it.

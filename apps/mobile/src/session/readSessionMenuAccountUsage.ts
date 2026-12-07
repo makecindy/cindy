@@ -20,7 +20,13 @@ import {
   shouldFallbackToLegacyCodexUsage,
 } from "./sessionControls";
 
+import {
+  effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  selectPluginWindowsForModel,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { isPluginEngineProviderId, isPluginEngineSessionKind, PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngines';
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
 
 type Reader = Partial<Pick<MobileMakerTransport, "getPluginEngineUsage">> & Pick<
   MobileMakerTransport,
@@ -97,12 +103,16 @@ function accountFamily(
   providerId: string | null,
   accountProvider?: OpenAiAccountProvider,
 ): NativeSubscriptionAuth | null {
-  if (!providerId) return null;
+  if (!providerId || isMobileSourceRouteProviderId(providerId)) return null;
   for (const [family, id] of Object.entries(
     NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS,
   ))
     if (id === providerId) return family as NativeSubscriptionAuth;
-  if (accountProvider?.id !== providerId || accountProvider.auth?.method !== "oauth")
+  if (
+    accountProvider?.id !== providerId ||
+    accountProvider.auth?.method !== "oauth" ||
+    accountProvider.subscriptionPool
+  )
     return null;
   return accountProvider.auth.native ?? null;
 }
@@ -187,6 +197,7 @@ export async function readSessionMenuAccountUsage(
   session: RemoteSession,
   reader: Reader,
   accountProvider?: OpenAiAccountProvider,
+  modelLabel?: string | null,
 ): Promise<SessionMenuAccountUsage> {
   if (session.remoteHostId?.trim()) return empty("unavailable");
   // The host projects runtime-effective selection onto providerId. Missing
@@ -203,10 +214,33 @@ export async function readSessionMenuAccountUsage(
       : await reader.getPluginEngineUsage?.(key, session.id);
     if (!usage) return result;
     result.updatedAt = usage.updatedAt;
-    result.windows = (usage.windows ?? []).map((row, index) => ({
-      id: String(index), minutes: row.windowMinutes ?? null, modelLabel: row.label, remainingPercent: row.remainingPercent,
-      resetsAt: row.resetsAt ? row.resetsAt / 1000 : null,
-    }));
+    const selected = selectPluginWindowsForModel(
+      usage.windows,
+      { id: session.model, displayName: modelLabel },
+      Date.now(),
+      { strictModelMatch: false, includeExpired: true },
+    );
+    result.windows = selected.windows.map((row, index) => {
+      const minutes = effectivePluginWindowMinutes(row);
+      const resetsAt =
+        typeof row.resetsAt === "number" && Number.isFinite(row.resetsAt) && row.resetsAt > 0
+          ? row.resetsAt / 1000
+          : null;
+      const parsed = parsePluginQuotaWindowLabel(row.label);
+      const hasPeriod = resetsAt !== null || minutes !== null;
+      const windowModelLabel = !hasPeriod
+        ? (parsed.groupName ?? row.label)
+        : !selected.matchedModel && !selected.singleGroup && parsed.groupName
+          ? parsed.groupName
+          : undefined;
+      return {
+        id: String(index),
+        minutes,
+        ...(windowModelLabel ? { modelLabel: windowModelLabel } : {}),
+        remainingPercent: row.remainingPercent,
+        resetsAt,
+      };
+    });
     result.amounts = (usage.balances ?? []).map(row => ({
       id: "balance", currency: row.currency, amount: Number(row.amount),
     }));
@@ -251,7 +285,12 @@ export async function readSessionMenuAccountUsage(
     return result;
   }
   return empty(
-    provider && !accountFamily(provider, accountProvider) ? "api" : "unavailable",
+    provider &&
+      !isMobileSourceRouteProviderId(provider) &&
+      !(accountProvider?.id === provider && accountProvider.subscriptionPool) &&
+      !accountFamily(provider, accountProvider)
+      ? "api"
+      : "unavailable",
   );
 }
 

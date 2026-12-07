@@ -4,6 +4,9 @@ import { Image, StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
 import { useAnimationVisibilityBridge } from '@/hooks/useLoopingAnimation';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
+import { nativeWallpaperHeader } from './nativeWallpaperHeader';
+import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useTheme } from '@/theme';
 import { navigationChrome, spacing } from '@/theme/tokens';
 import { homeMenuArtworkSize, homeMenuIcon } from './homeMenuIcon';
@@ -20,11 +23,12 @@ export function centeredHomeTitleWidth(barWidth: number, trailingItems: number):
 
 /**
  * Shared iOS home chrome. Callers own title content and business actions, not bar geometry.
- * The bar's blur is drawn once by the home route, behind the bar.
+ * With visible app artwork UIKit owns the material; otherwise the route draws its feathered blur.
  */
 export const HomeStackHeader = memo(function HomeStackHeader({
   title,
   menuA11y,
+  menuAvatar,
   menuTestID,
   onOpenMenu,
   keepMenuTopLeft = false,
@@ -33,6 +37,7 @@ export const HomeStackHeader = memo(function HomeStackHeader({
 }: {
   title: ReactNode;
   menuA11y: string;
+  menuAvatar?: { artwork: ReactNode; value: string };
   menuTestID: string;
   onOpenMenu(): void;
   keepMenuTopLeft?: boolean;
@@ -41,7 +46,8 @@ export const HomeStackHeader = memo(function HomeStackHeader({
   /** Route-owned native toolbars; keep items inside their Stack.Toolbar container. */
   children?: ReactNode;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const readingSurface = useWallpaperReadingSurface(useWallpaper('app'));
   const menuRef = useRef<ViewInstance>(null);
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (settle.current) clearTimeout(settle.current); }, []);
@@ -54,20 +60,20 @@ export const HomeStackHeader = memo(function HomeStackHeader({
     }, MENU_SETTLE_MS);
   } : undefined;
   const visibleTitle = useAnimationVisibilityBridge(title);
+  const visibleAvatar = useAnimationVisibilityBridge(menuAvatar?.artwork);
   return <>
     <Stack.Screen options={{
       headerBackVisible: false, headerShadowVisible: false, headerShown: true,
-      headerStyle: { backgroundColor: 'transparent' }, headerTintColor: colors.textPrimary,
-      headerTransparent: true, headerTitleAlign: 'center', headerTitle: () => visibleTitle,
+      ...nativeWallpaperHeader(readingSurface, mode), headerTintColor: colors.textPrimary,
+      headerTitleAlign: 'center', headerTitle: () => visibleTitle,
     }} />
-    <Stack.Header style={{ backgroundColor: 'transparent', color: colors.textPrimary, shadowColor: 'transparent' }} />
     <Stack.Toolbar placement="left">
-      {keepMenuTopLeft ? (
-        // Duo keeps the menu at top left, inside the native bar's hit surface.
+      {menuAvatar || keepMenuTopLeft ? (
         <Stack.Toolbar.View hidesSharedBackground>
           <View ref={menuRef} onLayout={measureMenu} style={styles.menu}>
-            <HomeHeaderGlassButton accessibilityLabel={menuA11y} onPress={onOpenMenu} testID={menuTestID} artworkSize={homeMenuArtworkSize}>
-              <Image source={homeMenuIcon} tintColor={colors.textPrimary} style={styles.artwork} />
+            <HomeHeaderGlassButton accessibilityLabel={menuA11y} accessibilityValue={menuAvatar?.value}
+              onPress={onOpenMenu} testID={menuTestID} artworkSize={menuAvatar ? navigationChrome.target : homeMenuArtworkSize}>
+              {menuAvatar ? visibleAvatar : <Image source={homeMenuIcon} tintColor={colors.textPrimary} style={styles.artwork} />}
             </HomeHeaderGlassButton>
           </View>
         </Stack.Toolbar.View>

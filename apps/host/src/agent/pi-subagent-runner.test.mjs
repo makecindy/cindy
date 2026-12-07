@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 function fixtureRunnerEnv(root) {
   const env = { PATH: process.env.PATH ?? '', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home') };
+  if (process.env.TSX_DISABLE_CACHE !== undefined) env.TSX_DISABLE_CACHE = process.env.TSX_DISABLE_CACHE;
   if (process.platform === 'win32') {
     // Production passes Pi's full spawnEnv as durableSpawnEnv. Windows system
     // programs therefore have these directories; isolate them outside HOME here.
@@ -57,13 +58,17 @@ function stageRun(root, runId) {
   const runDir = path.join(root, 'runs', runId);
   fs.mkdirSync(runDir, { recursive: true });
   const status = path.join(root, 'status.json');
+  const stagedStatus = `${status}.tmp`;
   // The fixture runner records what it sees, then stays alive until stopped.
   fs.writeFileSync(path.join(runDir, 'runner.cjs'), `
 const fs = require('node:fs');
-fs.writeFileSync(${JSON.stringify(status)}, JSON.stringify({
+fs.writeFileSync(${JSON.stringify(stagedStatus)}, JSON.stringify({
   connected: process.connected, send: typeof process.send, argv: process.argv.slice(1),
   home: process.env.HOME, parentOnly: process.env.CINDY_TEST_PARENT_ONLY ?? null,
+  tsxDisableCache: process.env.TSX_DISABLE_CACHE ?? null,
 }));
+// Publish only complete JSON: the parent waits for status.json to appear.
+fs.renameSync(${JSON.stringify(stagedStatus)}, ${JSON.stringify(status)});
 setInterval(() => {}, 1000);
 `);
   fs.writeFileSync(path.join(runDir, 'config.json'), '{}');
@@ -95,8 +100,16 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
       fs.mkdirSync(controlHome, { recursive: true });
       // Measure Windows known-folder creation with the same isolated environment,
       // without running Node, tsx, or our runner in the control home.
-      const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$null'], {
-        cwd: controlRoot, env: fixtureRunnerEnv(controlRoot), windowsHide: true, encoding: 'utf8', timeout: 5_000,
+      // This is a filesystem control, not the watchdog's best-effort 5 s probe:
+      // eight isolated cold starts on four CPUs take 8-9 s. Await completion without
+      // blocking the test loop; 30 s bounds a stuck shell while retaining the sample.
+      const result = await new Promise(resolve => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$null'], {
+          cwd: controlRoot, env: fixtureRunnerEnv(controlRoot), windowsHide: true, encoding: 'utf8', timeout: 30_000,
+        }, (error, stdout, stderr) => resolve({
+          error: error ?? undefined, status: error ? error.code : 0,
+          signal: error?.signal ?? null, stdout, stderr,
+        }));
       });
       controlRun = { status: result.status, signal: result.signal,
         error: result.error ? { code: result.error.code, message: result.error.message } : null,
@@ -124,6 +137,7 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
     // Only the request's environment reaches the child.
     assert.equal(seen.home, request.env.HOME);
     assert.equal(seen.parentOnly, null);
+    assert.equal(seen.tsxDisableCache, process.env.TSX_DISABLE_CACHE ?? null);
     const pid = runner.pid;
     assert.ok(pid && alive(pid));
     const exited = new Promise(resolve => runner.once('exit', (code, signal) => resolve({ code, signal })));

@@ -18,10 +18,46 @@ function fixture() {
     if (route.startsWith('/changes?')) return batch;
     return [message('2'), message('1')];
   });
-  const open = () => createChatHistory({ api: api as <T>(route: string) => Promise<T>, store, current: () => live, newGeneration: () => String(++generation) });
+  const open = (readerId?: string) => createChatHistory({ api: api as <T>(route: string) => Promise<T>, store, current: () => live, newGeneration: () => String(++generation), readerId });
   const page = new URLSearchParams('limit=100&before=5');
   return { disk, store, api, open, message, page, setBatch: (value: ChatHistoryBatch) => { batch = value; }, leave: () => { live = false; } };
 }
+
+// Unit: an unrelated join used to discard the opened topic and its older pages.
+it('retains an open topic across a verified peer join and drops it on a reader membership change', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  const reader = { id: 'self', state: 'joined', accessRevision: 1 };
+  const snapshot = { room: { id: 'room' }, messages: [], members: [reader], cursor: '10' };
+  f.api.mockResolvedValueOnce(snapshot);
+  const initial = await cache.snapshot('room');
+  const page = new URLSearchParams('threadRootId=root&before=5');
+  const replies = await cache.page('room', page);
+  const members = [reader, { id: 'peer', state: 'joined' }];
+  f.api.mockResolvedValueOnce({ ...snapshot, members, cursor: '11' });
+  await cache.receive('room', { cursor: '11', changes: [{ type: 'membership.changed', entityId: 'peer' }] }, '10');
+  expect(cache.committedSnapshot('room')).toMatchObject({ members, cacheGeneration: initial.cacheGeneration });
+  f.api.mockClear();
+  expect(await cache.page('room', page)).toEqual(replies);
+  expect(f.api).not.toHaveBeenCalled();
+  await cache.receive('room', { cursor: '12', changes: [{ type: 'membership.changed', entityId: 'self' }] }, '11');
+  expect(cache.committedSnapshot('room')).toBeUndefined();
+});
+
+// Unit: rejecting receive() interrupts the shared push connection on a single room's HTTP failure.
+it('invalidates only the unverified room when its join snapshot is throttled', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  for (const id of ['room', 'other']) {
+    f.api.mockResolvedValueOnce({ room: { id }, cursor: '10', messages: [], members: [{ id: 'self', state: 'joined' }] });
+    await cache.snapshot(id);
+  }
+  f.api.mockRejectedValueOnce(new Error('RATE_LIMITED'));
+  await expect(cache.receive('room', { cursor: '11', changes: [{ type: 'membership.changed', entityId: 'peer' }] }, '10'))
+    .resolves.toBeUndefined();
+  expect(f.disk.has('room')).toBe(false);
+  expect(await cache.receive('other', { cursor: '11', changes: [] }, '10')).toBe('11');
+});
 
 // Unit tier, phone group-open latency: a store that rewrites the whole room per commit was
 // asked to commit after every step of one read (delta, metadata, page, each root lookup).
@@ -231,6 +267,73 @@ describe('durable chat history', () => {
     expect(await cache.snapshot('room')).toMatchObject({ reads: [{ read_seq: '10' }] });
   });
 
+  // Unit, #13325: in-order pushes exercise shifted cursors but miss a late row inside saved coverage.
+  it('retains late messages in exact and stitched history pages across restart', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const latest = new URLSearchParams('limit=3');
+    f.api.mockResolvedValueOnce({ room: { id: 'room' }, messages: [], cursor: '10' })
+      .mockResolvedValueOnce(['20', '18', '16'].map(id => f.message(id)));
+    await cache.page('room', latest);
+    for (const [index, id] of ['22', '24', '19', '26'].entries()) {
+      await cache.receive('room', { cursor: String(11 + index), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + index));
+    }
+    const reopened = f.open();
+    f.api.mockReset().mockResolvedValueOnce({ cursor: '14', changes: [] });
+    const read = async (query: string) => (await reopened.page('room', new URLSearchParams(query))).map(m => m.id);
+    expect(await read('limit=3')).toEqual(['26', '24', '22']);
+    expect(await read('limit=3&before=22')).toEqual(['20', '19', '18']);
+    expect(await read('limit=3&before=21')).toEqual(['20', '19', '18']);
+    expect(f.api).toHaveBeenCalledTimes(1); // Only the restart cursor check.
+  });
+
+  // Unit: newer pushes must leave a full unread page reusable in server (ascending) order.
+  it('reopens the unread page from cache after a new tail message and a late insert', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const query = new URLSearchParams('limit=3&after=200');
+    await cache.snapshot('room');
+    f.api.mockResolvedValueOnce(['201', '203', '204'].map(id => f.message(id)));
+    await cache.page('room', query);
+    f.api.mockClear();
+    for (const [i, id] of ['1200', '202'].entries()) {
+      await cache.receive('room', { cursor: String(11 + i), changes: [
+        { type: 'message.created', data: { message: f.message(id) } },
+      ] }, String(10 + i));
+    }
+    expect((await cache.page('room', query)).map(m => m.id)).toEqual(['201', '202', '203']);
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  it('inserts late replies only into matching bounded windows', async () => {
+    const f = fixture();
+    const cache = f.open();
+    await cache.snapshot('room');
+    const windows = [
+      ['before=20', []],
+      ['before=20&threadRootId=other', []],
+      ['before=19&all=true', []],
+      ['before=20&all=true&after=19', []],
+      ['before=20&threadRootId=topic', ['19']],
+      ['before=20&all=true', ['19']],
+    ] as const;
+    for (const [key] of windows) {
+      f.api.mockResolvedValueOnce([]);
+      await cache.page('room', new URLSearchParams(key));
+    }
+    f.api.mockClear();
+    for (const cursor of ['11', '12']) {
+      await cache.receive('room', { cursor, changes: [{ type: 'message.created',
+        data: { message: { ...f.message('19'), threadRootId: 'topic' } } }] }, String(Number(cursor) - 1));
+    }
+    for (const [key, expected] of windows) {
+      expect((await cache.page('room', new URLSearchParams(key))).map(m => m.id)).toEqual(expected);
+    }
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
   it('stitches known ranges when a new message shifts all older pagination boundaries', async () => {
     const f = fixture(); const cache = f.open();
     let newest = 6;
@@ -431,5 +534,114 @@ describe('durable chat history', () => {
     f.api.mockImplementationOnce(async () => { f.leave(); return { room: { id: 'room' }, messages: [], cursor: '20' }; });
     await expect(cache.snapshot('room')).rejects.toThrow('OWNER_CHANGED');
     expect(f.disk.has('room')).toBe(false);
+  });
+
+  // Unit, PR #15099 Codex P2 (track historical edits and deleted roots without firing on in-window top-level edits):
+  // Existing ChatHistory tests did not verify historicalMutationCursor / deletedRootIds after save() drops out-of-window bodies.
+  // Minimal input: in-window edit (no cursor bump) -> out-of-window edit (cursor advances) -> out-of-window root delete (deletedRootIds + cursor).
+  it('tracks out-of-window edits and deleted roots while ignoring in-window streaming edits', async () => {
+    const f = fixture(); const cache = f.open();
+    const initial = await cache.snapshot('room');
+    expect(initial.historicalMutationCursor).toBeUndefined();
+    expect(initial.deletedRootIds).toBeUndefined();
+
+    // In-window message.updated (e.g. bot streaming process card in snapshot) must NOT bump historicalMutationCursor.
+    const inWindowId = initial.messages[0]!.id;
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(inWindowId, 2) } }] }, '10');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBeUndefined();
+
+    // Out-of-window message.updated advances historicalMutationCursor even though save() drops its body.
+    await cache.receive('room', { cursor: '12', changes: [{ type: 'message.updated', data: { message: { id: 'hist-root', seq: '1', revision: 2, threadRootId: null } } }] }, '11');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBe('12');
+
+    // Out-of-window root deletion records deletedRootIds and advances historicalMutationCursor.
+    await cache.receive('room', { cursor: '13', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-root', seq: '1', revision: 3, deleted: true, threadRootId: null } } }] }, '12');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '13',
+      deletedRootIds: ['hist-root'],
+    });
+
+    // Reply deletion advances historicalTailCursor (revalidating retained older pages) without adding to deletedRootIds.
+    await cache.receive('room', { cursor: '14', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-reply', seq: '2', revision: 2, deleted: true, threadRootId: 'root-older' } } }] }, '13');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '14',
+      historicalTailCursor: '14',
+      deletedRootIds: ['hist-root'],
+    });
+
+    // A thread reply creation followed by 100 main-chat messages evicts the reply from snapshot, yet historicalMutationCursor survives.
+    const burst = [
+      { type: 'message.created', data: { message: { id: 'evicted-reply', seq: '15', threadRootId: 'root-older' } } },
+      ...Array.from({ length: 100 }, (_, i) => ({
+        type: 'message.created',
+        data: { message: { id: `main-${i}`, seq: String(16 + i), threadRootId: null } },
+      })),
+    ];
+    await cache.receive('room', { cursor: '115', changes: burst }, '14');
+    const afterBurst = cache.committedSnapshot('room');
+    expect(afterBurst?.messages.some(m => m.id === 'evicted-reply')).toBe(false);
+    expect(afterBurst?.historicalMutationCursor).toBe('115');
+    expect(afterBurst?.historicalTailCursor).toBe('14');
+
+    // A reply may still be in the live window even when its topic is on a retained server page.
+    const reply = { id: 'recent-reply', seq: '116', threadRootId: 'root-older', revision: 1 };
+    await cache.receive('room', { cursor: '116', changes: [{ type: 'message.created', data: { message: reply } }] }, '115');
+    expect(cache.committedSnapshot('room')?.messages).toContainEqual(reply);
+    await cache.receive('room', {
+      cursor: '117', changes: [{ type: 'message.updated', data: { message: { ...reply, revision: 2 } } }],
+    }, '116');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '117',
+      historicalTailCursor: '117',
+    });
+  });
+
+  // Unit, PR #15099 Codex P2: a root and its reply are in the snapshot without reply-count aggregates.
+  // Editing the root must invalidate retained thread pages even if its latest reply is unchanged.
+  it('invalidates retained thread pages after editing a root with a live reply in the snapshot', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const root = f.message('8');
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    f.api.mockResolvedValueOnce({ room: { id: 'room', kind: 'group' }, messages: [reply, root], cursor: '10' });
+    await cache.snapshot('room');
+
+    await cache.receive('room', {
+      cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(root.id, 2) } }],
+    }, '10');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '11',
+      historicalTailCursor: '11',
+    });
+  });
+
+  it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
+    const f = fixture();
+    let gen = 0;
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => String(++gen),
+      maxCatchUpPages: 4,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+    let cursor = 10;
+    f.api.mockImplementation(async (route: string) => {
+      if (route.startsWith('/changes?')) {
+        cursor += 1;
+        return { cursor: String(cursor), changes: [], hasMore: true };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { room: { id: 'room', kind: 'group' }, messages: [f.message('999')], cursor: '999' };
+      }
+      return [];
+    });
+    cache.reconnect();
+    const snap = await cache.snapshot('room');
+    expect(f.api.mock.calls.filter(([route]) => route.startsWith('/changes?'))).toHaveLength(4);
+    expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
+    expect(snap.cursor).toBe('999');
   });
 });

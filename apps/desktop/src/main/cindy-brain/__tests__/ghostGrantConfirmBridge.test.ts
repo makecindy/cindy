@@ -49,6 +49,7 @@ describe('GhostGrantConfirmBridge', () => {
       sessionId: 'sess-1',
       request: {
         kind: 'ghost_grant_confirm',
+        remoteConfirmSupported: true,
         ghostId: 'xd-mivo',
         ghostName: 'XD Mivo',
         lane: 'attachments',
@@ -56,7 +57,7 @@ describe('GhostGrantConfirmBridge', () => {
       },
     });
     expect((payload as { request: { requestId: string } }).request.requestId).toMatch(
-      /^desktop-confirm-source-/,
+      /^ghost-grant-/,
     );
     expect(bridge.pendingSnapshots('other-session')).toEqual([]);
     expect(bridge.pendingSnapshots('sess-1')).toEqual([

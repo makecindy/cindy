@@ -69,7 +69,7 @@ it('recovers a failed group read and saves against its target from the member pa
     connected: true, checks: [{ agent: 'codex' }] };
   const subscription: OpenAiGroupAccount = { id: 'openai', name: 'Fixture subscription', kind: 'subscription', included: true, connected: true };
   const detail: OpenAiGroupAccountDetail = { accounts: [key], group: { providerId: 'openai', members: [subscription, key],
-    config: { strategy: 'least', autoSwitch: true, members: [{ key: 'local', kind: 'local', agentDeviceId: null,
+    config: { strategy: 'expiring', autoSwitch: true, members: [{ key: 'local', kind: 'local', agentDeviceId: null,
       providerId: 'openai', weight: 1, limit: 4, paused: false }], localAccountIds: [key.id] } } };
   const command = vi.fn(async (input: { action: string }) => input.action === 'account-detail' ? detail : detail.group?.config);
   command.mockRejectedValueOnce(new Error('fixture read failed'));
@@ -81,8 +81,43 @@ it('recovers a failed group read and saves against its target from the member pa
   fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
   expect(await screen.findAllByTestId('openai-group-account')).toHaveLength(2);
   expect(screen.queryByRole('alert')).toBeNull();
-  fireEvent.click(screen.getByRole('radio', { name: 'providerGroup.strategy.weight' }));
+  // 这几个账号怎么分就在这一页设置(2026-11-28 用户裁决，取代 11-26 的「只在智能路由里改」)。
+  expect(screen.getByTestId('route-strategy-control')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' })).toBeTruthy();
+  // 每个账号的开关仍在这里，保存到目标组。
+  fireEvent.click(screen.getByRole('switch', { name: 'providerGroup.member.assignAria Fixture key' }));
   await waitFor(() => expect(command).toHaveBeenCalledWith({
-    action: 'account-allocation', providerId: 'openai', expectedConfig: detail.group?.config, edit: { strategy: 'weight' },
+    action: 'account-allocation', providerId: 'openai', expectedConfig: detail.group?.config, edit: { accountId: key.id, paused: true },
+  }));
+});
+
+// Unit through the real component and its IPC boundary.
+// 2026-11-28 用户裁决：混合组里几个账号怎么分、谁先谁后都在这一页设置(原来选法与「按顺序」时的先后只能在智能路由里改)；
+// 先后用每行最左边的手柄(键盘聚焦后按方向键挪一格)，不再有上下箭头。两样都走账号分配命令，不经整份组配置保存，
+// 免得覆盖账号分配里存的先后与权重。
+// 失效后果：这一页改不了选法或先后；或保存时带上过期的整份配置。最小输入：一个混合组(订阅 + 一个 API key)，选法为「自动」。
+it('sets the strategy and the order of a mixed group from this page through the account allocation', async () => {
+  const key: OpenAiGroupAccount = { id: 'fixture-key', name: 'Fixture key', kind: 'apiKey', included: true, connected: true };
+  const subscription: OpenAiGroupAccount = { id: 'openai', name: 'Fixture subscription', kind: 'subscription', included: true, connected: true };
+  const config = { strategy: 'expiring' as const, autoSwitch: true, members: [{ key: 'local', kind: 'local' as const, agentDeviceId: null,
+    providerId: 'openai', weight: 1, limit: 4, paused: false }], localAccountIds: [key.id] };
+  const detail: OpenAiGroupAccountDetail = { accounts: [key], group: { providerId: 'openai', members: [subscription, key], config } };
+  const command = vi.fn(async (input: { action: string }) => input.action === 'account-detail' ? detail : config);
+  Object.assign(window, { electronAPI: { providerGroup: { command }, subscriptionAccounts: { command: async () => ({ accounts: [] }) } } });
+  Element.prototype.scrollIntoView ??= () => undefined;
+  render(<Group providerId="openai" />);
+  expect(await screen.findAllByTestId('openai-group-account')).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: 'modelGroups.settings.moveUp' })).toBeNull();
+
+  await act(async () => { fireEvent.keyDown(screen.getAllByRole('button', { name: /settings\.providers\.order\.handle/ })[0]!, { key: 'ArrowDown' }); });
+  expect(command).toHaveBeenCalledWith({
+    action: 'account-allocation', providerId: 'openai', expectedConfig: config, edit: { order: [key.id, 'openai'] },
+  });
+
+  await waitFor(() => expect(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' })).toHaveProperty('disabled', false));
+  fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.strategy.order.title' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({
+    action: 'account-allocation', providerId: 'openai', expectedConfig: config, edit: { strategy: 'order' },
   }));
 });

@@ -38,7 +38,10 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => liveRunning,
   },
 }));
-vi.mock('@/lib/sessionsBus', () => ({ emitRefresh: vi.fn() }));
+vi.mock('@/lib/sessionsBus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/sessionsBus')>()),
+  emitRefresh: vi.fn(),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 
 const worktreeRemovalPreview = vi.fn();
@@ -187,7 +190,7 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('eligible')?.status).toBe('active');
     expect(view.writes.get('eligible')?.pinnedAt).toBe('2026-10-27');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
@@ -329,7 +332,7 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('first')?.status).toBe('archived');
     expect(view.writes.get('eligible')?.status).toBe('active');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
@@ -466,7 +469,7 @@ describe('session group bulk lifecycle', () => {
       } else {
         expect(description).not.toContain('dirtyWorktreeWarning');
       }
-      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible');
+      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible', undefined, { onlyIfIdle: true });
       expect(makerChatStore.purgeSession).toHaveBeenCalledExactlyOnceWith('eligible');
       expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
     },
@@ -581,6 +584,32 @@ describe('session group bulk lifecycle', () => {
     expect(view.options.confirmDialog.mock.calls[0][0].description).toContain('descriptionWithSkip');
     expect(apply.mock.calls).toEqual(confirmed ? [['same']] : []);
     expect(sessionService.setStatus).not.toHaveBeenCalled();
+    expect(view.options.patchLocal).not.toHaveBeenCalled();
+  });
+
+  it.each(['attached', 'unavailable'] as const)('skips a local project member with %s Host binding state', async state => {
+    const projectTask = session('project', { workspaceKind: 'project', workingDir: '/repo' });
+    const project = {
+      scope: 'local', displayName: 'repo', workingDir: '/repo', remoteHostId: null,
+      projectKey: projectIdentityKeyForSession(projectTask), sessions: [projectTask],
+    } as ProjectNode;
+    const view = mount([projectTask]);
+    const projectArchive = vi.fn(async (request: { operation: string }) => request.operation === 'preview' ? [
+      { id: 'attached-before-dialog', hasWorktree: true, blocked: null },
+      { id: 'project', hasWorktree: false, blocked: null },
+    ] : 'updated');
+    Object.assign(window.electronAPI, { hostClientMode: true, localDb: { sessions: { projectArchive } } });
+    resolveSession.mockImplementation(async id => ({ attached: id === 'attached-before-dialog' }));
+    view.options.confirmDialog.mockImplementation(async () => {
+      if (state === 'attached') resolveSession.mockResolvedValue({ attached: true });
+      else resolveSession.mockRejectedValue(new Error('Host disconnected'));
+      return true;
+    });
+    await act(async () => { await view.result.current({ kind: 'project', project }); });
+    expect(view.options.confirmDialog).toHaveBeenCalledOnce();
+    expect(view.options.confirmDialog.mock.calls[0][0].description).toContain('skipAttached');
+    expect(resolveSession.mock.calls).toEqual([['attached-before-dialog'], ['project'], ['project']]);
+    expect(projectArchive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operation: 'preview' }));
     expect(view.options.patchLocal).not.toHaveBeenCalled();
   });
 

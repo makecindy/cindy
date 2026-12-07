@@ -1,5 +1,12 @@
-import { piEditReplacements } from './toolUseDescriptor.js';
+import { base64DecodedByteLength, isLooseBase64Chars, parseBase64DataUrl } from './dataUrl.js';
+import {
+  describeToolUse,
+  formatCollabTargetsSummary,
+  piEditReplacements,
+  truncateToolText,
+} from './toolUseDescriptor.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { projectToolResultPresentation } from './toolResultCompaction.js';
 
 export type PayloadKind = 'text' | 'diff' | 'media' | 'mermaid' | 'file';
 
@@ -211,6 +218,15 @@ export function buildDiffPayload<Diff extends PayloadToolDiffLike>(
 }
 
 export function formatPayloadToolUseSummary(toolName: string, input: unknown): string {
+  if (toolName.startsWith('collab:')) {
+    const descriptor = describeToolUse(toolName, input);
+    if (descriptor.kind === 'collab') {
+      if (descriptor.prompt) return truncateToolText(descriptor.prompt, 120);
+      const targets = formatCollabTargetsSummary(descriptor.targets, descriptor.targetCount, 4);
+      if (targets) return targets;
+      return '';
+    }
+  }
   const inp = readPayloadRecord(input);
   if (!inp) return `${toolName}()`;
   const keyParamMap: Record<string, string[]> = {
@@ -438,9 +454,7 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
 /** Only unwrap the documented ghost_call envelope, never arbitrary nested tool data. */
 export function parseToolResultPayload(text: string): Record<string, unknown> | null {
   const outer = parsePayloadJsonObject(text);
-  if (!outer) return null;
-  const inner = outer.ok === true ? readPayloadRecord(outer.result) : null;
-  return inner ? { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) } : outer;
+  return outer ? projectToolResultPresentation(outer) : null;
 }
 
 export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' | null {
@@ -458,6 +472,12 @@ export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' 
 
 /** Portable read-only card references; the Host resolves their content in the owning task. */
 export function extractPayloadToolCardIds(text: string): string[] {
+  if (
+    !text ||
+    (!text.includes('xdt_card_id') && !text.includes('xdt_anchor_card_id') && !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (!parsed) return [];
   return [...new Set([parsed.xdt_card_id, parsed.xdt_anchor_card_id]
@@ -608,6 +628,16 @@ function* quotedSourceRanges(text: string): Generator<{ start: number; end: numb
 
 /** Existing 3D attachments and managed file references retain a usable file entry on Mobile. */
 export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
+  if (
+    !text ||
+    (!text.includes('xdt-file:') &&
+      !text.includes('cindy-media:') &&
+      !text.includes('_xdt_model_files') &&
+      !text.includes('xdt_media_produced') &&
+      !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (parsed?._xdt_render_image === false) return [];
   const files: PayloadToolFile[] = [];
@@ -1001,12 +1031,12 @@ function formatMediaPayloadDisplayText(
 }
 
 function describeDataImageUrl(url: string): { mimeLabel: string; sizeLabel: string } | null {
-  const match = /^data:image\/([^;,]+)(?:;[^,]*)?,([a-zA-Z0-9+/=\s]+)$/.exec(url);
-  if (!match) return null;
-  const subtype = match[1]?.trim().toUpperCase() || 'IMAGE';
-  const encoded = (match[2] ?? '').replace(/\s/g, '');
-  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
-  const bytes = Math.max(0, Math.floor((encoded.length * 3) / 4) - padding);
+  const parsed = parseBase64DataUrl(url, /^data:image\/([^;,]+)(?:;[^,]*)?$/, {
+    allowLineTerminators: true,
+  });
+  if (!parsed || !isLooseBase64Chars(parsed.payload, { allowWhitespace: true })) return null;
+  const subtype = parsed.header[1]?.trim().toUpperCase() || 'IMAGE';
+  const bytes = base64DecodedByteLength(parsed.payload);
   return {
     mimeLabel: subtype,
     sizeLabel: formatPayloadByteSize(bytes),
@@ -1225,7 +1255,16 @@ function parsePayloadToolMediaActions(raw: unknown): ExtractedPayloadToolMediaAc
   return buttons.length > 0 ? { provider: 'mivo', jobId, buttons } : undefined;
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function parsePayloadJsonObject(value: string): Record<string, unknown> | null {
+  // Only a JSON object yields a record, and it starts with `{` after optional
+  // whitespace. Most tool output is plain text (shell, file reads); letting
+  // JSON.parse throw on each one costs ~10µs, paid per tool result whenever a
+  // transcript is projected (ask-user context, mobile normalization).
+  const first = FIRST_NON_JSON_WHITESPACE.exec(value);
+  if (!first || value[first.index] !== '{') return null;
   try {
     return readPayloadRecord(JSON.parse(value));
   } catch {

@@ -25,13 +25,14 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
 import { SettingsSidebarNav } from './SettingsSidebarNav';
 import { buildPluginSettingsPages, buildPluginSettingsSearchDocuments, type PluginSettingsPage } from './pluginSettingsNavigation';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
-import { isLegacyAppearanceDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
+import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
 import type { SettingsSearchContext } from './settingsSearchTypes';
@@ -72,14 +73,13 @@ import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { getAgentIslandEnabled, getAgentIslandLiveActivity, getAgentIslandSoundSettings, isAgentIslandSupported, loadAgentIslandLiveActivitySupport, subscribeAgentIslandSettings } from '@/hooks/useAgentIslandSettings';
 import { useCloudInstanceAccess } from '@/features/cloud-settings/CloudInstanceAccess';
+import { useMenubarSetting } from '@/hooks/useMenubarSetting';
+import { hasCachedSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 
 // Keep General available with the route; load other sections only when opened.
 const VoiceInputSection = lazy(() => import('./VoiceInputSection').then(module => ({ default: module.VoiceInputSection })));
 const AppearanceSection = lazy(() => import('./AppearanceSection').then(module => ({ default: module.AppearanceSection })));
-const SubagentModelSection = lazy(() => import('./SubagentModelSection').then(module => ({ default: module.SubagentModelSection })));
-const AuxiliaryModelSection = lazy(() => import('./AuxiliaryModelSection').then(module => ({ default: module.AuxiliaryModelSection })));
 const ProvidersSection = lazy(() => import('./ProvidersSection').then(module => ({ default: module.ProvidersSection })));
-const ModelGroupsSection = lazy(() => import('./ModelGroupsSection').then(module => ({ default: module.ModelGroupsSection })));
 const McpServersSection = lazy(() => import('./McpServersSection').then(module => ({ default: module.McpServersSection })));
 const RemoteControlSection = lazy(() => import('./RemoteControlSection').then(module => ({ default: module.RemoteControlSection })));
 const LocalAgentSection = lazy(() => import('./LocalAgentSection').then(module => ({ default: module.LocalAgentSection })));
@@ -132,7 +132,6 @@ function SettingsViewContent() {
     (wallpaperId === 'custom' && isCustomWallpaperVideo(customWallpaperUrl));
   const voiceModelSelection = useVoiceInputModelSelection();
   const { status: speakerFilterStatus } = useVoiceSpeakerFilterStatus(
-    (window.electronAPI?.platform === 'darwin' || window.electronAPI?.platform === 'win32') &&
     Boolean(window.electronAPI?.voiceInput?.speakerFilter),
   );
   const voiceRefinementEnabled = useSyncExternalStore(subscribeVoiceSettings, getVoiceRefinementEnabled);
@@ -162,6 +161,7 @@ function SettingsViewContent() {
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
     subscribeToLastWorkingDir,
@@ -200,6 +200,8 @@ function SettingsViewContent() {
     if (raw === 'agent-island' && !isMac) return 'general';
     // legacy 深链:外观设置原在「通用」、回复动效原在「个性化」,旧 section 深链落到「外观」。
     if (isLegacyAppearanceDeepLink(raw, rawSection)) return 'appearance';
+    // legacy 深链:Subagent 模型与辅助模型原在「个性化」,现在在智能路由页。
+    if (isLegacyModelSettingsDeepLink(raw, rawSection)) return 'model-groups';
     return isSettingsTab(raw) ? raw : 'general';
   }, [canAccessBilling, canAccessUsage, isMac, rawSection, rawTab]);
   const previousTabRef = useRef(activeTab);
@@ -256,30 +258,61 @@ function SettingsViewContent() {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
   }, [activeTab, selectedPluginPage?.id]);
 
-  const handleSelectTab = useCallback(
+  const pendingTabRef = useRef<SettingsTab | null>(null);
+  useEffect(() => {
+    if (!isTabPending) pendingTabRef.current = null;
+  }, [isTabPending]);
+
+  const navigateToTab = useCallback(
     (tab: SettingsTab) => {
-      if (tab === activeTab && !piExtensionsPanelOpen && !isTabPending && !searchParams.has('plugin')) return;
+      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !searchParams.has('plugin');
+      if (staysOnTab && !isTabPending) return;
       const next = new URLSearchParams(searchParams);
-      next.delete('openPanel');
-      next.delete('ghost');
-      next.delete('panel');
-      next.delete('imGroup');
-      next.delete('section');
-      next.delete('plugin');
-      next.delete('pluginView');
-      // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
-      // 作废,防再切回来被误消费。
-      next.delete('connect');
-      next.delete('wizard');
-      next.delete('intent');
-      if (tab === 'general') {
-        next.delete('tab');
-      } else {
-        next.set('tab', tab);
+      if (!staysOnTab) {
+        next.delete('openPanel');
+        next.delete('ghost');
+        next.delete('panel');
+        next.delete('imGroup');
+        next.delete('section');
+        next.delete('plugin');
+        next.delete('pluginView');
+        // providers 页深链参数(connect/wizard)与计费页深链参数(intent):切走 tab 即
+        // 作废,防再切回来被误消费。
+        next.delete('connect');
+        next.delete('wizard');
+        next.delete('intent');
+        next.delete('route');
+        if (tab === 'general') {
+          next.delete('tab');
+        } else {
+          next.set('tab', tab);
+        }
       }
+      pendingTabRef.current = tab;
       startTransition(() => setSearchParams(next, { replace: true }));
     },
     [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+  );
+
+  const handleSelectSidebarTab = useCallback(
+    (tab: SettingsTab) => {
+      // 左侧「供应商」同时承载智能路由(tab=model-groups)与各供应商(tab=providers)：
+      // 已在（或正切向）智能路由时再次点左侧「供应商」保持留在智能路由，不切回首个供应商；
+      // 从其它设置页进入且智能路由已有缓存时直达智能路由，免去先落首个供应商再跳。
+      const onSmartRouting =
+        activeTab === 'model-groups' || (isTabPending && pendingTabRef.current === 'model-groups');
+      const targetTab: SettingsTab =
+        tab === 'providers' && (onSmartRouting || (activeTab !== 'providers' && hasCachedSmartRoutes()))
+          ? 'model-groups'
+          : tab;
+      navigateToTab(targetTab);
+    },
+    [activeTab, isTabPending, navigateToTab],
+  );
+
+  const handleProviderRoutingChange = useCallback(
+    (next: boolean) => navigateToTab(next ? 'model-groups' : 'providers'),
+    [navigateToTab],
   );
 
   const selectPluginPage = useCallback((page: PluginSettingsPage, sectionId?: string) => {
@@ -296,7 +329,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -359,8 +392,12 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
+    hostClientMode: window.electronAPI?.hostClientMode,
+    linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
+    voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -377,7 +414,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
@@ -409,9 +446,9 @@ function SettingsViewContent() {
             requestedQuery={searchParams.get('query') ?? ''}
             tabIds={visibleTabIds}
             searchContext={searchContext}
-            activeTab={activeTab}
+            activeTab={activeTab === 'model-groups' ? 'providers' : activeTab}
             activePanelId={piExtensionsPanelOpen ? piPanelId : undefined}
-            onSelectTab={handleSelectTab}
+            onSelectTab={handleSelectSidebarTab}
             onSelectSearchResult={handleSelectSearchResult}
             pluginPages={pluginPages}
             pluginSearchDocuments={pluginSearchDocuments}
@@ -437,7 +474,7 @@ function SettingsViewContent() {
             // providers 与 import / ghosts 同属「内部自己滚」:模型列表要贴着窗口底,
             // 外层再滚一层会让卡片高度只能靠猜(原先卡片写 calc(100vh-14rem),
             // 扣除量与真实 chrome 不符时下方就空出一条 —— 正是 pb-32 那 128px)。
-            activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers'
+            activeTab === 'import' || activeTab === 'ghosts' && !selectedPluginFields || activeTab === 'providers' || activeTab === 'model-groups'
               ? 'overflow-hidden'
               : 'overflow-y-auto',
           )}
@@ -446,10 +483,14 @@ function SettingsViewContent() {
           {/* Keep the boundary outside the keyed panel: replacing it on each tab
               forces a fresh fallback and React delays revealing even cached-fast loads. */}
           <div
-            key={`${activeTab}:${selectedPluginPage?.id ?? 'root'}`}
+            // 「智能路由」是模型供应商页里的一栏(tab=model-groups)：两者之间切换不换面板，否则整页重新挂载——
+            // 供应商列表重新加载闪一下，刚点的那一项也丢了，落回第一个供应商(2026-11-26 用户反馈)。
+            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? 'root'}`}
             className={cn(
               settingsPanelClass,
-              activeTab === 'import' || activeTab === 'ghosts' || activeTab === 'providers'
+              // 模型供应商页的内容比别的设置页多（供应商、账号用量、模型列表），放宽到 1200px（2026-11-24 用户裁决）。
+              (activeTab === 'providers' || activeTab === 'model-groups') && 'max-w-[1200px]',
+              activeTab === 'import' || activeTab === 'ghosts' || activeTab === 'providers' || activeTab === 'model-groups'
                 ? 'h-full min-h-0'
                 : 'pb-32',
               activeTab === 'ghosts' && 'max-w-none px-0',
@@ -603,6 +644,7 @@ function SettingsViewContent() {
                     key={`billing:${dataOwnerId ?? 'none'}`}
                     accountId={dataOwnerId}
                     accountName={user?.name ?? null}
+                    accountEmail={user?.email ?? null}
                   />
                 </section>
               </div>
@@ -649,14 +691,7 @@ function SettingsViewContent() {
                   <section id={personalizationSettings.codexCompaction.targetId} aria-label={t(personalizationSettings.codexCompaction.titleKey)}>
                     <CompactionSection key={`codex-compaction:${mode}:${dataOwnerId ?? 'none'}`} />
                   </section>
-                  <section id={personalizationSettings.subagents.targetId} aria-label={t(personalizationSettings.subagents.titleKey)}>
-                    <SubagentModelSection key={`subagent-models:${mode}:${dataOwnerId ?? 'none'}`} />
-                  </section>
-                  <section id={personalizationDetailsSettings.auxiliaryModelsTitle.targetId} aria-label={t(personalizationSettings.auxiliaryModels.titleKey)}>
-                    <AuxiliaryModelSection
-                      key={`auxiliary-models:${mode}:${dataOwnerId ?? 'none'}`}
-                    />
-                  </section>
+                  {/* Subagent 模型与辅助模型在「模型供应商 → 智能路由」页里(ModelGroupsAutoRoutes)，不在这里重复。 */}
                   {/* RSB 默认终端 shell —— 改默认只影响新建 tab,已有 tab 不动 */}
                   <section id={personalizationDetailsSettings.terminalShellCardLabel.targetId} aria-label={t(personalizationSettings.terminalShell.titleKey)}>
                     <TerminalShellSection />
@@ -695,18 +730,15 @@ function SettingsViewContent() {
               >
                 {/* 应用级快捷键改绑; registry 见 shared/appShortcuts.ts。 */}
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
-                  <KeyboardShortcutsSection scrollRef={contentScrollRef} />
+                  <KeyboardShortcutsSection
+                    scrollRef={contentScrollRef}
+                    onSelectTab={(tab) => navigateToTab(tab)}
+                  />
                 </section>
               </div>
             )}
 
-            {activeTab === 'model-groups' && (
-              <div role="tabpanel" id="settings-panel-model-groups" aria-labelledby="settings-tab-model-groups">
-                <ModelGroupsSection scrollRef={contentScrollRef} />
-              </div>
-            )}
-
-            {activeTab === 'providers' && (
+            {(activeTab === 'providers' || activeTab === 'model-groups') && (
               <div
                 role="tabpanel"
                 id={providersSettings.modelCompaction.targetId}
@@ -717,7 +749,10 @@ function SettingsViewContent() {
                   className="flex h-full min-h-0 flex-col pb-[18px]"
                   aria-label={t(providersSettings.providers.sectionKey)}
                 >
-                  <ProvidersSection />
+                  <ProvidersSection
+                    routing={activeTab === 'model-groups'}
+                    onRoutingChange={handleProviderRoutingChange}
+                  />
                 </section>
               </div>
             )}
@@ -862,7 +897,7 @@ function SettingsViewContent() {
                 <button data-settings-search-action="Return from settings or close the extensions subpage"
                   type="button"
                   onClick={handleClosePiExtensions}
-                  className="mb-5 inline-flex h-8 items-center gap-2 rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="mb-5 inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
                 >
                   <ArrowLeft size={16} />
                   {t('settings.piPackages.backToGeneral')}

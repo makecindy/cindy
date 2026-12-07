@@ -18,7 +18,13 @@ import { ExternalLink } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
+import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import {
+  buildAutoUpdateWindowOptions,
+  deserializeAutoUpdateWindow,
+  serializeAutoUpdateWindow,
+} from '@/features/device-link/autoUpdateWindowOptions';
 import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -42,7 +48,7 @@ import {
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 
-type UpdatableAgentKind = 'claude-code' | 'codex';
+type AgentKind = 'claude-code' | 'codex' | 'pi';
 
 interface AgentVersionState {
   loading: boolean;
@@ -87,7 +93,7 @@ const DESKTOP_SOCIAL_LINKS = [
   },
 ] as const;
 
-function useAgentBinaryVersion(kind: UpdatableAgentKind): {
+function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
 } {
@@ -141,8 +147,6 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): {
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    // Local first so the version shows immediately even offline; the online
-    // comparison follows and only ever adds the update action.
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
@@ -157,13 +161,13 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): {
         },
       )
       .then(() => {
-        if (!cancelled) check();
+        if (!cancelled && checkOnMount) check();
       });
     return () => {
       cancelled = true;
       mounted.current = false;
     };
-  }, [kind, check]);
+  }, [kind, check, checkOnMount]);
 
   return { state, check };
 }
@@ -183,33 +187,41 @@ function renderVersion(state: AgentVersionState, t: (key: string) => string): st
 
 export function AgentVersionsRows() {
   const { t } = useTranslation();
-  const claudeCode = useAgentBinaryVersion('claude-code');
-  const codex = useAgentBinaryVersion('codex');
-
+  const hostClient = window.electronAPI.hostClientMode === true;
+  const hostLabel = (name: string) => t(aboutSettings.hostVersionLabel.titleKey, { name });
   return (
     <>
-      <SettingsBlock className="p-0">
-        <AgentVersionRow
-          kind="claude-code"
-          name="Claude Code"
-          label={t('settings.about.claudeCodeVersionLabel')}
-          state={claudeCode.state}
-          onCheck={claudeCode.check}
+      {hostClient && (
+        <InfoRow
+          id={aboutSettings.desktopClientVersionLabel.targetId}
+          label={t(aboutSettings.desktopClientVersionLabel.titleKey)}
+          value={window.electronAPI.appDisplayVersion}
+          title={window.electronAPI.appDisplayVersionDetail}
         />
-      </SettingsBlock>
-      <SettingsBlock className="p-0">
-        <AgentVersionRow
-          kind="codex"
-          name="Codex"
-          label={t('settings.about.codexVersionLabel')}
-          state={codex.state}
-          onCheck={codex.check}
-        />
-      </SettingsBlock>
-      <SettingsBlock className="p-0">
-        <PiKernelVersionRow />
-      </SettingsBlock>
+      )}
+      <HarnessVersionBlock kind="claude-code" name="Claude Code"
+        id={aboutSettings.hostVersionLabel.targetId}
+        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
+      <HarnessVersionBlock kind="codex" name="Codex"
+        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')} hostClient={hostClient} />
+      {hostClient ? (
+        <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
+      ) : (
+        <SettingsBlock className="p-0"><PiKernelVersionRow /></SettingsBlock>
+      )}
     </>
+  );
+}
+
+function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
+  kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
+}) {
+  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
+  return (
+    <SettingsBlock id={id} className="p-0">
+      <AgentVersionRow kind={kind} name={name} label={label}
+        state={state} onCheck={check} hostClient={hostClient} />
+    </SettingsBlock>
   );
 }
 
@@ -219,13 +231,15 @@ function AgentVersionRow({
   label,
   state,
   onCheck,
+  hostClient,
 }: {
-  kind: UpdatableAgentKind;
+  kind: AgentKind;
   /** Product name for actions and dialogs; `label` is the row label ("<name> version"). */
   name: string;
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
+  hostClient: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -266,6 +280,7 @@ function AgentVersionRow({
         : '';
 
   const handleUpdate = async () => {
+    if (hostClient || kind === 'pi') return;
     if (preparingRef.current || !canUpdate() || !currentVersion || !latestVersion) return;
     const targetVersion = stateRef.current.latestVersion;
     if (!targetVersion) return;
@@ -334,9 +349,10 @@ function AgentVersionRow({
       <HarnessVersionMenuItem
         label={t('settings.about.harnessUpdateButton', { name })}
         version={latestVersion}
-        disabled={!updateAvailable || state.checking || preparing}
+        disabled={hostClient || !updateAvailable || state.checking || preparing}
         onSelect={() => void handleUpdate()}
       />
+      {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
       <DropdownMenuSeparator />
       <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || preparing} onSelect={onCheck}>
         {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
@@ -359,7 +375,7 @@ export function AboutSection() {
     <AboutSectionView
       card={
         <>
-        {CURRENT_CINDY_REGION === 'cn' && (
+        {CURRENT_CINDY_REGION === 'cn' && !window.electronAPI.hostClientMode && (
           <InfoRow
             label={t(aboutSettings.appVersionLabel.titleKey)}
             value={window.electronAPI.appDisplayVersion}
@@ -558,14 +574,17 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
 export function AutoUpdateToggleRow() {
   const { t } = useTranslation();
   const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, reset } = useAutoUpdateSettings();
+  const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
-  if (isLinux) {
+  // Linux system .deb installs need a password, so only Cindy's user-directory
+  // installation gets the switch. Until main answers, show the title alone
+  // rather than flashing the wrong variant.
+  if (isLinux && state.unattendedInstallSupported !== true) {
     return (
       <SettingsRow
         title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
-        hint={t('settings.about.linuxUpdateDescription')}
+        hint={state.unattendedInstallSupported === false ? t('settings.about.linuxUpdateDescription') : undefined}
       />
     );
   }
@@ -586,6 +605,19 @@ export function AutoUpdateToggleRow() {
     }
   };
 
+  const handleWindowChange = async (value: string) => {
+    setSaving(true);
+    try {
+      const nextWindow = deserializeAutoUpdateWindow(value);
+      await setAutoUpdateWindow(nextWindow);
+      toast.success(t('settings.about.autoUpdateWindowSavedToast'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleReset = async () => {
     setSaving(true);
     try {
@@ -599,27 +631,56 @@ export function AutoUpdateToggleRow() {
   };
 
   const disabled = state.loading || saving;
+  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
   return (
-    <SettingsRow
-      title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
-      hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.isCustomized}
-            disabled={disabled}
-            onReset={handleReset}
-          />
-          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
-            checked={state.autoRelaunchOnIdle}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
-          />
-        </div>
-      }
-    />
+    <>
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
+        trailing={
+          <div className="flex shrink-0 items-center gap-2">
+            <DefaultOverrideControls
+              isCustomized={state.isCustomized}
+              disabled={disabled}
+              onReset={handleReset}
+            />
+            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+              checked={state.autoRelaunchOnIdle}
+              disabled={disabled}
+              onCheckedChange={handleToggle}
+              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+            />
+          </div>
+        }
+      />
+      {state.autoRelaunchOnIdle && (
+        <SettingsRow
+          title={
+            <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
+              {t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+            </span>
+          }
+          hint={
+            state.timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+              : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
+          }
+          trailing={
+            <Select
+              data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
+              label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              options={windowOptions}
+              onValueChange={handleWindowChange}
+              disabled={disabled}
+              size="compact"
+              width="sm"
+            />
+          }
+        />
+      )}
+    </>
   );
 }
 
@@ -872,11 +933,13 @@ export function CrashAutoUploadToggleView({
 }
 
 export function InfoRow({
+  id,
   label,
   value,
   title = value,
   dim = false,
 }: {
+  id?: string;
   label: string;
   value: string;
   title?: string;
@@ -885,6 +948,7 @@ export function InfoRow({
   // SettingsRow 的 title 是行名称,悬停说明挂在名称和值上
   return (
     <SettingsRow
+      id={id}
       title={<span title={title}>{label}</span>}
       trailing={
         <span

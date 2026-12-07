@@ -18,6 +18,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
+const agnesBase = 'https://apihub.agnes-ai.com/v1';
+// Keep the real selected URL through routing and normalization. Substitute only
+// the last HTTPS socket so the fixture cannot contact the external provider.
+vi.mock('node:https', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request(options: import('node:http').RequestOptions, callback: (res: IncomingMessage) => void) {
+    if (options.hostname !== 'apihub.agnes-ai.com') throw new Error('Unexpected HTTPS destination in loopback test');
+    return httpRequest({ ...options, protocol: 'http:', hostname: '127.0.0.1',
+      port: new URL(proxyUpstream.url).port, agent: false }, callback);
+  },
+}));
+const silentEncryptedRetry = vi.hoisted(() => ({ enabled: true }));
+
+vi.mock('../silent-encrypted-retry-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../silent-encrypted-retry-store.js')>(),
+  readSilentEncryptedRetrySettings: () => ({ enabled: silentEncryptedRetry.enabled }),
+}));
 
 // Proxy routing does not perform standby-share cloud mutations. Keep this
 // external writer outside the test process rather than booting the whole app.
@@ -56,10 +73,10 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         upstream: proxyUpstream.url,
         resolveOutboundProxy: () => null,
         resolveWebSocketUpstream: (ctx) => (opts.resolveWebSocketUpstream?.(ctx) ? proxyUpstream.url : null),
-        routingTransform: async (body, ctx) => ({
-          ...(await opts.routingTransform?.(body, ctx)),
-          upstreamOverride: proxyUpstream.url,
-        }),
+        routingTransform: async (body, ctx) => {
+          const decision = await opts.routingTransform?.(body, ctx);
+          return decision?.upstreamOverride === agnesBase ? decision : { ...decision, upstreamOverride: proxyUpstream.url };
+        },
       }),
   };
 });
@@ -339,6 +356,75 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
   };
   const rejected = "Invalid JSON data: tools[1].type: unknown variant `web_search`, expected one of `function`, `web_search_preview`, `mcp`";
 
+  // #15403, loopback integration: an actual custom Responses route must send an
+  // acceptable first request. The legacy retry cases below cannot detect this.
+  it.each([false, true])('completes Agnes search on the first outbound request (frozen=%s)', async frozen => {
+    const host = await import('../codex-proxy-host.desktop');
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { getActiveCatalog, setCustomProviders } = await import('../active-catalog.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { clearSessionProvider, setSessionProvider } = await import('../session-provider-store.js');
+    const model = 'agnes-3.0-flash';
+    const provider = buildUserProvider({ id: 'cprov-agnes-fixture', name: 'Fixture', runtimes: { codex: {
+      baseUrl: agnesBase, wireProtocol: 'openai-responses', supportsImageGeneration: frozen, models: [{ id: model, name: model }],
+    } } });
+    const history = [{ role: 'user', content: 'look up the fixture' }];
+    const sent: Record<string, unknown>[] = [];
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req));
+      sent.push(body);
+      const accepted = req.url === '/v1/responses' && body.tools[1]?.type === 'web_search_preview'
+        && (body.tool_choice?.type !== 'allowed_tools' || body.tool_choice.tools[0]?.type === 'web_search_preview');
+      res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(accepted ? { id: 'resp_ok', output: [] } : { error: { message: rejected } }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'synthetic-key');
+      const routes = deriveCodexCustomProviderRoutes(getActiveCatalog()).filter(r => r.providerId === provider.id);
+      if (frozen) expect(routes).toHaveLength(1);
+      registerComposed('session-search', 'thread-search', '');
+      setSessionProvider('session-search', provider.id);
+      if (frozen) await host.ensureCodexCustomContextProxyReady('agnes-frozen', 'env-key', routes);
+      else await ensureCodexProxyReady();
+      const url = frozen ? host.getCodexCustomContextProxyEndpoint('agnes-frozen') + '/_cindy/custom-provider/' + routes[0]!.routeId + '/responses'
+        : getCodexProxyEndpoint() + '/v1/responses';
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: history, model }) });
+      expect(await response.text()).toContain('resp_ok');
+      expect(response.status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ model, input: history, tools: [ordinaryTool, { ...search, type: 'web_search_preview' }],
+        tool_choice: { type: 'web_search_preview' } });
+      const plain = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ ...payload, input: 'hello', model, tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {} }] }) });
+      expect(await plain.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ input: 'hello', tool_choice: 'none', tools: [ordinaryTool, { ...search, filters: {}, type: 'web_search_preview' }] });
+      // A restricted declaration negotiates the dialect. Its allowlist must
+      // select the same tool on retry without widening the domain filter.
+      const restricted = { ...search, filters: { allowed_domains: ['example.org'] } };
+      const choice = { type: 'allowed_tools', mode: 'required', tools: [{ type: 'web_search' }] };
+      const negotiated = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-search' },
+        body: JSON.stringify({ model, input: history, tools: [ordinaryTool, restricted], tool_choice: choice }) });
+      expect(await negotiated.text()).toContain('resp_ok');
+      expect(sent).toHaveLength(4);
+      expect(sent[2]).toMatchObject({ input: history, tools: [ordinaryTool, restricted], tool_choice: choice });
+      expect(sent[3]).toMatchObject({ input: history, tools: [ordinaryTool, { ...restricted, type: 'web_search_preview' }],
+        tool_choice: { ...choice, tools: [{ type: 'web_search_preview' }] } });
+    } finally {
+      clearSessionProvider('session-search');
+      if (frozen) await host.releaseCodexCustomContextProxy('agnes-frozen');
+      setCustomProviderKeyReader(() => null);
+      setCustomProviders([]);
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it.each([
     ['legacy', 200, 2],
     ['modern', 200, 1],
@@ -381,4 +467,208 @@ describe('Codex Responses search dialect (Issue 8170)', () => {
       await new Promise<void>(resolve => upstream.close(() => resolve()));
     }
   });
+});
+
+// #9928: real host and loopback proxy. A WS rejection followed by a missing-ID
+// HTTP 404 must preserve the user's choice when the next error names ciphertext.
+it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted retry enabled=%s', async (enabled) => {
+  const error = {
+    type: 'error', status: 400,
+    error: {
+      code: 'unsupported_parameter', param: 'input',
+      message: 'This request does not support user-supplied input item IDs.',
+    },
+  };
+  const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null, summary: [] };
+  const sealed = { type: 'reasoning', id: 'rs_deepseek_sealed', encrypted_content: 'opaque-foreign', summary: [] };
+  const message = { type: 'message', role: 'user', content: [{ type: 'input_text', text: '继续' }] };
+  const invalidEncrypted = {
+    error: {
+      code: 'invalid_encrypted_content',
+      message: 'The encrypted content for item rs_deepseek_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+    },
+  };
+  const replay = { model: 'gpt-6.2-sol', store: false, input: [stale, sealed, message] };
+  const forwarded: unknown[] = [];
+  const upstream = createServer(async (req, res) => {
+    const { input } = JSON.parse(await readBody(req)) as { input: Array<{ id?: string }> };
+    forwarded.push(input);
+    const hasStale = input.some((item) => item.id === stale.id);
+    const hasSealed = input.some((item) => item.id === sealed.id);
+    res.writeHead(hasStale ? 404 : hasSealed ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(hasStale ? {
+      error: { message: "Item with id 'rs_deepseek' not found. Items are not persisted when `store` is set to false." },
+    } : hasSealed ? invalidEncrypted : { output: [] }));
+  });
+  const wsUpstream = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (req, socket, head) => wsUpstream.handleUpgrade(req, socket, head, (ws) => {
+    ws.once('message', () => ws.send(JSON.stringify(error)));
+  }));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const clients: WebSocket[] = [];
+  try {
+    silentEncryptedRetry.enabled = enabled;
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed('session-resume', 'thread-resume', 'PRODUCT_PROMPT');
+    const connect = () => {
+      const url = getCodexProxyEndpoint()!.replace(/^http/, 'ws') + '/v1/responses';
+      const client = new WebSocket(url, { headers: { 'thread-id': 'thread-resume' } });
+      clients.push(client);
+      return client;
+    };
+    const socket = connect();
+    await once(socket, 'open');
+    const rejection = once(socket, 'message');
+    socket.send(JSON.stringify(replay));
+    const [frame] = await rejection;
+    expect(JSON.parse(frame.toString())).toEqual(error);
+    const closed = once(socket, 'close');
+    expect(armCodexHttpRecovery({
+      sessionId: 'session-resume', threadId: 'thread-resume', message: 'Bad request',
+      additionalDetails: frame.toString(),
+    })).toBe('responses_input_item_ids_unsupported');
+    await closed;
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const retry = connect();
+      retry.once('open', () => reject(new Error('expected HTTP fallback')));
+      retry.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode); });
+      retry.once('error', reject);
+    });
+    expect(status).toBe(426);
+    const result = await postReplay(replay, 'thread-resume');
+    expect(result).toEqual(enabled
+      ? { status: 200, body: JSON.stringify({ output: [] }) }
+      : { status: 400, body: JSON.stringify(invalidEncrypted) });
+    expect(forwarded).toEqual(enabled
+      ? [[stale, sealed, message], [sealed, message], [message]]
+      : [[stale, sealed, message], [sealed, message]]);
+  } finally {
+    silentEncryptedRetry.enabled = true;
+    for (const client of clients) client.terminate();
+    unregister('session-resume');
+    await disposeCodexProxy();
+    wsUpstream.close();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and recovers unsupported_persisted_item_context via HTTP fallback', async () => {
+  const rustponsesError = {
+    type: 'error',
+    status: 400,
+    error: {
+      message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+      type: 'invalid_request_error',
+      param: 'previous_response_id',
+      code: 'unsupported_persisted_item_context',
+    },
+  };
+  const foreignNullReasoning = { type: 'reasoning', id: 'item_glm_1', summary: [{ type: 'summary_text', text: 'GLM thought' }], content: null, encrypted_content: null };
+  const foreignOmittedReasoning = { type: 'reasoning', id: 'item_glm_2', summary: [{ type: 'summary_text', text: 'GLM thought 2' }] };
+  const nativeReasoning = { type: 'reasoning', id: 'rs_openai_1', summary: [{ type: 'summary_text', text: 'OpenAI thought' }], encrypted_content: 'gAAA-openai' };
+  const userMessage = { type: 'message', role: 'user', content: [{ type: 'input_text', text: '继续' }] };
+  const compaction = { type: 'compaction', encrypted_content: 'compaction-blob' };
+  const fullReplay = {
+    type: 'response.create',
+    model: 'gpt-6.1-sol',
+    input: [foreignNullReasoning, foreignOmittedReasoning, nativeReasoning, compaction, userMessage],
+  };
+  const incrementalContinuation = {
+    type: 'response.create',
+    model: 'gpt-6.1-sol',
+    previous_response_id: 'resp_persisted_1',
+    input: [
+      foreignOmittedReasoning,
+      { type: 'custom_tool_call_output', call_id: 'call_1', output: 'ok' },
+    ],
+  };
+
+  const wsReceived: unknown[] = [];
+  const httpReceived: unknown[] = [];
+  const upstream = createServer(async (req, res) => {
+    httpReceived.push(JSON.parse(await readBody(req)));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  const wsUpstream = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (req, socket, head) => wsUpstream.handleUpgrade(req, socket, head, (ws) => {
+    ws.on('message', (data) => {
+      const parsed = JSON.parse(data.toString());
+      wsReceived.push(parsed);
+      if (parsed.previous_response_id) {
+        ws.send(JSON.stringify(rustponsesError));
+      } else {
+        ws.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_persisted_1' } }));
+      }
+    });
+  }));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const clients: WebSocket[] = [];
+  try {
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed('session-rustponses', 'thread-rustponses', 'PRODUCT_PROMPT');
+    registerComposed('session-sibling', 'thread-sibling', 'PRODUCT_PROMPT');
+    const connect = (threadId: string) => {
+      const url = getCodexProxyEndpoint()!.replace(/^http/, 'ws') + '/v1/responses';
+      const client = new WebSocket(url, { headers: { 'thread-id': threadId } });
+      clients.push(client);
+      return client;
+    };
+
+    const socket = connect('thread-rustponses');
+    const sibling = connect('thread-sibling');
+    await Promise.all([once(socket, 'open'), once(sibling, 'open')]);
+
+    // Full replay drops reasoning items without encrypted_content while preserving native reasoning and compaction.
+    const firstReply = once(socket, 'message');
+    socket.send(JSON.stringify(fullReplay));
+    await firstReply;
+    expect(wsReceived[0]).toEqual({
+      ...fullReplay,
+      input: [nativeReasoning, compaction, userMessage],
+    });
+
+    // Incremental frames (with previous_response_id) are left untouched; if Rustponses still rejects them
+    // (e.g. due to hosted-tool, compaction, or foreign ciphertext), armCodexHttpRecovery falls back to HTTP.
+    const rejection = once(socket, 'message');
+    socket.send(JSON.stringify(incrementalContinuation));
+    const [frame] = await rejection;
+    expect(wsReceived[1]).toEqual(incrementalContinuation);
+    expect(JSON.parse(frame.toString())).toEqual(rustponsesError);
+
+    const closed = once(socket, 'close');
+    expect(armCodexHttpRecovery({
+      sessionId: 'session-rustponses',
+      threadId: 'thread-rustponses',
+      message: frame.toString(),
+    })).toBe('unsupported_persisted_item_context');
+    await closed;
+
+    // Next WS upgrade for this thread gets 426 so Codex switches to stateless HTTP; sibling WS stays open.
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const retry = connect('thread-rustponses');
+      retry.once('open', () => reject(new Error('expected HTTP fallback')));
+      retry.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode); });
+      retry.once('error', reject);
+    });
+    expect(status).toBe(426);
+    expect(sibling.readyState).toBe(WebSocket.OPEN);
+
+    const httpResult = await postReplay(fullReplay, 'thread-rustponses');
+    expect(httpResult).toEqual({ status: 200, body: JSON.stringify({ output: [] }) });
+    expect(httpReceived).toHaveLength(1);
+  } finally {
+    for (const client of clients) client.terminate();
+    unregister('session-rustponses');
+    unregister('session-sibling');
+    await disposeCodexProxy();
+    wsUpstream.close();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
 });

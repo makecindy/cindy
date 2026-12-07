@@ -16,7 +16,7 @@ describe('mobile recovery diagnostics', () => {
     b('history', 'failed');
     expect(emit.mock.calls.map(([event]) => event)).toEqual([
       { generation: 1, connection: 7, peer: 1, operation: 1, phase: 'subscription', outcome: 'applied', count: 2, elapsedMs: 400, foregroundElapsedMs: 500 },
-      { generation: 1, connection: 7, peer: 2, operation: 2, phase: 'history', outcome: 'failed', elapsedMs: 700, foregroundElapsedMs: 800 },
+      { generation: 1, connection: 7, peer: 2, operation: 2, phase: 'history', outcome: 'failed', errorCode: 'SYNC_FAILED', elapsedMs: 700, foregroundElapsedMs: 800 },
     ]);
     expect(JSON.stringify(emit.mock.calls)).not.toContain('private');
   });
@@ -43,10 +43,10 @@ describe('mobile recovery diagnostics', () => {
     expect(report).toHaveBeenLastCalledWith('superseded');
     await settleMeasuredSnapshot(Promise.resolve('content'), () => true, report);
     expect(report).toHaveBeenLastCalledWith('applied');
-    const error = new Error('private server response');
+    const error = Object.assign(new Error('private server response'), { code: 'PEER_RESET' });
     expect(await settleMeasuredSnapshot(Promise.reject(error), () => true, report))
       .toEqual({ status: 'rejected', reason: error });
-    expect(report).toHaveBeenLastCalledWith('failed');
+    expect(report).toHaveBeenLastCalledWith('failed', 'SYNC_PEER_RESET');
     expect(JSON.stringify(report.mock.calls)).not.toContain('private');
   });
 });

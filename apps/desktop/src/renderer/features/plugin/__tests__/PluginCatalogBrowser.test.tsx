@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRef, isValidElement } from 'react';
 import type { PluginMarketItem, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
@@ -66,9 +66,58 @@ function fixture(loadPage: (query: PluginMarketQuery) => Promise<PluginMarketPag
   return { cache, view };
 }
 
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(name: RegExp) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' })).getByRole('radio', { name });
 }
+
+// Unit / reported bottom-gap regression: all-source browsing requested only
+// ten summaries despite the public catalog's existing 100-item contract. Use
+// the real browser and an input-sensitive reader; fixed ten-row mocks miss it.
+it('uses the existing bounded browsing batch for all sources while keeping search compact', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
+    const start = Number(input.cursor ?? 0), end = Math.min(400, start + input.limit!);
+    return { ...page(0, 400), items: input.counts ? [] : Array.from({ length: end - start }, (_, index) => item(start + index)),
+      nextCursor: end < 400 ? String(end) : null };
+  });
+  const { cache, view } = fixture(load);
+  const mounted = render(view());
+  await screen.findByText('Tool 0');
+  expect(cache.current.pages.get(0)).toHaveLength(100);
+  expect(screen.getAllByRole('article').length).toBeLessThan(30);
+  // The physical footer can still be displaced by unmeasured row estimates.
+  // Scrolling the real grid must request the next page without its observer.
+  fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 5400 } });
+  fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 5400 } });
+  await waitFor(() => expect(cache.current.last).toBe(1));
+  expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.cursor, input.limit]))
+    .toEqual([[null, 100], ['100', 100]]);
+  mounted.rerender(view('Tool'));
+  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'Tool', cursor: null, limit: 10, counts: false })));
+});
+
+it('combines category and publisher across cursor pages and keeps unclassified plugins accessible', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({
+    ...page(0, 3),
+    items: input.cursor ? [{ ...item(2), ghostId: 'new-art-tool', marketCategory: 'creative' }] : [
+      { ...item(0), ghostId: 'flux-draw', publisherKind: 'personal' as const }, item(1),
+    ],
+    nextCursor: input.cursor ? null : 'second',
+  }));
+  const { view } = fixture(load);
+  render(view('', true, 'official'));
+  await screen.findByText('Tool 1');
+  const categories = within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.categories.label' }));
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.creative' }));
+  expect(screen.queryByText('Tool 0')).toBeNull();
+  expect(screen.queryByText('Tool 1')).toBeNull();
+  expect(screen.queryByText('settings.ghosts.page.emptyFiltered')).toBeNull();
+  act(() => intersections.forEach(show => show()));
+  await screen.findByText('Tool 2');
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.other' }));
+  await screen.findByText('Tool 1');
+  expect(screen.queryByText('Tool 2')).toBeNull();
+});
 
 const sortLabel = 'settings.ghosts.page.marketSort.label';
 const serverSorts = [
@@ -111,8 +160,7 @@ it('offers sort only after an echo and starts each sort or search at its first p
   const { view } = fixture(load);
   const mounted = render(view());
   const sortTrigger = await screen.findByRole('combobox', { name: sortLabel });
-  const sourceTrigger = screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ });
-  expect(sourceTrigger.textContent).toMatch(/^settings\.ghosts\.page\.filterAll\d*$/);
+  expect(sourceChoice(/^settings\.ghosts\.page\.filterAll\d*$/).getAttribute('aria-checked')).toBe('true');
   expect(sortTrigger.textContent).toBe(serverSorts[0].label);
   expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'default', cursor: null }));
   fireEvent.keyDown(sortTrigger, { key: 'ArrowDown' });
@@ -207,9 +255,15 @@ it('refreshes a moved sorted item using the cursor returned by the refreshed fir
 async function browseBatches(cache: ReturnType<typeof fixture>['cache'], last: number) {
   await screen.findByText('Tool 0');
   for (let index = 1; index <= last; index++) {
-    fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: index * 750 } });
-    await waitFor(() => expect(intersections.size).toBe(1));
-    await act(async () => intersections.forEach(callback => callback()));
+    await act(async () => {
+      fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: index * 750 } });
+    });
+    // A range prefetch can already have supplied this batch. Do not fabricate
+    // a second footer intersection after that footer has moved farther away.
+    if (cache.current.last < index) {
+      await waitFor(() => expect(intersections.size).toBe(1));
+      await act(async () => intersections.forEach(callback => callback()));
+    }
     await waitFor(() => expect(cache.current.last).toBe(index));
   }
 }
@@ -469,11 +523,10 @@ it('shows both server totals before visiting a second public page', async () => 
   const { view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText('Tool 0');
-  openSourceMenu();
-  await waitFor(() => expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/39$/));
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/210$/);
+  await waitFor(() => expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/39$/));
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/210$/);
   mounted.rerender(view('', true, 'community'));
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/39$/);
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/39$/);
   expect(load.mock.calls.some(([input]) => input.cursor)).toBe(false);
   expect(load.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
 });
@@ -491,12 +544,10 @@ it('counts both publishers on first entry without a scroll and shares the rows b
   const { view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText(official.name);
-  openSourceMenu();
-  await waitFor(() => expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/1$/));
+  await waitFor(() => expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/1$/));
   expect(screen.queryByText(unknown.name)).toBeNull();
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/1$/);
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/1$/);
-  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/1$/);
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/1$/);
   const reads = load.mock.calls.length;
   mounted.rerender(view('', true, 'community'));
   expect(screen.getByText(community.name)).toBeTruthy();
@@ -522,10 +573,8 @@ it('shows the first public batch and both exact counts before the first publishe
   const { cache, view } = fixture(load);
   const mounted = render(view('', true, 'official'));
   await screen.findByText(rows[0]!.name);
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/15$/);
-  expect(screen.getByRole('option', { name: /publisherKind.community/ }).textContent).toMatch(/8$/);
-  fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/15$/);
+  expect(sourceChoice(/publisherKind.community/).textContent).toMatch(/8$/);
   const grid = cache.current.grid;
   mounted.rerender(view('', true, 'community'));
   expect(screen.getByText(rows[15]!.name)).toBeTruthy();
@@ -1074,7 +1123,7 @@ it('advances at the sentinel and retains up to thirty visible batches', async ()
   render(view());
   await screen.findByText('Tool 0');
   expect(load).toHaveBeenCalledTimes(2);
-  expect(load).toHaveBeenCalledWith(expect.objectContaining({ limit: 10, cursor: null, counts: false }));
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ limit: 100, cursor: null, counts: false }));
   expect(cache.current.counts?.all).toBe(100_000);
   expect(screen.getAllByRole('article').length).toBeLessThanOrEqual(6);
   for (let index = 1; index <= 31; index++) {

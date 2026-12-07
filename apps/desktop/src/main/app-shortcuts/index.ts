@@ -1,6 +1,8 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 
+import { isLinuxX11Session } from '../linuxX11Session.js';
+import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
@@ -13,7 +15,7 @@ import {
  * 应用级快捷键 override 的进程级单例 + IPC 注册。
  *
  * channel 约定 (前缀 app-shortcuts:):
- * - get (sendSync): renderer 启动时同步拉 { overrides, platform }, 自己用
+ * - get (sendSync): renderer 启动时同步拉 { overrides, platform, linuxX11 }, 自己用
  *   shared/appShortcuts 的 getEffectiveAppShortcuts 合并 —— 两端跑同一份
  *   registry 代码, 生效值判定不会漂移。
  * - set-override / clear-override / reset-all (invoke): 写路径, 校验失败
@@ -25,6 +27,8 @@ import {
  * 不落盘; 由注册方 (如 region-screenshot) 通过
  * setGlobalShortcutRegistrationFailures 上报。
  */
+
+const linuxX11 = isLinuxX11Session();
 
 let storeSingleton: AppShortcutStore | null = null;
 let ipcRegistered = false;
@@ -70,11 +74,18 @@ export function getAppShortcutStore(): AppShortcutStore {
     storeSingleton = new AppShortcutStore({
       getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
+      linuxX11,
       onChanged: broadcastAppShortcutsChanged,
     });
   }
   return storeSingleton;
 }
+
+/** New-computer setup: custom keyboard shortcuts (same platform only). */
+export const appShortcutsPortableSettings: PortableOverrideSettings = {
+  readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
+  applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
+};
 
 export function registerAppShortcutIpc(): void {
   if (ipcRegistered) return;
@@ -85,6 +96,7 @@ export function registerAppShortcutIpc(): void {
     event.returnValue = {
       overrides: store.getOverrides(),
       platform: process.platform,
+      linuxX11,
       globalFailures: [...globalFailures],
     };
   });

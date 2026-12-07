@@ -1,7 +1,9 @@
-import { useContext, type CSSProperties, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Download, MoreHorizontal, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
+import { Spinner } from '@/components/ui/spinner';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { cn } from '@/lib/utils';
+import { isLightboxCovered } from '@/lib/lightboxLayer';
 import { ActivePreviewCollection } from './AttachmentCollectionContext';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
@@ -87,6 +90,40 @@ export function previewCompactPanelStyle(extraHeight = 0): CSSProperties {
  * 再声明为拖拽区(作为后代可靠生效),预览期间仍能拖动窗口。预览窗从这条
  * 下面开始,不与它重叠。
  */
+export function LoadingPreview({ name, onClose }: { name: string; onClose: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing ||
+        event.keyCode === 229 || document.fullscreenElement || !panel.current ||
+        isLightboxCovered(panel.current) || document.querySelector('[data-radix-popper-content-wrapper]')
+      ) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return createPortal(
+    <>
+      <PreviewScrim onClose={onClose} />
+      <div
+        ref={panel}
+        data-lightbox-layer
+        className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
+        style={PREVIEW_PANEL_STYLE}
+      >
+        <PreviewHeader name={name} onClose={onClose} />
+        <Spinner />
+      </div>
+    </>,
+    document.body,
+  );
+}
+
 export function PreviewScrim({ onClose, zIndex = Z_INDEX_LAYERS.fullscreen }: { onClose: () => void; zIndex?: number }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 键盘关闭由查看器的 Escape 处理,遮罩只承接点外关闭。

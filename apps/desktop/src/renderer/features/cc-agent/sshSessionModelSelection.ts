@@ -7,6 +7,8 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { deriveModelsFromProviders, filterChatBridgedCodexProviders } from '@/lib/providerModels';
+import { extractIpcError } from '@/utils/ipcError';
+import { classifySshCodexReadinessError, sshCodexReadinessErrorKeys } from '@/lib/sshCodexCatalog';
 import type { Effort } from '@/lib/userPreferences.types';
 import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import { resolveNewMakerDraftEffort } from './newMakerDraftModelPrefs';
@@ -14,6 +16,7 @@ import { resolveNewMakerDraftEffort } from './newMakerDraftModelPrefs';
 export const sshModelSelectionErrorKeys = {
   'catalog-loading': 'settings.remote.startSession.modelCatalogLoading',
   'catalog-error': 'settings.remote.startSession.modelCatalogFailed',
+  ...sshCodexReadinessErrorKeys,
   'no-route': 'settings.remote.startSession.noCompatibleModel',
   'unsupported-codex-source': 'settings.remote.startSession.unsupportedCodexSource',
 } as const;
@@ -42,8 +45,10 @@ export async function loadSshSessionModelSelection(
       preferred: undefined,
       getPresetEffort: undefined, getPresetFast: undefined,
     });
-  } catch {
-    return { ok: false, reason: 'catalog-error' };
+  } catch (error) {
+    const readinessError = classifySshCodexReadinessError(error);
+    if (readinessError) return { ok: false, reason: readinessError };
+    return { ok: false, reason: extractIpcError(error)?.code === 'PRECONDITION_FAILED' ? 'catalog-loading' : 'catalog-error' };
   }
 }
 

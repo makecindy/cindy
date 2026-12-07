@@ -1,6 +1,5 @@
 import { stat } from 'node:fs/promises';
 
-import { app } from 'electron';
 import { and, eq } from 'drizzle-orm';
 
 import { ensureDialogueWorkspaceDir, isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -12,7 +11,8 @@ import { getDbClient } from '../localDb/client/current.js';
 import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { getUserDataDir } from '../userDataPath.js';
+import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
 
 export interface BotWorkspaceRuntimeDeps {
   ensureWorkspaceDir?: typeof ensureBotWorkspaceDir;
@@ -27,10 +27,13 @@ export interface BotWorkspaceRuntimeDeps {
 export async function privateBotWorkspace(botId: string, projectMode: boolean, deps: BotWorkspaceRuntimeDeps = {}) {
   const root = (deps.ownerUserDataPath ?? ownerScopedUserDataPath)();
   if (projectMode) {
-    const projectDir = await (deps.registeredProject ?? registeredTaskProject)(teammateWorkspaceDir(root, botId));
-    return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir: projectDir ?? undefined };
+    const workspace = teammateWorkspaceDir(root, botId);
+    const projectDir = await (deps.registeredProject ?? registeredTaskProject)(workspace);
+    // Native engines load the teammate's rules from cwd even when its project is hidden.
+    const workingDir = projectDir ?? (await (deps.isDirectory ?? isExistingDirectory)(workspace) ? workspace : undefined);
+    return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
-  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? (() => app.getPath('userData')))());
+  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
 }
 
@@ -68,7 +71,7 @@ export async function prepareBotWorkspaceRuntime(
     .where(eq(botSessionLinks.sessionId, sessionId))
     .limit(1);
   const botId = link[0]?.botId;
-  if (!botId) return;
+  if (!botId || link[0]?.role === 'collab') return;
 
   const ownerUserDataPath = deps.ownerUserDataPath ?? ownerScopedUserDataPath;
   const groupRouteKey = link[0]?.role === 'group' ? link[0].routeKey : null;
@@ -114,6 +117,10 @@ export async function prepareBotWorkspaceRuntime(
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;
     opts.remoteHostId = undefined;
+    if (isReadOnlyProjectGroupLane(groupRouteKey)) {
+      opts.readOnlyTools = true;
+      opts.permissionMode = 'ask';
+    }
     return;
   }
   const workspace = await privateBotWorkspace(botId, await readTeammateProjectMode(botId), deps);

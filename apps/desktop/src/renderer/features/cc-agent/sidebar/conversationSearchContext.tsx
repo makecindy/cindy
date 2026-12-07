@@ -26,7 +26,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import {
@@ -49,6 +49,7 @@ import {
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
+import { useSidebarPluginSources } from '../hooks/useSidebarFilter';
 import { useProjectGroups } from '../hooks/useProjectGroups';
 import {
   isProjectHidden,
@@ -59,6 +60,7 @@ import {
   reconcileProjectSelectionWithVisibleProjects,
   useConversationSearch,
 } from './ConversationSearchBox';
+import { CONVERSATION_SEARCH_KEEPALIVE_SELECTOR } from './searchResultTaskMenuModel';
 import {
   buildPersistentLocalProjects,
   type PersistentLocalProject,
@@ -75,14 +77,22 @@ interface ConversationSearchContextValue {
 }
 
 const ConversationSearchContext = createContext<ConversationSearchContextValue | null>(null);
+const SidebarSearchSourcesContext = createContext<ReturnType<typeof useSidebarPluginSources> | undefined>(undefined);
 
-export function ConversationSearchProvider({ children }: { children: ReactNode }) {
+export function useSidebarSearchSources() {
+  return useContext(SidebarSearchSourcesContext);
+}
+
+export function ConversationSearchProvider({
+  children, isRail = false, isHidden = false,
+}: { children: ReactNode; isRail?: boolean; isHidden?: boolean }) {
   const navigate = useNavigate();
   const projectFilterRequest = useConversationSearchRequest();
   const [openSignal, setOpenSignal] = useState(0);
 
   // allKnownProjects:本机 ∪ 远程镜像(含归档)、按机器切换栏过滤、排除 Orca worker。
-  const { sessions } = useCCSessions({ includeArchived: 'all' });
+  // 复用侧栏已拉取的 active + archived 两桶，避免冷启动额外多查一份全量 all 桶。
+  const sessions = useCCSessionsAllStatuses();
   const remoteProjectSessions = useRemoteProjectSessions();
   const selectedMachineId = useEffectiveSelectedMachineId();
   const switcherDevices = useSwitcherDevices();
@@ -99,7 +109,8 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     }
   }, [searchDevices]);
   const { aliases } = useProjectAliases();
-  const { hiddenProjectKeys } = useHiddenProjects();
+  const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
+  const sourceControls = useSidebarPluginSources(initialSnapshot.dataOwnerId);
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const searchSessions = useMemo(
     () =>
@@ -119,7 +130,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
         : [],
     [persistentLocalProjects, selectedMachineId],
   );
-  const { projects } = useProjectGroups(
+  const { projects, pinned } = useProjectGroups(
     searchSessions,
     aliases,
     false,
@@ -144,11 +155,13 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // useCallback 稳定引用,避免 hook 内 lock effect 因回调每帧变化而反复触发。
   const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
   const search = useConversationSearch({
-    enabled: true,
+    enabled: !isRail && !isHidden,
     navigate,
     allKnownProjects: visibleProjects,
+    pinnedSessions: pinned,
     allowedSessionIds,
-    projectFilterRequest,
+    pluginSources: sourceControls.pluginSources,
+    projectFilterRequest: isRail ? null : projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
     onProgrammaticOpen: handleProgrammaticOpen,
@@ -158,6 +171,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // already-open search too. Clear a locked hidden project, and prune hidden
   // keys from a normal multi-project filter instead of retaining stale IDs.
   useEffect(() => {
+    if (isRail) return;
     if (
       search.lockedProjectKey &&
       (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, window.electronAPI.platform) ||
@@ -173,7 +187,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     }
     if (search.lockedProjectKey) return;
-    if (search.projectSelection === 'all') return;
+    if (!Array.isArray(search.projectSelection)) return;
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       visibleProjects,
@@ -186,6 +200,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     search.setProjectSelection(next.length > 0 ? next : 'all');
   }, [
+    isRail,
     hiddenProjectKeys,
     selectedMachineId,
     visibleProjects,
@@ -208,8 +223,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Element | null;
       if (!target) return;
-      if (target.closest('[data-conversation-search-surface]')) return;
-      if (target.closest('[data-radix-popper-content-wrapper]')) return;
+      if (target.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR)) return;
       dismiss();
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
@@ -222,9 +236,11 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   );
 
   return (
-    <ConversationSearchContext.Provider value={value}>
-      {children}
-    </ConversationSearchContext.Provider>
+    <SidebarSearchSourcesContext.Provider value={sourceControls}>
+      <ConversationSearchContext.Provider value={value}>
+        {children}
+      </ConversationSearchContext.Provider>
+    </SidebarSearchSourcesContext.Provider>
   );
 }
 
