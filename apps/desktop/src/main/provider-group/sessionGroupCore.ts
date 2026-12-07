@@ -147,3 +147,13 @@ export async function readProviderGroupSessionRow(
     sdkSessionId: row.sdkSessionId ?? null,
   };
 }
+
+/**
+ * 每次读取时才取数据库的任务记录读取器(桌面 register.ts 装配用)。取库同步抛错(切号、卸载数据库时
+ * 「DbClient not ready」)也变成 rejected Promise，调用方的 .catch(() => null) 照常按读不到回退。
+ */
+export function providerGroupSessionRowReader(
+  getDb: () => DbClient['drizzle'],
+): (sessionId: string) => Promise<ProviderGroupSessionRow | null> {
+  return async (sessionId) => readProviderGroupSessionRow(getDb(), sessionId);
+}

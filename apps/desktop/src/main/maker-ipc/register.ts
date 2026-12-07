@@ -262,11 +262,10 @@ import {
   type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
-  type ProviderGroupSessionRow,
   type ProviderGroupStartContext,
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
-import { readProviderGroupSessionRow as readProviderGroupSessionRowFrom } from '../provider-group/sessionGroupCore.js';
+import { providerGroupSessionRowReader } from '../provider-group/sessionGroupCore.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
@@ -11238,10 +11237,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 供应商组(docs/product-rules/provider-groups.md)：在 agentSwitchDeps 就绪后装配。
   let providerGroupService: ProviderGroupService | null = null;
 
-  function readProviderGroupSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null> {
-    return readProviderGroupSessionRowFrom(getDbClient().drizzle, sessionId);
-  }
-
+  const readProviderGroupSessionRow = providerGroupSessionRowReader(() => getDbClient().drizzle);
 
   /**
    * Like `readProviderGroupSessionRow`, but includes remote plugin-engine (`acp`)

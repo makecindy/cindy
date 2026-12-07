@@ -658,6 +658,37 @@ describe('provider group bindings', () => {
     expect(bindings.readProviderGroupBinding('r1')).toBeNull();
   });
 
+  // Real-file regression (4G-6b r2 P1): reads re-check the remote file's identity, so a warmed
+  // file that is atomically replaced by a temporarily unreadable or damaged copy must stay on disk.
+  // Gap: previously only the local file preserved unreadable content; the remote read unlinked it.
+  it('keeps a warmed remote binding file that is replaced by an unreadable or damaged copy', async () => {
+    const file = path.join(tmpDir, 'provider-group-remote-bindings.json');
+    await bindings.writeProviderGroupBinding('keep-a', { providerId: 'openai', memberKey: 'local', groupDeviceId: 'mini' }, 11);
+    await bindings.writeProviderGroupBinding('keep-b', { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' }, 12);
+    expect(bindings.readProviderGroupBinding('keep-a')?.groupDeviceId).toBe('mini');
+    const json = fs.readFileSync(file, 'utf8');
+    try {
+      fs.writeFileSync(`${file}.next`, json, { mode: 0o000 });
+      fs.renameSync(`${file}.next`, file);
+      expect(bindings.readProviderGroupBinding('keep-a')).toBeNull();
+      expect(bindings.listRemoteProviderGroupBindings()).toEqual({});
+      expect(fs.existsSync(file)).toBe(true);
+      fs.chmodSync(file, 0o600);
+      expect(bindings.readProviderGroupBinding('keep-a')?.at).toBe(11);
+      expect(Object.keys(bindings.listRemoteProviderGroupBindings()).sort()).toEqual(['keep-a', 'keep-b']);
+      fs.writeFileSync(`${file}.next`, '{damaged');
+      fs.renameSync(`${file}.next`, file);
+      expect(bindings.listRemoteProviderGroupBindings()).toEqual({});
+      expect(fs.readFileSync(file, 'utf8')).toBe('{damaged');
+    } finally {
+      fs.writeFileSync(file, json, { mode: 0o600 });
+      fs.chmodSync(file, 0o600);
+    }
+    expect(bindings.readProviderGroupBinding('keep-b')?.at).toBe(12);
+    await bindings.writeProviderGroupBinding('keep-a', null);
+    await bindings.writeProviderGroupBinding('keep-b', null);
+  });
+
   it('drops remote bindings without a valid group computer', () => {
     expect(bindings.__testing.normalizeRemote({
       sessions: {

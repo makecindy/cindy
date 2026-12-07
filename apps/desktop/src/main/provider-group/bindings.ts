@@ -155,6 +155,9 @@ const remoteStore = createOverrideSettingsFile<BindingFile>({
   log,
   label: 'provider-group-remote-bindings',
   maxBytes: 2 * 1024 * 1024,
+  // 读入口会按文件身份重读（Host 与桌面共用这份文件）：读不了、解析失败或替换后暂时不可读时
+  // 一律保留原文件，按「无绑定」返回，权限恢复后自动读回；桌面写入仍按原样覆盖修复。
+  preserveUnreadableFile: 'until-write',
   logLoadedValue: false,
 });
 const releasedStore = createOverrideSettingsFile<ReleaseFile>({

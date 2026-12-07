@@ -16,6 +16,8 @@ import {
 } from '../../../desktop/src/main/provider-group/ipcCore.js';
 import type { ProviderGroupDirectory } from '../../../desktop/src/main/provider-group/directory.js';
 import type { ProviderGroupRouter } from '../../../desktop/src/main/provider-group/router.js';
+import type { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
+import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
 import {
   localGroupMemberKey,
   readProviderGroupSessionGroup,
@@ -23,7 +25,7 @@ import {
   type ProviderGroupMemberLocator,
   type ProviderGroupSessionRow,
 } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
-import type { ProviderGroupConfig, ProviderGroupLocalCommand } from '../../../desktop/src/shared/providerGroup.js';
+import type { ProviderGroupLocalCommand } from '../../../desktop/src/shared/providerGroup.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding } from './index.js';
 
@@ -50,8 +52,8 @@ export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = {
 };
 
 export interface ProviderGroupHostReadDeps {
-  listProviderGroups(): Record<string, ProviderGroupConfig>;
-  readProviderGroup(providerId: string): ProviderGroupConfig | null;
+  /** 组设置仓库的原始读取(createProviderGroupStore)；可见组投影在这里统一接上，装配方不用各自记得。 */
+  groups: Pick<ReturnType<typeof createProviderGroupStore>, 'listProviderGroups' | 'readProviderGroup'>;
   readProviderGroupBinding(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
   readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
   /** 本机供应商的公开视图，只读(不刷新、不迁移凭证)。 */
@@ -73,6 +75,12 @@ function isHostReadAction(action: unknown): action is (typeof PROVIDER_GROUP_HOS
 
 /** Host 的命令依赖：读走 Host 的组与绑定文件；任何会落盘的端口都拒绝，读路径也不顺带修复。 */
 export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps): ProviderGroupCommandDeps {
+  // 与桌面 store.ts 同一个可见组投影：已迁入账号池的本机账号组不带本机账号，只有本机成员时整组不显示。
+  const groups = createProviderGroupStoreView({
+    listProviderGroups: () => deps.groups.listProviderGroups(),
+    readProviderGroup: providerId => deps.groups.readProviderGroup(providerId),
+    writeProviderGroup: unsupported,
+  });
   const locator: ProviderGroupMemberLocator = {
     // 另一台电脑上的实际供应商要经设备互联去问，Host 还没有这条读通道；桌面问不到时也按 null 处理。
     async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
@@ -89,13 +97,13 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     allowsRepairWrites: () => false,
     router: refusingRouter,
     directory: refusingDirectory,
-    readGroup: deps.readProviderGroup,
+    readGroup: groups.readProviderGroup,
     writeGroup: unsupported,
     pruneBindings: unsupported,
     ownerKey: deps.ownerKey,
     remoteView: unsupported,
     localDeviceId: deps.localDeviceId,
-    listGroups: deps.listProviderGroups,
+    listGroups: groups.listProviderGroups,
     sessionGroup: sessionId => readProviderGroupSessionGroup({
       readBinding: deps.readProviderGroupBinding,
       readSessionRow: deps.readSessionRow,

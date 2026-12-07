@@ -65,10 +65,10 @@ function identity(file: string) {
 }
 
 /** 另一个进程(桌面)写文件的方式：同目录临时文件再 rename，换 inode。 */
-function replaceAtomically(file: string, value: unknown) {
+function replaceAtomically(file: string, value: unknown, mode?: number) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.desktop-tmp';
-  fs.writeFileSync(tmp, typeof value === 'string' ? value : JSON.stringify(value));
+  fs.writeFileSync(tmp, typeof value === 'string' ? value : JSON.stringify(value), mode === undefined ? undefined : { mode });
   fs.renameSync(tmp, file);
 }
 
@@ -159,8 +159,7 @@ async function fixture(context: TestContext) {
   const route = createHostIpcRoute({
     instanceId: 'provider-group-fixture', entries: [PROVIDER_GROUP_COMMAND_IPC],
     bindings: providerGroupReadBindings({
-      listProviderGroups: groups.listProviderGroups,
-      readProviderGroup: groups.readProviderGroup,
+      groups,
       readProviderGroupBinding: bindings.readProviderGroupBinding,
       readSessionRow: id => readProviderGroupSessionRow(database.drizzle, id),
       listProviderViews,
@@ -195,9 +194,9 @@ async function fixture(context: TestContext) {
   return {
     files, writes, statuses, snapshot, listProviderViews,
     /** 桌面进程的写入：不算 Host 的写。 */
-    desktopReplace(file: string, value: unknown) {
+    desktopReplace(file: string, value: unknown, mode?: number) {
       desktopWriting = true;
-      try { replaceAtomically(file, value); } finally { desktopWriting = false; }
+      try { replaceAtomically(file, value, mode); } finally { desktopWriting = false; }
     },
     command: (command: Record<string, unknown>) => proxy.invoke(PROVIDER_GROUP_COMMAND_IPC, [command]),
     release: () => { held = false; },
@@ -253,6 +252,43 @@ test('a corrupt group or binding file reads as nothing and stays on disk', async
   }
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.snapshot(), before);
+});
+
+// 4G-6b r2 P1：已读过的远端绑定被换成内容相同、暂时读不了的新文件时，Host 按「无」回答、
+// 不删不改，权限恢复后读回原绑定。
+test('a warmed remote binding file replaced by a temporarily unreadable copy stays on disk and reads back', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  const json = fs.readFileSync(f.files.remoteBindings, 'utf8');
+  f.desktopReplace(f.files.remoteBindings, json, 0o000);
+  t.after(() => { if (fs.existsSync(f.files.remoteBindings)) fs.chmodSync(f.files.remoteBindings, 0o600); });
+  assert.equal(await f.command({ action: 'session-group', sessionId: 's-remote' }), null);
+  assert.equal(fs.existsSync(f.files.remoteBindings), true);
+  fs.chmodSync(f.files.remoteBindings, 0o600);
+  assert.equal(fs.readFileSync(f.files.remoteBindings, 'utf8'), json);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  assert.deepEqual(f.writes, []);
+});
+
+// 4G-6b r2 P2：与桌面 store.ts 同一个可见组投影。迁入账号池前照常显示本机账号组；迁入后只有本机成员的组
+// 不再显示，带别的电脑成员的组只去掉本机账号。
+test('groups migrated to the account pool read like on the desktop, before and after the migration', async t => {
+  const f = await fixture(t);
+  f.desktopReplace(f.files.groups, { groups: {
+    anthropic: { members: [LOCAL, MINI], localAccountIds: ['lab-key'] },
+    'work-key': { members: [KEY_MEMBER], localAccountIds: ['lab-key'] },
+  } });
+  const before = await f.command({ action: 'list' }) as Record<string, { localAccountIds?: string[] }>;
+  assert.deepEqual(Object.keys(before).sort(), ['anthropic', 'work-key']);
+  assert.deepEqual(before.anthropic.localAccountIds, ['lab-key']);
+  assert.deepEqual(before['work-key'].localAccountIds, ['lab-key']);
+  f.desktopReplace(f.files.apiKeyMembers, { members: {}, order: {}, migrated: ['anthropic', 'work-key'] });
+  const after = await f.command({ action: 'list' }) as Record<string, { localAccountIds?: string[]; members: { key: string }[] }>;
+  assert.deepEqual(Object.keys(after), ['anthropic']);
+  assert.equal('localAccountIds' in after.anthropic, false);
+  assert.equal('localAccountSettings' in after.anthropic, false);
+  assert.deepEqual(after.anthropic.members.map(member => member.key), ['local', MINI_KEY]);
+  assert.deepEqual(f.writes, []);
 });
 
 test('the next read sees group and binding files the desktop replaced atomically', async t => {
