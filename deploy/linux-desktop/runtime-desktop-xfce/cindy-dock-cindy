@@ -1,0 +1,4 @@
+#!/bin/sh
+# The panel's and the menu's Cindy entry. The instance wrapper already runs Cindy and its main
+# window cannot be closed, so show that window rather than start a second Cindy.
+exec /usr/bin/python3 /usr/local/share/cindy/session/main-window.py activate
