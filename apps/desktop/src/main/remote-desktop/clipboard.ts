@@ -12,6 +12,7 @@ import {
   readLinuxClipboardSnapshot,
   writeLinuxClipboard,
   supportsLinuxClipboard,
+  stopLinuxClipboardWriter,
 } from './linuxClipboardNative';
 
 import { isX11Clipboard } from './linuxX11Clipboard';
@@ -62,7 +63,8 @@ export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void,
+  input: (events: DesktopInput[]) => void | Promise<unknown>,
+  { transient = false }: { transient?: boolean } = {},
 ): Promise<string | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -96,14 +98,37 @@ export async function transferDesktopClipboard(
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
     throw new Error('DESKTOP_CLIPBOARD_INVALID');
-  if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
-  else clipboard.writeText(text);
-  const writtenText = supportsLinuxClipboard()
-    ? (await readLinuxClipboardSnapshot()).content.text
-    : clipboard.readText();
-  check();
-  if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
-  input(clipboardPasteShortcut());
+  try {
+    if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
+    else clipboard.writeText(text);
+    const writtenText = supportsLinuxClipboard()
+      ? (await readLinuxClipboardSnapshot()).content.text
+      : clipboard.readText();
+    check();
+    if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    const delivered = input(clipboardPasteShortcut());
+    if (transient) {
+      // The window reads the clipboard after the shortcut lands.
+      await delivered;
+      await new Promise((resolve) => setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS));
+    }
+  } finally {
+    if (transient) clearPastedText(text);
+  }
+}
+
+const TRANSIENT_PASTE_SETTLE_MS = 600;
+
+/** A handoff paste is usually a password: it must not stay on this computer's
+ * clipboard, where the Agent resumed after the handoff could read it. */
+function clearPastedText(text: string): void {
+  try {
+    // Ending the helper or GNOME session that owns the selection clears only our value.
+    if (supportsLinuxClipboard() && !isX11Clipboard()) stopLinuxClipboardWriter();
+    else if (clipboard.readText() === text) clipboard.clear();
+  } catch {
+    // Clearing is best effort; the paste result stands.
+  }
 }
 
 /** Portable formats are written together so HTML/image alternatives survive. */
