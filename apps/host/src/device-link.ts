@@ -240,7 +240,7 @@ export interface HostDeviceLinkPorts {
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
-  invokeLearn?(channel: string, args: unknown[]): Promise<unknown>;
+  invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
@@ -456,9 +456,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   if (invokeLearn) {
     for (const entry of HOST_IPC_FAMILIES.learn) {
       registry.register(entry.channel, async args => {
-        remoteResourceContext(entry.channel);
-        const result = await invokeLearn(entry.channel, args);
-        remoteResourceContext(entry.channel);
+        const { controllerDeviceId } = remoteResourceContext(entry.channel);
+        // Hold is checked by the Learn writer; a hold change must not invalidate
+        // a completed request. Remote authorization retains its own generations.
+        const assertAuthorized = captureResourceAccess(controllerDeviceId, false);
+        assertAuthorized();
+        const result = await invokeLearn(entry.channel, args, assertAuthorized);
+        assertAuthorized();
         return result;
       });
     }

@@ -18,7 +18,7 @@ import { messages } from '../../../desktop/src/main/localDb/schema.js';
 import { searchChatHistoryHybrid } from '../../../desktop/src/main/localDb/chatHistorySearch.js';
 import { visibleMessageTextForConversationSearch } from '../../../desktop/src/main/localDb/conversationSearch.pure.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
-import { inspectMemorySettingsForHost } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
+import { readHostMemorySettings } from './memory-settings.js';
 import { resolveLenientSessionRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { getSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { computeTwoDirDiff } from '../../../desktop/src/main/skillhub/snapshot.js';
@@ -147,8 +147,8 @@ export function createLearnPorts(
     collectProfile: workDir => collectLearnProfile(workDir, () => {
       scope.assertRead();
       const ownerDir = path.dirname(scope.root);
-      const settings = inspectMemorySettingsForHost(ownerDir);
-      return settings.status === 'ready' && settings.value.value.maker ? path.join(ownerDir, 'maker-memory') : null;
+      const settings = readHostMemorySettings(ownerDir, scope.ownerId);
+      return settings?.maker ? path.join(ownerDir, 'maker-memory') : null;
     }),
     async getSessionWorkdir(id) {
       scope.assertRead();

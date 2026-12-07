@@ -81,7 +81,10 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
       }, {
         tryAcquire: name => { scope.assertWrite(); return tryAcquireSkillInstallLock(name, 'learn-apply'); },
         getOwner: getSkillInstallLockOwner,
-        acquireShared: name => acquireSharedSkillMutationLease([name], undefined, { beforeAttempt: scope.assertWrite }),
+        acquireShared: (name, assertAuthorized) => acquireSharedSkillMutationLease([name], undefined, {
+          beforeAttempt: () => { scope.assertWrite(); assertAuthorized?.(); },
+          beforeSettlement: scope.assertWrite,
+        }),
       }, createHostLearnTurnDriver(deps.input, scope.assertWrite));
       const started: Active = {
         scope, controller, starting: false,
@@ -110,18 +113,36 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     return () => db === deps.getDatabase();
   };
 
-  function operations({ owner, signal }: LearnCall) {
+  function operations({ owner, signal, assertCallerAuthorized }: LearnCall) {
     return createLearnOperations({
       isEnabled: deps.isEnabled,
       getController: async () => {
+        assertCallerAuthorized?.();
         const current = await writer(owner, signal);
+        assertCallerAuthorized?.();
         return {
-          startLearn: request => start(current, request, () => signal.throwIfAborted()),
+          startLearn: request => start(current, request, () => {
+            signal.throwIfAborted();
+            assertCallerAuthorized?.();
+          }),
           listRuns: () => current.controller.listRuns(),
-          getProposalDiff: id => current.controller.getProposalDiff(id),
-          apply: id => current.controller.apply(id),
-          discard: id => current.controller.discard(id),
-          cancel: id => current.controller.cancel(id),
+          getProposalDiff: id => current.controller.getProposalDiff(id, assertCallerAuthorized),
+          apply: async id => {
+            const holdGeneration = deps.profileHoldGeneration();
+            let committed: Awaited<ReturnType<LearnController['apply']>> | undefined;
+            try {
+              return await current.controller.apply(id, assertCallerAuthorized, result => { committed = result; });
+            } catch (error) {
+              if (!committed || !isIpcError(error) || error.code !== 'PRECONDITION_FAILED'
+                || deps.profileHoldGeneration() === holdGeneration) throw error;
+              // The durable install receipt is already on disk. Recovery can
+              // finish its bookkeeping when this same owner can write again.
+              current.scope.assertRead();
+              return committed;
+            }
+          },
+          discard: id => current.controller.discard(id, assertCallerAuthorized),
+          cancel: id => current.controller.cancel(id, assertCallerAuthorized),
         };
       },
       readRuns: () => deps.isReady() ? storage.list(owner) : Promise.resolve({ runs: [], ready: false }),

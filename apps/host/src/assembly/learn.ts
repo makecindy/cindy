@@ -54,19 +54,19 @@ export const learnAssembly: HostFamilyAssembly = {
   },
 };
 
-export type LearnCall = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
+export type LearnCall = Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized'>;
 
 /** Only reached from the Device Link same-account registry after peer admission. */
 export async function invokeHostLearnFromDevice(
   route: ReturnType<typeof createHostIpcRoute>, instance: string, owner: HostIpcOwnerStamp,
-  channel: string, args: unknown[],
+  channel: string, args: unknown[], assertCallerAuthorized?: () => void,
 ) {
   const entry = HOST_IPC_FAMILIES.learn.find(item => item.channel === channel);
   if (!entry) throwIpcError('NOT_FOUND', 'Unknown Learn channel');
   const response = await route.handle({
     channel, caller: 'local-api:learn-device-bridge',
     headers: { 'x-cindy-host-instance': instance, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
-    body: { args, owner },
+    body: { args, owner }, assertCallerAuthorized,
   });
   const reply = response.finalizeReply?.() ?? response;
   if (!reply.body.ok) throw new Error(`[${reply.body.error.code}] ${reply.body.error.message}`);

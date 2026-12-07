@@ -29,11 +29,11 @@ const local = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-re
 
 export const LEARN_IPC: readonly HostIpcEntry[] = [
   {
-    ...local, channel: 'learn:apply', access: 'write', params: [runId],
+    ...local, channel: 'learn:apply', access: 'write', awaitsAcceptedWork: true, params: [runId],
     result: obj({ name: text, absolutePath: text, replacedBackupPath: optionalText }),
   },
-  { ...local, channel: 'learn:cancel', access: 'write', params: [runId], result: ok },
-  { ...local, channel: 'learn:discard', access: 'write', params: [runId], result: ok },
+  { ...local, channel: 'learn:cancel', access: 'write', awaitsAcceptedWork: true, params: [runId], result: ok },
+  { ...local, channel: 'learn:discard', access: 'write', awaitsAcceptedWork: true, params: [runId], result: ok },
   {
     ...local, channel: 'learn:get-proposal-diff', access: 'write', params: [runId],
     result: obj({ targetExists: boolean, targetPath: optionalText, changes: { type: 'array', items: change } }),
@@ -43,7 +43,7 @@ export const LEARN_IPC: readonly HostIpcEntry[] = [
     result: obj({ ready: boolean, runs: { type: 'array', items: run } }),
   },
   {
-    ...local, channel: 'learn:start', access: 'write',
+    ...local, channel: 'learn:start', access: 'write', awaitsAcceptedWork: true,
     params: [obj({
       input: { ...text, maxLength: 12_000 }, sourceKind,
       hubSlug: { ...optionalText, maxLength: 200 }, hubCatalogScope: { ...optionalText, enum: ['market', 'team'] },

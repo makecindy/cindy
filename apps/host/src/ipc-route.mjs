@@ -76,7 +76,7 @@ export function createHostIpcRoute(deps) {
     return current !== null && sameOwner(expected, current);
   };
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, assertCallerAuthorized }) {
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -119,6 +119,7 @@ export function createHostIpcRoute(deps) {
       signal,
       registerReplyCheck(check) { requestReplyChecks.push(check); },
       checkBeforeReply: check => { checkReply = check; },
+      ...(assertCallerAuthorized ? { assertCallerAuthorized } : {}),
     });
     let result;
     let isReplyCurrent;
@@ -133,6 +134,7 @@ export function createHostIpcRoute(deps) {
       }
     };
     try {
+      assertCallerAuthorized?.();
       if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);

@@ -59,6 +59,8 @@ export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
+  /** Internal bridge admission. HTTP clients cannot supply this callback. */
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;

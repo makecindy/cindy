@@ -91,13 +91,15 @@ export interface LearnTurnDriver {
   }): { done: Promise<LearnTurnEvent>; stop(): Promise<void> };
   revisionActive(session: LearnSessionLike, event: LearnTurnEvent): boolean;
   revisionSettled(session: LearnSessionLike, event: LearnTurnEvent): Promise<boolean>;
-  discardRevision(session: LearnSessionLike, discard: () => Promise<void>): Promise<void>;
+  discardRevision(session: LearnSessionLike, discard: () => Promise<void>, assertAuthorized?: () => void): Promise<void>;
 }
 
 export interface LearnApplyContext {
   lease: SkillMutationRelease;
   reviewedProposalFingerprint: string;
   recheckTarget(): Promise<void>;
+  assertAuthorized?: () => void;
+  onCommit?: (result: ApplyProposalResult) => void;
 }
 
 class LearnTurnNotDrained extends Error {}
@@ -164,7 +166,7 @@ export interface LearnControllerDeps {
 export interface LearnSkillMutationPorts {
   tryAcquire(skillName: string): (() => void) | null;
   getOwner(skillName: string): SkillInstallLockOwner | null;
-  acquireShared(skillName: string): Promise<SkillMutationRelease | null>;
+  acquireShared(skillName: string, assertAuthorized?: () => void): Promise<SkillMutationRelease | null>;
 }
 
 interface ActiveTurn {
@@ -826,7 +828,7 @@ export class LearnController {
     void attach.catch(() => this.deps.logger.warn('Learn revision history is unavailable'));
   }
 
-  async getProposalDiff(runId: string): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
+  async getProposalDiff(runId: string, assertAuthorized?: () => void): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
     if (run.status !== 'awaiting-review' || !run.skillName) {
@@ -868,7 +870,7 @@ export class LearnController {
       ...(upgraded ? { proposalFingerprint: upgraded } : {}),
       reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
       reviewTargetFingerprint: targetFingerprint,
-    });
+    }, assertAuthorized);
     return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
   }
 
@@ -881,11 +883,13 @@ export class LearnController {
     return computeProposalFingerprint(collected.files);
   }
 
-  async apply(runId: string): Promise<ApplyProposalResult> {
-    return this.runReviewAction(runId, () => this.applyLocked(runId));
+  async apply(runId: string, assertAuthorized?: () => void, onCommit?: LearnApplyContext['onCommit']): Promise<ApplyProposalResult> {
+    return this.runReviewAction(runId, () => this.applyLocked(runId, assertAuthorized, onCommit));
   }
 
-  private async applyLocked(runId: string): Promise<ApplyProposalResult> {
+  private async applyLocked(
+    runId: string, assertAuthorized?: () => void, onCommit?: LearnApplyContext['onCommit'],
+  ): Promise<ApplyProposalResult> {
     await this.deps.store.load();
     this.assertNotDisposedForReview(runId);
     let run = this.mustGet(runId);
@@ -913,6 +917,19 @@ export class LearnController {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone or ambiguous — review the latest state first');
       }
       const candidate = scan.candidates[0];
+      let lockedSkill: string | undefined;
+      if (assertAuthorized) {
+        const provisional = validateProposal(candidate);
+        if (!provisional.ok) {
+          throw new LearnError('LEARN_INVALID_STATE', `proposal is no longer valid: ${provisional.reason}`);
+        }
+        assertAuthorized();
+        lockedSkill = provisional.skillName;
+        releaseSkillLock = this.acquireSkillApplyLock(lockedSkill);
+        releaseShared = await this.skillMutation.acquireShared(lockedSkill, assertAuthorized);
+        assertAuthorized();
+        if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
+      }
       frozenDir = await this.deps.staging.freezeProposal(runId, candidate.dirName);
       const collected = await this.deps.staging.collectProposal(frozenDir);
       this.assertNotDisposedForReview(runId);
@@ -930,15 +947,21 @@ export class LearnController {
       ) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal changed after the last review — reopen the proposal to see the latest content');
       }
+      if (lockedSkill && lockedSkill !== verdict.skillName) {
+        throw new LearnError('LEARN_INVALID_STATE', 'proposal name changed while acquiring the install lock');
+      }
+      assertAuthorized?.();
       if (verdict.needsRename) {
         frozenDir = await this.deps.staging.renameProposalDir(frozenDir, verdict.skillName);
       }
-      if (verdict.skillName !== run.skillName) {
+      if (!assertAuthorized && verdict.skillName !== run.skillName) {
         run = await this.update(run, { skillName: verdict.skillName });
       }
-      releaseSkillLock = this.acquireSkillApplyLock(verdict.skillName);
-      releaseShared = await this.skillMutation.acquireShared(verdict.skillName);
-      if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
+      if (!releaseShared) {
+        releaseSkillLock = this.acquireSkillApplyLock(verdict.skillName);
+        releaseShared = await this.skillMutation.acquireShared(verdict.skillName);
+        if (!releaseShared) throw new LearnError('LEARN_BUSY', 'another client is changing this skill');
+      }
       const reviewedProposalFingerprint = run.reviewedProposalFingerprint;
       if (!reviewedProposalFingerprint || reviewedProposalFingerprint !== run.proposalFingerprint) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal changed after the last review — reopen the proposal to see the latest content');
@@ -952,17 +975,18 @@ export class LearnController {
         }
       };
       await recheckTarget();
-      if (!run.usedSessionEvidence) {
-        const improvedLocalSkill = (await this.findInstalledSkillDir(verdict.skillName)) != null;
+      let usedSessionEvidence = run.usedSessionEvidence;
+      if (!usedSessionEvidence) {
+        usedSessionEvidence = (await this.findInstalledSkillDir(verdict.skillName)) != null;
         this.assertNotDisposedForReview(runId);
-        if (improvedLocalSkill) run = await this.update(run, { usedSessionEvidence: true });
+        if (usedSessionEvidence && !assertAuthorized) run = await this.update(run, { usedSessionEvidence });
       }
       const provenance: LearnProvenance = {
         method: 'learn',
         sourceKind: run.sourceKind,
         ...(run.hubSlug ? { sourceRef: `${run.hubCatalogScope ?? 'market'}:${run.hubSlug}` } : {}),
-        usedSessionEvidence: run.usedSessionEvidence,
-        personal: run.usedSessionEvidence,
+        usedSessionEvidence,
+        personal: usedSessionEvidence,
         learnedAt: Math.floor(this.now() / 1000),
         runId: run.runId,
       };
@@ -973,11 +997,13 @@ export class LearnController {
         proposalDir,
         skillName: verdict.skillName,
         provenance,
-      }, { lease, reviewedProposalFingerprint, recheckTarget }));
+      }, { lease, reviewedProposalFingerprint, recheckTarget, assertAuthorized,
+        onCommit: value => { applied = true; onCommit?.(value); },
+      }));
       applied = true;
       this.detachWatcher(runId);
       await this.deps.staging.cleanup(runId);
-      await this.update(run, { status: 'applied' });
+      await this.update(run, { status: 'applied', skillName: verdict.skillName, usedSessionEvidence });
       return result;
     } finally {
       await releaseShared?.();
@@ -989,22 +1015,24 @@ export class LearnController {
     }
   }
 
-  async discard(runId: string): Promise<void> {
+  async discard(runId: string, assertAuthorized?: () => void): Promise<void> {
     return this.runReviewAction(runId, async () => {
       await this.deps.store.load();
       const run = this.mustGet(runId);
       if (run.status !== 'awaiting-review') {
         throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
       }
+      assertAuthorized?.();
       const watcher = this.watchers.get(runId);
       const discard = async () => {
         this.detachWatcher(runId);
         await this.revisionRescans.get(runId)?.catch(() => undefined);
+        if (assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' }, assertAuthorized);
         await this.deps.staging.cleanup(runId);
-        await this.update(this.mustGet(runId), { status: 'discarded' });
+        if (!assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' });
       };
       if (watcher && this.turnDriver) {
-        await this.turnDriver.discardRevision(watcher.session, discard);
+        await this.turnDriver.discardRevision(watcher.session, discard, assertAuthorized);
       } else {
         this.detachWatcher(runId);
         await watcher?.session.abort().catch(() => undefined);
@@ -1053,13 +1081,17 @@ export class LearnController {
     throw new LearnError('LEARN_INVALID_STATE', `learn controller disposed while reviewing ${runId}`);
   }
 
-  async cancel(runId: string): Promise<void> {
+  async cancel(runId: string, assertAuthorized?: () => void): Promise<void> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
     const active = this.active?.runId === runId ? this.active : null;
     if (run.status !== 'collecting' && run.status !== 'distilling' &&
         !(run.status === 'cancelled' && active?.stopAndDrain)) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not cancellable (${run.status})`);
+    }
+    if (assertAuthorized) {
+      assertAuthorized();
+      if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' }, assertAuthorized);
     }
     let rejectTurn: ((err: Error) => void) | undefined;
     let draining: Promise<void> | undefined;
@@ -1075,7 +1107,7 @@ export class LearnController {
     }
     if (!draining) this.clearActive(runId);
     this.detachWatcher(runId);
-    if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' });
+    if (!assertAuthorized && run.status !== 'cancelled') await this.update(run, { status: 'cancelled' });
     rejectTurn?.(new Error('cancelled by user'));
     await draining;
     this.clearActive(runId);
@@ -1165,6 +1197,7 @@ export class LearnController {
   private async update(
     run: LearnRunPublic,
     patch: Partial<LearnRunPublic> & { status?: LearnRunStatus },
+    beforeCommit?: () => void,
   ): Promise<LearnRunPublic> {
     const current = this.deps.store.get(run.runId) ?? run;
     if (LEARN_TERMINAL_STATUSES.includes(current.status)) {
@@ -1175,7 +1208,7 @@ export class LearnController {
       if (patch.status === undefined) return current;
     }
     const next: LearnRunPublic = { ...current, ...patch, updatedAt: this.now() };
-    await this.deps.store.put(next);
+    await this.deps.store.put(next, beforeCommit);
     this.deps.broadcast({ type: 'state-changed', run: next });
     return next;
   }
@@ -1183,6 +1216,7 @@ export class LearnController {
   private async updateSilent(
     reviewed: LearnRunPublic,
     patch: Partial<Pick<LearnRunPublic, 'proposalFingerprint' | 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
+    beforeCommit?: () => void,
   ): Promise<void> {
     const current = this.deps.store.get(reviewed.runId);
     if (!current || LEARN_TERMINAL_STATUSES.includes(current.status)) return;
@@ -1190,7 +1224,7 @@ export class LearnController {
       && current.proposalFingerprint !== patch.proposalFingerprint) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
     }
-    await this.deps.store.put({ ...current, ...patch });
+    await this.deps.store.put({ ...current, ...patch }, beforeCommit);
   }
 }
 

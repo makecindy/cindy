@@ -2004,9 +2004,10 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
-    beforeEvents: async (signal) => {
+    beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
-      const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2073,13 +2074,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (channel === 'learn:event') {
-        const current = projectWindowOwnerStamp();
-        if (current?.dataOwnerId && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending
-          && matchesHostIpcOwnerStamp(ownerStamp, current)) {
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
-          }
-        }
+        if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {

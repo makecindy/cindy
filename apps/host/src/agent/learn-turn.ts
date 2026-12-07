@@ -30,7 +30,10 @@ interface LearnInput {
 export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () => void): LearnTurnDriver {
   return {
     revisionActive: (session, event) => input.learnRevisionActive(session, event),
-    discardRevision: (session, discard) => input.discardLearnRevision(session, assertWritable, discard),
+    discardRevision: (session, discard, assertAuthorized) => input.discardLearnRevision(session, () => {
+      assertWritable();
+      assertAuthorized?.();
+    }, discard),
     async revisionSettled(session, event) {
       if (!await input.learnRevisionSettled(session, event)) return false;
       assertWritable();

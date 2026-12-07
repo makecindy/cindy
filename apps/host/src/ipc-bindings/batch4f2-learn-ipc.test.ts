@@ -5,6 +5,15 @@
  */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
+import { deliverHostPluginPush } from '../../../desktop/src/main/hostPluginPushDelivery.js';
+import { createLearnPorts } from '../agent/learn-ports.js';
+import { captureHostLearnStorage } from '../agent/learn-storage.js';
+import { readHostMemorySettings } from '../agent/memory-settings.js';
+import { withLock as withSkillRegistryLock } from '../../../desktop/src/main/skillhub/registry/lock.js';
+import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
+import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,7 +49,7 @@ const seedRun = (runId: string, status: LearnRunPublic['status']): LearnRunPubli
   input: 'Release workflow', usedSessionEvidence: false, createdAt: 1, updatedAt: Date.now(),
 });
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options: { replyChannel?: string; drop?: string } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-learn-ipc-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -89,11 +98,22 @@ async function fixture(context: TestContext) {
   const acceptTurn = Promise.withResolvers<void>();
   const stop = Promise.withResolvers<void>();
   const gate = () => { if (held) throw holdError('Desktop is using the profile'); };
-  const learn = createHostLearnRuntime({
+  const storageDeps = {
     profileDir: profile, getDatabase: () => database, readOwnerStamp: () => owner,
     profileHoldGeneration: () => generation, assertWritable: gate,
-    isOwnerBoundaryPending: () => false, isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
-    log: quiet, maskPath: value => value,
+    isOwnerBoundaryPending: () => false, log: quiet, maskPath: (value: string) => value,
+  };
+  const ports = {
+      listProviders: async () => { throw new Error('fixture: use the stored route'); },
+      draft: () => undefined, admitPluginEngine: () => assert.fail('unexpected plugin engine'),
+      market: () => async () => assert.fail('unexpected network call'),
+      pendingHandoff: { peek: async () => null, consume() {} },
+      insertMessage: createHostMessageStore({ getOwner: () => database, publish() {}, commitMediaRefs: async () => null }),
+      sessionCreated() {}, getAppLocale: () => 'zh-CN', recoverInstalls: () => undefined,
+  };
+  const learn = createHostLearnRuntime({
+    ...storageDeps,
+    isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
     input: {
       async withLearnTurn(id, signal, check, dispatch) {
         const session = fake.getSession(id);
@@ -111,14 +131,7 @@ async function fixture(context: TestContext) {
       discardLearnRevision: async (_session, check, discard) => { check(); await discard(); },
       profileRouteStartupSignal: () => new AbortController().signal,
     },
-    ports: {
-      listProviders: async () => { throw new Error('fixture: use the stored route'); },
-      draft: () => undefined, admitPluginEngine: () => assert.fail('unexpected plugin engine'),
-      market: () => async () => assert.fail('unexpected network call'),
-      pendingHandoff: { peek: async () => null, consume() {} },
-      insertMessage: createHostMessageStore({ getOwner: () => database, publish() {}, commitMediaRefs: async () => null }),
-      sessionCreated() {}, getAppLocale: () => 'zh-CN', recoverInstalls: () => undefined,
-    },
+    ports,
     publish(payload, ownerStamp) {
       observed.push(payload);
       events.publish({ type: 'plugin_push', channel: 'learn:event', payload, ownerStamp });
@@ -140,7 +153,7 @@ async function fixture(context: TestContext) {
     requiresNativeOwnerEvent: isHostLearnEvent,
     ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
       const reply = await route.handle(request);
-      if (request.channel === 'learn:list-runs') await beforeReply?.();
+      if (request.channel === (options.replyChannel ?? 'learn:list-runs')) await beforeReply?.();
       return reply;
     } },
   });
@@ -161,6 +174,10 @@ async function fixture(context: TestContext) {
     async fetch(input, init) {
       const response = await fetch(input, init);
       if (String(input).includes(hostIpcPath('learn:'))) status = response.status;
+      if (options.drop && String(input).endsWith(hostIpcPath(options.drop))) {
+        await response.text();
+        throw new TypeError('Fixture lost a response after commit');
+      }
       return response;
     },
   });
@@ -179,7 +196,14 @@ async function fixture(context: TestContext) {
   };
   return {
     root, home, raw, owner: () => owner, url, eventRuntime: events.replay({}).runtime, learn, observed, when, invoke, seed, proposal, history, fake,
-    invokeFromDevice: (channel: string, args: unknown[]) => invokeHostLearnFromDevice(route, instanceId, owner, channel, args),
+    events, proxy,
+    collectProfile: () => {
+      const scope = captureHostLearnStorage(storageDeps, owner);
+      assert.ok(scope);
+      return createLearnPorts(ports, maker, scope, new AbortController().signal, quiet).collectProfile(null);
+    },
+    invokeFromDevice: (channel: string, args: unknown[], assertAuthorized?: () => void) =>
+      invokeHostLearnFromDevice(route, instanceId, owner, channel, args, assertAuthorized),
     status: () => status, creations: () => creations, provider: provider.promise,
     end: () => acceptTurn.resolve(), detach: () => proxy.invalidate(),
     hold() { held = true; generation++; return learn.retire(); },
@@ -243,8 +267,6 @@ test('Learn serves review, install and discard through the same runtime and save
   const f = await fixture(t);
   const applyDir = f.proposal('apply', 'fixture-apply');
   f.proposal('discard', 'fixture-discard');
-  const { collectLearnProposalFiles } = await import('../../../desktop/src/main/learn-host/stagingCore.js');
-  const { computeProposalFingerprint } = await import('../../../desktop/src/main/learn-host/stagingValidation.pure.js');
   const fingerprint = computeProposalFingerprint((await collectLearnProposalFiles(applyDir)).files);
   f.seed(
     { ...seedRun('apply', 'awaiting-review'), skillName: 'fixture-apply', proposalFingerprint: fingerprint },
@@ -352,4 +374,165 @@ test('Learn Device Link uses the same account routes and native-only replay hide
   await f.switchOwner('fixture-b');
   await f.switchOwner(ownerId);
   assert.doesNotMatch(await replay(true), /"channel":"learn:event"|Release workflow/);
+});
+
+test('Learn evidence honors pending, disabled, and enabled effective Maker Memory', async t => {
+  const f = await fixture(t);
+  const ownerRoot = path.dirname(path.dirname(f.history));
+  const shard = path.join(ownerRoot, 'maker-memory', 'scratch', 'user_release.md');
+  fs.mkdirSync(path.dirname(shard), { recursive: true });
+  fs.writeFileSync(shard, 'Always check the synthetic release checklist.');
+  const settings = path.join(ownerRoot, 'memory-settings.json');
+  assert.equal(readHostMemorySettings(ownerRoot, ownerId)?.legacyMigrationPending, true);
+  assert.equal((await f.collectProfile()).used, false);
+  const setMaker = (maker: boolean) => fs.writeFileSync(settings, JSON.stringify({
+    legacyMakerMigrationOwner: path.basename(ownerRoot), maker,
+  }));
+  setMaker(false);
+  assert.equal((await f.collectProfile()).used, false);
+  setMaker(true);
+  assert.equal((await f.collectProfile()).used, true);
+});
+
+test('an unpinned desktop receives native Learn events on initial attachment and reconnect', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  function cycle() {
+    return { connected: Promise.withResolvers<void>(), sentinel: Promise.withResolvers<void>(), channels: [] as string[] };
+  }
+  f.proposal('before-reconnect', 'before-reconnect');
+  f.proposal('after-reconnect', 'after-reconnect');
+  f.seed(...['before-reconnect', 'after-reconnect'].map(id => ({
+    ...seedRun(id, 'awaiting-review'), skillName: id,
+  })));
+  let current = cycle();
+  const stop = startHostEventBridge({
+    baseUrl: f.url, token, owner: f.owner, broadcast() {},
+    onConnectionState: state => { if (state.status === 'connected') current.connected.resolve(); },
+    onPluginPush(channel) {
+      current.channels.push(channel);
+      if (channel === 'fixture:sentinel') current.sentinel.resolve();
+    },
+  });
+  t.after(stop);
+  const publish = async (runId: string) => {
+    await current.connected.promise;
+    await f.invoke('discard', { runId });
+    f.events.publish({ type: 'plugin_push', channel: 'fixture:sentinel', payload: {} });
+    await current.sentinel.promise;
+    assert.deepEqual(current.channels, ['learn:event', 'fixture:sentinel']);
+  };
+  await publish('before-reconnect');
+  current = cycle();
+  stop.reconnect();
+  await publish('after-reconnect');
+});
+
+test('Learn push follows embedded fan-out for same-owner trusted windows', () => {
+  const activeOwner = { dataOwnerId: ownerId, ownerGeneration: 5 };
+  const delivered: unknown[] = [];
+  const windows = [
+    { trusted: true, visible: true, subscribed: true },
+    { trusted: true, visible: false, subscribed: false },
+    { trusted: false, visible: true, subscribed: true },
+  ].map(window => ({
+    ...window, webContents: { send: (...args: unknown[]) => delivered.push([window.visible, ...args]) },
+  }));
+  const push = { channel: 'learn:event', payload: { type: 'state-changed' }, windows,
+    isTrusted: (window: typeof windows[number]) => window.trusted, activeOwner, boundaryPending: false };
+  assert.equal(deliverHostPluginPush({ ...push, ownerStamp: { ...activeOwner, ownerGeneration: 4 } }), 0);
+  assert.equal(deliverHostPluginPush({ ...push, ownerStamp: activeOwner }), 2);
+  assert.deepEqual(delivered, [[true, push.channel, push.payload], [false, push.channel, push.payload]]);
+});
+
+test('revoked Device Link apply queued behind the review registry lock cannot install', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const skillName = 'revoked-apply';
+  const proposal = f.proposal(skillName, skillName);
+  const fingerprint = computeProposalFingerprint((await collectLearnProposalFiles(proposal)).files);
+  f.seed({ ...seedRun(skillName, 'awaiting-review'), skillName, proposalFingerprint: fingerprint });
+  await f.invoke('get-proposal-diff', { runId: skillName });
+  const before = fs.readFileSync(f.history);
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const blocker = withSkillRegistryLock(skillName, async () => { locked.resolve(); await release.promise; });
+  t.after(() => release.resolve());
+  await locked.promise;
+  const prepared = Promise.withResolvers<void>();
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (String(to).includes('install-switches')) prepared.resolve();
+  });
+  let authorized = true;
+  const apply = f.invokeFromDevice('learn:apply', [{ runId: skillName }], () => {
+    if (!authorized) throwIpcError('PERMISSION_DENIED', 'Fixture device authorization changed');
+  });
+  const result = assert.rejects(apply, /PERMISSION_DENIED/);
+  void result.catch(() => undefined);
+  try {
+    await Promise.race([prepared.promise, apply]);
+    authorized = false;
+  } finally {
+    release.resolve();
+    await blocker;
+  }
+  await result;
+  assert.deepEqual(fs.readFileSync(f.history), before);
+  assert.ok(fs.existsSync(path.join(proposal, 'SKILL.md')));
+  assert.equal(fs.existsSync(path.join(f.home, '.agents', 'skills', skillName)), false);
+});
+
+test('a lost HTTP discard receipt reports RESULT_UNKNOWN and history confirms the write', async t => {
+  const f = await fixture(t, { drop: 'learn:discard' });
+  f.proposal('lost-discard', 'lost-discard');
+  f.seed({ ...seedRun('lost-discard', 'awaiting-review'), skillName: 'lost-discard' });
+  await assert.rejects(f.invoke('discard', { runId: 'lost-discard' }), { code: 'RESULT_UNKNOWN' });
+  assert.equal((await list(f)).runs[0]?.status, 'discarded');
+});
+
+test('closing the caller document after start acceptance reports RESULT_UNKNOWN and the run continues', { timeout: 15_000 }, async t => {
+  const f = await fixture(t, { replyChannel: 'learn:start' });
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const document = new AbortController();
+  const reply = f.pauseReply();
+  const pending = f.proxy.invoke(findHostIpcEntry('learn:start')!, [
+    { input: 'Release workflow', sourceKind: 'freetext', originSessionId: origin.id },
+  ], { id: 'learn-fixture-document', signal: document.signal });
+  const rejected = assert.rejects(pending, { code: 'RESULT_UNKNOWN' });
+  void rejected.catch(() => undefined);
+  await reply.reached;
+  document.abort();
+  await rejected;
+  reply.release();
+  await f.provider;
+  const { runs } = await list(f);
+  assert.equal(runs.length, 1);
+  f.proposal(runs[0].runId, 'workflow');
+  f.end();
+  assert.equal((await f.when('awaiting-review').promise).runId, runs[0].runId);
+  assert.equal(f.creations(), 1);
+});
+
+test('a same-owner hold after the durable install keeps the applied receipt', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const skillName = 'hold-after-install';
+  const proposal = f.proposal(skillName, skillName);
+  const fingerprint = computeProposalFingerprint((await collectLearnProposalFiles(proposal)).files);
+  f.seed({ ...seedRun(skillName, 'awaiting-review'), skillName, proposalFingerprint: fingerprint });
+  await f.invoke('get-proposal-diff', { runId: skillName });
+  const holdStarted = Promise.withResolvers<void>();
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (String(to).includes('install-switches') && String(to).endsWith('.json')
+      && JSON.parse(fs.readFileSync(to, 'utf8')).entry) {
+      queueMicrotask(() => { holdStarted.resolve(); void f.hold(); });
+    }
+  });
+  const result = await f.invoke<{ absolutePath: string }>('apply', { runId: skillName });
+  await holdStarted.promise;
+  assert.equal(f.status(), 200);
+  assert.match(fs.readFileSync(path.join(result.absolutePath, 'SKILL.md'), 'utf8'), /Release checks/);
+  await f.release();
+  assert.equal((await list(f)).runs[0]?.status, 'applied');
 });
