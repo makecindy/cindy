@@ -10,7 +10,12 @@ import * as trustedRenderer from '../../../security/trustedAppRenderer.js';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 
 type SessionRouteLockMock = SessionRouteLock &
-  MockInstance<(sessionId: string, task: () => Promise<unknown>) => Promise<unknown>>;
+  MockInstance<(
+    sessionId: string,
+    task: () => Promise<unknown>,
+    getStage?: () => string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<unknown>>;
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -351,7 +356,8 @@ describe('local-db:sessions:restore-if-archived', () => {
     release();
 
     await expect(restoring).resolves.toMatchObject({ status: 'active' });
-    expect(h.routeLock).toHaveBeenCalledWith('target', expect.any(Function));
+    expect(h.routeLock).toHaveBeenCalledWith('target', expect.any(Function), expect.any(Function));
+    expect(h.routeLock.mock.calls[0]?.[2]?.()).toMatch(/^sessions:status-write:active:/);
   });
 
   it.each(['active', 'deleted'])('does not overwrite a newer %s status', async (status) => {

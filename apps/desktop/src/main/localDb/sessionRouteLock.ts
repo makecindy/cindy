@@ -25,12 +25,13 @@ export function withSessionRouteLock<T>(
 export function withSessionRouteLocks<T>(
   sessionIds: readonly string[],
   task: () => Promise<T>,
+  getStage?: () => string | undefined,
 ): Promise<T> {
   const ordered = [...new Set(sessionIds)].sort();
   const acquire = (index: number): Promise<T> => {
     const sessionId = ordered[index];
     if (sessionId === undefined) return task();
-    return routeLock(sessionId, () => acquire(index + 1));
+    return getStage ? routeLock(sessionId, () => acquire(index + 1), getStage) : routeLock(sessionId, () => acquire(index + 1));
   };
   return acquire(0);
 }

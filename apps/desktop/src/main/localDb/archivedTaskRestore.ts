@@ -37,7 +37,7 @@ export async function restoreArchivedTaskForSend<OwnerScope>(
     await patchSessionMetaInDb(sessionId, { status: 'active' }, { ...options, routeLockHeld: true });
   };
   if (options.routeLockHeld) await restore();
-  else await withSessionRouteLock(sessionId, restore);
+  else await withSessionRouteLock(sessionId, restore, options.signal, () => 'sessions:restore-archived-for-send');
 }
 
 export async function isTaskListBotLane(db: DbClient['drizzle'], sessionId: string): Promise<boolean> {

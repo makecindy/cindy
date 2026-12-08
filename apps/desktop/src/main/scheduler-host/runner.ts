@@ -1078,6 +1078,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
     let confirmedBoundSessionId: string | undefined;
     let boundTarget: SessionRowSnapshot | null = null;
+    const hasPreRunHook = Boolean(schedule.preRunHook?.command?.trim());
+    let deferredArchivedTargetRestore = false;
     if (schedule.source !== 'bot' && schedule.targetSessionId) {
       const target = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
       boundTarget = target;
@@ -1096,7 +1098,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (target && target.status !== 'deleted') {
-        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+        if (hasPreRunHook && target.status === 'archived' && !this.runtime.isManagedScheduledTarget(target)) {
+          await this.runtime.restoreScheduledTarget(
+            schedule.targetSessionId,
+            target,
+            ctx.signal,
+            { restoreArchivedStatus: false },
+          );
+          deferredArchivedTargetRestore = true;
+        } else {
+          await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+        }
       }
     }
 
@@ -1276,6 +1288,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
         durationMs: hook.durationMs,
         stdout: hook.stdout.slice(0, 200),
       });
+    }
+
+    if (deferredArchivedTargetRestore && schedule.source !== 'bot' && schedule.targetSessionId) {
+      throwIfFireAborted(ctx.signal, 'agent turn dispatch');
+      const latestTarget = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
+      boundTarget = latestTarget;
+      if (primaryHostTargetIsRemote(schedule, latestTarget)) {
+        return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
+      }
+      if (latestTarget && !schedule.persistentSession && (latestTarget.status === 'deleted'
+        || (latestTarget.status === 'archived' && this.runtime.isManagedScheduledTarget(latestTarget)))) {
+        return this.retireHeartbeat(schedule, ctx, latestTarget.status);
+      }
+      if (latestTarget && latestTarget.status !== 'deleted') {
+        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, latestTarget, ctx.signal);
+      }
     }
 
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {

@@ -36,7 +36,12 @@ import {
 const { messages, recentWorkdirs, sessions } = schema;
 
 type SessionRouteLockMock = SessionRouteLock &
-  MockInstance<(sessionId: string, task: () => Promise<unknown>) => Promise<unknown>>;
+  MockInstance<(
+    sessionId: string,
+    task: () => Promise<unknown>,
+    getStage?: () => string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<unknown>>;
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -1260,7 +1265,8 @@ describe('local-db:sessions:update handler wiring', () => {
       .get('codex-local') as { status: string };
     expect(persisted.status).toBe('deleted');
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
-    expect(h.routeLock).toHaveBeenCalledWith('codex-local', expect.any(Function));
+    expect(h.routeLock).toHaveBeenCalledWith('codex-local', expect.any(Function), expect.any(Function));
+    expect(h.routeLock.mock.calls[0]?.[2]?.()).toMatch(/^sessions:status-write:active:/);
   });
 
   it.each([false, true])('restores and broadcasts without reacquiring a held direct-send lease (held: %s)', async routeLockHeld => {

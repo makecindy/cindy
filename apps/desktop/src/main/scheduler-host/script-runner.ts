@@ -181,7 +181,11 @@ export class ScriptScheduleRunner {
     }
   }
 
-  private async retireUnavailableOwner(schedule: Schedule, ctx: FireContext, restore = false): Promise<FireResult | null> {
+  private async retireUnavailableOwner(
+    schedule: Schedule,
+    ctx: FireContext,
+    restoreMode: 'none' | 'worktree-only' | 'full' = 'none',
+  ): Promise<FireResult | null> {
     if (schedule.targetSessionId) {
       if (!this.deps.getDb || !this.deps.scheduler) {
         throw new Error('bound script execution requires session storage and scheduler');
@@ -199,12 +203,18 @@ export class ScriptScheduleRunner {
         !!owner.workingDir &&
         !!schedule.workingDir?.trim() &&
         isSameOrChildPath(schedule.workingDir, owner.workingDir);
-      if (restore) {
+      if (restoreMode !== 'none') {
+        const restoreOptions = {
+          ...(scriptUsesOwnerWorktree ? { allowUnrestoredWorktreeFallback: false } : {}),
+          ...(restoreMode === 'worktree-only' && owner.status === 'archived'
+            ? { restoreArchivedStatus: false }
+            : {}),
+        };
         await this.targets.restoreScheduledTarget(
           schedule.targetSessionId,
           owner,
           ctx.signal,
-          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
+          ...(Object.keys(restoreOptions).length > 0 ? [restoreOptions] : []),
         );
       }
     }
@@ -228,9 +238,14 @@ export class ScriptScheduleRunner {
       throw new Error('script execution does not support worktrees or persistent sessions');
     }
 
+    const hasPreRunHook = Boolean(schedule.preRunHook?.command?.trim());
     if (schedule.targetSessionId) {
       const moved = taskMoveOutcome(schedule);
-      const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
+      const retired = await this.retireUnavailableOwner(
+        schedule,
+        ctx,
+        moved ? 'none' : hasPreRunHook ? 'worktree-only' : 'full',
+      );
       if (retired) return retired;
       if (moved) return moved;
     }
@@ -310,6 +325,10 @@ export class ScriptScheduleRunner {
     }
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    if (hasPreRunHook && schedule.targetSessionId) {
+      const retiredAfterHook = await this.retireUnavailableOwner(schedule, ctx, 'full');
+      if (retiredAfterHook) return retiredAfterHook;
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;

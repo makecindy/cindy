@@ -93,8 +93,18 @@ function extractActiveScheduleTargetSessionIds(raw: unknown): Set<string> | null
   if (!list) return null;
   const ids = new Set<string>();
   for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const record = item as { status?: unknown; targetSessionId?: unknown };
+    if (record.status !== 'active' && record.status !== 'paused' && record.status !== 'expired') {
+      return null;
+    }
+    if (
+      record.targetSessionId !== undefined
+      && record.targetSessionId !== null
+      && typeof record.targetSessionId !== 'string'
+    ) {
+      return null;
+    }
     if (record.status === 'active' && typeof record.targetSessionId === 'string' && record.targetSessionId) {
       ids.add(record.targetSessionId);
     }
@@ -141,7 +151,7 @@ function isDeviceConnectedDefault(deviceId: string): boolean {
 }
 
 type ScheduleTargetLookup =
-  | { ok: true; activeSessionIds: Set<string>; unsupported?: boolean }
+  | { ok: true; activeSessionIds: Set<string> }
   | { ok: false; transient: boolean };
 
 function createDefaultDepsForPass(): OfflineInboxReplayDeps {
@@ -164,7 +174,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
         return { ok: true, activeSessionIds: ids };
       } catch (err) {
         if (isUnsupportedChannelError(err)) {
-          return { ok: true, activeSessionIds: new Set<string>(), unsupported: true };
+          return { ok: false, transient: false };
         }
         return {
           ok: false,
@@ -203,7 +213,6 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
       if (!result.ok) return result.transient ? 'transient' : 'unknown';
       if (result.activeSessionIds.has(sessionId)) return 'active';
       if (!includeLeadWorkers) return 'none';
-      if (result.unsupported) return 'unknown';
 
       const { workers, ok } = await readRemoteLeadWorkersOnce(
         deviceId,
@@ -219,7 +228,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
           continue;
         }
         const lookup = await loadActiveScheduleTargets(worker.deviceId);
-        if (!lookup.ok || lookup.unsupported) return 'unknown';
+        if (!lookup.ok) return 'unknown';
         if (lookup.activeSessionIds.has(worker.sessionId)) return 'active';
       }
       if (localWorkers.length > 0) {
@@ -398,7 +407,7 @@ export function replayOfflineInboxIntentsForDevice(
           : await deps.checkActiveBoundAutomation(
               deviceId,
               intent.sessionId,
-              explicitArchive && freshSession?.orcaRole === 'lead',
+              freshSession?.orcaRole === 'lead',
             );
       if (!isStillCurrent(intent)) continue;
       if (automationStatus === 'transient') continue;

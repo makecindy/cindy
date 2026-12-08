@@ -146,16 +146,16 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     mocks.buildSkipResultText.mockReturnValue('skipped');
   });
 
-  it.each([false, true])('restores the same archived task and its worktree before the hook (persistent=%s)', async (persistentSession) => {
+  it.each([false, true])('keeps an archived task archived when pre-run hook skips while ensuring its worktree is ready (persistent=%s)', async (persistentSession) => {
     const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task' };
     mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
     mocks.restoreArchivedSessionForSend.mockImplementation(async () => { target.status = 'active'; });
     mocks.getManagedWorktreeReadinessForSession.mockImplementation(async () => {
-      expect(target.status).toBe('active');
+      expect(target.status).toBe('archived');
       return 'ready';
     });
     mocks.executePreRunHook.mockImplementation(async () => {
-      expect(target.status).toBe('active');
+      expect(target.status).toBe('archived');
       expect(mocks.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith('owner', target.workingDir);
       return { decision: 'skip', exitCode: 2 };
     });
@@ -165,10 +165,64 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     runner.attachScheduler({ pause, update } as never);
     await expect(runner.fire(baseSchedule({ targetSessionId: 'owner', persistentSession }), createFireContext()))
       .resolves.toMatchObject({ skipped: true });
-    expect(target.status).toBe('active');
+    expect(target.status).toBe('archived');
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
     expect(pause).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
     expect(maker.createSession).not.toHaveBeenCalled();
+  });
+
+  it('unarchives an archived target only after the pre-run hook passes with exit 0', async () => {
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    const order: string[] = [];
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      order.push('unarchive');
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockImplementation(async () => {
+      order.push(`hook:${target.status}`);
+      return {
+        status: 'passed',
+        decision: 'run',
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 4,
+        stdout: 'new item',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        aborted: false,
+      };
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        order.push(`send:${target.status}`);
+        await opts?.onAccepted?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const { runner, maker } = createRunner(vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-6-astra' })) as never);
+    vi.mocked(maker.createSession).mockResolvedValue(session);
+
+    await runner.fire(baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }), createFireContext());
+
+    expect(order).toEqual(['hook:archived', 'unarchive', 'send:active']);
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
   });
 
   it.each([

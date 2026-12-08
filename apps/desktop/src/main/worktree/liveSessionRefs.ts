@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 
 import { getDbClient } from '../localDb/client/current';
-import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import {
+  isSessionWorktreeRecyclable,
+  type LocalWorktreeReference,
+} from '../localDb/worker/worktreeReferences';
 import { physicalWorktreeKey } from './resourceLock';
 import { readWorktreeRuntimePaths } from './runtimeLeases';
 import { readPiSubagentWorktreeReferences } from './piSubagentReferences';
@@ -88,9 +91,8 @@ async function readLiveSessionPathKeys(
     for (const row of rows) {
       const hasSubagentRuns = subagentReferences.has(row.id);
       const excluded = row.currentDatabase && opts.excludeSessionId && row.id === opts.excludeSessionId;
-      const isTerminal = row.status === 'archived' || row.status === 'deleted';
       const independentlyReferenced = (!hasSubagentRuns || sources !== undefined) && !excluded
-        && !(row.source !== 'bot' && isTerminal
+        && !(isSessionWorktreeRecyclable(row)
           && (!row.currentDatabase || opts.isSessionRuntimeAlive?.(row.id) !== true));
       if (!hasSubagentRuns && !independentlyReferenced) continue;
       for (const value of [row.workingDir, row.worktreePath]) {

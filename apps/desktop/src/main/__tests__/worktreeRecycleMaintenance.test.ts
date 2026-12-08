@@ -8,7 +8,13 @@ import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/re
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({
-  rows: [] as Array<{ id: string; status: string; source: string; currentDatabase: boolean }>,
+  rows: [] as Array<{
+    id: string;
+    status: string;
+    source: string;
+    hasActiveAutomation?: boolean;
+    currentDatabase: boolean;
+  }>,
   records: [] as WorktreeRecycleRecord[],
   changed: () => {},
   watchError: vi.fn<(error: unknown) => void>(),
@@ -872,5 +878,42 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
     expect(observedLowPriority).toBe(true);
+  });
+
+  it('skips archived worktrees while an active automation is bound and reclaims them once released', async () => {
+    state.records = [{
+      ...record('owner'),
+      phase: 'pending',
+      reason: 'active-automation',
+      retryPolicy: { state: 'waiting', failures: 0, failedWorkMs: 0 },
+    }];
+    state.rows = [{ id: 'owner', status: 'archived', source: 'desktop', hasActiveAutomation: true, currentDatabase: true }];
+
+    await maintenance.start();
+    expect(closeAndRecycle).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    state.rows = [{ id: 'owner', status: 'archived', source: 'desktop', currentDatabase: true }];
+    notifyWorktreeRecycleOpportunity(state.records[0].meta.path);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
+  });
+
+  it('skips archived worktrees from other local databases while they have an active automation', async () => {
+    state.records = [{
+      ...record('other-owner'),
+      phase: 'pending',
+      reason: 'active-automation',
+      retryPolicy: { state: 'waiting', failures: 0, failedWorkMs: 0 },
+    }];
+    state.rows = [{ id: 'other-owner', status: 'archived', source: 'desktop', hasActiveAutomation: true, currentDatabase: false }];
+
+    await maintenance.start();
+    expect(remove).not.toHaveBeenCalled();
+
+    state.rows = [{ id: 'other-owner', status: 'archived', source: 'desktop', currentDatabase: false }];
+    notifyWorktreeRecycleOpportunity(state.records[0].meta.path);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(remove).toHaveBeenCalledOnce();
   });
 });

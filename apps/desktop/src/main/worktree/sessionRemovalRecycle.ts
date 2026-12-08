@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { auditRegisteredWorktrees } from './recycleMaintenance';
 
 import { hasLiveSessionReference, pathKey } from './liveSessionRefs';
@@ -6,7 +6,8 @@ import { removeWorktreeForSession } from './WorktreeManager';
 import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
-import { sessions } from '../localDb/schema';
+import { schedules, sessions } from '../localDb/schema';
+import { isSessionWorktreeRecyclable } from '../localDb/worker/worktreeReferences';
 import { createLogger } from '../logger';
 
 const log = createLogger('sessionRemovalRecycle');
@@ -60,10 +61,10 @@ async function recycleOwnWorktreeForRemovedSession(
   const db = options.db ?? getDbClient().drizzle;
   const isOwnerCurrent = options.isOwnerCurrent ?? (() => true);
   if (!isOwnerCurrent()) return;
-  const status = await readCurrentSessionStatus(sessionId, db);
-  if (status !== 'deleted' && status !== 'archived') {
+  const removable = await isSessionStillRemovable(sessionId, db);
+  if (!removable) {
     log.info(
-      `[sessionRemovalRecycle] skip worktree recycle for session ${sessionId}: current status=${status ?? 'missing'}`,
+      `[sessionRemovalRecycle] skip worktree recycle for session ${sessionId}: session not recyclable`,
     );
     return;
   }
@@ -71,8 +72,7 @@ async function recycleOwnWorktreeForRemovedSession(
     isSessionRuntimeAlive: options.isSessionRuntimeAlive,
     canRemove: async () => {
       if (!isOwnerCurrent()) return false;
-      const currentStatus = await readCurrentSessionStatus(sessionId, db);
-      return currentStatus === 'deleted' || currentStatus === 'archived';
+      return isSessionStillRemovable(sessionId, db);
     },
   });
 }
@@ -81,8 +81,11 @@ async function findOwningWorktreeSessionIds(sessionId: string): Promise<string[]
   const row = await readSessionRecycleSnapshot(sessionId);
   if (
     !row ||
-    row.source === 'bot' ||
-    (row.status !== 'deleted' && row.status !== 'archived')
+    !isSessionWorktreeRecyclable({
+      status: row.status ?? null,
+      source: row.source ?? null,
+      hasActiveAutomation: row.hasActiveAutomation,
+    })
   )
     return [];
 
@@ -109,6 +112,29 @@ interface SessionRecycleSnapshot {
   source: string | null | undefined;
   workingDir: string | null;
   worktreePath: string | null;
+  hasActiveAutomation: boolean;
+}
+
+export async function hasActiveBoundAutomationForSession(
+  sessionId: string,
+  db: DbClient['drizzle'] = getDbClient().drizzle,
+): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({ id: schedules.id })
+      .from(schedules)
+      .where(and(eq(schedules.targetSessionId, sessionId), eq(schedules.status, 'active')))
+      .limit(1);
+    return typeof row?.id === 'string' && row.id.length > 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*schedules/i.test(message)) return false;
+    log.warn(
+      `[sessionRemovalRecycle] active automation lookup failed for ${sessionId}; preserving worktree`,
+      message,
+    );
+    return true;
+  }
 }
 
 async function readSessionRecycleSnapshot(
@@ -125,7 +151,12 @@ async function readSessionRecycleSnapshot(
       })
       .from(sessions)
       .where(eq(sessions.id, sessionId));
-    return row ?? null;
+    if (!row) return null;
+    const hasActiveAutomation =
+      row.status === 'archived' && row.source !== 'bot'
+        ? await hasActiveBoundAutomationForSession(sessionId, db)
+        : false;
+    return { ...row, hasActiveAutomation };
   } catch (err) {
     log.warn(
       `[sessionRemovalRecycle] session recycle snapshot lookup failed for ${sessionId}; preserving worktree`,
@@ -140,7 +171,9 @@ export async function isSessionStillRemovable(
   db: DbClient['drizzle'] = getDbClient().drizzle,
 ): Promise<boolean> {
   const status = await readCurrentSessionStatus(sessionId, db);
-  return status === 'deleted' || status === 'archived';
+  if (status === 'deleted') return true;
+  if (status !== 'archived') return false;
+  return !(await hasActiveBoundAutomationForSession(sessionId, db));
 }
 
 async function readCurrentSessionStatus(

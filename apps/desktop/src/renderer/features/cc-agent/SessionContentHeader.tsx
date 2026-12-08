@@ -40,7 +40,7 @@ import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
-import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import {
   getSessionDisplayTitle,
   isEmptyDraftSession,
@@ -429,9 +429,12 @@ export function SessionContentHeader({
     if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
       if (await blockedByAttachment()) return;
       const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
-      if (read) {
-        toast.info(t('shortcuts.toast.taskMarkedDone'));
+      if (!read) return;
+      if (!(await markCompletedTaskHandled(session.id, session))) {
+        toast.error(t('ccAgent.sidebar.inbox.completeFailed'));
+        return;
       }
+      toast.info(t('shortcuts.toast.taskMarkedDone'));
       return;
     }
     await runSessionAction(session.id, 'archive', {

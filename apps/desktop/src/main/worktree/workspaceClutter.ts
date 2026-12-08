@@ -9,6 +9,7 @@ import { resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
+import { isActiveAutomationWaitRecord } from './recyclePolicy';
 
 export interface WorkspaceClutterDeps {
   gitExec?: typeof gitExec;
@@ -77,7 +78,7 @@ async function defaultReadActiveWorktreePaths(): Promise<string[]> {
   const refs = await db.readLocalWorktreeReferences();
   const out: string[] = [];
   for (const ref of refs) {
-    if (ref.status === 'archived' || ref.status === 'deleted') continue;
+    if (ref.status === 'deleted' || (ref.status === 'archived' && ref.hasActiveAutomation !== true)) continue;
     if (ref.worktreePath) out.push(ref.worktreePath);
     if (ref.workingDir) out.push(ref.workingDir);
   }
@@ -92,6 +93,7 @@ async function defaultListFailedRecyclePaths(): Promise<string[]> {
         (record) =>
           !['removed', 'restoring', 'restored'].includes(record.phase) &&
           !record.meta.ephemeral &&
+          !isActiveAutomationWaitRecord(record) &&
           record.retryPolicy?.state !== 'kept' &&
           (record.attempts > 0 || !!record.reason),
       )

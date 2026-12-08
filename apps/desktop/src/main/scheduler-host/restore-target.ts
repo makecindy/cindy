@@ -14,6 +14,7 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
+  restoreArchivedStatus?: boolean;
 }
 
 export function createScheduledTargetRestorer(runtime: {
@@ -31,16 +32,25 @@ return async function restoreScheduledTarget(
 ): Promise<void> {
   signal?.throwIfAborted();
   if (isManagedScheduledTarget(target)) return;
+  const restoreArchivedStatus = options?.restoreArchivedStatus !== false;
   const dir = target.workingDir;
   const isManagedDir = (candidate: string | null | undefined): boolean =>
     Boolean(!target.remoteHostId && candidate && getManagedWorktreeBasePath(path.resolve(candidate).replace(/\\/g, '/')));
   const managed = isManagedDir(dir);
-  if (target.status !== 'archived' && !managed) return;
+  if ((target.status !== 'archived' || !restoreArchivedStatus) && !managed) return;
+  let stage = 'scheduler:restore-target:check';
   await withSessionRouteLock(sessionId, async () => {
     signal?.throwIfAborted();
     let effectiveDir = dir;
-    if (target.status === 'archived') {
+    if (target.status === 'archived' && restoreArchivedStatus) {
+      stage = 'scheduler:restore-target:unarchive';
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+    } else if (target.status === 'archived') {
+      const current = await runtime.getSessionRowSnapshotStrict(sessionId);
+      if (!current || current.status === 'deleted' || (current.status === 'archived' && isManagedScheduledTarget(current))) {
+        throw new Error('Scheduled target became unavailable during preparation');
+      }
+      if (current.workingDir !== undefined) effectiveDir = current.workingDir;
     } else {
       const current = await runtime.getSessionRowSnapshotStrict(sessionId);
       if (!current || current.status === 'archived' || current.status === 'deleted') {
@@ -49,6 +59,7 @@ return async function restoreScheduledTarget(
       if (current.workingDir !== undefined) effectiveDir = current.workingDir;
     }
     if (isManagedDir(effectiveDir) && effectiveDir) {
+      stage = 'scheduler:restore-target:worktree';
       const allowFallback = options?.allowUnrestoredWorktreeFallback !== false;
       if (allowFallback && runtime.isWorkingDirectoryFallback?.(sessionId, effectiveDir)) {
         const ok = (await runtime.recoverUnrestoredWorktree?.(sessionId, effectiveDir)) === true;
@@ -65,6 +76,6 @@ return async function restoreScheduledTarget(
       }
     }
     signal?.throwIfAborted();
-  });
+  }, signal, () => stage);
 };
 }

@@ -41,8 +41,10 @@ import {
 import { emitSessionCreated, emitSessionListChangedLocally } from './sessionCreatedBroadcast.js';
 
 import { physicalWorktreeKey } from '../../worktree/resourceLock';
+import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { queueSessionWorktreeRecycle } from '../../worktree/recycleQueue';
 import { notifyWorktreeRecycleOpportunity } from '../../worktree/recycleEvents';
+import type { WorktreeRecycleDisposition } from '../../worktree/managedRecycle';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -61,7 +63,7 @@ import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
-import { sessions, messages, orcaTeams } from '../schema';
+import { sessions, messages, orcaTeams, schedules } from '../schema';
 import {
   autoRenameSessionTitleInDrizzle,
   type AutoRenameSessionTitleResult,
@@ -205,7 +207,7 @@ export async function promoteSideChatLeadInDb(sessionId: string, teamId: string,
       .returning({ parentSessionId: sessions.parentSessionId });
     if (!changed.length || !isOwnerScopeCurrent(ownerScope)) return;
     broadcastSessionPatched(sessionId, { source: 'desktop', sideChatPromoted: true, parentSessionId: changed[0].parentSessionId }, ownerScope);
-  });
+  }, undefined, () => 'sessions:promote-side-chat-lead');
 }
 
 function readCurrentDbClientSnapshot(): {
@@ -240,7 +242,11 @@ function compactTerminalSessionToolResults(
   });
 }
 type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null;
-export type SessionWorktreeRecycle = (sessionId: string, resources?: readonly string[], disposition?: true | 'keep') => Promise<void>;
+export type SessionWorktreeRecycle = (
+  sessionId: string,
+  resources?: readonly string[],
+  disposition?: WorktreeRecycleDisposition,
+) => Promise<void>;
 export interface SessionRecycleScope {
   ownerScope: OwnerScope;
   mediaDb: DbClient['drizzle'];
@@ -313,6 +319,25 @@ function scopedSessionFlightKey(scope: OwnerScope, key: string): string {
   return JSON.stringify([scope?.ownerScopeKey, scope?.ownerStamp?.dataOwnerId, scope?.ownerStamp?.ownerGeneration, key]);
 }
 
+async function hasActiveBoundAutomationSafe(
+  db: DbClient['drizzle'],
+  sessionId: string,
+): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({ id: schedules.id })
+      .from(schedules)
+      .where(and(eq(schedules.targetSessionId, sessionId), eq(schedules.status, 'active')))
+      .limit(1);
+    return typeof row?.id === 'string' && row.id.length > 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*schedules/i.test(message)) return false;
+    log.warn('active automation lookup failed; preserving worktree', { sessionId, message });
+    return true;
+  }
+}
+
 async function withStatusWriteLock<T>(
   db: DbClient['drizzle'],
   sessionId: string,
@@ -327,6 +352,7 @@ async function withStatusWriteLock<T>(
   deleteTarget?: SessionDeleteTarget,
   resumingLinkedClose = false,
 ): Promise<T> {
+  let stage = `sessions:status-write:${String(status ?? 'meta')}:prepare`;
   const write = async () => {
     const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
     if (requireNoWorktree && resources.length > 0) throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
@@ -340,20 +366,50 @@ async function withStatusWriteLock<T>(
         )).limit(1);
         if (pending) throwIpcError('PRECONDITION_FAILED', 'Finish closing the follow-up before changing its status');
       }
+      const hasWorktreeResource =
+        resources.length > 0 || Boolean(sessionWorktreeBindingLookup?.(sessionId));
+      const retainForAutomation =
+        status === 'archived' && !preserveFiles && hasWorktreeResource
+          ? await hasActiveBoundAutomationSafe(db, sessionId)
+          : false;
       let discardOnTransition = false;
-      if (discardWorktreeChanges) {
+      if (discardWorktreeChanges && !retainForAutomation) {
         const [current] = await db.select({ status: sessions.status })
           .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
         discardOnTransition = current?.status === 'active';
         beforeWrite?.();
       }
+      stage = `sessions:status-write:${String(status ?? 'meta')}:recycle-request`;
       if (!recycleAfterWrite && (status === 'archived' || status === 'deleted')
-        && (!discardWorktreeChanges || discardOnTransition))
-        await requestWorktreeRecycle(sessionId, resources, preserveFiles ? 'keep' : undefined);
+        && (!discardWorktreeChanges || discardOnTransition || retainForAutomation)) {
+        const disposition: WorktreeRecycleDisposition | undefined = preserveFiles
+          ? 'keep'
+          : retainForAutomation
+            ? 'wait-automation'
+            : undefined;
+        await requestWorktreeRecycle(sessionId, resources, disposition);
+      }
       beforeWrite?.();
+      stage = `sessions:status-write:${String(status ?? 'meta')}:commit`;
       const result = await task();
-      if (recycleAfterWrite) await requestWorktreeRecycle(sessionId, resources);
-      if (discardOnTransition) {
+      const stillRetainedForAutomation =
+        status === 'archived' && !preserveFiles && hasWorktreeResource
+          ? await hasActiveBoundAutomationSafe(db, sessionId)
+          : false;
+      if (recycleAfterWrite) {
+        await requestWorktreeRecycle(
+          sessionId,
+          resources,
+          stillRetainedForAutomation ? 'wait-automation' : undefined,
+        );
+      } else if (retainForAutomation !== stillRetainedForAutomation) {
+        await requestWorktreeRecycle(
+          sessionId,
+          resources,
+          stillRetainedForAutomation ? 'wait-automation' : undefined,
+        );
+      }
+      if (discardOnTransition && !stillRetainedForAutomation) {
         try {
           beforeWrite?.();
           await requestWorktreeRecycle(sessionId, resources, true);
@@ -361,13 +417,15 @@ async function withStatusWriteLock<T>(
           log.warn('could not mark archived worktree changes for discard', { sessionId, error });
         }
       }
-      for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+      if (!stillRetainedForAutomation) {
+        for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+      }
       return result;
     };
     return withWorktreeMutation(resources, mutate);
   };
   if (status === undefined || alreadyLocked) return write();
-  return withSessionRouteLock(sessionId, write);
+  return withSessionRouteLock(sessionId, write, undefined, () => stage);
 }
 
 type SharedTaskClosurePreparation = {
@@ -405,7 +463,7 @@ async function finalizeSharedTaskClosure(
 async function requestWorktreeRecycle(
   sessionId: string,
   resources: readonly string[] = [],
-  disposition?: true | 'keep',
+  disposition?: WorktreeRecycleDisposition,
 ): Promise<void> {
   const recycle = sessionWorktreeRecycle;
   if (!recycle) throw new Error('worktree recycle implementation is not wired');
@@ -707,6 +765,7 @@ async function recycleSessionWorktreeInQueue(
     const closeAndRecycle = async (targetSessionId: string, scanOwners: boolean): Promise<void> => {
       if (!(await isStillRemovable(targetSessionId))) return;
       await cindyMakeManager.settleTasksForSession(targetSessionId);
+      let stage = 'sessions:worktree-recycle:quiesce';
       await withSessionRouteLock(targetSessionId, async () => {
         const shouldRecycle = await quiesceSessionBeforeWorktreeRecycle(targetSessionId, {
           isOwnerCurrent: ownerIsCurrent,
@@ -719,8 +778,10 @@ async function recycleSessionWorktreeInQueue(
           },
         });
         if (!shouldRecycle || !ownerIsCurrent()) return;
+        stage = 'sessions:worktree-recycle:cindy-make';
         await recycleCindyMakeTask(targetSessionId, mediaDb, ownerIsCurrent);
 
+        stage = 'sessions:worktree-recycle:media-refs';
         await removeDeletedSessionMediaRefs(targetSessionId, mediaDb)
           .then((count) => {
             if (count > 0)
@@ -736,6 +797,7 @@ async function recycleSessionWorktreeInQueue(
         if (recycle.hasRegisteredWorktreeForSession(targetSessionId)) {
           affectedWorktreeSessionIds.add(targetSessionId);
         }
+        stage = 'sessions:worktree-recycle:git-remove';
         await recycle.recycleWorktreeForRemovedSession(targetSessionId, {
           scanOwners,
           db: mediaDb,
@@ -744,7 +806,7 @@ async function recycleSessionWorktreeInQueue(
             mh.getMakerIfReady()?.isSessionAlive(candidateSessionId),
           recycleOwner: (ownerSessionId) => closeAndRecycle(ownerSessionId, false),
         });
-      });
+      }, undefined, () => stage);
     };
     await closeAndRecycle(sessionId, true);
   } catch (err) {
@@ -767,6 +829,192 @@ export function scheduleWorktreeRecycleForStatusChange(
   void recycleSessionWorktreeForStatusChange(sessionId, status, capturedScope);
 }
 
+export async function recycleArchivedSessionWorktreeAfterAutomationRelease(
+  sessionId: string,
+  capturedScope?: SessionRecycleScope,
+): Promise<void> {
+  const scope = capturedScope ?? captureSessionRecycleScope();
+  const { ownerScope, mediaDb } = scope;
+  const ownerIsCurrent = (): boolean =>
+    isOwnerScopeCurrent(ownerScope) && getDbClient().drizzle === mediaDb;
+  if (!ownerIsCurrent()) return;
+  let shouldTriggerRecycle = false;
+  let physicalResources: string[] = [];
+  let stage = 'sessions:worktree-recycle-after-automation-release:check';
+  await withSessionRouteLock(
+    sessionId,
+    async () => {
+      if (!ownerIsCurrent()) return;
+      const [row] = await mediaDb
+        .select({ status: sessions.status, source: sessions.source })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      if (!ownerIsCurrent()) return;
+      if (!row || row.source === 'bot' || row.status !== 'archived') return;
+      if (await hasActiveBoundAutomationSafe(mediaDb, sessionId)) return;
+      const resources = await readSessionWorktreeResources(mediaDb, sessionId);
+      const registeredPath = sessionWorktreeBindingLookup?.(sessionId) ?? null;
+      const effectiveResources = registeredPath && !resources.includes(registeredPath)
+        ? [...resources, registeredPath]
+        : resources;
+      if (!ownerIsCurrent() || effectiveResources.length === 0) return;
+      physicalResources = await Promise.all(effectiveResources.map(physicalWorktreeKey));
+      stage = 'sessions:worktree-recycle-after-automation-release:request';
+      await withWorktreeMutation(effectiveResources, async () => {
+        if (!ownerIsCurrent()) return;
+        const [latest] = await mediaDb
+          .select({ status: sessions.status, source: sessions.source })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        if (!latest || latest.source === 'bot' || latest.status !== 'archived') return;
+        if (await hasActiveBoundAutomationSafe(mediaDb, sessionId)) return;
+        if (sessionWorktreeRecycle) {
+          await requestWorktreeRecycle(sessionId, effectiveResources);
+        }
+        shouldTriggerRecycle = true;
+      });
+    },
+    undefined,
+    () => stage,
+  );
+  if (!shouldTriggerRecycle || !ownerIsCurrent()) return;
+  for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+  await recycleSessionWorktreeForStatusChange(sessionId, 'archived', scope);
+}
+
+export async function withAutomationBindingWorktreeLock<T>(
+  sessionId: string,
+  capturedScope: SessionRecycleScope,
+  task: () => Promise<T>,
+): Promise<T> {
+  const { ownerScope, mediaDb } = capturedScope;
+  const ownerIsCurrent = (): boolean =>
+    isOwnerScopeCurrent(ownerScope) && getDbClient().drizzle === mediaDb;
+  if (!ownerIsCurrent()) {
+    throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
+  }
+  let stage = 'sessions:automation-binding:prepare';
+  return withSessionRouteLock(
+    sessionId,
+    async () => {
+      if (!ownerIsCurrent()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
+      }
+      let row: {
+        workingDir: string | null;
+        worktreePath: string | null;
+        remoteHostId: string | null;
+        status: string;
+        source: string | null;
+      } | undefined;
+      try {
+        [row] = await mediaDb
+          .select({
+            workingDir: sessions.workingDir,
+            worktreePath: sessions.worktreePath,
+            remoteHostId: sessions.remoteHostId,
+            status: sessions.status,
+            source: sessions.source,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/no such table:\s*sessions/i.test(message)) {
+          stage = 'sessions:automation-binding:commit';
+          return task();
+        }
+        throwIpcError('PRECONDITION_FAILED', 'Worktree references are temporarily unavailable');
+      }
+      if (!ownerIsCurrent()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
+      }
+      const resources =
+        !row || row.remoteHostId
+          ? []
+          : [row.workingDir, row.worktreePath].flatMap((value) => {
+              const root = value ? managedWorktreeRoot(value) : null;
+              return root ? [root] : [];
+            });
+      const registeredPath = sessionWorktreeBindingLookup?.(sessionId) ?? null;
+      const effectiveResources = registeredPath && !resources.includes(registeredPath)
+        ? [...resources, registeredPath]
+        : resources;
+      if (effectiveResources.length === 0) {
+        stage = 'sessions:automation-binding:commit';
+        return task();
+      }
+      stage = 'sessions:automation-binding:worktree-lock';
+      return withWorktreeMutation(effectiveResources, async () => {
+        if (!ownerIsCurrent()) {
+          throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
+        }
+        stage = 'sessions:automation-binding:commit';
+        const result = await task();
+        if (!ownerIsCurrent() || !sessionWorktreeRecycle) return result;
+        const [latest] = await mediaDb
+          .select({ status: sessions.status, source: sessions.source })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        if (
+          ownerIsCurrent()
+          && latest?.status === 'archived'
+          && latest.source !== 'bot'
+          && await hasActiveBoundAutomationSafe(mediaDb, sessionId)
+        ) {
+          try {
+            await requestWorktreeRecycle(sessionId, effectiveResources, 'wait-automation');
+          } catch (err) {
+            log.warn('could not mark worktree recycle as wait-automation after activation', {
+              sessionId,
+              err: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return result;
+      });
+    },
+    undefined,
+    () => stage,
+  );
+}
+
+export function scheduleWorktreeRecycleAfterAutomationRelease(
+  sessionId: string,
+  capturedScope?: SessionRecycleScope,
+): void {
+  try {
+    const scope = capturedScope ?? captureSessionRecycleScope();
+    void recycleArchivedSessionWorktreeAfterAutomationRelease(sessionId, scope).catch((err) => {
+      log.warn('worktree recycle after automation release failed', {
+        sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
+  } catch (err) {
+    log.warn('worktree recycle after automation release scheduling postponed', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+let ghostBrainModulePromise: Promise<typeof import('../../cindy-brain/index.js')> | null = null;
+
+function loadGhostBrainModule(): Promise<typeof import('../../cindy-brain/index.js')> {
+  if (!ghostBrainModulePromise) {
+    ghostBrainModulePromise = import('../../cindy-brain/index.js').catch((err) => {
+      ghostBrainModulePromise = null;
+      throw err;
+    });
+  }
+  return ghostBrainModulePromise;
+}
+
 function notifyGhostSessionStatusChange(
   sessionId: string,
   status: unknown,
@@ -774,7 +1022,7 @@ function notifyGhostSessionStatusChange(
 ): void {
   if (status === 'active' || status === 'archived') requestSessionArchiveSync();
   if (status !== 'archived') return;
-  void import('../../cindy-brain/index.js')
+  void loadGhostBrainModule()
     .then((m) =>
       m.notifyGhostSessionEvent('archived', {
         sessionId,
@@ -920,7 +1168,7 @@ const sessionDraftPorts = {
   emitSessionCreated: (...args: Parameters<typeof emitSessionCreated>) => emitSessionCreated(...args),
   emitSessionListChangedLocally: (...args: Parameters<typeof emitSessionListChangedLocally>) => emitSessionListChangedLocally(...args),
   notifyPluginSessionCreated: (input: { sessionId: string; workdir?: string }) => {
-    void import('../../cindy-brain/index.js').then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
+    void loadGhostBrainModule().then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
   },
 };
 export const commitProvisionalSession = (sessionId: string) => commitSessionDraft(sessionId, sessionDraftPorts);
@@ -1219,7 +1467,7 @@ export function registerSessionIpc(
       userDataDir: app.getPath('userData'),
       localPluginWorktrees: opts.localPluginWorktrees,
       notifyPluginSessionCreated: (input) => {
-        void import('../../cindy-brain/index.js').then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
+        void loadGhostBrainModule().then(m => m.notifyGhostSessionEvent('created', input)).catch(() => {});
       },
     });
   });
@@ -1984,7 +2232,7 @@ async function archiveLinkedSideChatInDb(
         },
       },
     });
-  });
+  }, undefined, () => 'sessions:archive-linked-side-chat');
 }
 
 export async function patchSessionMetaInDb(
@@ -2347,12 +2595,16 @@ export async function setSessionsStatusInDb(
   const applied = await withSessionRouteLocks(sessionIds, async () => {
     const resources: string[] = [];
     const perSession = new Map<string, string[]>();
+    const retainedByAutomation = new Set<string>();
     for (const id of sessionIds) {
       const paths = await readSessionWorktreeResources(dbClient.drizzle, id);
       perSession.set(id, paths);
       resources.push(...paths);
     }
-    const physicalResources = await Promise.all([...new Set(resources)].map(physicalWorktreeKey));
+    const perSessionPhysical = new Map<string, string[]>();
+    for (const [id, paths] of perSession) {
+      perSessionPhysical.set(id, await Promise.all(paths.map(physicalWorktreeKey)));
+    }
     return withWorktreeMutation(resources, async () => {
       await beforeMutation?.();
       if (status === 'archived') {
@@ -2369,7 +2621,13 @@ export async function setSessionsStatusInDb(
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
         }
         for (const id of sessionIds) {
-          await requestWorktreeRecycle(id, perSession.get(id));
+          const sessionPaths = perSession.get(id) ?? [];
+          const hasWorktreeResource =
+            sessionPaths.length > 0 || Boolean(sessionWorktreeBindingLookup?.(id));
+          const retain =
+            hasWorktreeResource && await hasActiveBoundAutomationSafe(dbClient.drizzle, id);
+          if (retain) retainedByAutomation.add(id);
+          await requestWorktreeRecycle(id, sessionPaths, retain ? 'wait-automation' : undefined);
           await beforeMutation?.();
         }
       }
@@ -2388,16 +2646,34 @@ export async function setSessionsStatusInDb(
           throw err;
       });
       for (const item of rows) {
-          cleanupSessionRuntimeForTerminalStatus(item.sessionId, item.status);
-          if (item.status === 'archived') {
-            const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
-            await closeSharedTaskForTask(item.sessionId, dbClient);
+        cleanupSessionRuntimeForTerminalStatus(item.sessionId, item.status);
+        if (item.status === 'archived') {
+          const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
+          await closeSharedTaskForTask(item.sessionId, dbClient);
+          const sessionPaths = perSession.get(item.sessionId) ?? [];
+          const hasWorktreeResource =
+            sessionPaths.length > 0 || Boolean(sessionWorktreeBindingLookup?.(item.sessionId));
+          if (hasWorktreeResource) {
+            const stillRetained = await hasActiveBoundAutomationSafe(dbClient.drizzle, item.sessionId);
+            if (retainedByAutomation.has(item.sessionId) && !stillRetained) {
+              await requestWorktreeRecycle(item.sessionId, sessionPaths);
+              retainedByAutomation.delete(item.sessionId);
+            } else if (!retainedByAutomation.has(item.sessionId) && stillRetained) {
+              await requestWorktreeRecycle(item.sessionId, sessionPaths, 'wait-automation');
+              retainedByAutomation.add(item.sessionId);
+            }
           }
+        }
       }
-      for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
+      const notifyResources = new Set<string>();
+      for (const [id, physical] of perSessionPhysical) {
+        if (status === 'archived' && retainedByAutomation.has(id)) continue;
+        for (const resource of physical) notifyResources.add(resource);
+      }
+      for (const resource of notifyResources) notifyWorktreeRecycleOpportunity(resource);
       return rows;
     });
-  });
+  }, () => `sessions:set-status:${status}`);
   for (const item of applied) {
     compactTerminalSessionToolResults(dbClient, item.sessionId, item.status);
   }
@@ -2520,7 +2796,9 @@ export async function deleteBotProfileAndDetachSessionsInDb(
       const closure = await prepareSharedTaskClosure(id, dbClient);
       if (closure) prepared.push(closure);
     }
-    committedResult = ids.length > 0 ? await withSessionRouteLocks(ids, commitDeletion) : await commitDeletion();
+    committedResult = ids.length > 0
+      ? await withSessionRouteLocks(ids, commitDeletion, () => 'sessions:commit-bot-profile-deletion')
+      : await commitDeletion();
     committedStatus = true;
   } catch (error) {
     if (!committedStatus) {
@@ -2734,7 +3012,7 @@ function removeImAttachmentsIfStillDeleted(sessionId: string): Promise<void> {
       if (row && row.status !== 'deleted') return;
     }
     await removeImSessionAttachmentDirs(sessionId, root);
-  });
+  }, undefined, () => 'sessions:remove-im-attachments');
 }
 
 function cleanupSessionTerminalArtifacts(sessionId: string, status: unknown): void {

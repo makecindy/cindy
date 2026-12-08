@@ -76,6 +76,10 @@ import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type Devic
 import { useSharedTasks } from '@/device-link/useSharedTasks';
 import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
 import {
+  loadConfirmedActiveBoundScheduleNames,
+  parseConfirmedScheduleBindings,
+} from '@/session/archiveScheduleConfirm';
+import {
   Archive,
   ArchiveRestore,
   Bell,
@@ -411,7 +415,6 @@ import {
   replayMobileOfflineInboxIntentsForDevice,
   subscribeMobileOfflineInboxIntents,
 } from '@/session/offlineInboxIntents';
-import { normalizeScheduleList } from '@/scheduler/scheduleModel';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
@@ -1179,11 +1182,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             null,
             { sessionBindings: true },
           ]);
-          const hasValidShape =
-            Array.isArray(raw) ||
-            (Boolean(raw) && typeof raw === 'object' && Array.isArray((raw as { schedules?: unknown }).schedules));
-          if (!hasValidShape) return { ok: false, transient: false };
-          const schedules = normalizeScheduleList(raw);
+          const schedules = parseConfirmedScheduleBindings(raw);
+          if (!schedules) return { ok: false, transient: false };
           const ids = new Set<string>();
           for (const schedule of schedules) {
             if (schedule.status === 'active' && schedule.targetSessionId) {
@@ -1193,7 +1193,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           return { ok: true, activeSessionIds: ids };
         } catch (err) {
           if (isWorktreeChannelNotAllowedError(err)) {
-            return { ok: true, activeSessionIds: new Set<string>() };
+            return { ok: false, transient: false };
           }
           return { ok: false, transient: isOfflineInboxTransientError(err) };
         }
@@ -1228,7 +1228,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       checkActiveBoundAutomation: async (_targetDeviceId, session) => {
         const result = await loadActiveScheduleTargets();
         if (!result.ok) return result.transient ? 'transient' : 'unknown';
-        return result.activeSessionIds.has(session.id) ? 'active' : 'none';
+        if (result.activeSessionIds.has(session.id)) return 'active';
+        if (session.orcaRole === 'lead') {
+          const bound = await loadConfirmedActiveBoundScheduleNames({
+            deviceId,
+            invoke,
+            sessionId: session.id,
+            source: session.source,
+            orcaRole: session.orcaRole,
+          });
+          if (bound === null) return 'unknown';
+          return bound.length > 0 ? 'active' : 'none';
+        }
+        return 'none';
       },
       checkActiveOwnedSharedTask: async (targetDeviceId, sessionId) => {
         try {

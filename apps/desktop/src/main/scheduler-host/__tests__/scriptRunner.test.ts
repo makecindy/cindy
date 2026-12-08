@@ -249,12 +249,12 @@ describe('ScriptScheduleRunner', () => {
     expect(pause).toHaveBeenCalledTimes(status === 'deleted' ? 1 : 0);
   });
 
-  it('restores an archived script owner and leaves it active after an idle check', async () => {
+  it('keeps an archived script owner archived on pre-run skip and unarchives only when pre-run passes', async () => {
     const owner = { status: 'archived' };
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
     restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
-    executePreRunHookMock.mockImplementation(async () => {
-      expect(owner.status).toBe('active');
+    executePreRunHookMock.mockImplementationOnce(async () => {
+      expect(owner.status).toBe('archived');
       return { decision: 'skip', exitCode: 2 };
     });
     const pause = vi.fn();
@@ -263,8 +263,25 @@ describe('ScriptScheduleRunner', () => {
     await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'idle' } }, {
       runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
     })).resolves.toMatchObject({ skipped: true });
-    expect(owner.status).toBe('active');
+    expect(owner.status).toBe('archived');
+    expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
     expect(pause).not.toHaveBeenCalled();
+
+    const child = childProcess();
+    spawnMock.mockReturnValue(child);
+    executePreRunHookMock.mockImplementationOnce(async () => {
+      expect(owner.status).toBe('archived');
+      return { decision: 'proceed', exitCode: 0, stdout: 'go', stderr: '', durationMs: 1, timedOut: false };
+    });
+    const running = runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'go' } }, {
+      runId: 'run-owner-2', firedAt: 2, signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(spawnMock).toHaveBeenCalled());
+    expect(owner.status).toBe('active');
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    child.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: 'ok' }) + '\n');
+    child.emit('close', 0);
+    await expect(running).resolves.toMatchObject({ resultText: 'ok' });
   });
 
   it('pre-run hook exit 2 skips without creating a session or spawning the script', async () => {

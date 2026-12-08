@@ -82,9 +82,21 @@ async function fetchLeadWorkersOnce(
       failed,
     );
     if (raw === failed || !Array.isArray(raw)) return { refs: [], ok: false };
+    const parsed = parseOrcaTeamWorkers(raw);
+    if (parsed.length !== raw.length) return { refs: [], ok: false };
+    for (let i = 0; i < raw.length; i += 1) {
+      const rawRow = raw[i] as Record<string, unknown> | null | undefined;
+      if (
+        rawRow?.executionDevice !== undefined
+        && rawRow.executionDevice !== null
+        && !parsed[i]?.executionDevice
+      ) {
+        return { refs: [], ok: false };
+      }
+    }
     return {
       ok: true,
-      refs: parseOrcaTeamWorkers(raw).map((worker) =>
+      refs: parsed.map((worker) =>
         worker.executionDevice
           ? {
               sessionId: worker.executionDevice.remoteSessionId,
@@ -286,6 +298,44 @@ export async function loadActiveBoundScheduleNames({
   }
 }
 
+export function parseConfirmedScheduleBindings(raw: unknown): RemoteSchedule[] | null {
+  const items = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { schedules?: unknown }).schedules)
+      ? (raw as { schedules: unknown[] }).schedules
+      : null;
+  if (!items) return null;
+  const result: RemoteSchedule[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const row = item as Record<string, unknown>;
+    if (typeof row.id !== 'string' || row.id.trim().length === 0) return null;
+    if (row.status !== 'active' && row.status !== 'paused' && row.status !== 'expired') return null;
+    if (
+      row.targetSessionId !== undefined
+      && row.targetSessionId !== null
+      && typeof row.targetSessionId !== 'string'
+    ) {
+      return null;
+    }
+    if (row.name !== undefined && row.name !== null && typeof row.name !== 'string') return null;
+    const id = row.id.trim();
+    const targetSessionId =
+      typeof row.targetSessionId === 'string' && row.targetSessionId.trim().length > 0
+        ? row.targetSessionId.trim()
+        : undefined;
+    const name = typeof row.name === 'string' && row.name.trim().length > 0 ? row.name.trim() : id;
+    result.push({
+      ...row,
+      id,
+      name,
+      status: row.status,
+      ...(targetSessionId !== undefined ? { targetSessionId } : { targetSessionId: undefined }),
+    } as RemoteSchedule);
+  }
+  return result;
+}
+
 export async function loadConfirmedActiveBoundScheduleNames({
   deviceId,
   invoke,
@@ -309,7 +359,7 @@ export async function loadConfirmedActiveBoundScheduleNames({
   );
   if (!workersConfirmed) return null;
   const refs = byCandidate.get(sessionId) ?? [{ sessionId, deviceId, source }];
-  const devicesToQuery = new Set(refs.filter(refNeedsScheduleQuery).map((ref) => ref.deviceId));
+  const devicesToQuery = new Set(refs.map((ref) => ref.deviceId));
   if (devicesToQuery.size === 0) return [];
   const failed = Symbol('failed');
   try {
@@ -318,7 +368,7 @@ export async function loadConfirmedActiveBoundScheduleNames({
         try {
           const raw = await withLookupDeadline<unknown>(listBindingSchedules(targetDeviceId, invoke), failed);
           if (raw === failed) return [targetDeviceId, null] as const;
-          return [targetDeviceId, normalizeScheduleList(raw)] as const;
+          return [targetDeviceId, parseConfirmedScheduleBindings(raw)] as const;
         } catch {
           return [targetDeviceId, null] as const;
         }

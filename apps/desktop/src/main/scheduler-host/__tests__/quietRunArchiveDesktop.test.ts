@@ -2,14 +2,17 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   busy: false, pending: false, action: 0, used: false, dirty: false,
   row: {} as Record<string, unknown>, query: vi.fn(), patch: vi.fn(), flushSnapshots: vi.fn(),
-  isWorktreeDirty: vi.fn(),
+  isWorktreeDirty: vi.fn(), routeLock: vi.fn(),
 }));
 vi.mock('../../localDb/agentInputQueueSnapshots', () => ({
   awaitAgentInputQueueSnapshotPersistence: h.flushSnapshots,
 }));
 vi.mock('../../localDb/client/current', () => ({ getDbClient: () => ({ queryOne: h.query }) }));
 vi.mock('../../localDb/ipc/sessions', () => ({ patchSessionMetaInDb: h.patch }));
-vi.mock('../../localDb/sessionRouteLock', () => ({ withSessionRouteLock: async (_id: string, fn: () => unknown) => fn() }));
+vi.mock('../../localDb/sessionRouteLock', () => ({
+  withSessionRouteLock: (id: string, fn: () => unknown, signal?: AbortSignal, getStage?: () => string | undefined) =>
+    h.routeLock(id, fn, signal, getStage),
+}));
 vi.mock('../../worktree/dirty.js', () => ({
   isWorktreeDirty: (...args: unknown[]) => h.isWorktreeDirty(...args),
 }));
@@ -28,6 +31,7 @@ beforeEach(() => {
     return sql.includes('FROM sessions s') ? h.row : null;
   });
   h.flushSnapshots.mockReset().mockResolvedValue(undefined);
+  h.routeLock.mockReset().mockImplementation(async (_id: string, fn: () => unknown) => fn());
   h.patch.mockReset().mockImplementation(async (_id, _patch, options) => options.beforeWrite());
 });
 it('archives an untouched task but preserves explicit snooze, pins and queued input', async () => {
@@ -125,4 +129,18 @@ it('archiveQuietSilentTask archives clean tasks, excludes silentInput from owner
   h.isWorktreeDirty.mockRejectedValueOnce(new Error('git failed'));
   await archiveQuietSilentTask('silent-task', 1000, null);
   expect(h.patch).not.toHaveBeenCalled();
+});
+
+it('skips settlement, snapshot flush, and route lock when target is already archived, and labels lock stage when active', async () => {
+  h.row = { status: 'archived', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null };
+  await archiveQuietScheduledTarget('already-archived', 1000, 500);
+  expect(h.flushSnapshots).not.toHaveBeenCalled();
+  expect(h.routeLock).not.toHaveBeenCalled();
+  expect(h.patch).not.toHaveBeenCalled();
+
+  h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null };
+  await archiveQuietScheduledTarget('active-task', 1000, 500);
+  expect(h.routeLock).toHaveBeenCalledOnce();
+  const getStage = h.routeLock.mock.calls[0]?.[3] as (() => string | undefined) | undefined;
+  expect(getStage?.()).toBe('scheduler:quiet-run-archive:commit');
 });

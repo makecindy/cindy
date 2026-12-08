@@ -532,13 +532,16 @@ it('opens snooze without writing, cancels cleanly, and saves the selected instan
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', ['task', { snoozedUntil: null }], expect.any(Object));
 });
 
-it('archives with one tap from inbox Done, while ordinary archive still reminds about automations', async () => {
+it('keeps an automation-bound task active on inbox Done even before index hydration, while plain tasks archive in one tap', async () => {
   const original = { ...task, status: 'active' } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
   vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  let bound = true;
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') {
-      return [{ id: 'routine', name: 'Routine', status: 'active', targetSessionId: 'task', cronExpr: '0 * * * *', manual: false }];
+      return bound
+        ? [{ id: 'routine', name: 'Routine', status: 'active', targetSessionId: 'task', cronExpr: '0 * * * *', manual: false }]
+        : [];
     }
     if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
     if (channel === 'local-db:sessions:patch-meta') return { ...original, status: 'archived' };
@@ -553,9 +556,100 @@ it('archives with one tap from inbox Done, while ordinary archive still reminds 
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
   await act(async () => actions.sessionSwipeControls.onComplete?.(original));
   expect(Alert.alert).not.toHaveBeenCalled();
+  expect(mocks.invoke).not.toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', expect.anything(), expect.anything());
+  expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention',
+    expect.arrayContaining(['task']), expect.anything());
+
+  bound = false;
+  mocks.invoke.mockClear();
+  await act(async () => actions.sessionSwipeControls.onComplete?.(original));
+  expect(Alert.alert).not.toHaveBeenCalled();
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta',
     ['task', expect.objectContaining({ status: 'archived' })], expect.any(Object));
-  expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list')).toHaveLength(1);
+});
+
+it.each(['lead', 'plain'] as const)('fails closed on inbox Done for a %s task when schedule confirmation fails', async (kind) => {
+  const target = {
+    ...task,
+    id: `fail-closed-${kind}`,
+    status: 'active',
+    inboxHandledAt: null,
+    ...(kind === 'lead' ? { orcaRole: 'lead' } : {}),
+  } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', target);
+  mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:schedule:list') {
+      const opts = args[1] as { sessionBindings?: boolean } | undefined;
+      if (opts?.sessionBindings) throw new Error('schedule list timed out');
+      return [];
+    }
+    if (channel === 'local-db:orca-workflows:list-workers-by-lead') return [];
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    if (channel === 'local-db:sessions:patch-meta') return { ...target, inboxHandledAt: '2026-12-08T00:00:00.000Z' };
+    return undefined;
+  });
+  mount();
+  await act(async () => actions.sessionSwipeControls.onComplete?.(target));
+  await vi.waitFor(() => {
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'host',
+      'local-db:sessions:patch-meta',
+      [target.id, { inboxHandled: null }],
+    );
+  });
+  expect(mocks.invoke).not.toHaveBeenCalledWith(
+    'host',
+    'local-db:sessions:patch-meta',
+    [target.id, expect.objectContaining({ status: 'archived' })],
+    expect.anything(),
+  );
+  expect(remoteSessionStore.getSessions().find((s) => s.id === target.id)?.status).toBe('active');
+});
+
+it('confirms with the host on inbox Done even when global schedule index is hydrated but local callback snapshot returns false', async () => {
+  const target = {
+    ...task,
+    id: 'remounted-task',
+    status: 'active',
+    inboxHandledAt: null,
+  } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', target);
+  mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:schedule:list') {
+      const opts = args[1] as { sessionBindings?: boolean } | undefined;
+      if (opts?.sessionBindings) {
+        return {
+          schedules: [{ id: 'sch-live', name: 'Live Job', status: 'active', targetSessionId: target.id }],
+        };
+      }
+      return [];
+    }
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    if (channel === 'local-db:sessions:patch-meta') return { ...target, inboxHandledAt: '2026-12-08T00:00:00.000Z' };
+    return undefined;
+  });
+  await loadSharedSessionScheduleIndex(
+    'host',
+    createMobileMakerTransport({ deviceId: 'host', invoke: mocks.invoke as unknown as RemoteInvoke }),
+    () => true,
+  );
+  mocks.invoke.mockClear();
+  mount(undefined, () => false);
+  await act(async () => actions.sessionSwipeControls.onComplete?.(target));
+  await vi.waitFor(() => {
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'host',
+      'local-db:sessions:patch-meta',
+      [target.id, { inboxHandled: null }],
+    );
+  });
+  expect(mocks.invoke).not.toHaveBeenCalledWith(
+    'host',
+    'local-db:sessions:patch-meta',
+    [target.id, expect.objectContaining({ status: 'archived' })],
+    expect.anything(),
+  );
+  expect(remoteSessionStore.getSessions().find((s) => s.id === target.id)?.status).toBe('active');
 });
 
 it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done', async reason => {
@@ -1368,6 +1462,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
 
     mocks.invoke.mockImplementation((_host, channel, args) => {
       if (channel === 'maker:schedule:list') return Promise.resolve([]);
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') return Promise.resolve([]);
       if (channel === 'local-db:sessions:patch-meta') {
         const [sessionId] = args as [string];
         return Promise.resolve({ id: sessionId, status: 'archived' });

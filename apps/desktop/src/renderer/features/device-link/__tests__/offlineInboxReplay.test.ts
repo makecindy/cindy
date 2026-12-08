@@ -366,6 +366,61 @@ describe('offlineInboxIntents projection & replay', () => {
     },
   );
 
+  it.each(['bound', 'unavailable'] as const)(
+    'protects offline Done on an Orca lead when cross-device worker bindings are %s',
+    async (workerBindings) => {
+      const hostSession = makeSession({ orcaRole: 'lead', inboxHandledAt: null });
+      remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+      await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
+      const invoke = vi.fn(async (deviceId: string, channel: string) => {
+        switch (channel) {
+          case 'local-db:sessions:get':
+            return hostSession;
+          case 'local-db:orca-workflows:list-workers-by-lead':
+            return [{
+              id: 'worker-1',
+              sessionId: 'proxy-1',
+              executionDevice: { deviceId: 'dev-2', remoteSessionId: 'remote-worker' },
+            }];
+          case 'maker:schedule:list':
+            if (deviceId !== 'dev-2') return [];
+            if (workerBindings === 'unavailable') throw new Error('lookup failed');
+            return [{ status: 'active', targetSessionId: 'remote-worker' }];
+          case 'maker:schedule:list-sidebar-index-runs':
+            return { runs: [] };
+          case 'local-db:sessions:patch-meta':
+            return { ...hostSession, inboxHandledAt: '2026-11-26T11:00:00.000Z' };
+          default:
+            return null;
+        }
+      });
+      (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+      const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+      try {
+        await replayOfflineInboxIntentsForDevice('dev-1');
+        expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+        expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('active');
+        expect(invoke).not.toHaveBeenCalledWith(
+          'dev-1',
+          'local-db:sessions:patch-meta',
+          ['sess-1', expect.objectContaining({ status: 'archived' })],
+        );
+        if (workerBindings === 'bound') {
+          expect(invoke).toHaveBeenCalledWith(
+            'dev-1',
+            'local-db:sessions:patch-meta',
+            ['sess-1', { inboxHandled: hostSession.lastActivityAt }],
+          );
+          expect(warning).not.toHaveBeenCalled();
+        } else {
+          expect(warning).toHaveBeenCalledOnce();
+        }
+      } finally {
+        warning.mockRestore();
+      }
+    },
+  );
+
   it('keeps intent queued when replay hits transient errors', async () => {
     const hostSession = makeSession({ imAttached: false });
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
@@ -484,6 +539,36 @@ describe('offlineInboxIntents projection & replay', () => {
       expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('local-db:sessions:patch-meta');
       expect(getOfflineInboxIntent('dev-1', pinned.id)?.kind).toBe(retry ? 'complete' : undefined);
       expect(warning).toHaveBeenCalledTimes(retry ? 0 : 1);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each([
+    { label: 'channel denied', scheduleResult: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] denied') },
+    { label: 'malformed schedule entry', scheduleResult: [{ status: 'bogus', targetSessionId: 'sess-1' }] },
+  ])('fails closed without archiving on offline Done when schedule query returns $label', async ({ scheduleResult }) => {
+    const hostSession = makeSession({ imAttached: false });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineInboxComplete('dev-1', hostSession.id, hostSession);
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:get') return hostSession;
+      if (channel === 'maker:schedule:list') {
+        if (scheduleResult instanceof Error) throw scheduleResult;
+        return scheduleResult;
+      }
+      if (channel === 'worktree:removal-preview') return { hasWorktree: false };
+      return null;
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    try {
+      await replayOfflineInboxIntentsForDevice('dev-1');
+      expect(getOfflineInboxIntent('dev-1', hostSession.id)).toBeUndefined();
+      expect(invoke).not.toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', expect.anything());
+      expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('active');
+      expect(warning).toHaveBeenCalledOnce();
     } finally {
       warning.mockRestore();
     }

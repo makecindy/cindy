@@ -4,7 +4,7 @@ import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { isWorktreeRecycleRetrySuspended } from './recycleMaintenance';
 import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
-import { isReferenceWaitReason, recyclePolicy } from './recyclePolicy';
+import { isActiveAutomationWaitRecord, isReferenceWaitReason, recyclePolicy } from './recyclePolicy';
 import { withWorktreeResourceLock, physicalWorktreeKey } from './resourceLock';
 import { notifyWorktreeRecycleOpportunity } from './recycleEvents';
 import * as store from './worktreeStore';
@@ -27,6 +27,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
 async function listWorktreeRecycleStatusInner(): Promise<WorktreeRecycleStatus[]> {
   const records = (await listRecycleRecords()).filter((record) => {
     if (['removed', 'restoring', 'restored'].includes(record.phase) || record.meta.ephemeral) return false;
+    if (isActiveAutomationWaitRecord(record)) return false;
     const current = store.get(record.meta.sessionId);
     return !current || worktreeGeneration(current) === record.generation;
   });

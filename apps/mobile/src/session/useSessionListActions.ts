@@ -47,7 +47,11 @@ import {
 } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
-import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
+import {
+  confirmArchiveWithSchedules,
+  loadActiveBoundScheduleNames,
+  loadConfirmedActiveBoundScheduleNames,
+} from '@/session/archiveScheduleConfirm';
 import { playHaptic, type HapticKind } from '@/platform/haptics';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import type {
@@ -886,8 +890,7 @@ export function useSessionListActions(options?: {
       }
       return;
     }
-    if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
-      const endPreview = beginInboxPreview();
+    const keepCompletedTaskActive = (endPreview: (succeeded: boolean) => void) => {
       void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
         .then(async (read) => read && recordInboxHandled(session))
         .then((succeeded) => {
@@ -895,60 +898,49 @@ export function useSessionListActions(options?: {
           if (!succeeded || staysInCurrentListOnRead) closeRow?.();
           finishComplete(succeeded);
         });
+    };
+    const archiveCompletedTask = (endPreview?: (succeeded: boolean) => void) => {
+      runSwipeAction(session, 'archive', {
+        skipScheduleConfirm: true,
+        inboxComplete: true,
+        advance,
+        hapticOnSuccess: 'commit',
+        ...(endPreview
+          ? {
+              closeRow: closeRow ?? null,
+              onApplied: () => endPreview(true),
+              onSettled: (succeeded) => endPreview(succeeded),
+            }
+          : {}),
+      });
+    };
+    if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
+      keepCompletedTaskActive(beginInboxPreview());
       return;
     }
-    if (session.orcaRole === 'lead') {
-      const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
-      if (devices) {
-        const endPreview = beginInboxPreview();
-        void loadActiveBoundScheduleNames({
-          deviceId: devices.rpcDeviceId,
-          invoke,
-          sessionId: session.id,
-          source: session.source,
-          orcaRole: session.orcaRole,
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (devices) {
+      const endPreview = beginInboxPreview();
+      void loadConfirmedActiveBoundScheduleNames({
+        deviceId: devices.rpcDeviceId,
+        invoke,
+        sessionId: session.id,
+        source: session.source,
+        orcaRole: session.orcaRole,
+      })
+        .then((names) => {
+          if (names === null || names.length > 0) {
+            keepCompletedTaskActive(endPreview);
+            return;
+          }
+          archiveCompletedTask(endPreview);
         })
-          .then((names) => {
-            if (names.length > 0) {
-              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
-                .then(async (read) => read && recordInboxHandled(session))
-                .then((succeeded) => {
-                  endPreview(succeeded);
-                  if (!succeeded || staysInCurrentListOnRead) closeRow?.();
-                  finishComplete(succeeded);
-                });
-              return;
-            }
-            runSwipeAction(session, 'archive', {
-              skipScheduleConfirm: true,
-              inboxComplete: true,
-              advance,
-              hapticOnSuccess: 'commit',
-              closeRow: closeRow ?? null,
-              onApplied: () => endPreview(true),
-              onSettled: (succeeded) => endPreview(succeeded),
-            });
-          })
-          .catch(() => {
-            runSwipeAction(session, 'archive', {
-              skipScheduleConfirm: true,
-              inboxComplete: true,
-              advance,
-              hapticOnSuccess: 'commit',
-              closeRow: closeRow ?? null,
-              onApplied: () => endPreview(true),
-              onSettled: (succeeded) => endPreview(succeeded),
-            });
-          });
-        return;
-      }
+        .catch(() => {
+          keepCompletedTaskActive(endPreview);
+        });
+      return;
     }
-    runSwipeAction(session, 'archive', {
-      skipScheduleConfirm: true,
-      inboxComplete: true,
-      advance,
-      hapticOnSuccess: 'commit',
-    });
+    archiveCompletedTask();
   }, [animateListChange, applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, recordInboxHandled, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({

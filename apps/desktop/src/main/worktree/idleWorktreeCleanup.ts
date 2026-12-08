@@ -31,6 +31,7 @@ import {
 } from './liveSessionRefs';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
 import { listRecycleRecords, type WorktreeRecycleRecord } from './recycleJournal';
+import { isActiveAutomationWaitRecord } from './recyclePolicy';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
@@ -1176,7 +1177,7 @@ function extractActiveSessionPaths(
 ): Array<{ path: string; running: boolean }> {
   const out: Array<{ path: string; running: boolean }> = [];
   for (const ref of refs) {
-    if (ref.status === 'archived' || ref.status === 'deleted') continue;
+    if (ref.status === 'deleted' || (ref.status === 'archived' && ref.hasActiveAutomation !== true)) continue;
     const running = ref.status === 'running';
     if (ref.worktreePath) out.push({ path: ref.worktreePath, running });
     if (ref.workingDir) out.push({ path: ref.workingDir, running });
@@ -1190,6 +1191,7 @@ function extractFailedRecyclePaths(records: readonly WorktreeRecycleRecord[]): s
       (record) =>
         !['removed', 'restoring', 'restored'].includes(record.phase) &&
         !record.meta.ephemeral &&
+        !isActiveAutomationWaitRecord(record) &&
         record.retryPolicy?.state !== 'kept' &&
         (record.attempts > 0 || !!record.reason),
     )

@@ -4,7 +4,10 @@ import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
-import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import {
+  loadActiveBoundScheduleNames,
+  loadConfirmedActiveBoundScheduleNames,
+} from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
   deleteWorktreeWarningKey,
   resetDirtyWorktreePreflightCache,
@@ -13,6 +16,7 @@ import {
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
+  loadConfirmedActiveBoundScheduleNames: vi.fn(),
 }));
 
 const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(process.cwd(),
@@ -188,7 +192,13 @@ describe('sidebar shared-task archive/delete guard', () => {
 });
 
 describe('sidebar inbox Done with a bound automation', () => {
-  function done(names: Map<string, string[]>, current = true, rows = ['before', 'task', 'after'], remaining = rows) {
+  function done(
+    names: Map<string, string[]> | null,
+    current = true,
+    rows = ['before', 'task', 'after'],
+    remaining = rows,
+    reject = false,
+  ) {
     const runSessionAction = vi.fn(async (_id: string, _action: string): Promise<boolean> => true);
     const handleSessionClick = vi.fn();
     const navigate = vi.fn();
@@ -213,7 +223,8 @@ describe('sidebar inbox Done with a bound automation', () => {
       runSessionAction: (id: string, action: string) => runSessionAction(id, action),
     });
     return { session, run: () => {
-      vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
+      if (reject) vi.mocked(loadConfirmedActiveBoundScheduleNames).mockRejectedValue(new Error('lookup timeout'));
+      else vi.mocked(loadConfirmedActiveBoundScheduleNames).mockResolvedValue(names);
       return handler('task', 'complete');
     }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
   }
@@ -224,6 +235,16 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.runSessionAction).not.toHaveBeenCalled();
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  it.each([
+    { label: 'unconfirmed null', names: null, reject: false },
+    { label: 'rejected lookup', names: null, reject: true },
+  ])('fails closed and keeps the task active instead of archiving on $label', async ({ names, reject }) => {
+    const h = done(names, true, ['before', 'task', 'after'], ['before', 'task', 'after'], reject);
+    expect(await h.run()).toBe('marked-read');
+    expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], undefined, { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
+    expect(h.runSessionAction).not.toHaveBeenCalled();
   });
   it('keeps Done pending and reports it when the handled time could not be recorded', async () => {
     const h = done(new Map([['task', ['PR follow-up']]]));
@@ -427,6 +448,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),
       shouldKeepCompletedTaskActive,
       markSessionsRead: vi.fn(async () => true),
+      markCompletedTaskHandled: vi.fn(async () => true),
       loadActiveBoundSchedules: schedules,
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
@@ -454,13 +476,17 @@ describe('archive preserves the current task until preflight and confirmation fi
       attachment, schedules,
       selected: () => selectedTask, visible: () => rowVisible,
       session, markSessionsRead: bindings.markSessionsRead,
+      markCompletedTaskHandled: bindings.markCompletedTaskHandled,
+      toast: bindings.toast,
       archive: () => entry.name === 'header'
         ? callback(entry.handler, bindings, entrySource)()
         : callback(entry.handler, bindings, entrySource)('task', 'archive'),
-      completeInHeader: async () => {
-        vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(new Map(
-          scheduleNames.length ? [['task', scheduleNames]] : [],
-        ));
+      completeInHeader: async (confirmedOverride?: Map<string, string[]> | null) => {
+        vi.mocked(loadConfirmedActiveBoundScheduleNames).mockResolvedValue(
+          confirmedOverride !== undefined
+            ? confirmedOverride
+            : new Map(scheduleNames.length ? [['task', scheduleNames]] : []),
+        );
         const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
         const listener = callback('unsubFallback', {
           sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
@@ -486,7 +512,20 @@ describe('archive preserves the current task until preflight and confirmation fi
     if (kind === 'pinned') h.session.pinnedAt = '2026-12-01';
     await h.completeInHeader();
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
+    expect(h.toast.info).toHaveBeenCalledWith('shortcuts.toast.taskMarkedDone');
     expect(h.resolvePreflight).not.toHaveBeenCalled();
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+  });
+
+  it('fails closed and records handled time when header completion cannot confirm bound automations', async () => {
+    const h = archiveHarness(entrypoints[1]!);
+    h.markCompletedTaskHandled.mockResolvedValueOnce(false);
+    await h.completeInHeader(null);
+    expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.toast.info).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();
   });
 

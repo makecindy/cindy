@@ -11,7 +11,16 @@ export interface LocalWorktreeReference {
   source: string | null;
   workingDir: string | null;
   worktreePath: string | null;
+  hasActiveAutomation?: boolean;
   currentDatabase: boolean;
+}
+
+export function isSessionWorktreeRecyclable(
+  row: Pick<LocalWorktreeReference, 'status' | 'source' | 'hasActiveAutomation'>,
+): boolean {
+  if (row.source === 'bot') return false;
+  if (row.status === 'deleted') return true;
+  return row.status === 'archived' && row.hasActiveAutomation !== true;
 }
 
 function referenceQuery(db: Database.Database): string {
@@ -24,9 +33,15 @@ function referenceQuery(db: Database.Database): string {
     || (hasSource && !hasWorktree) || (hasRemote && !hasSource)) {
     throw new Error('unsupported task reference schema');
   }
+  const scheduleInfo = db.prepare('PRAGMA table_info(schedules)').all() as Array<{ name: string }>;
+  const scheduleColumns = new Set(scheduleInfo.map((column) => column.name));
+  const hasActiveAutomation = scheduleColumns.has('target_session_id') && scheduleColumns.has('status')
+    ? `EXISTS (SELECT 1 FROM schedules WHERE schedules.target_session_id = sessions.id AND schedules.status = 'active')`
+    : '0';
   const status = hasRemote ? 'status' : 'NULL';
   return `SELECT id, ${status} AS status, ${hasSource ? 'source' : 'NULL'} AS source, `
-    + `working_dir AS workingDir, ${hasWorktree ? 'worktree_path' : 'NULL'} AS worktreePath `
+    + `working_dir AS workingDir, ${hasWorktree ? 'worktree_path' : 'NULL'} AS worktreePath, `
+    + `${hasActiveAutomation} AS hasActiveAutomation `
     + `FROM sessions${hasRemote ? ' WHERE remote_host_id IS NULL' : ''}`;
 }
 
@@ -98,8 +113,23 @@ export function readLocalWorktreeReferences(
         readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}),
       });
       const source = db;
-      const references = source.transaction(() => source.prepare(referenceQuery(source)).all())() as Omit<LocalWorktreeReference, 'currentDatabase'>[];
-      rows.push(...references.map((row) => ({ ...row, currentDatabase: isCurrent })));
+      const references = source.transaction(() => source.prepare(referenceQuery(source)).all())() as Array<{
+        id: string;
+        status: string | null;
+        source: string | null;
+        workingDir: string | null;
+        worktreePath: string | null;
+        hasActiveAutomation?: number | boolean | null;
+      }>;
+      rows.push(...references.map((row) => ({
+        id: row.id,
+        status: row.status,
+        source: row.source,
+        workingDir: row.workingDir,
+        worktreePath: row.worktreePath,
+        ...(Number(row.hasActiveAutomation) > 0 ? { hasActiveAutomation: true } : {}),
+        currentDatabase: isCurrent,
+      })));
     } catch (error) {
       if (!isCurrent && isSqliteCorruption(error)) {
         throw Object.assign(new Error('Task reference source is corrupt'), { code: 'DB_REFERENCE_SOURCE_CORRUPT', cause: error });

@@ -1,5 +1,5 @@
 import type { Session } from '@/lib/ccAgent.types';
-import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import { loadConfirmedActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
 
 export async function shouldKeepCompletedTaskActive(
@@ -8,9 +8,9 @@ export async function shouldKeepCompletedTaskActive(
 ): Promise<boolean> {
   if (session?.pinnedAt) return true;
   const target = { id, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole };
-  return loadActiveBoundScheduleNames([target]).then(
-    (names) => Boolean(names.get(id)?.length),
-    () => false,
+  return loadConfirmedActiveBoundScheduleNames([target]).then(
+    (names) => names === null || Boolean(names.get(id)?.length),
+    () => true,
   );
 }
 

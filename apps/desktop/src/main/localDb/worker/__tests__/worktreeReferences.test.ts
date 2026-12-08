@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import Database from 'better-sqlite3';
 
-import { readLocalWorktreeReferences } from '../worktreeReferences';
+import { isSessionWorktreeRecyclable, readLocalWorktreeReferences } from '../worktreeReferences';
 import type { DatabaseConstructor } from '../runtime';
 
 const currentColumns = ['id', 'status', 'working_dir', 'worktree_path', 'source', 'remote_host_id'];
@@ -157,6 +157,35 @@ describe('historical task reference schemas (isolated SQLite)', () => {
       CREATE VIEW sessions AS SELECT 'task' AS id, change_source() AS status, '/' AS working_dir,
         NULL AS source, NULL AS worktree_path, NULL AS remote_host_id`);
     expect(() => readLocalWorktreeReferences(current, Database)).toThrow(/during scan/);
+  });
+
+  it('tracks active automation bindings on archived tasks while keeping deleted or inactive ones recyclable', () => {
+    current.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT)');
+    const insertSession = current.prepare(
+      'INSERT INTO sessions (id, status, working_dir, worktree_path) VALUES (?, ?, ?, ?)',
+    );
+    insertSession.run('archived-active', 'archived', '/repo/.cindy-worktrees/a', '/repo/.cindy-worktrees/a');
+    insertSession.run('archived-paused', 'archived', '/repo/.cindy-worktrees/b', '/repo/.cindy-worktrees/b');
+    insertSession.run('deleted-active', 'deleted', '/repo/.cindy-worktrees/c', '/repo/.cindy-worktrees/c');
+    const insertSchedule = current.prepare(
+      'INSERT INTO schedules (id, target_session_id, status) VALUES (?, ?, ?)',
+    );
+    insertSchedule.run('sch-1', 'archived-active', 'active');
+    insertSchedule.run('sch-2', 'archived-paused', 'paused');
+    insertSchedule.run('sch-3', 'archived-paused', 'expired');
+    insertSchedule.run('sch-4', 'deleted-active', 'active');
+
+    const rows = readLocalWorktreeReferences(current, Database);
+    const archivedActive = rows.find((row) => row.id === 'archived-active')!;
+    const archivedPaused = rows.find((row) => row.id === 'archived-paused')!;
+    const deletedActive = rows.find((row) => row.id === 'deleted-active')!;
+
+    expect(archivedActive.hasActiveAutomation).toBe(true);
+    expect(isSessionWorktreeRecyclable(archivedActive)).toBe(false);
+    expect(archivedPaused.hasActiveAutomation).toBeUndefined();
+    expect(isSessionWorktreeRecyclable(archivedPaused)).toBe(true);
+    expect(deletedActive.hasActiveAutomation).toBe(true);
+    expect(isSessionWorktreeRecyclable(deletedActive)).toBe(true);
   });
 
   it.each([

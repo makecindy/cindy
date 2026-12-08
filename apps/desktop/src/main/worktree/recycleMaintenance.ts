@@ -18,7 +18,10 @@ import { isExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
-import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
+import {
+  isSessionWorktreeRecyclable,
+  type LocalWorktreeReference,
+} from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
@@ -525,8 +528,7 @@ export class WorktreeRecycleMaintenance {
             || (latest.phase === 'removed' && !store.get(latest.meta.sessionId))
             || (!wakeIds.has(record.id) && latest.nextAttemptAt > Date.now())) continue;
           const ownerRows = rowsByOwner.get(record.meta.sessionId) ?? [];
-          if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
-            || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+          if (!ownerRows.length || ownerRows.some((row) => !isSessionWorktreeRecyclable(row))) continue;
           this.chargeAttempt(record);
           charged = true;
           attempted = true;
@@ -540,7 +542,7 @@ export class WorktreeRecycleMaintenance {
                 const refs = (await db.readLocalWorktreeReferences!()).filter((row) => row.id === record.meta.sessionId);
                 const request = await readRecycleRecord(record.meta.path);
                 return request?.generation === record.generation && refs.length > 0
-                  && refs.every((row) => row.source !== 'bot' && (row.status === 'archived' || row.status === 'deleted'));
+                  && refs.every((row) => isSessionWorktreeRecyclable(row));
               },
             });
           }

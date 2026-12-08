@@ -13,6 +13,7 @@ const referenceWaitReasons = new Set([
 ]);
 const waitingReasons = new Set([
   ...referenceWaitReasons,
+  'active-automation',
   'files-changed', 'files-changed-before-removal', 'git-baseline-changed',
   'git-baseline-changed-before-removal', 'residual-files-changed',
 ]);
@@ -31,6 +32,12 @@ const integrityMessages = new Set([
 
 export function isReferenceWaitReason(reason?: string): boolean {
   return reason !== undefined && referenceWaitReasons.has(reason);
+}
+
+export function isActiveAutomationWaitRecord(
+  record: Pick<WorktreeRecycleRecord, 'phase' | 'reason'>,
+): boolean {
+  return record.phase === 'pending' && record.reason === 'active-automation';
 }
 
 export function recycleFailureReason(error: unknown): string {

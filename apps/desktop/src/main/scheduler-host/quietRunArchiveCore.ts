@@ -56,6 +56,11 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
 
     async archiveIfUntouched(id: string, since: number, archivedAt: number | null = null): Promise<void> {
       ports.assertOwner?.();
+      const earlyRow = await getDbClient().queryOne<{ status: string }>(
+        'SELECT s.status FROM sessions s WHERE s.id = ?', [id],
+      );
+      ports.assertOwner?.();
+      if (!earlyRow || earlyRow.status !== 'active') return;
       if (ports.waitForSettlement) {
         await ports.waitForSettlement(id, since);
         ports.assertOwner?.();
@@ -67,6 +72,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       }
       if (!untouched(id, since)) return;
 
+      let stage = 'scheduler:quiet-run-archive:check';
       await withSessionRouteLock(id, async () => {
         ports.assertOwner?.();
         const db = getDbClient();
@@ -82,11 +88,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           if (!untouched(id, since)) throw superseded;
         };
         try {
+          stage = 'scheduler:quiet-run-archive:commit';
           await ports.writeArchive(id, { beforeWrite, archivedAt });
         } catch (error) {
           if (error !== superseded) throw error;
         }
-      });
+      }, undefined, () => stage);
     },
 
     async deleteUnusedIfUntouched(id: string, since: number): Promise<void> {
@@ -104,6 +111,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       if (!untouched(id, since)) return;
 
       let deleted = false;
+      let stage = 'scheduler:quiet-run-delete-unused:check';
       await withSessionRouteLock(id, async () => {
         ports.assertOwner?.();
         const db = getDbClient();
@@ -118,13 +126,14 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           if (!untouched(id, since)) throw superseded;
         };
         try {
+          stage = 'scheduler:quiet-run-delete-unused:commit';
           await ports.writeDeleteUnused!(id, { beforeWrite });
           deleted = true;
         } catch (error) {
           if (error === superseded || (error as { code?: unknown } | null)?.code === 'PRECONDITION_FAILED') return;
           throw error;
         }
-      });
+      }, undefined, () => stage);
       if (deleted && ports.afterDeleteUnused) {
         await ports.afterDeleteUnused(id);
       }

@@ -172,10 +172,12 @@ async function residualFilesCoveredForUnmergedDiscard(
   return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);
 }
 
+export type WorktreeRecycleDisposition = true | 'keep' | 'wait-automation';
+
 export async function requestWorktreeRecycle(
   sessionId: string,
   resourcePaths: readonly string[] = [],
-  disposition?: true | 'keep',
+  disposition?: WorktreeRecycleDisposition,
 ): Promise<void> {
   const own = store.get(sessionId);
   if (!own && !resourcePaths.length) return;
@@ -183,6 +185,7 @@ export async function requestWorktreeRecycle(
   const discardChanges = disposition === true;
   if (discardChanges && (!own || !paths.has(await physicalWorktreeKey(own.path)))) return;
   const keep = disposition === 'keep';
+  const waitAutomation = disposition === 'wait-automation';
   const candidates = own && (!keep || !paths.size) ? [own] : store.getAll();
   for (const meta of candidates) {
     if (meta.ephemeral && !keep) continue;
@@ -204,6 +207,21 @@ export async function requestWorktreeRecycle(
         delete record.discardUnmerged;
         record.retryPolicy = { state: 'kept', failures: 0, failedWorkMs: 0 };
         record.reason = 'user-kept';
+        record.attempts = 0;
+        record.nextAttemptAt = 0;
+        await writeRecycleRecord(record);
+        return;
+      }
+      if (waitAutomation) {
+        const current = previous?.generation === worktreeGeneration(meta) && previous.phase !== 'restored' ? previous : null;
+        if (current && ['removed', 'removing', 'restoring'].includes(current.phase)) return;
+        if (current && recyclePolicy(current).state === 'kept') return;
+        const record = current ?? await newRecycleRecord(meta);
+        if (!current) record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
+        delete record.discardRecovery;
+        delete record.discardUnmerged;
+        record.retryPolicy = { state: 'waiting', failures: 0, failedWorkMs: 0 };
+        record.reason = 'active-automation';
         record.attempts = 0;
         record.nextAttemptAt = 0;
         await writeRecycleRecord(record);
@@ -241,6 +259,14 @@ export async function requestWorktreeRecycle(
           previous.nextAttemptAt = 0;
           await writeRecycleRecord(previous);
           if (superseded) await releaseSnapshotRef(meta.baseRepo, superseded);
+        } else if (!discardChanges && previous.phase === 'pending' && previous.reason === 'active-automation') {
+          delete previous.discardRecovery;
+          delete previous.discardUnmerged;
+          previous.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          previous.reason = undefined;
+          previous.attempts = 0;
+          previous.nextAttemptAt = 0;
+          await writeRecycleRecord(previous);
         } else if (!discardChanges && own && (previous.discardRecovery || previous.discardUnmerged)) {
           delete previous.discardRecovery;
           delete previous.discardUnmerged;

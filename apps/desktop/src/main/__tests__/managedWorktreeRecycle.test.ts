@@ -774,4 +774,27 @@ describe('shared worktree recycling', () => {
     const record = (await readRecycleRecord(meta.path))!;
     expect(record.snapshot).toMatchObject({ commit: commitSha, ref: recoveryRef, conflictTree: conflictTreeSha });
   });
+
+  it('persists wait-automation without overwriting user-kept records and resumes cleanly on release', async () => {
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], 'wait-automation');
+    const waiting = (await readRecycleRecord(meta.path))!;
+    expect(waiting.phase).toBe('pending');
+    expect(waiting.reason).toBe('active-automation');
+    expect(waiting.retryPolicy).toEqual({ state: 'waiting', failures: 0, failedWorkMs: 0 });
+
+    const { listWorktreeRecycleStatus } = await import('../worktree/recycleControls');
+    expect(await listWorktreeRecycleStatus()).toEqual([]);
+
+    await requestWorktreeRecycle(meta.sessionId, [meta.path]);
+    const resumed = (await readRecycleRecord(meta.path))!;
+    expect(resumed.phase).toBe('pending');
+    expect(resumed.reason).toBeUndefined();
+    expect(resumed.retryPolicy).toEqual({ state: 'retrying', failures: 0, failedWorkMs: 0 });
+
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], 'keep');
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], 'wait-automation');
+    const kept = (await readRecycleRecord(meta.path))!;
+    expect(kept.retryPolicy?.state).toBe('kept');
+    expect(kept.reason).toBe('user-kept');
+  });
 });
