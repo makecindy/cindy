@@ -252,6 +252,7 @@ export function createBotReadStateLedger(getDir: () => string) {
     load: () => loadBotReadStateAt(getDir()),
     loadAcknowledged: () => loadAcknowledgedBotReadStateAt(getDir()),
     readPosition: (key: string): number | null => loadBotReadStateAt(getDir())[key] ?? null,
+    readAcknowledgedPosition: (key: string): number | null => loadAcknowledgedBotReadStateAt(getDir())[key] ?? null,
     mark: (positions: unknown): string[] => {
       const changed = markBotReadPositionsAt(getDir(), positions);
       if (changed.length) notify(changed);

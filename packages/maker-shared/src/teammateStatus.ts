@@ -10,6 +10,22 @@ export function isOwnBotGroupWork(
   return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
 }
 
+export function isRelevantBotGroupFailure(
+  execution: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null },
+  context: {
+    selfId: string;
+    member?: { assistant?: boolean; isOwned?: boolean };
+    planCreatorId?: string;
+  },
+): boolean {
+  if (!context.selfId) return true;
+  if (execution.mask_owner_id) return execution.mask_owner_id === context.selfId;
+  if (!execution.bot_id && !execution.requester_id) return true;
+  if (execution.requester_id === context.selfId) return true;
+  if (execution.plan_id && context.planCreatorId === context.selfId) return true;
+  return isOwnBotGroupWork(context.member, false);
+}
+
 export function isOwnBotGroupSpeaker(
   group: { serverBacked?: boolean; members: readonly { botId: string; assistant?: boolean; isOwned?: boolean }[] },
   speaker: { botId: string; executionId?: string; isSelfRequested?: boolean; activity: string },
@@ -78,6 +94,13 @@ export function teammateChatActivity(input: {
     steps?: readonly { position: number; botId: string; status: string }[];
   }[];
   lastMessageAt?: number;
+  acknowledgedAt?: number;
+  isRelevantFailure?: (row: {
+    bot_id?: string;
+    requester_id?: string;
+    mask_owner_id?: string;
+    plan_id?: string | null;
+  }) => boolean;
   planning?: boolean;
   archived?: boolean;
 }): TeammateActivity {
@@ -88,7 +111,13 @@ export function teammateChatActivity(input: {
     && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
   const closedPlans = new Set(input.plans.filter(plan => plan.id
     && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
-  if (recent.some(row => row.status === 'failed' && (!row.plan_id || !closedPlans.has(row.plan_id)))) return { phase: 'error' };
+  const acknowledgedAt = input.acknowledgedAt;
+  if (recent.some(row => row.status === 'failed'
+    && (!row.plan_id || !closedPlans.has(row.plan_id))
+    && (!input.isRelevantFailure || input.isRelevantFailure(row))
+    && (acknowledgedAt === undefined || Date.parse(row.updated_at!) > acknowledgedAt))) {
+    return { phase: 'error' };
+  }
   if (recent.some(row => row.status === 'succeeded')) return { phase: 'completed' };
   return { phase: 'idle' };
 }

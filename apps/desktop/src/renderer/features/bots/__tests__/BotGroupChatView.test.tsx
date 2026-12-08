@@ -4823,6 +4823,23 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
+it('acknowledges visible execution failure timestamps even when only self messages exist', async () => {
+  resetBotReadStateForTests();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const prompt = msg({ id: 'self-msg', sequence: 1, authorKind: 'user', isSelf: true, content: '@Bot check this', createdAt: 1_000 });
+  const failure = {
+    executionId: 'exec-1', epoch: 1, sourceMessageId: prompt.id, botId: 'bot', botName: 'Bot',
+    code: 'RUNTIME_ERROR' as const, planId: null, updatedAt: 5_000,
+  };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [prompt], executionFailures: [failure] }) });
+  const view = renderView();
+  try {
+    await screen.findByText('@Bot check this');
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(5_000);
+  } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
+});
+
 describe('Telegram / Slack-grade timeline', () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;

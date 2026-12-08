@@ -979,6 +979,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       ? Math.max(latest, message.createdAt) : latest, 0), [realMessages]);
   const latestIncomingRef = useRef(latestIncomingAt);
   latestIncomingRef.current = latestIncomingAt;
+  const latestFailureAt = useMemo(() => (state.kind === 'ready' ? state.group.executionFailures ?? [] : []).reduce((latest, failure) =>
+    typeof failure.updatedAt === 'number' && Number.isFinite(failure.updatedAt)
+      ? Math.max(latest, failure.updatedAt) : latest, 0), [state]);
+  const latestFailureRef = useRef(latestFailureAt);
+  latestFailureRef.current = latestFailureAt;
   const latestSequence = tailMessages.reduce((latest, message) => {
     const position = message.serverSequence ?? String(message.sequence);
     return BigInt(position) > BigInt(latest) ? position : latest;
@@ -1023,7 +1028,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const element = scrollRef.current;
     if (!element || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
     setSeenThrough(latestSequenceRef.current);
-    const at = latestIncomingRef.current;
+    const at = Math.max(latestIncomingRef.current, latestFailureRef.current);
     if (at > 0) markBotRead(botGroupReadKey(groupId), at);
     const current = stateRef.current;
     if (!direct && current.kind === 'ready') {
@@ -1059,7 +1064,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestSequence]);
+  }, [acknowledge, latestIncomingAt, latestFailureAt, latestSequence]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),

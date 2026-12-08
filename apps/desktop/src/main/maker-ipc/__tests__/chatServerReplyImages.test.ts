@@ -179,4 +179,54 @@ describe('generated reply image attachments', () => {
     await expect(prepareChatReplyImages(`![image](${url})`, 'lane', () => { if (!current) throw new Error('STALE_EXECUTOR'); })).rejects.toThrow('STALE_EXECUTOR');
     expect(f.stat).not.toHaveBeenCalled();
   });
+
+  it('omits unavailable local Markdown images while keeping valid siblings and preserving security boundaries', async () => {
+    const missing = '/task/missing.png';
+    const valid = '/task/valid.png';
+    f.materialize.mockResolvedValueOnce({
+      text: `![](<${missing}>)\n![](<${url}>)`,
+      replacements: new Map([[valid, url]]),
+      failures: [missing],
+    });
+    const result = await prepareChatReplyImages(
+      `Before ![Missing](${missing}) and ![Valid](${valid}) after`,
+      'lane', vi.fn(), [], undefined, [], { omitUnavailable: true },
+    );
+    expect(result.text).toBe('Before Missing and Valid after');
+    expect(result.attachments).toEqual([expect.objectContaining({ url, category: 'image' })]);
+    expect(result.unavailableImages).toBe(1);
+
+    await expect(prepareChatReplyImages('![net](<//attacker/share/image.png>)', 'lane', vi.fn(), [], undefined, [], { omitUnavailable: true }))
+      .rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+
+    f.materialize.mockResolvedValueOnce({
+      text: `![](<${missing}>)`,
+      replacements: new Map(),
+      failures: [missing],
+    });
+    await expect(prepareChatReplyImages(rich({ kind: 'image', props: { src: missing } }), 'lane', vi.fn(), [], undefined, [], { omitUnavailable: true }))
+      .rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+
+    f.canRead.mockResolvedValueOnce(false);
+    await expect(prepareChatReplyImages(`![foreign](${url})`, 'lane', vi.fn(), [], undefined, [], { omitUnavailable: true }))
+      .rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
+
+  it('skips disk lookups for pre-stripped local images and blocks local component imports when disallowed', async () => {
+    const beforeRead = vi.fn(async () => {});
+    const stripped = await prepareChatReplyImages(
+      'Before ![Shot](/tmp/secret.png) after',
+      'lane', vi.fn(), [], beforeRead, ['/tmp/secret.png'], { omitUnavailable: true, allowLocalImport: false },
+    );
+    expect(stripped).toEqual({ text: 'Before Shot after', attachments: [] });
+    expect(beforeRead).not.toHaveBeenCalled();
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.materialize).not.toHaveBeenCalled();
+
+    await expect(prepareChatReplyImages(
+      rich({ kind: 'image', props: { src: '/tmp/secret.png' } }),
+      'lane', vi.fn(), [], undefined, [], { omitUnavailable: true, allowLocalImport: false },
+    )).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    expect(f.materialize).not.toHaveBeenCalled();
+  });
 });

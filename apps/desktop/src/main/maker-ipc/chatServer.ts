@@ -9,7 +9,7 @@ import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
-import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { app, net, nativeImage } from 'electron';
@@ -386,6 +386,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let actorsStale = false;
   const disabledUntilRead = new Set<string>();
   let localProfilesRevision = 0, localProfilesRead = 0;
+  const errorAlertGroups = new Set<string>();
+  const unsubscribeReadState = deps.onGroupAcknowledgedChanged?.(groupIds => {
+    if (!current()) return;
+    for (const groupId of groupIds) {
+      summaries.delete(groupId);
+      if (errorAlertGroups.delete(groupId)) changed(groupId, true, false);
+    }
+  });
   const unsubscribeProfiles = subscribeBotProfilesChanged(() => {
     actorsStale = true;
     localProfilesRevision++;
@@ -2359,9 +2367,29 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       device.id === selfDeviceId && device.name === device.id ? { ...device, name: localDeviceName() } : device);
     if (assistantComputers && selfDeviceId && !assistantComputers.some(device => device.id === selfDeviceId))
       assistantComputers.unshift({ id: selfDeviceId, name: localDeviceName() });
+    const memberById = new Map(s.members.map(member => [member.id, member]));
+    const planById = new Map(serverPlans.map(plan => [plan.id, plan]));
+    const acknowledgedAt = deps.readGroupAcknowledgedAt?.(roomId) ?? undefined;
+    const teammateActivity = teammateChatActivity({
+      executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)),
+      plans: serverPlans,
+      planning: !!deciding,
+      archived: s.room.archived,
+      lastMessageAt: projected.lastMessage?.createdAt ?? 0,
+      acknowledgedAt,
+      isRelevantFailure: row => {
+        const member = row.bot_id ? memberById.get(row.bot_id) : undefined;
+        return isRelevantBotGroupFailure(row, {
+          selfId,
+          member: member ? { assistant: isAssistant(member), isOwned: member.ownerActorId === selfId } : undefined,
+          planCreatorId: row.plan_id ? planById.get(row.plan_id)?.creator_id : undefined,
+        });
+      },
+    });
+    if (teammateActivity.phase === 'error') errorAlertGroups.add(roomId);
+    else errorAlertGroups.delete(roomId);
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
-      teammateActivity: teammateChatActivity({ executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)), plans: serverPlans, planning: !!deciding,
-        archived: s.room.archived, lastMessageAt: projected.lastMessage?.createdAt ?? 0 }),
+      teammateActivity,
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
       ...(!direct && supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       ...(!direct && supportsGroupProject ? { supportsGroupProject: true, project: readGroupRepository(s.room.project), ...(supportsGroupProjectGit ? { supportsGroupProjectGit: true } : {}) } : {}),
@@ -3084,7 +3112,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       return inactiveRoomSummary(room);
     }
     const head = typeof room.head === 'string' && /^\d+$/.test(room.head) ? room.head : null;
-    const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]);
+    const acknowledgedAt = deps.readGroupAcknowledgedAt?.(room.id) ?? null;
+    const key = head === null ? null : JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey, acknowledgedAt]);
     const known = summaries.get(room.id);
     if (key !== null && known?.key === key && Date.now() - known.at < SUMMARY_REUSE_MS) return known.value;
     backgroundGate.check();
@@ -3092,7 +3121,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       backgroundGate.observe(error);
       throw error;
     });
-    if (key !== null && current() && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey]) === key)
+    if (key !== null && current() && JSON.stringify([head, room.revision, room.updated_at, room.external === true, room.org_name ?? null, generation(room.id), registryKey, deps.readGroupAcknowledgedAt?.(room.id) ?? null]) === key)
       summaries.set(room.id, { key, value, at: Date.now() });
     return value;
   }
@@ -3317,6 +3346,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       for (const post of postedThreads.values()) commitThreadPost(post);
       postedThreads.clear();
       for (const roomId of attentionGroups) clearGroupAttention(roomId);
+      unsubscribeReadState?.();
+      errorAlertGroups.clear();
       unsubscribeProfiles();
       unsubscribeProjects();
       disposed = true;

@@ -166,6 +166,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const validateUpload = async () => {
             assertCurrent();
             if (pending.fileReply?.attachments.length || pending.fileReply?.omittedFiles || pending.fileReply?.unavailableFiles
+              || (run.execution.access_mode !== 'chat' && pending.reply?.unavailableImages)
               || pending.reply?.attachments.some(attachment => attachment.mimeType === 'video/mp4')) {
               try { await validateExecutionAuthority(run); }
               catch (error) {
@@ -178,15 +179,18 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           try {
             if (terminal.outcome !== 'error') {
               if (ordinaryReply) {
+                const omitUnavailable = !run.execution.mask_owner_id;
+                const chatOnly = run.execution.access_mode === 'chat';
                 pending.fileReply ??= await prepareChatReplyFiles(text, run.sessionId, () => {
                   assertCurrent();
-                  if (run.execution.access_mode === 'chat') throw new Error('ATTACHMENT_UNAVAILABLE');
-                }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, !run.execution.mask_owner_id,
-                run.execution.access_mode === 'chat' ? null : run.workingDir);
+                  if (chatOnly) throw new Error('ATTACHMENT_UNAVAILABLE');
+                }, !terminal.resultText.trim() ? terminal.resultMessageClientId : undefined, omitUnavailable,
+                chatOnly ? null : run.workingDir);
                 const hasReplyFiles = pending.fileReply.attachments.length > 0;
                 if (!pending.reply && hasReplyFiles) await validateUpload();
                 pending.reply ??= { sourceText: text, ...await prepareChatReplyImages(pending.fileReply.text, run.sessionId, assertCurrent,
-                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls) };
+                  pending.fileReply.attachments, hasReplyFiles ? undefined : validateUpload, pending.fileReply.relativeImageUrls,
+                  { omitUnavailable, allowLocalImport: !chatOnly }) };
                 contentText = pending.reply.text;
                 if (pending.fileReply.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
                 if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
@@ -199,7 +203,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 produced, run.execution.bot_id, ordinaryReply ? validateUpload : undefined,
                 ordinaryReply ? () => { omittedDuringUpload = true; } : undefined);
               if (omittedDuringUpload) await validateUpload();
-              if (omittedDuringUpload || pending.fileReply?.unavailableFiles) {
+              if (omittedDuringUpload || pending.fileReply?.unavailableFiles || pending.reply?.unavailableImages) {
                 contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
               }
               assertCurrent();

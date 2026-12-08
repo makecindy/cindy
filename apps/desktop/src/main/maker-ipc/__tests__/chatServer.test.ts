@@ -447,6 +447,66 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  it('ignores peer-only failures and clears acknowledged relevant failures on Desktop', async () => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const cindyId = '20000000-0000-4000-8000-000000000098';
+    let acknowledgedAt: number | null = null;
+    let notifyAck: ((groupIds: readonly string[]) => void) | undefined;
+    const onChanged = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChanged,
+      readGroupAcknowledgedAt: () => acknowledgedAt,
+      onGroupAcknowledgedChanged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
+    };
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    let executions: Record<string, unknown>[] = [];
+    const failedAt = '2026-10-03T00:05:00Z';
+    const newerAt = '2026-10-03T00:10:00Z';
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Dash', state: 'joined', ownerActorId: selfId },
+          { id: peerId, kind: 'human', name: 'YC', state: 'joined', ownerActorId: peerId },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'Ask Cindy', state: 'joined', ownerActorId: peerId },
+          { id: cindyId, kind: 'bot', name: 'Cindy', assistant: true, state: 'joined', ownerActorId: '' },
+        ],
+        messages: [{ id: execution.source_message_id, seq: '1', authorId: peerId, author: { kind: 'human', name: 'YC' },
+          content: [{ type: 'text', text: 'Question' }], origin: 'user', createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }],
+        reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      return response(route);
+    });
+
+    executions = [{ ...execution, bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const bystander = await service.getGroup(roomId);
+    expect(bystander.ok && bystander.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const peerAssistant = await service.getGroup(roomId);
+    expect(peerAssistant.ok && peerAssistant.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: botId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const ownBotFailed = await service.getGroup(roomId);
+    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    onChanged.mockClear();
+    acknowledgedAt = Date.parse(failedAt);
+    notifyAck?.([roomId]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+    const cleared = await service.getGroup(roomId);
+    expect(cleared.ok && cleared.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, id: '40000000-0000-4000-8000-000000000009', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: newerAt }];
+    const fresh = await service.getGroup(roomId);
+    expect(fresh.ok && fresh.group.teammateActivity?.phase).toBe('error');
+  });
+
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 4, kind: 'talk', source_message_id: execution.source_message_id,
@@ -3714,6 +3774,53 @@ describe('Chat Server result delivery and refresh', () => {
     const content = deliveries()[0]?.[2].content;
     expect(content).toContainEqual({ type: 'text', text: 'Before picture after' });
     expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+  });
+
+  it('delivers chat-only replies containing Markdown file links and local images without failing or touching disk', async () => {
+    replyScope.snapshot = null;
+    vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: os.tmpdir() });
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    const open = vi.spyOn((await import('node:fs/promises')).default, 'open');
+    try {
+      await start();
+      await service.settleLaneTurn({
+        ...terminal,
+        resultText: 'Check [manifest.json](plugins/art/manifest.json), [local](file:///private/art.json), ![shot](/private/shot.png) and [docs](https://docs.cindy.app)',
+      });
+      const content = deliveries()[0]?.[2].content;
+      expect(content).toContainEqual({ type: 'text', text: 'Check manifest.json, local, shot and [docs](https://docs.cindy.app)' });
+      expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+      expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
+      expect(open).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); }
+  });
+
+  it('omits an unavailable local Markdown image in an authorized reply instead of failing settlement', async () => {
+    const work = await realReplyFs.realpath(await realReplyFs.mkdtemp(path.join(os.tmpdir(), 'group-missing-img-')));
+    onTestFinished(async () => { replyScope.snapshot = null; await realReplyFs.rm(work, { recursive: true, force: true }); });
+    const missing = path.join(work, 'missing-shot.png');
+    vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: work });
+    replyScope.snapshot = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ workingDir: work, remoteHostId: null, status: 'active', clearedAt: null }],
+    }) }) }) } } };
+    const { materializeTaskImageTextResult } = await import('../../cindy-media/taskImageDelivery.js');
+    vi.mocked(materializeTaskImageTextResult).mockResolvedValueOnce({
+      text: `![](<${missing}>)`,
+      replacements: new Map(),
+      failures: [missing],
+    });
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    await startFileReply();
+    await service.settleLaneTurn({ ...terminal, resultText: `Answer body ![Screenshot](${missing}) done` });
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain('Answer body Screenshot done');
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).not.toContain(missing);
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
   it.each(['component', 'file', 'revoked'] as const)('checks delivery of a playable MP4 (%s)', async form => {

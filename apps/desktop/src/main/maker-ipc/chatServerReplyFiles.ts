@@ -28,6 +28,15 @@ function withoutLineLocator(value: string): string {
   return value.includes('?') ? value : value.replace(/(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L\d+)?)$/, '');
 }
 
+function isChatOnlyStrippedImageUrl(value: string): boolean {
+  if (!value || /^[#?]/.test(value)) return false;
+  if (/^cindy-media:/i.test(value)) return false;
+  if (localTaskImagePath(value) !== null) return true;
+  if (/^(?:file|xdt-file|sandbox):/i.test(value) || /^[A-Za-z]:[\\/]/.test(value)) return true;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return false;
+  return true;
+}
+
 function isFileTarget(value: string): boolean {
   if (!value || /^[#?]/.test(value)) return false;
   value = withoutLineLocator(value);
@@ -163,16 +172,17 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   const real = await fs.realpath(source);
   if (!within(root, real)) throw unavailable();
   const expected = await fs.stat(real, { bigint: true });
-  if (expected.isDirectory() || (expected.isFile() && expected.nlink === 1n && expected.size === 0n)) throw new ReplyFileUnavailable();
+  const maxBytes = BigInt(relativeImage ? TASK_IMAGE_MAX_BYTES : MAX_BYTES);
+  if (expected.isDirectory() || (expected.isFile() && expected.nlink === 1n && (expected.size === 0n || expected.size > maxBytes))) throw new ReplyFileUnavailable();
   if (expected.nlink !== 1n) throw unavailable();
   const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const before = await handle.stat({ bigint: true });
     const checked = await fs.realpath(source);
-    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(relativeImage ? TASK_IMAGE_MAX_BYTES : MAX_BYTES)) throw unavailable();
+    if (!before.isFile() || before.nlink !== 1n) throw unavailable();
     if (before.ino === 0n || expected.ino !== before.ino || expected.dev !== before.dev || checked !== real) throw unavailable();
     assertCurrent();
-    if (before.size === 0n) throw new ReplyFileUnavailable();
+    if (before.size === 0n || before.size > maxBytes) throw new ReplyFileUnavailable();
     const buffer = Buffer.alloc(Number(before.size));
     let offset = 0;
     while (offset < buffer.length) {
@@ -197,8 +207,16 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   } finally { await handle.close(); }
 }
 
+export interface PreparedChatReplyFiles {
+  text: string;
+  attachments: ChatUploadAttachment[];
+  relativeImageUrls?: string[];
+  omittedFiles?: number;
+  unavailableFiles?: number;
+}
+
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string | null) {
+  fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string | null): Promise<PreparedChatReplyFiles> {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId) {
@@ -210,6 +228,16 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
   const parsed = replyFileLinks(markdown);
+  if (originalWorkingDir === null) {
+    const strippedImages = [...new Set(taskImageReferences(parsed.text)
+      .filter(ref => isChatOnlyStrippedImageUrl(ref.url))
+      .map(ref => ref.url))];
+    return {
+      text: parsed.links.length ? parsed.text : text,
+      attachments: [] as ChatUploadAttachment[],
+      ...(strippedImages.length ? { relativeImageUrls: strippedImages } : {}),
+    };
+  }
   const references = originalWorkingDir !== undefined ? taskImageReferences(parsed.text).flatMap(ref => {
     const name = safeDecodeHrefForLookup(ref.url);
     if (!name || /[:?#\0]/.test(name) || /^[\\/]/.test(name) || !/\.(?:jpe?g|png)$/i.test(name)) return [];
@@ -230,10 +258,19 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       remoteHostId: sessions.remoteHostId, status: sessions.status, clearedAt: sessions.clearedAt })
       .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     assertCurrent();
-    if (!row?.workingDir || row.remoteHostId || row.status === 'deleted') throw unavailable();
+    if (!row || row.status === 'deleted') throw unavailable();
     return row;
   };
   const scope = await readSession();
+  if (!scope.workingDir || scope.remoteHostId) {
+    if (!omitOutsideWorkingDir) throw unavailable();
+    return {
+      text: parsed.links.length ? parsed.text : text,
+      attachments: [] as ChatUploadAttachment[],
+      ...handledImages,
+      unavailableFiles: parsed.links.length + relativeImages.length,
+    };
+  }
   if (relativeImages.length && (!originalWorkingDir || scope.workingDir !== originalWorkingDir
     || !path.isAbsolute(originalWorkingDir) || isNetworkOrDevicePath(originalWorkingDir))) throw unavailable();
   const root = await fs.realpath(scope.workingDir!);
@@ -290,7 +327,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       if (stat.isFile() && stat.ino !== 0n) identity = `${stat.dev}:${stat.ino}`;
       singleFile = stat.isFile() && stat.nlink === 1n && stat.ino !== 0n;
       symbolic = stat.isSymbolicLink();
-      unusable = stat.isDirectory() || (singleFile && stat.size === 0n);
+      unusable = stat.isDirectory() || (singleFile && (stat.size === 0n || stat.size > BigInt(imageMime ? TASK_IMAGE_MAX_BYTES : MAX_BYTES)));
     } catch (error) {
       if (!isMissingPath(error)) throw error;
       unusable = true;
@@ -340,8 +377,8 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       size: 0, path: null, url: null, assertCurrent,
       readBytes: async () => {
         const current = await readSession();
-        if (current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt
-          || await fs.realpath(current.workingDir!) !== root) throw unavailable();
+        if (!current.workingDir || current.remoteHostId || current.workingDir !== scope.workingDir || current.clearedAt !== scope.clearedAt
+          || await fs.realpath(current.workingDir) !== root) throw unavailable();
         const bytes = await readReplyFile(canonicalSource, root, assertCurrent, !!imageMime).catch(async error => {
           if (!omitOutsideWorkingDir || symbolic || !realSource) throw error;
           if (!(error instanceof ReplyFileUnavailable) && !isMissingPath(error)) throw error;

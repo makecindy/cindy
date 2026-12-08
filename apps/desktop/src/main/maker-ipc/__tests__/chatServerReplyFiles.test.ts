@@ -431,4 +431,35 @@ describe('group reply file delivery', () => {
     await expect(readReplyFile(pdf, work, () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
     await expect(readReplyFile(work, root, () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
   });
+
+  it('strips file links and local images in chat-only mode without reading the session or disk', async () => {
+    scope.snapshot = null;
+    const assertExecution = vi.fn(() => { throw new Error('ATTACHMENT_UNAVAILABLE'); });
+    const lstat = vi.spyOn(fs, 'lstat');
+    const open = vi.spyOn(fs, 'open');
+    try {
+      const result = await prepareChatReplyFiles(
+        'Check [manifest.json](plugins/art/manifest.json), [local](file:///private/manifest.json), ![shot](/tmp/secret.png), ![rel](secret.webp), ![managed](cindy-media://blobs/' + 'a'.repeat(64) + '.png) and [docs](https://docs.cindy.app)',
+        'lane', assertExecution, undefined, true, null,
+      );
+      expect(result.text).toBe('Check manifest.json, local, ![shot](/tmp/secret.png), ![rel](secret.webp), ![managed](cindy-media://blobs/' + 'a'.repeat(64) + '.png) and [docs](https://docs.cindy.app)');
+      expect(result.attachments).toEqual([]);
+      expect(result.relativeImageUrls).toEqual(['/tmp/secret.png', 'secret.webp']);
+      expect(assertExecution).not.toHaveBeenCalled();
+      expect(lstat).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally { lstat.mockRestore(); open.mockRestore(); }
+  });
+
+  it.each([{ remoteHostId: 'ssh-host' }, { workingDir: null }])('omits file links when omitting unavailable items on a non-local session %j', async change => {
+    Object.assign(scope.row, change);
+    const result = await prepareChatReplyFiles('See [report](./report.pdf) and [docs](https://docs.cindy.app)', 'lane', () => {}, undefined, true, work);
+    expect(result).toMatchObject({
+      text: 'See report and [docs](https://docs.cindy.app)',
+      attachments: [],
+      unavailableFiles: 1,
+    });
+    scope.row.status = 'deleted';
+    await expect(prepareChatReplyFiles('[report](./report.pdf)', 'lane', () => {}, undefined, true, work)).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
 });

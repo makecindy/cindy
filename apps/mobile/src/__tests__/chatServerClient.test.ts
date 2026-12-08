@@ -340,6 +340,42 @@ describe('group list activity', () => {
       .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
+  it('scopes group failure alerts to relevant executions and clears them once acknowledged', async () => {
+    const failedAt = '2026-10-10T00:05:00Z';
+    let executions: Record<string, unknown>[] = [];
+    const request = vi.fn().mockImplementation(async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.endsWith('/executions')) return executions;
+      return [];
+    });
+    const client = createChatServerClient(request);
+    await client.me();
+    const value: ChatSnapshot = {
+      ...snapshot(),
+      messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }],
+      members: [
+        { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+        { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+        { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+        { id: id(21), kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'member' },
+        { id: id(22), kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+      ],
+    };
+    executions = [{ status: 'failed', bot_id: id(22), requester_id: id(12), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+
+    executions = [{ status: 'failed', bot_id: id(20), requester_id: id(12), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+
+    executions = [{ status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(value.room.id, value, Date.parse(failedAt))).toEqual({ phase: 'idle' });
+
+    executions = [{ status: 'failed', bot_id: id(22), requester_id: id(11), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(value.room.id, value, Date.parse(failedAt))).toEqual({ phase: 'idle' });
+  });
+
   it.each([
     { bound: null, choice: true, code: 'GROUP_ASSISTANT_DEVICE_REQUIRED' },
     { bound: 'mac', choice: false, code: 'GROUP_ASSISTANT_UNAVAILABLE' },

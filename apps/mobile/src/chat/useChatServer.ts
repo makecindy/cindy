@@ -12,7 +12,7 @@ import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
-import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceReadAt, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
@@ -276,7 +276,8 @@ export function useChatServerRoster(enabled: boolean) {
               const reuseActivity = reuseRecentConnected
                 || (reuseSnapshot && !prev!.activity && now - prev!.at < FULL_READ_REUSE_MS)
                 || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner);
-              activity = reuseActivity ? prev?.activity : await api.client.rosterActivity(room.id, value);
+              const acknowledgedAt = peekRemoteResourceReadAt(api.userId, '', room.id) ?? undefined;
+              activity = reuseActivity ? prev?.activity : await api.client.rosterActivity(room.id, value, acknowledgedAt);
               if (activity === undefined && sameOwner && api.rateLimitRemainingMs() > 0) activity = prev.activity;
               mainChat = await api.client.rowMainChat(room.id, value).catch(() => undefined);
               rows.push(chatRoomRow(room, value, self, activity, mainChat));
@@ -1274,7 +1275,13 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!api.current() || active.current !== identity || !latest || latest.identity !== identity) return;
     const seen = new Set(messageIds);
     const messages = latest.page.messages.filter(message => seen.has(message.id));
-    if (!threadRootId) await markRemoteResourceRead(api.userId, '', groupId, chatLastReplyAt(messages, latest.self), chatLastReplySequence(messages, latest.self));
+    const latestFailureAt = (latest.page.failures ?? []).reduce((latestAt, row) => {
+      if (row.status !== undefined && row.status !== 'failed') return latestAt;
+      const at = typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : NaN;
+      return Number.isFinite(at) ? Math.max(latestAt, at) : latestAt;
+    }, 0);
+    if (!threadRootId) await markRemoteResourceRead(api.userId, '', groupId, Math.max(chatLastReplyAt(messages, latest.self), latestFailureAt), chatLastReplySequence(messages, latest.self));
+    else if (latestFailureAt > 0) await markRemoteResourceRead(api.userId, '', groupId, latestFailureAt);
     if (!api.current() || active.current !== identity) return;
     try { await api.client.markRead(groupId, latest.page, messageIds); }
     catch {
