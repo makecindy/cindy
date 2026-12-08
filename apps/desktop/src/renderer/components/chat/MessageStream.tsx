@@ -3462,6 +3462,10 @@ export function MessageStream({
   bottomPaddingRef.current = bottomPadding;
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
+  const hasTerminalError = useMemo(
+    () => allRenderItems.some((it) => it.type === 'message' && it.message.role === 'error'),
+    [allRenderItems],
+  );
   const latestTurnReplySpan = useMemo(
     () => selectLatestTurnReplySpanFromRenderItems(allRenderItems),
     [allRenderItems],
@@ -3473,7 +3477,9 @@ export function MessageStream({
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
-  if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
+  if (hasTerminalError && latestTurnReplyKey) {
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
+  } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
   }
   latestTurnReplyKeyRef.current = latestTurnReplyKey;
@@ -4977,11 +4983,6 @@ export function MessageStream({
     });
   }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor, reconcileMessageViewport, syncMessageViewport]);
   pinToBottomRef.current = pinToBottom;
-
-  const hasTerminalError = useMemo(
-    () => allRenderItems.some((it) => it.type === 'message' && it.message.role === 'error'),
-    [allRenderItems],
-  );
 
   useLayoutEffect(() => {
     if (

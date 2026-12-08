@@ -2088,6 +2088,9 @@ export function MessageRenderer({
     scrollToBottom();
   }, [listData, scrollToBottom]);
 
+  const queueFooterRef = useRef(queueFooter);
+  queueFooterRef.current = queueFooter;
+
   const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
     if (!historyPositioningRef.current) return 'follow-bottom';
     const isStationaryTouch =
@@ -2123,7 +2126,8 @@ export function MessageRenderer({
     const hasTerminalError = currentItems.slice(Math.max(0, lastUserIndex)).some(
       (it) => it.type === 'message' && it.message?.role === 'error',
     );
-    if (hasTerminalError) {
+    const hasPendingQueueInteraction = typeof queueFooterRef !== 'undefined' && Boolean(queueFooterRef.current);
+    if (hasTerminalError || hasPendingQueueInteraction) {
       if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
         anchoredTurnTopKeyRef.current = null;
         if (
