@@ -13,6 +13,7 @@ import { remoteCodexProvider } from '../../../desktop/src/main/maker-host/ssh-co
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { createHostCodexDaemonPreparation } from './codex-daemon.js';
 import type { createHostSshPool } from './pool.js';
+import { assertSshDispatchHost } from './task-dispatch.js';
 
 type Pool = ReturnType<typeof createHostSshPool>;
 
@@ -82,7 +83,19 @@ export function createHostSshCodex(pool: Pool) {
     }
   }
 
+  async function listReadyProviders(host: RemoteHost, assertCurrent: () => void, signal?: AbortSignal): Promise<ProviderView[]> {
+    const socketPath = await probeSshCodexDaemon(host, assertCurrent);
+    return withSignedInDaemon(host, socketPath, assertCurrent, signal, async request => {
+      const models = await listCodexModels(cursor =>
+        request<CodexModelListResponse>('model/list', { cursor, limit: 100, includeHidden: false }));
+      const provider = remoteCodexProvider(models);
+      if (!provider.models.codex?.length) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex returned no selectable models');
+      return [provider];
+    });
+  }
+
   return {
+    listReadyProviders,
     prepareDaemon: createHostCodexDaemonPreparation(pool, (host, socketPath, check, signal) =>
       withSignedInDaemon(host, socketPath, check, signal, async () => {})),
     async listProviders(id: string, signal?: AbortSignal): Promise<ProviderView[]> {
@@ -99,14 +112,7 @@ export function createHostSshCodex(pool: Pool) {
         }
       };
       try {
-        const socketPath = await probeSshCodexDaemon(host, assertCurrent);
-        const providers = await withSignedInDaemon(host, socketPath, assertCurrent, signal, async request => {
-          const models = await listCodexModels(cursor =>
-            request<CodexModelListResponse>('model/list', { cursor, limit: 100, includeHidden: false }));
-          const provider = remoteCodexProvider(models);
-          if (!provider.models.codex?.length) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex returned no selectable models');
-          return [provider];
-        });
+        const providers = await listReadyProviders(host, assertCurrent, signal);
         assertCurrent();
         return providers;
       } catch (error) {
@@ -126,7 +132,7 @@ export function createHostSshCodex(pool: Pool) {
     },
     getRemoteCodexTransport(id: string) {
       const { host, check } = ready(id);
-      return transport(host, check);
+      return transport(host, () => { check(); assertSshDispatchHost(id); });
     },
     getRemoteAgentFileOps(id: string) {
       const { host, check } = ready(id);
