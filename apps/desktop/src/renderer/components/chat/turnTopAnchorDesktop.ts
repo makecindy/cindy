@@ -135,14 +135,34 @@ export function selectLatestTurnReplySpanFromRenderItems(
   const startIdx = renderItems.findIndex((item) => item.key === startKey);
   if (startIdx < 0) return null;
   let endIdx = startIdx;
-  while (
-    endIdx + 1 < renderItems.length &&
-    !isCompletedAssistantItem(renderItems[endIdx]) &&
-    isAssistantAnswerCandidate(renderItems[endIdx + 1]) &&
-    !isNewTurnAssistantItem(renderItems[endIdx + 1], false) &&
-    (renderItems[endIdx + 1].type !== 'message' || (renderItems[endIdx + 1] as any).message?.assistantPhase !== 'commentary')
-  ) {
-    endIdx += 1;
+  while (endIdx + 1 < renderItems.length) {
+    if (isCompletedAssistantItem(renderItems[endIdx])) break;
+    const nextItem = renderItems[endIdx + 1];
+    if (
+      isAssistantAnswerCandidate(nextItem) &&
+      !isNewTurnAssistantItem(nextItem, false) &&
+      (nextItem.type !== 'message' || (nextItem as any).message?.assistantPhase !== 'commentary')
+    ) {
+      endIdx += 1;
+      continue;
+    }
+    if (
+      (nextItem.type === 'bot_started_tasks' ||
+        nextItem.type === 'ghost_card' ||
+        (nextItem.type === 'message' && (nextItem.message as any).systemCardType === 'bot-task')) &&
+      endIdx + 2 < renderItems.length
+    ) {
+      const candidateAfterCard = renderItems[endIdx + 2];
+      if (
+        isAssistantAnswerCandidate(candidateAfterCard) &&
+        !isNewTurnAssistantItem(candidateAfterCard, false) &&
+        (candidateAfterCard.type !== 'message' || (candidateAfterCard as any).message?.assistantPhase !== 'commentary')
+      ) {
+        endIdx += 2;
+        continue;
+      }
+    }
+    break;
   }
   return {
     startKey: renderItems[startIdx].key,

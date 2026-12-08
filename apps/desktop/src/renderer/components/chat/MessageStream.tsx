@@ -4978,10 +4978,15 @@ export function MessageStream({
   }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor, reconcileMessageViewport, syncMessageViewport]);
   pinToBottomRef.current = pinToBottom;
 
+  const hasTerminalError = useMemo(
+    () => allRenderItems.some((it) => it.type === 'message' && it.message.role === 'error'),
+    [allRenderItems],
+  );
+
   useLayoutEffect(() => {
     if (
       turnTopAnchoredKeyRef.current !== null &&
-      latestTurnReplyKey !== turnTopAnchoredKeyRef.current
+      (latestTurnReplyKey !== turnTopAnchoredKeyRef.current || hasTerminalError)
     ) {
       turnTopAnchoredKeyRef.current = null;
       setIsTurnTopAnchored(false);
@@ -4989,7 +4994,7 @@ export function MessageStream({
       setIsNearBottom(true);
       pinToBottom(true);
     }
-  }, [latestTurnReplyKey, pinToBottom]);
+  }, [hasTerminalError, latestTurnReplyKey, pinToBottom]);
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
