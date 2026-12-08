@@ -361,7 +361,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           </div>
         )}
         {!sharedGuest && botStartedTasks?.length ? (
-          <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
+          <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} messageClientId={messageClientId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>

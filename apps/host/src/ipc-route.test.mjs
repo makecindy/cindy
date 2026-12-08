@@ -460,7 +460,7 @@ test('createHostIpcBindings serves a manifest family with the ctx main.ts built,
   assert.equal(bound.length, 1);
   assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
   assert.deepEqual(Object.keys(table).sort(),
-    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, HOST_FAMILY_ASSEMBLY)), 'assembly-probe:get'].sort());
   runtime.owner = 'owner-probe-b';
   assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
 

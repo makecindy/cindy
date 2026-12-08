@@ -16,14 +16,16 @@ import {
 const log = createLogger('im:feishu:notification');
 const sending = new Map<string, Set<Promise<unknown>>>();
 
-export async function hasFeishuOutputAssociation(sessionId: string): Promise<boolean> {
+export async function hasFeishuOutputAssociation(
+  sessionId: string, { includeNotifications = false }: { includeNotifications?: boolean } = {},
+): Promise<boolean> {
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
   const db = getDbClient();
   const [row] = await db.drizzle.select({ source: sessions.source }).from(sessions)
     .where(eq(sessions.id, sessionId)).limit(1);
-  const [notification] = await db.drizzle.select({ sessionId: imNotificationOrigins.sessionId }).from(imNotificationOrigins)
-    .where(and(eq(imNotificationOrigins.channel, 'feishu'), eq(imNotificationOrigins.sessionId, sessionId))).limit(1);
+  const [notification] = includeNotifications ? await db.drizzle.select({ sessionId: imNotificationOrigins.sessionId }).from(imNotificationOrigins)
+    .where(and(eq(imNotificationOrigins.channel, 'feishu'), eq(imNotificationOrigins.sessionId, sessionId))).limit(1) : [];
   const links = await db.drizzle.select({ routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
     .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(8);
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();

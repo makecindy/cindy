@@ -1,3 +1,4 @@
+import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
@@ -663,6 +664,8 @@ interface MessageActions {
   onLoadEarlier?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
+  onOpenOrcaWorker?: (sessionId: string) => void;
+  orcaWorkers?: readonly OrcaDispatchWorkerRef[];
   onOpenSourceGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   viewerDeviceId?: string | null;
   onOpenSourceDevice?: (deviceId: string) => void;
@@ -744,6 +747,8 @@ export function MessageRenderer({
   onRetryImageDelivery,
   onOpenForkOrigin,
   onOpenOriginSession,
+  onOpenOrcaWorker,
+  orcaWorkers,
   onOpenSourceGroup,
   viewerDeviceId,
   onOpenSourceDevice,
@@ -1809,6 +1814,7 @@ export function MessageRenderer({
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenOrcaWorker = useLatestHandler(onOpenOrcaWorker);
   const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
   const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
   const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
@@ -1842,6 +1848,8 @@ export function MessageRenderer({
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
     onOpenOriginSession: stableOpenOriginSession,
+    onOpenOrcaWorker: stableOpenOrcaWorker,
+    orcaWorkers,
     onOpenSourceGroup: stableOpenSourceGroup,
     viewerDeviceId,
     onOpenSourceDevice: stableOpenSourceDevice,
@@ -1904,6 +1912,8 @@ export function MessageRenderer({
     stableForkMessage,
     stableOpenForkOrigin,
     stableOpenOriginSession,
+    stableOpenOrcaWorker,
+    orcaWorkers,
     stableOpenSourceGroup,
     viewerDeviceId,
     stableOpenSourceDevice,
@@ -4423,6 +4433,9 @@ function MessageBubble({
       {item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
         <CompanionStartedTasks
           tasks={item.message.botStartedTasks}
+          messageKey={item.key}
+          orcaWorkers={actions.orcaWorkers}
+          onOpenOrcaWorker={actions.onOpenOrcaWorker}
           hostDeviceId={actions.remoteDeviceId}
           onOpenSession={actions.onOpenOriginSession}
           onOpenSessionLink={actions.onOpenSessionLink}

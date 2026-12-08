@@ -9,7 +9,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, isRemoteResourceUnread, markRemoteResourceRead, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -272,6 +272,7 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     },
   }));
   await cacheRemoteResourceItems('alice', 'teammates', rows('home', 1_000));
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 1_500);
   await cacheRemoteResourceItems('alice', 'plugins', plugins);
 
   const savedInitial = disk.get('cindy.remoteResources.v1.alice')!;
@@ -303,4 +304,42 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     parseSpy.mockRestore();
     stringifySpy.mockRestore();
   }
+  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', saved);
+  await readRemoteResourceSnapshot('alice');
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(1_500);
+});
+
+it('persists group error read watermarks, clears cached roster error phase, and forgets on removal', async () => {
+  const row = chatRoomRow(
+    { id: 'group-1', kind: 'group', name: 'Team', archived: false, revision: 1, head: '1', created_at: '2026-10-10T00:00:00Z', updated_at: '2026-10-10T00:00:00Z', response_mode: 'all', speaking_mode: 'auto' },
+    undefined,
+    'self',
+    { phase: 'error', failureAt: 5_000 },
+  );
+  await cacheChatRoster('alice', 'cn', [row], ['group-1']);
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 3_000);
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
+
+  await cacheChatRoster('alice', 'cn', [row], ['group-1']);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
+  await cacheChatRoster('alice', 'cn', [{ ...row, failureAt: 8_000 }], ['group-1']);
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 6_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'error' });
+
+  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', saved);
+  await readRemoteResourceSnapshot('alice');
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(6_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0]).toMatchObject({ failureAt: 8_000, item: { display: { teammateActivity: { phase: 'error' } } } });
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 8_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
+  await forgetRemoteResource('alice', 'group-1');
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(0);
 });

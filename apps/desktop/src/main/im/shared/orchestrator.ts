@@ -61,7 +61,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
         wired = known || wired;
       }
     }
-    if (!wired && source === 'provider-wake' && await hasFeishuOutputAssociation(session.id) &&
+    if (!wired && source === 'provider-wake' && await hasFeishuOutputAssociation(session.id, { includeNotifications: true }) &&
         isImAccountGenerationCurrent(generation)) {
       const adapter = [...registry.values()].find(o => o.adapter.channel === 'feishu')?.adapter;
       await adapter?.reportDeliveryFailure?.(session.id);

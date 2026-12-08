@@ -8,7 +8,8 @@ const workspace = z.object({ projectDir: z.string().nullable().optional(), workD
 const record = z.object({ projectDir: z.string().nullable(), fallbackDir: z.string().optional(), plans: z.record(z.string(), workspace), autoContinue: z.boolean().optional(),
   startedHere: z.array(z.string()).max(50).optional(),
   attachmentAfter: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
-  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional() });
+  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional(),
+  errorReadAt: z.number().int().nonnegative().optional() });
 export function chatServerWorkspaces(endpoint: string, actorId: string, current: () => boolean) {
   const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
   const file = (room: string) => path.join(root, `${z.string().uuid().parse(room)}.json`);
