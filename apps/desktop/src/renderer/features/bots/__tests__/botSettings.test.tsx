@@ -1267,6 +1267,17 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', { name: 'Local name', capabilities: { toolsets: ['docs', 'browser'] }, capabilityBaseline: { toolsets: ['docs'] } });
   });
 
+  it('saves a name used only by a shadow companion without leaving a duplicate warning', async () => {
+    vi.useFakeTimers();
+    mocks.profiles = [bot(), bot({ id: 'bot-shadow', name: 'Remote teammate', shadowedForLocalNameCheck: true })];
+    renderSettings();
+    fireEvent.change(screen.getByLabelText('bots.nameLabel'), { target: { value: ' Remote teammate ' } });
+    expect(screen.queryByText('bots.guided.duplicateName')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(mocks.updateBotProfile).toHaveBeenCalledWith('bot-1', { name: 'Remote teammate' });
+    expect(screen.queryByText('bots.guided.duplicateName')).toBeNull();
+  });
+
   it('explains a rename that collides with another teammate instead of a generic save failure', async () => {
     mocks.profiles = [bot(), bot({ id: 'bot-2', name: 'Ｒｅｌｅａｓｅ Buddy' })];
     renderSettings();
