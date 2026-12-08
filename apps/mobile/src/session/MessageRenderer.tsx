@@ -2112,7 +2112,15 @@ export function MessageRenderer({
     const currentItems = typeof listDataRef !== 'undefined'
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
-    const hasTerminalError = currentItems.some(
+    let lastUserIndex = -1;
+    for (let i = currentItems.length - 1; i >= 0; i--) {
+      const it = currentItems[i];
+      if (it.type === 'message' && it.message?.role === 'user') {
+        lastUserIndex = i;
+        break;
+      }
+    }
+    const hasTerminalError = currentItems.slice(Math.max(0, lastUserIndex)).some(
       (it) => it.type === 'message' && it.message?.role === 'error',
     );
     if (hasTerminalError) {

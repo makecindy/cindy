@@ -146,28 +146,31 @@ export function selectLatestTurnReplySpanFromRenderItems(
       endIdx += 1;
       continue;
     }
-    if (
-      (nextItem.type === 'bot_started_tasks' ||
-        nextItem.type === 'ghost_card' ||
-        nextItem.type === 'agent_task' ||
-        (nextItem.type === 'message' && (
-          (nextItem.message as any).systemCardType === 'bot-session-task' ||
-          (nextItem.message as any).systemCardType === 'bot-session-task-result' ||
-          (nextItem.message as any).systemCardType === 'bot-session-task-message' ||
-          (nextItem.message as any).systemCardType === 'bot-direct-message' ||
-          (nextItem.message as any).systemCardType === 'bot-task'
-        ))) &&
-      endIdx + 2 < renderItems.length
+    let probeIdx = endIdx + 1;
+    while (
+      probeIdx < renderItems.length &&
+      (renderItems[probeIdx].type === 'bot_started_tasks' ||
+        renderItems[probeIdx].type === 'ghost_card' ||
+        renderItems[probeIdx].type === 'agent_task' ||
+        (renderItems[probeIdx].type === 'message' && (
+          (renderItems[probeIdx] as any).message?.systemCardType === 'bot-session-task' ||
+          (renderItems[probeIdx] as any).message?.systemCardType === 'bot-session-task-result' ||
+          (renderItems[probeIdx] as any).message?.systemCardType === 'bot-session-task-message' ||
+          (renderItems[probeIdx] as any).message?.systemCardType === 'bot-direct-message' ||
+          (renderItems[probeIdx] as any).message?.systemCardType === 'bot-task'
+        )))
     ) {
-      const candidateAfterCard = renderItems[endIdx + 2];
-      if (
-        isAssistantAnswerCandidate(candidateAfterCard) &&
-        !isNewTurnAssistantItem(candidateAfterCard, false) &&
-        (candidateAfterCard.type !== 'message' || (candidateAfterCard as any).message?.assistantPhase !== 'commentary')
-      ) {
-        endIdx += 2;
-        continue;
-      }
+      probeIdx += 1;
+    }
+    if (
+      probeIdx > endIdx + 1 &&
+      probeIdx < renderItems.length &&
+      isAssistantAnswerCandidate(renderItems[probeIdx]) &&
+      !isNewTurnAssistantItem(renderItems[probeIdx], false) &&
+      (renderItems[probeIdx].type !== 'message' || (renderItems[probeIdx] as any).message?.assistantPhase !== 'commentary')
+    ) {
+      endIdx = probeIdx;
+      continue;
     }
     break;
   }

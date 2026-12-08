@@ -499,6 +499,7 @@ export function findMobileLatestTurnReply(
 
   let textLength = 0;
   let lineCount = 0;
+  let wrappedLineCount = 0;
   let imageCount = 0;
   for (let j = index; j < items.length; j += 1) {
     const cur = items[j];
@@ -596,6 +597,7 @@ export function doesMobileReplyOverflowViewport(input: {
   topInsetPx?: number;
   bottomInsetPx?: number;
   measuredReplyHeightPx?: number | null;
+  text?: string;
 }): boolean {
   const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
   const bottomInset = typeof input.bottomInsetPx === 'number' && Number.isFinite(input.bottomInsetPx) ? Math.max(0, input.bottomInsetPx) : 0;
@@ -608,7 +610,22 @@ export function doesMobileReplyOverflowViewport(input: {
     return input.measuredReplyHeightPx > Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   }
   const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
-  const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
+  let wrappedLineCount = 0;
+  if (typeof input.text === 'string' && input.text.length > 0) {
+    for (const line of input.text.split('\n')) {
+      if (!line) {
+        wrappedLineCount += 1;
+        continue;
+      }
+      let w = 0;
+      for (let i = 0; i < line.length; i += 1) {
+        w += line.charCodeAt(i) > 127 ? 2 : 1;
+      }
+      wrappedLineCount += Math.max(1, Math.ceil(w / 24));
+    }
+  }
+  const effectiveLines = Math.max(input.lineCount, wrappedLineCount);
+  const estimatedLines = Math.max(effectiveLines, Math.ceil(input.textLength / (input.textLength > 0 && input.lineCount > 0 ? Math.min(22, Math.max(12, Math.round(input.textLength / (input.lineCount * 1.8)))) : 22)));
   const imagesHeight = typeof input.imageCount === 'number' && Number.isFinite(input.imageCount) && input.imageCount > 0
     ? input.imageCount * 113
     : 0;
