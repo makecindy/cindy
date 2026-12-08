@@ -2598,6 +2598,24 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
+  it('acknowledges a visible failure arriving under settings only after dismissal', async () => {
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, markFailureRead });
+    await render(group({ serverBacked: true }), 'ready', undefined, '');
+    await click('botGroup.settingsButton');
+    const id = 'execution-failure:run:1';
+    const failure = message(id, 2, { kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
+    await render(group({ serverBacked: true, messages: [failure] }), 'ready', undefined, '');
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 60 } } });
+    });
+    expect(byId('botGroup.settings')).not.toBeNull();
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => h.closeSettings!());
+    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt);
+  });
+
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
     const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
     h.chat.loadOlder = vi.fn(async () => {});

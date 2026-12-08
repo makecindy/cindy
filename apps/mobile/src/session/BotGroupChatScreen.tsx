@@ -149,6 +149,7 @@ import {
   type BotGroupIdentityLookup,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
+import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { BotGroupSettingsSheet } from './BotGroupSettingsSheet';
 import { MessageScrollToBottomButton } from './MessageScrollToBottomButton';
 import { BotGroupWorkArea } from './BotGroupWorkArea';
@@ -748,14 +749,16 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     read();
     return unsubscribe;
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
+  const modalPresented = useHasActiveNativeModal();
+  const timelineCovered = modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
   const markFailureRead = chat.server ? chat.markFailureRead : undefined;
   useEffect(() => {
-    if (!focused || !foreground || !markFailureRead || !group) return;
+    if (!focused || !foreground || timelineCovered || !markFailureRead || !group) return;
     const subscriptions = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'))
       .map(message => {
         let acknowledged = false;
         const read = () => {
-          if (acknowledged || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
+          if (acknowledged || hasActiveNativeModal() || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
           acknowledged = true;
           markFailureRead(message.id, message.createdAt);
         };
@@ -764,7 +767,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         return unsubscribe;
       });
     return () => subscriptions.forEach(unsubscribe => unsubscribe());
-  }, [focused, foreground, group, previewVisibility, markFailureRead]);
+  }, [focused, foreground, timelineCovered, group, previewVisibility, markFailureRead]);
   const loadForJump = useRef(false);
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {

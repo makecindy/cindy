@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { groupFailureReadKey, projectChatActivity, type ChatActivityEvidence } from '@cindy/maker-shared/teammate-status';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
 import { deviceDisplayName } from './deviceName';
@@ -9,7 +10,9 @@ const MAX_CHARS = 256 * 1024;
 const MAX_TARGETS = 32;
 const MAX_TARGET_FIELD_CHARS = 256;
 const MAX_READ_ENTRIES = 2000;
-type ChatRoster = { items: HostedRemoteCollectionItem[]; ids: string[] };
+type FailureActivity = Extract<ChatActivityEvidence, { phase: 'error' }>;
+export type ChatRosterRow = HostedRemoteCollectionItem & { failureActivity?: FailureActivity };
+type ChatRoster = { items: ChatRosterRow[]; ids: string[] };
 export type CachedCloudHome = { cindyIds?: string[]; supported: boolean; actors: ChatActor[]; deviceNames: Array<[string, string]> };
 type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
 const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
@@ -94,6 +97,28 @@ function normalizeCollectionRows(collectionId: string, rawRows: unknown): Hosted
   return out;
 }
 
+function cachedFailureActivity(value: FailureActivity | undefined): FailureActivity | undefined {
+  if (value?.phase !== 'error' || (value.otherwise !== 'idle' && value.otherwise !== 'completed')
+    || !Array.isArray(value.failures) || !value.failures.length) return undefined;
+  const failures = [];
+  for (const row of value.failures) {
+    if (!row || typeof row.id !== 'string' || !row.id || row.id.length > 160 || !Number.isSafeInteger(row.epoch)
+      || typeof row.updated_at !== 'string' || row.updated_at.length > 64 || !Number.isFinite(Date.parse(row.updated_at))) return undefined;
+    failures.push({ id: row.id, epoch: row.epoch, updated_at: row.updated_at });
+  }
+  return { phase: 'error', otherwise: value.otherwise, failures };
+}
+
+export const failureReadScope = (realm: string) => 'chat-failure:' + realm;
+
+export function projectChatRosterRow(userId: string, realm: string, row: ChatRosterRow): ChatRosterRow {
+  if (!row.failureActivity) return row;
+  const activity = projectChatActivity(row.failureActivity, (failure, at) => failure.id !== undefined && failure.epoch !== undefined
+    && (peekRemoteResourceReadAt(userId, failureReadScope(realm), groupFailureReadKey(row.item.ref.id, failure.id, failure.epoch)) ?? 0) >= at);
+  if (row.item.display.teammateActivity?.phase === activity.phase) return row;
+  return { ...row, item: { ...row.item, display: { ...row.item.display, teammateActivity: activity } } };
+}
+
 function normalizeChatRoster(raw: unknown): ChatRoster | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const roster = raw as Partial<ChatRoster>;
@@ -108,7 +133,8 @@ function normalizeChatRoster(raw: unknown): ChatRoster | null {
         ...(typeof member.avatarUrl === 'string' && member.avatarUrl.startsWith('https://') ? { avatarUrl: member.avatarUrl.slice(0, 8192) } : {}),
         avatarColor: typeof member.avatarColor === 'string' ? member.avatarColor.slice(0, 64) : '' }];
     }) : undefined;
-    return [{ key: `chat:${item.ref.id}`, host: { deviceId: '', deviceName: '' }, item, groupMembers,
+    const failureActivity = cachedFailureActivity(row.failureActivity);
+    return [{ ...(failureActivity ? { failureActivity } : {}), key: `chat:${item.ref.id}`, host: { deviceId: '', deviceName: '' }, item, groupMembers,
       ...(row.chatUnread && Number.isInteger(row.chatUnread.count) && row.chatUnread.count >= 0
         && typeof row.chatUnread.mentioned === 'boolean' && Number.isInteger(row.chatUnread.threadCount)
         && row.chatUnread.threadCount >= 0 && row.chatUnread.threadCount <= row.chatUnread.count
@@ -452,7 +478,7 @@ export const cacheRemoteResourceHome = (userId: string, home: RemoteHomeCollecti
 });
 export const readCachedChatRoster = async (userId: string, realm: string): Promise<ChatRoster | null> =>
   (await readRemoteResourceSnapshot(userId)).chatRosters?.[realm] ?? null;
-export const cacheChatRoster = (userId: string, realm: string, items: HostedRemoteCollectionItem[], ids: Iterable<string>) => update(userId, s => {
+export const cacheChatRoster = (userId: string, realm: string, items: ChatRosterRow[], ids: Iterable<string>) => update(userId, s => {
   if (realm !== 'cn' && realm !== 'global') return false;
   const next = normalizeChatRoster({ items, ids: [...ids] });
   if (!next) return false;
