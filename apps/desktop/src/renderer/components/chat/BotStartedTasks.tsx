@@ -24,7 +24,13 @@ import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLink
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
-import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
+import { canonicalBotSessionId, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { readRemoteBots } from '@/features/bots/useRemoteBots';
+import {
+  openBotGlanceTab,
+  useActiveBotGlanceTaskId,
+} from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -123,7 +129,7 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
 export function currentBuddyName(
   sessionId: string | undefined,
   onThisComputer: boolean,
-  bots: ReturnType<typeof useBotProfiles>,
+  bots: ReturnType<typeof getBotProfiles>,
 ): string | null {
   if (!sessionId || !onThisComputer) return null;
   const bare = sessionId.includes('::') ? sessionId.slice(sessionId.lastIndexOf('::') + 2) : sessionId;
@@ -156,6 +162,8 @@ export function useOpenLinkedTask(
   messageClientId?: string,
 ): (() => void) | null {
   const { t } = useTranslation();
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const rightSidebarHost = useRightSidebarHost();
   const target = parseLinkedSessionTarget(sessionId);
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
@@ -166,7 +174,54 @@ export function useOpenLinkedTask(
       : '',
   );
   if (!target || navigationMode === 'sidebar-embedded') return null;
+
   return () => {
+    const canPeekInAttachedPanel =
+      navigationMode === 'route-owner' &&
+      Boolean(rightSidebarHost) &&
+      !rightSidebarHost?.isDetached?.() &&
+      Boolean(hostSessionId) &&
+      !messageClientId;
+    const hostPartner = canPeekInAttachedPanel
+      ? (() => {
+          const localMatch = getBotProfiles().find((b) => canonicalBotSessionId(b) === hostSessionId);
+          if (localMatch) {
+            return {
+              id: localMatch.id,
+              name: localMatch.name,
+              templateId: localMatch.templateId,
+              avatar: localMatch.avatar,
+              avatarColor: localMatch.avatarColor,
+            };
+          }
+          const remoteMatch = readRemoteBots().find((b) => b.sessionId === hostSessionId);
+          if (remoteMatch) {
+            return {
+              id: remoteMatch.id,
+              name: remoteMatch.name,
+              templateId: remoteMatch.templateId,
+              deviceId: remoteMatch.deviceId,
+              deviceName: remoteMatch.deviceName,
+              avatar: remoteMatch.avatar,
+              avatarColor: remoteMatch.avatarColor,
+            };
+          }
+          return null;
+        })()
+      : null;
+
+    if (canPeekInAttachedPanel && hostSessionId && hostPartner) {
+      const targetDeviceId =
+        deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;
+      void openBotGlanceTab({
+        sessionId: hostSessionId,
+        bot: hostPartner,
+        selectedTaskId: target.sessionId,
+        selectedTaskDeviceId: targetDeviceId,
+        userInitiated: true,
+      });
+      return;
+    }
     void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
   };
 }
@@ -243,6 +298,9 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
   const open = useOpenLinkedTask(task.sessionId, hostSessionId);
   const status = useLinkedTaskStatus(task.sessionId, hostSessionId);
+  const peekingTaskId = useActiveBotGlanceTaskId(hostSessionId);
+  const resolvedId = parseLinkedSessionTarget(task.sessionId)?.sessionId ?? task.sessionId;
+  const isPeeking = Boolean(peekingTaskId && peekingTaskId === resolvedId);
   const statusId = useId();
   const content = (
     <>
@@ -261,7 +319,15 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       aria-label={t('chat.botStartedTasks.open', { title })}
       aria-describedby={status ? statusId : undefined}
       onClick={open}
-      className={cn(BOT_TASK_PILL_CLASS, 'max-w-[320px]', CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
+      className={cn(
+        BOT_TASK_PILL_CLASS,
+        'max-w-[320px] border transition-colors',
+        isPeeking
+          ? 'border-[var(--text-tertiary)] bg-[var(--surface-chip)]'
+          : 'border-transparent hover:bg-[var(--cmd-palette-item-hover)]',
+        CHAT_FOCUS_CLASS,
+        CHAT_COLOR_TRANSITION_CLASS,
+      )}
     >
       {content}
     </button>

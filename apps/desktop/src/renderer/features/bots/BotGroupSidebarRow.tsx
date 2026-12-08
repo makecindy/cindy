@@ -6,6 +6,7 @@ import {
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
+import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateRowStatus } from './TeammateStatusDot';
 import { groupTeammateStatus } from './teammateRosterStatus';
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
@@ -50,6 +51,8 @@ export function BotGroupSidebarRow({
   now,
   selected,
   pinned = false,
+  statusOverride,
+  trailingAction,
   onOpenGroup,
   onContextMenu,
   onKeyDown,
@@ -61,6 +64,8 @@ export function BotGroupSidebarRow({
   now: number;
   selected: boolean;
   pinned?: boolean;
+  statusOverride?: TeammateStatus;
+  trailingAction?: ReactNode;
   onOpenGroup: (groupId: string, event?: SidebarClickModifiers) => void;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
@@ -199,9 +204,19 @@ export function BotGroupSidebarRow({
         </span>
         <span id={subtitleId} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
           {renderSubtitle(group, mutedClass)}
-          <TeammateRowStatus status={groupTeammateStatus(group, bots, islandActivity, unread > 0)} groupUnread={unread} mentioned={unread > 0 && group.serverUnread?.mentioned === true} inline />
+          <span className={cn('flex min-h-4 items-center justify-end gap-1', trailingAction && 'pr-5')}>
+            <TeammateRowStatus
+              status={statusOverride ?? groupTeammateStatus(group, bots, islandActivity, unread > 0)}
+              groupUnread={unread}
+              mentioned={unread > 0 && group.serverUnread?.mentioned === true}
+              inline
+            />
+          </span>
         </span>
       </span>
+      {trailingAction ? (
+        <span className="absolute right-2 bottom-2 z-10 flex items-center">{trailingAction}</span>
+      ) : null}
     </div>
     {children}
     </div>
