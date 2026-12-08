@@ -1016,4 +1016,109 @@ describe('useSyncedComposerDraft', () => {
       root.unmount();
     });
   });
+
+  it('preserves pending debounced text when removing the last synced attachment emits removeAttachment with draft=null', async () => {
+    let text = '';
+    let attachments: RemoteSerializedAttachment[] = [];
+    let clearedCount = 0;
+    const sentTexts: Array<{ text: string; baseRevision?: number }> = [];
+    const blobUrl = `cindy-media://blobs/${'8'.repeat(64)}.png`;
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey: 'sess-rem-last',
+          revision: 1,
+          draft: {
+            sessionKey: 'sess-rem-last',
+            text: '',
+            attachments: [
+              {
+                id: 'att-only',
+                name: 'only.png',
+                mimeType: 'image/png',
+                size: 128,
+                ext: '.png',
+                category: 'image',
+                mediaUrl: blobUrl,
+                addedAt: 1000,
+              },
+            ],
+            revision: 1,
+            updatedAt: 1000,
+          },
+        };
+      }
+      const mut = args[0] as { op: string; text?: string; baseRevision?: number };
+      if (mut.op === 'removeAttachment') {
+        return { applied: true, draft: null, revision: 2, clearedAt: 2000 };
+      }
+      if (mut.op === 'setText') {
+        sentTexts.push({ text: mut.text ?? '', baseRevision: mut.baseRevision });
+        return {
+          applied: true,
+          revision: 3,
+          draft: {
+            sessionKey: 'sess-rem-last',
+            text: mut.text ?? '',
+            attachments: [],
+            revision: 3,
+            updatedAt: 3000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 2 };
+    });
+
+    const hook = mountHook({
+      deviceId: 'mac-mini',
+      sessionKey: 'sess-rem-last',
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => attachments,
+      onApplyRemoteText: (next) => {
+        text = next;
+      },
+      onApplyRemoteAttachments: (next) => {
+        attachments = next;
+      },
+      onRemoteCleared: () => {
+        clearedCount += 1;
+        text = '';
+        attachments = [];
+      },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(attachments).toHaveLength(1);
+
+    text = 'typed before debounce';
+    hook.current.syncText(text);
+    attachments = [];
+    hook.current.syncRemovedAttachment('att-only');
+
+    act(() => {
+      emitPush('mac-mini', {
+        sessionKey: 'sess-rem-last',
+        op: 'removeAttachment',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      });
+    });
+
+    expect(clearedCount).toBe(0);
+    expect(text).toBe('typed before debounce');
+    expect(attachments).toEqual([]);
+
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+    });
+    expect(sentTexts).toEqual([{ text: 'typed before debounce', baseRevision: 2 }]);
+  });
 });

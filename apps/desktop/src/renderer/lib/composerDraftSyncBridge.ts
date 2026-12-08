@@ -511,6 +511,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       deferredIncomingEvents.push({ event, remoteDeviceId, ownerStamp });
       return;
     }
+    if (event.op === 'removeAttachment' && !event.draft) {
+      applyRecord(
+        {
+          sessionKey: event.sessionKey,
+          text: '',
+          attachments: [],
+          revision: event.revision,
+          updatedAt: event.updatedAt,
+        },
+        'removeAttachment',
+        remoteDeviceId,
+      );
+      return;
+    }
     if (event.op === 'clear' || !event.draft) {
       applyClearEvent(event.sessionKey, event.revision, remoteDeviceId, event.sourceDeviceId);
       return;

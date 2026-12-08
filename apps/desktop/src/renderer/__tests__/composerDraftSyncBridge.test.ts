@@ -951,4 +951,41 @@ describe('composerDraftSyncBridge', () => {
       'updated on remote',
     );
   });
+
+  it('preserves unsynced local text when removeAttachment broadcasts draft=null', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const unsyncedDoc = plainTextToComposerDocument('typed before debounce');
+    activeText.set(key, unsyncedDoc);
+    activeAttachments.set(key, [
+      {
+        id: 'att-last',
+        name: 'last.png',
+        path: '/tmp/last.png',
+        ext: '.png',
+        size: 128,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'9'.repeat(64)}.png`,
+      },
+    ]);
+
+    remotePushCb?.({
+      deviceId: 'mac-mini',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'removeAttachment',
+        draft: null,
+        revision: 2,
+        updatedAt: 2000,
+        clearedAt: 2000,
+      },
+    });
+
+    expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('typed before debounce');
+    expect(activeAttachments.get(key)).toEqual([]);
+  });
 });

@@ -693,6 +693,21 @@ export function useSyncedComposerDraft(
         ) {
           return;
         }
+        if (event.op === 'removeAttachment' && !event.draft) {
+          applyRecord(
+            deviceId,
+            sessionKey,
+            {
+              sessionKey: event.sessionKey,
+              text: '',
+              attachments: [],
+              revision: event.revision,
+              updatedAt: event.updatedAt,
+            },
+            'removeAttachment',
+          );
+          return;
+        }
         if (event.op === 'clear' || !event.draft) {
           applyCleared(deviceId, sessionKey, event.revision);
           return;
