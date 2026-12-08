@@ -4184,7 +4184,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[add remote project] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
+                  ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
+                  : undefined,
+              }),
             );
           }
         }
@@ -4213,6 +4218,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProvidersLoading,
       localProvidersLoadFailed,
       effectiveCollab,
+      selectableDevices,
       capabilityAgentKind,
       effectivePlanMode,
       attachmentState,
@@ -7429,7 +7435,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       err,
                     );
                     toast.error(
-                      getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                      getCollaborationStartErrorMessage(err, t, {
+                        continueAsSingleSession: true,
+                        executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
+                          ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
+                          : undefined,
+                      }),
                     );
                   }
                 }
@@ -7843,7 +7854,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch (err) {
               log.error('[draft send] enableOrca failed (continuing as single session)', err);
               toast.error(
-                getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+                getCollaborationStartErrorMessage(err, t, {
+                  continueAsSingleSession: true,
+                  executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
+                    ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
+                    : undefined,
+                }),
               );
             }
           }
@@ -8125,6 +8141,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab.workerConfig,
       effectiveCollab.team,
       teamNeedsReview,
+      selectableDevices,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -8823,7 +8840,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } catch (err) {
             log.error('[draft goal] enableOrca failed (continuing as single session)', err);
             toast.error(
-              getCollaborationStartErrorMessage(err, t, { continueAsSingleSession: true }),
+              getCollaborationStartErrorMessage(err, t, {
+                continueAsSingleSession: true,
+                executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
+                  ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
+                  : undefined,
+              }),
             );
           }
         }
@@ -8974,6 +8996,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       chatInitialProviderId,
       effectiveCollab,
       teamNeedsReview,
+      selectableDevices,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,

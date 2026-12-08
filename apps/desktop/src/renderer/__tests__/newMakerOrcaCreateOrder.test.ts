@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import type { TFunction } from 'i18next';
+import { throwOrcaServiceFailure } from '../../main/maker-ipc/orcaServiceFailure';
+import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage } from '../features/cc-agent/collaborationErrors';
 
 const source = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'NewMakerDraftRoute.tsx'),
@@ -24,6 +27,27 @@ const remoteCollabHandoffSource = readFileSync(
 );
 
 describe('NewMakerDraftRoute Orca worker create order', () => {
+  it.each([
+    ['REMOTE_WORKDIR_NOT_FOUND', 'dirRejected'],
+    ['REMOTE_WORKDIR_NOT_DIRECTORY', 'dirRejected'],
+    ['REMOTE_WORKDIR_INVALID', 'dirRejected'],
+    ['REMOTE_WORKDIR_UNAVAILABLE', 'dirUnavailable'],
+  ])('explains %s from the service and preserves draft continuation', (code, key) => {
+    const translate = ((name: string, options?: { device?: string }) =>
+      options?.device ? `${name}:${options.device}` : name) as unknown as TFunction;
+    let failure: unknown;
+    try {
+      throwOrcaServiceFailure({ ok: false, errorCode: code, message: 'unavailable' });
+    } catch (error) {
+      failure = error;
+    }
+    expect(getWorkerCreationErrorMessage(failure, translate, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC', workingDir: '/gone',
+    }, false)).toBe(`orca.createWorker.errors.${key}:Work PC`);
+    expect(getCollaborationStartErrorMessage(failure, translate, {
+      executionDeviceName: 'Work PC', continueAsSingleSession: true,
+    })).toBe(`orca.createWorker.errors.${key}:Work PC` + 'newChat.collaboration.remoteContinueNotice');
+  });
   it('delegates worker creation to enableOrca and defers tab reveal until the new route is current', () => {
     const collabBranch = source.indexOf('if (shouldEnableCollab)');
     const enableOrca = source.indexOf(
@@ -54,7 +78,7 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
   it('uses the shared collaboration error i18n mapper for every draft enable path', () => {
     const mappedFallbacks =
       source.match(
-        /getCollaborationStartErrorMessage\(err, t, \{ continueAsSingleSession: true \}\)/g,
+        /getCollaborationStartErrorMessage\(err, t, \{\s*continueAsSingleSession: true,\s*executionDeviceName:/g,
       ) ?? [];
     expect(mappedFallbacks).toHaveLength(4);
 

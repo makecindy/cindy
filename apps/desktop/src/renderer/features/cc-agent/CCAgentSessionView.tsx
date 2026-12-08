@@ -2258,6 +2258,8 @@ function CCAgentSessionContent({
   });
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
   const { devices: selectableDevices } = useSelectableDevices();
+  const selectableDevicesRef = useRef(selectableDevices);
+  selectableDevicesRef.current = selectableDevices;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
   const {
     devices: providerShareDevices,
@@ -5720,6 +5722,7 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
+                  executionDeviceName: selectableDevicesRef.current.find((device) => device.deviceId === pending.remoteCollab?.options.executionDeviceId)?.name,
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),
@@ -5910,6 +5913,7 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
+                  executionDeviceName: selectableDevicesRef.current.find((device) => device.deviceId === pendingGoal.remoteCollab?.options.executionDeviceId)?.name,
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),
