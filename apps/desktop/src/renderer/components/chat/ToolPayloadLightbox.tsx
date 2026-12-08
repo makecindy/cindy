@@ -159,7 +159,7 @@ export function ToolPayloadLightbox({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      if (isClosingRef.current || e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (overlay && isLightboxCovered(overlay)) return;
       e.preventDefault();

@@ -109,7 +109,7 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (isClosingRef.current || e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       const overlay = overlayRef.current;
       if (!overlay || isLightboxCovered(overlay)) return;
       e.preventDefault();

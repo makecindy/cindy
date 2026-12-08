@@ -263,7 +263,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       () => Boolean(overlayRef.current?.contains(document.fullscreenElement)),
     );
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (isClosingRef.current || e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (!overlay || isLightboxCovered(overlay)) return;
       if (isPreviewPopupKeyEvent(e, overlay)) return;

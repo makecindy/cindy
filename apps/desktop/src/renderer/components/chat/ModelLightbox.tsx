@@ -115,6 +115,7 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
+        isClosingRef.current ||
         e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||

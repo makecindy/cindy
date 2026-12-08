@@ -826,7 +826,7 @@ function ImageLightboxContent({
     const handler = (e: KeyboardEvent) => {
       if (confirmPendingRef.current || e.defaultPrevented) return;
       if (e.key === 'Escape') {
-        if (e.repeat || e.isComposing || e.keyCode === 229) return;
+        if (isClosingRef.current || e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;
         if (overlay && isLightboxCovered(overlay)) return;
         if (performance.now() - lastMenuCloseAt.current < 150) return;

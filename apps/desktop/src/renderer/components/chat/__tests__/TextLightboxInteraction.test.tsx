@@ -6,10 +6,20 @@ import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
 import { TodoListCard } from '../TodoListCard';
 import { VideoLightbox } from '../VideoLightbox';
+import { ImageLightbox } from '../ImageLightbox';
+import { MermaidLightbox } from '../MermaidLightbox';
+import { ModelLightbox } from '../ModelLightbox';
+import { ToolPayloadLightbox } from '../ToolPayloadLightbox';
 import { ChatVideoView } from '../ChatVideoView';
 import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
 
 const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn(), pendingFile: null as Promise<void> | null }));
+vi.mock('@google/model-viewer', () => {
+  if (!customElements.get('model-viewer')) {
+    customElements.define('model-viewer', class extends HTMLElement {});
+  }
+  return {};
+});
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: state.parse } }));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
@@ -293,5 +303,35 @@ it.each(['video', 'audio'] as const)('lets a window Escape handler run during %s
   } finally {
     window.removeEventListener('keydown', listener);
     unmount();
+  }
+});
+
+
+it.each([
+  ['text', <TextLightbox filePath="/preview.md" onClose={() => {}} />],
+  ['image', <ImageLightbox src="/preview.png" onClose={() => {}} />],
+  ['diagram', <MermaidLightbox svg="<svg></svg>" onClose={() => {}} />],
+  ['model', <ModelLightbox source={{ kind: 'blob', url: '/preview.glb' }} onClose={() => {}} />],
+  ['tool payload', <ToolPayloadLightbox payload={{ kind: 'text', title: 'Preview', text: 'Content' }} onClose={() => {}} />],
+] as const)('lets the next Escape reach the window while the %s preview closes', async (kind, element) => {
+  vi.useFakeTimers();
+  mockFile('# Preview content');
+  render(element);
+  await act(async () => { await vi.advanceTimersByTimeAsync(165); });
+  const target = kind === 'text' ? screen.getByLabelText('Preview video') : document.body;
+  act(() => target.focus());
+  const scrim = document.querySelector('[data-preview-scrim]')!;
+  const listener = vi.fn();
+  window.addEventListener('keydown', listener);
+  try {
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(scrim.hasAttribute('data-preview-closing')).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    fireEvent.keyUp(target, { key: 'Escape' });
+    fireEvent.keyDown(target, { key: 'Escape' });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(scrim.isConnected).toBe(true);
+  } finally {
+    window.removeEventListener('keydown', listener);
   }
 });
