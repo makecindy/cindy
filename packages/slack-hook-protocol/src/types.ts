@@ -456,7 +456,6 @@ export interface QueryResponsePayload {
   ok: boolean;
   error: string | null;
   workspaces?: string[];
-  /** 仅用于 kind=workspaces: companion 表示 Slack 当前交给伙伴，无需选择项目目录。缺省或其他值沿用原流程。 */
   replyTarget?: 'companion';
   agents?: QueryAgentModels[];
   sessions?: QuerySessionEntry[];

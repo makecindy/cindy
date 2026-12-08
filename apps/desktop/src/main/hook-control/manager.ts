@@ -2488,7 +2488,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
               const config = store.get();
               return {
                 workspaces: [...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(config.workspaces)])],
-                // 与 dispatcher 的 Slack connection 配置同源，取查询时的最新设置。
                 ...(expectedProvider === 'slack' && config.companionBotIds?.slack ? { replyTarget: 'companion' as const } : {}),
               };
             },

@@ -4370,7 +4370,6 @@ describe('内置 chat 伪目录的清单注入', () => {
     });
     const expected = { kind: 'workspaces', ok: true, error: null, workspaces: ['chat', ...Object.keys(WORKSPACES)] };
 
-    // Even when Telegram has a companion, ordinary Slack keeps the old wire shape.
     store.setCompanionBotId('telegram', 'bot-other');
     const ordinary = await query(slack, 'ordinary');
     expect(ordinary.type).toBe('query.response');
