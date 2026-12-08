@@ -13,9 +13,6 @@ const h = vi.hoisted(() => ({
   isSessionRecycleScopeCurrent: vi.fn(() => true),
   assertSessionRecycleScopeCurrent: vi.fn(),
   scheduleWorktreeRecycleAfterAutomationRelease: vi.fn(),
-  withAutomationBindingWorktreeLock: vi.fn(
-    async <T>(_sessionId: string, _scope: unknown, task: () => Promise<T>): Promise<T> => task(),
-  ),
   broadcastSessionPatched: vi.fn(),
 }));
 
@@ -25,7 +22,6 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   captureSessionRecycleScope: h.captureSessionRecycleScope,
   isSessionRecycleScopeCurrent: h.isSessionRecycleScopeCurrent,
   scheduleWorktreeRecycleAfterAutomationRelease: h.scheduleWorktreeRecycleAfterAutomationRelease,
-  withAutomationBindingWorktreeLock: h.withAutomationBindingWorktreeLock,
 }));
 
 import { DrizzleScheduleStorage } from '../storage.desktop';
@@ -186,24 +182,23 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     );
   });
 
-  it('serializes active schedule insertion, resumption, and retargeting through withAutomationBindingWorktreeLock', async () => {
-    await storage.insert(makeSchedule({ id: 'sch-active', status: 'active', targetSessionId: 'task-a' }));
-    expect(h.withAutomationBindingWorktreeLock).toHaveBeenCalledWith('task-a', scope, expect.any(Function));
-
-    h.withAutomationBindingWorktreeLock.mockClear();
-    await storage.insert(makeSchedule({ id: 'sch-paused', status: 'paused', targetSessionId: 'task-b' }));
-    expect(h.withAutomationBindingWorktreeLock).not.toHaveBeenCalled();
-
-    await storage.update('sch-paused', { status: 'active' });
-    expect(h.withAutomationBindingWorktreeLock).toHaveBeenCalledWith('task-b', scope, expect.any(Function));
-
-    h.withAutomationBindingWorktreeLock.mockClear();
-    await storage.update('sch-paused', { targetSessionId: 'task-c' });
-    expect(h.withAutomationBindingWorktreeLock).toHaveBeenCalledWith('task-c', scope, expect.any(Function));
-    expect(h.scheduleWorktreeRecycleAfterAutomationRelease).toHaveBeenCalledWith('task-b', scope);
-
-    h.withAutomationBindingWorktreeLock.mockClear();
-    await storage.update('sch-paused', { nextFireAt: 1_700_000_090_000 });
-    expect(h.withAutomationBindingWorktreeLock).not.toHaveBeenCalled();
+  it('triggers release outside the active write context without locking schedule activation', async () => {
+    const otherDb = createSqlite();
+    try {
+      let currentDb = db;
+      const switchingStorage = new DrizzleScheduleStorage(() => currentDb as never);
+      await switchingStorage.insert(makeSchedule({ id: 'sch-active', status: 'active', targetSessionId: 'task-a' }));
+      let lookupOutsideContext: Promise<Schedule | null> | null = null;
+      h.scheduleWorktreeRecycleAfterAutomationRelease.mockImplementationOnce(() => {
+        currentDb = otherDb.db;
+        lookupOutsideContext = switchingStorage.get('sch-active');
+      });
+      await switchingStorage.update('sch-active', { targetSessionId: 'task-b' });
+      expect(lookupOutsideContext).not.toBeNull();
+      expect(await lookupOutsideContext!).toBeNull();
+      expect(h.scheduleWorktreeRecycleAfterAutomationRelease).toHaveBeenCalledExactlyOnceWith('task-a', scope);
+    } finally {
+      otherDb.sqlite.close();
+    }
   });
 });

@@ -58,6 +58,7 @@ vi.mock('../runners/_shared', () => ({
   backfillSessionMeta: mocks.backfillSessionMeta,
 }));
 
+import { ScheduledModelSelectionBusyError } from '../../maker-ipc/scheduledModelSelection';
 import { MakerScheduleRunner } from '../runner.desktop';
 
 function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
@@ -223,6 +224,309 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
 
     expect(order).toEqual(['hook:archived', 'unarchive', 'send:active']);
     expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'queue-restore-pending',
+    'session-busy-selection',
+    'agent-switch-busy',
+    'moved-off-host',
+  ] as const)('keeps an archived target archived when post-hook pre-dispatch check exits early (%s)', async (reason) => {
+    const target: { status: string; workingDir: string; agentKind: string; remoteHostId?: string } = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'codex',
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => { target.status = 'active'; });
+    mocks.executePreRunHook.mockImplementation(async () => {
+      if (reason === 'moved-off-host') target.remoteHostId = 'remote-host-2';
+      return {
+        status: 'passed',
+        decision: 'run',
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 4,
+        stdout: 'new item',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        aborted: false,
+      };
+    });
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-6-astra' })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const schedulerQueue = {
+      ensureQueueRestored: vi.fn(async () => reason !== 'queue-restore-pending'),
+      isSessionBusy: vi.fn(() => reason === 'session-busy-selection'),
+      hasQueuedPrompt: vi.fn(() => false),
+      enqueuePrompt: vi.fn(),
+    };
+    const acquirePendingAgentSwitch = vi.fn(async () => {
+      if (reason === 'agent-switch-busy') {
+        throw new ScheduledModelSelectionBusyError('owner');
+      }
+      return () => undefined;
+    });
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      schedulerQueue: schedulerQueue as never,
+      acquirePendingAgentSwitch: acquirePendingAgentSwitch as never,
+    });
+
+    const schedule = baseSchedule({
+      targetSessionId: 'owner',
+      ...(reason === 'session-busy-selection' || reason === 'agent-switch-busy'
+        ? { modelAgentKind: 'codex', model: 'gpt-6-astra' }
+        : {}),
+      ...(reason === 'moved-off-host' ? { primaryHostKey: 'primary-host-1' } : {}),
+    });
+
+    if (reason === 'moved-off-host') {
+      await expect(runner.fire(schedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+    } else {
+      await expect(runner.fire(schedule, createFireContext())).resolves.toMatchObject({ deferred: true });
+    }
+    expect(target.status).toBe('archived');
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(maker.createSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps an archived target archived and closes a freshly created session when confirmDispatch rejects before send', async () => {
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => { target.status = 'active'; });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      send: vi.fn(),
+      onEvent: vi.fn(() => () => {}),
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const { runner, maker } = createRunner(
+      vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-6-astra' })) as never,
+    );
+    vi.mocked(maker.createSession).mockResolvedValue(session);
+
+    let confirmCount = 0;
+    const result = await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
+      {
+        ...createFireContext(),
+        confirmDispatch: vi.fn(async () => {
+          confirmCount += 1;
+          return confirmCount === 1;
+        }),
+      },
+    );
+
+    expect(result).toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+    expect(target.status).toBe('archived');
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(session.send).not.toHaveBeenCalled();
+    expect(maker.closeSession).toHaveBeenCalledWith('owner');
+  });
+
+  it('passes routeLockHeld when unarchiving directly before send while agent switch lock is held', async () => {
+    const { withSessionRouteLock } = await import('../../localDb/sessionRouteLock.js');
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async (_id: string, opts?: { routeLockHeld?: boolean }) => {
+      expect(opts?.routeLockHeld).toBe(true);
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        await opts?.onAccepted?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-6-astra' })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const acquirePendingAgentSwitch = vi.fn(async (sessionId: string) => {
+      let releaseOuter!: () => void;
+      const held = new Promise<void>((resolve) => {
+        releaseOuter = resolve;
+      });
+      const acquired = new Promise<void>((resolve) => {
+        void withSessionRouteLock(sessionId, async () => {
+          resolve();
+          await held;
+        });
+      });
+      await acquired;
+      return () => releaseOuter();
+    });
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      acquirePendingAgentSwitch: acquirePendingAgentSwitch as never,
+    });
+
+    await runner.fire(baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }), createFireContext());
+    expect(target.status).toBe('active');
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  it('re-applies explicit scheduled model selection after unarchiving a deferred pre-run hook target', async () => {
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    let currentMeta = { workDir: target.workingDir, agentKind: 'codex', model: 'gpt-5.2', sdkSessionId: 'codex-thread-1' };
+    const switchEvents: string[] = [];
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      switchEvents.push('unarchive');
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      workDir: target.workingDir,
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        await opts?.onAccepted?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ ...currentMeta })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const acquirePendingAgentSwitch = vi.fn(async (_id: string, _signal: AbortSignal | undefined, selection?: Record<string, unknown>) => {
+      switchEvents.push(`switch:${target.status}`);
+      if (target.status === 'active' && selection) {
+        target.agentKind = 'claude-code';
+        currentMeta = { workDir: target.workingDir, agentKind: 'claude-code', model: 'claude-sonnet-4-6', sdkSessionId: undefined as unknown as string };
+      }
+      return {
+        release: vi.fn(),
+        selection: {
+          agentKind: 'claude-code' as const,
+          agentDeviceId: null,
+          model: 'claude-sonnet-4-6',
+          providerId: 'anthropic',
+          effort: null,
+          fastMode: false,
+        },
+      };
+    });
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      acquirePendingAgentSwitch: acquirePendingAgentSwitch as never,
+    });
+
+    await runner.fire(
+      baseSchedule({
+        targetSessionId: 'owner',
+        modelAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }),
+      createFireContext(),
+    );
+
+    expect(switchEvents).toEqual(['switch:archived', 'unarchive', 'switch:active']);
+    expect(maker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'owner',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        resumeSessionId: undefined,
+      }),
+    );
   });
 
   it.each([

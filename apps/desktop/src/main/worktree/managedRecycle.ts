@@ -259,7 +259,11 @@ export async function requestWorktreeRecycle(
           previous.nextAttemptAt = 0;
           await writeRecycleRecord(previous);
           if (superseded) await releaseSnapshotRef(meta.baseRepo, superseded);
-        } else if (!discardChanges && previous.phase === 'pending' && previous.reason === 'active-automation') {
+        } else if (
+          !discardChanges
+          && (previous.phase === 'pending' || previous.phase === 'snapshotted')
+          && previous.reason === 'active-automation'
+        ) {
           delete previous.discardRecovery;
           delete previous.discardUnmerged;
           previous.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };

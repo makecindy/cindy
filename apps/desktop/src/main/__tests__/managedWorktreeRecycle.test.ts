@@ -797,4 +797,17 @@ describe('shared worktree recycling', () => {
     expect(kept.retryPolicy?.state).toBe('kept');
     expect(kept.reason).toBe('user-kept');
   });
+
+  it('resumes a snapshotted record waiting on active-automation when automation releases', async () => {
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], 'wait-automation');
+    const waiting = (await readRecycleRecord(meta.path))!;
+    waiting.phase = 'snapshotted';
+    await writeRecycleRecord(waiting);
+
+    await requestWorktreeRecycle(meta.sessionId, [meta.path]);
+    const resumed = (await readRecycleRecord(meta.path))!;
+    expect(resumed.phase).toBe('snapshotted');
+    expect(resumed.reason).toBeUndefined();
+    expect(resumed.retryPolicy).toEqual({ state: 'retrying', failures: 0, failedWorkMs: 0 });
+  });
 });

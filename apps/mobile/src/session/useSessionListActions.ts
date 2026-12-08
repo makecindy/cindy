@@ -919,28 +919,28 @@ export function useSessionListActions(options?: {
       return;
     }
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
-    if (devices) {
-      const endPreview = beginInboxPreview();
-      void loadConfirmedActiveBoundScheduleNames({
-        deviceId: devices.rpcDeviceId,
-        invoke,
-        sessionId: session.id,
-        source: session.source,
-        orcaRole: session.orcaRole,
-      })
-        .then((names) => {
-          if (names === null || names.length > 0) {
-            keepCompletedTaskActive(endPreview);
-            return;
-          }
-          archiveCompletedTask(endPreview);
-        })
-        .catch(() => {
-          keepCompletedTaskActive(endPreview);
-        });
+    if (!devices) {
+      keepCompletedTaskActive(beginInboxPreview());
       return;
     }
-    archiveCompletedTask();
+    const endPreview = beginInboxPreview();
+    void loadConfirmedActiveBoundScheduleNames({
+      deviceId: devices.rpcDeviceId,
+      invoke,
+      sessionId: session.id,
+      source: session.source,
+      orcaRole: session.orcaRole,
+    })
+      .then((names) => {
+        if (names === null || names.length > 0) {
+          keepCompletedTaskActive(endPreview);
+          return;
+        }
+        archiveCompletedTask(endPreview);
+      })
+      .catch(() => {
+        keepCompletedTaskActive(endPreview);
+      });
   }, [animateListChange, applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, recordInboxHandled, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({

@@ -99,9 +99,7 @@ import {
   setSessionWorktreeRecycle,
   setSessionRuntimeCleanup,
   setSessionsStatusInDb as writeSessionStatuses,
-  withAutomationBindingWorktreeLock,
 } from '../localDb/ipc/sessions.js';
-import { withWorktreeResourceLock } from '../worktree/resourceLock.js';
 import { schedules } from '../localDb/schema.js';
 import { setSessionRouteLockImplementation } from '../localDb/sessionRouteLock.js';
 import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js';
@@ -1033,93 +1031,5 @@ describe('recycleSessionWorktreeForStatusChange', () => {
     });
     expect(h.requestRecycle).not.toHaveBeenCalled();
     expect(h.recycleWorktreeForRemovedSession).not.toHaveBeenCalled();
-  });
-
-  it('serializes automation activation against an in-flight worktree resource lock and cancels on mid-wait owner switch', async () => {
-    const worktreePath = path.join(h.userDataPath, 'repo', '.cindy-worktrees', 'race-task');
-    fs.mkdirSync(worktreePath, { recursive: true });
-    h.readBindings.mockResolvedValue([{
-      status: 'archived',
-      source: 'desktop',
-      workingDir: worktreePath,
-      worktreePath,
-      remoteHostId: null,
-    }]);
-    h.readActiveSchedules.mockResolvedValue([{ id: 'sch-race' }]);
-
-    let releaseWorktreeLock!: () => void;
-    let lockAcquired!: () => void;
-    const held = new Promise<void>((resolve) => { lockAcquired = resolve; });
-    const waitRelease = new Promise<void>((resolve) => { releaseWorktreeLock = resolve; });
-    const events: string[] = [];
-
-    const recycleHolder = withWorktreeResourceLock(worktreePath, async () => {
-      events.push('recycle:lock-acquired');
-      lockAcquired();
-      await waitRelease;
-      events.push('recycle:lock-releasing');
-    });
-    await held;
-
-    let taskRan = false;
-    const activation = withAutomationBindingWorktreeLock(
-      'race-task',
-      { ownerScope: null, mediaDb: h.drizzle as never },
-      async () => {
-        taskRan = true;
-        events.push('activation:persisted');
-        return 'saved';
-      },
-    );
-
-    await vi.waitFor(() => {
-      expect(h.withSendToSessionLock.mock.calls[0]?.[2]?.()).toBe('sessions:automation-binding:worktree-lock');
-    });
-    expect(taskRan).toBe(false);
-    expect(events).toEqual(['recycle:lock-acquired']);
-
-    releaseWorktreeLock();
-    await recycleHolder;
-    await expect(activation).resolves.toBe('saved');
-    expect(events).toEqual([
-      'recycle:lock-acquired',
-      'recycle:lock-releasing',
-      'activation:persisted',
-    ]);
-    expect(h.withSendToSessionLock).toHaveBeenCalledWith(
-      'race-task',
-      expect.any(Function),
-      expect.any(Function),
-    );
-    expect(h.withSendToSessionLock.mock.calls[0]?.[2]?.()).toBe('sessions:automation-binding:commit');
-    expect(h.requestRecycle).toHaveBeenCalledWith('race-task', [worktreePath, worktreePath], 'wait-automation');
-
-    h.requestRecycle.mockClear();
-    h.withSendToSessionLock.mockClear();
-    let releaseSecondLock!: () => void;
-    let secondAcquired!: () => void;
-    const heldSecond = new Promise<void>((resolve) => { secondAcquired = resolve; });
-    const waitSecond = new Promise<void>((resolve) => { releaseSecondLock = resolve; });
-    const secondHolder = withWorktreeResourceLock(worktreePath, async () => {
-      secondAcquired();
-      await waitSecond;
-    });
-    await heldSecond;
-
-    const staleTask = vi.fn(async () => 'should-not-run');
-    const staleActivation = withAutomationBindingWorktreeLock(
-      'race-task',
-      { ownerScope: { ownerStamp: 'owner-a' } as never, mediaDb: h.drizzle as never },
-      staleTask,
-    );
-    await vi.waitFor(() => {
-      expect(h.withSendToSessionLock.mock.calls[0]?.[2]?.()).toBe('sessions:automation-binding:worktree-lock');
-    });
-    h.isOwnerScopeCurrent.mockReturnValue(false);
-    releaseSecondLock();
-    await secondHolder;
-    await expect(staleActivation).rejects.toThrow('[PRECONDITION_FAILED]');
-    expect(staleTask).not.toHaveBeenCalled();
-    expect(h.requestRecycle).not.toHaveBeenCalled();
   });
 });

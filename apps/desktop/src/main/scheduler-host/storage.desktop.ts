@@ -12,7 +12,6 @@ import {
   captureSessionRecycleScope,
   isSessionRecycleScopeCurrent,
   scheduleWorktreeRecycleAfterAutomationRelease,
-  withAutomationBindingWorktreeLock,
   type SessionRecycleScope,
 } from '../localDb/ipc/sessions.js';
 import {
@@ -157,86 +156,50 @@ export class DrizzleScheduleStorage extends FeishuScheduleStorage {
   }
 
   override async insert(...args: Parameters<FeishuScheduleStorage['insert']>) {
-    const [schedule] = args;
-    return runScopedWrite(this, async (ctx) => {
-      if (
-        ctx.recycleScope
-        && schedule.status === 'active'
-        && typeof schedule.targetSessionId === 'string'
-        && schedule.targetSessionId.length > 0
-      ) {
-        return withAutomationBindingWorktreeLock(
-          schedule.targetSessionId,
-          ctx.recycleScope,
-          async () => {
-            ctx.assertCurrent();
-            return super.insert(...args);
-          },
-        );
-      }
-      ctx.assertCurrent();
-      return super.insert(...args);
-    });
+    return runScopedWrite(this, () => super.insert(...args));
   }
 
   override async update(...args: Parameters<FeishuScheduleStorage['update']>) {
     const [id, patch] = args;
     const mayAffectTarget =
       Object.hasOwn(patch, 'status') || Object.hasOwn(patch, 'targetSessionId');
-    return runScopedWrite(this, async (ctx) => {
+    const { saved, pendingRelease } = await runScopedWrite(this, async (ctx) => {
       const previous = ctx.recycleScope && mayAffectTarget ? await this.get(id) : null;
       ctx.assertCurrent();
-      const nextStatus = Object.hasOwn(patch, 'status') ? patch.status : previous?.status;
-      const nextTarget = Object.hasOwn(patch, 'targetSessionId')
-        ? patch.targetSessionId
-        : previous?.targetSessionId;
-      const activateTargetSessionId =
+      const result = await super.update(...args);
+      const release =
         ctx.recycleScope
-        && mayAffectTarget
-        && nextStatus === 'active'
-        && typeof nextTarget === 'string'
-        && nextTarget.length > 0
-          ? nextTarget
-          : null;
-      const saved = activateTargetSessionId && ctx.recycleScope
-        ? await withAutomationBindingWorktreeLock(
-            activateTargetSessionId,
-            ctx.recycleScope,
-            async () => {
-              ctx.assertCurrent();
-              return super.update(...args);
-            },
-          )
-        : await super.update(...args);
-      if (
-        ctx.recycleScope
-        && saved
+        && result
         && previous?.status === 'active'
         && previous.targetSessionId
-        && (saved.status !== 'active' || saved.targetSessionId !== previous.targetSessionId)
+        && (result.status !== 'active' || result.targetSessionId !== previous.targetSessionId)
         && isSessionRecycleScopeCurrent(ctx.recycleScope)
-      ) {
-        scheduleWorktreeRecycleAfterAutomationRelease(previous.targetSessionId, ctx.recycleScope);
-      }
-      return saved;
+          ? { sessionId: previous.targetSessionId, scope: ctx.recycleScope }
+          : null;
+      return { saved: result, pendingRelease: release };
     });
+    if (pendingRelease && isSessionRecycleScopeCurrent(pendingRelease.scope)) {
+      scheduleWorktreeRecycleAfterAutomationRelease(pendingRelease.sessionId, pendingRelease.scope);
+    }
+    return saved;
   }
 
   override async delete(...args: Parameters<FeishuScheduleStorage['delete']>) {
     const [id] = args;
-    return runScopedWrite(this, async (ctx) => {
+    const pendingRelease = await runScopedWrite(this, async (ctx) => {
       const previous = ctx.recycleScope ? await this.get(id) : null;
       ctx.assertCurrent();
       await super.delete(...args);
-      if (
-        ctx.recycleScope
+      return ctx.recycleScope
         && previous?.status === 'active'
         && previous.targetSessionId
         && isSessionRecycleScopeCurrent(ctx.recycleScope)
-      ) {
-        scheduleWorktreeRecycleAfterAutomationRelease(previous.targetSessionId, ctx.recycleScope);
-      }
+        ? { sessionId: previous.targetSessionId, scope: ctx.recycleScope }
+        : null;
     });
+    if (pendingRelease && isSessionRecycleScopeCurrent(pendingRelease.scope)) {
+      scheduleWorktreeRecycleAfterAutomationRelease(pendingRelease.sessionId, pendingRelease.scope);
+    }
   }
 
   override async insertRun(...args: Parameters<FeishuScheduleStorage['insertRun']>) {

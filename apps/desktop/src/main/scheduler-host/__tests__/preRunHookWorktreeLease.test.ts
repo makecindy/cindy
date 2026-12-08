@@ -486,4 +486,135 @@ describe('pre-run hook and script managed worktree runtime leases', () => {
     }
     expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(false);
   });
+
+  it('holds a worktree runtime lease when ScriptScheduleRunner receives a relative managed worktree path', async () => {
+    const relativeWorktree = path.relative(process.cwd(), worktreePath);
+    expect(path.isAbsolute(relativeWorktree)).toBe(false);
+    const hookStarted = path.join(tempRoot, 'rel-hook.started');
+    const hookRelease = path.join(tempRoot, 'rel-hook.release');
+    const scriptStarted = path.join(tempRoot, 'rel-script.started');
+    const scriptRelease = path.join(tempRoot, 'rel-script.release');
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              {
+                status: state.targetStatus,
+                workingDir: state.worktreePath,
+                remoteHostId: null,
+                source: 'desktop',
+                orcaRole: null,
+                orcaRemoteLead: null,
+              },
+            ],
+          }),
+        }),
+      }),
+    };
+    const runner = new ScriptScheduleRunner({
+      broker: { call: vi.fn() } as never,
+      getDb: () => db as never,
+      scheduler: { pause: vi.fn(async () => undefined) } as never,
+      logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+    });
+
+    const firePromise = runner.fire(
+      makeSchedule({
+        executionMode: 'script',
+        targetSessionId: 'owner',
+        workingDir: relativeWorktree,
+        preRunHook: { command: makeGateCommand(hookStarted, hookRelease, 0) },
+        scriptConfig: {
+          command: makeScriptGateCommand(scriptStarted, scriptRelease),
+          capabilities: [],
+        },
+      }),
+      makeContext(),
+    );
+
+    await waitForFile(hookStarted);
+    const physical = await physicalWorktreeKey(worktreePath);
+    expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(true);
+    expect(await isWorktreeProtectedAgainstRecycle()).toBe(true);
+
+    await fs.writeFile(hookRelease, 'go');
+    await waitForFile(scriptStarted);
+    expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(true);
+
+    await fs.writeFile(scriptRelease, 'go');
+    const result = await firePromise;
+    expect(result.resultText).toBe('done');
+    expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(false);
+  });
+
+  it('logs a warning and keeps the hook running when onSpawn throws', async () => {
+    const startedFile = path.join(tempRoot, 'throw-spawn.started');
+    const releaseFile = path.join(tempRoot, 'throw-spawn.release');
+    const lease = await acquireLeasedWorktreeAfterRestore('pre-run-hook:onspawn-throw', worktreePath, async () => undefined);
+    try {
+      const physical = await physicalWorktreeKey(worktreePath);
+      const hookPromise = executePreRunHook({
+        command: makeGateCommand(startedFile, releaseFile, 0),
+        cwd: worktreePath,
+        onSpawn: () => {
+          throw new Error('lease child registration failed');
+        },
+        stdinPayload: {
+          event: 'schedule-pre-run',
+          scheduleId: 'sched-onspawn-throw',
+          scheduleName: 'Throw Spawn Hook',
+          runId: 'run-onspawn-throw',
+          firedAt: 1_700_000_000_000,
+          workingDir: worktreePath,
+        },
+      });
+      await waitForFile(startedFile);
+      expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(true);
+      await fs.writeFile(releaseFile, 'go');
+      const result = await hookPromise;
+      expect(result.decision).toBe('run');
+      expect(result.exitCode).toBe(0);
+    } finally {
+      await releaseScheduledWorktreeLease(lease);
+    }
+  });
+
+  it('holds a worktree runtime lease when MakerScheduleRunner receives a relative managed worktree path', async () => {
+    state.targetStatus = 'active';
+    const relativeWorktree = path.relative(process.cwd(), worktreePath);
+    expect(path.isAbsolute(relativeWorktree)).toBe(false);
+    const startedFile = path.join(tempRoot, 'maker-rel.started');
+    const releaseFile = path.join(tempRoot, 'maker-rel.release');
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: relativeWorktree })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const runner = new MakerScheduleRunner({ maker, getDb: () => ({}) as never, notifier, logger });
+
+    const firePromise = runner.fire(
+      makeSchedule({
+        targetSessionId: 'owner',
+        workingDir: relativeWorktree,
+        preRunHook: { command: makeGateCommand(startedFile, releaseFile, 2) },
+      }),
+      makeContext(),
+    );
+
+    await waitForFile(startedFile);
+    const physical = await physicalWorktreeKey(worktreePath);
+    expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(true);
+    expect((await readRecordedChildPids()).length).toBeGreaterThan(0);
+
+    await fs.writeFile(releaseFile, 'go');
+    const result = await firePromise;
+    expect(result.skipped).toBe(true);
+    expect((await readWorktreeRuntimePaths())?.has(physical)).toBe(false);
+  });
 });

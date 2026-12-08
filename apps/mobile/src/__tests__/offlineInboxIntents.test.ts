@@ -213,4 +213,47 @@ describe('mobile offlineInboxIntents', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-busy' }), 'running');
     expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
   });
+
+  it('marks offline Done handled only without archiving when automation status is unknown', async () => {
+    const raw = makeSession({ id: 'sess-unknown-auto', title: 'Lead task', orcaRole: 'lead', inboxHandledAt: null });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Studio', [raw]);
+    await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-unknown-auto', raw);
+
+    const handledAt = '2026-11-26T11:00:00.000Z';
+    const patchMeta = vi.fn(async () => makeSession({ ...raw, inboxHandledAt: handledAt }));
+    const markAutomationTaskRead = vi.fn(async () => undefined);
+    const notifyRejected = vi.fn();
+
+    await replayMobileOfflineInboxIntentsForDevice({
+      userId: 'user-a',
+      deviceId: 'dev-1',
+      getIntents: getMobileOfflineInboxIntentsForDevice,
+      getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent,
+      isStillCurrent: () => true,
+      getCachedFreshSession: () => raw,
+      fetchFreshSession: async () => raw,
+      isRunning: () => false,
+      checkActiveBoundAutomation: async () => 'unknown',
+      checkActiveOwnedSharedTask: async () => 'inactive',
+      preflightWorktree: async () => 'clean',
+      patchMeta,
+      applyPatchedSession: (dev, id, patch) => remoteSessionStore.applySessionPatch(dev, id, patch),
+      markAutomationTaskRead,
+      notifyRejected,
+      notifySnoozeFailed: vi.fn(),
+      nowMs: () => Date.parse('2026-11-26T11:00:00.000Z'),
+    });
+
+    expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', raw);
+    expect(patchMeta).toHaveBeenCalledExactlyOnceWith('dev-1', 'sess-unknown-auto', {
+      inboxHandled: raw.lastActivityAt,
+    });
+    expect(notifyRejected).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getHomeSessions().find((s) => s.id === 'sess-unknown-auto')).toMatchObject({
+      status: 'active',
+      inboxHandledAt: handledAt,
+    });
+    expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
+  });
 });

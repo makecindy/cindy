@@ -15,6 +15,7 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
   restoreArchivedStatus?: boolean;
+  routeLockHeld?: boolean;
 }
 
 export function createScheduledTargetRestorer(runtime: {
@@ -39,7 +40,7 @@ return async function restoreScheduledTarget(
   const managed = isManagedDir(dir);
   if ((target.status !== 'archived' || !restoreArchivedStatus) && !managed) return;
   let stage = 'scheduler:restore-target:check';
-  await withSessionRouteLock(sessionId, async () => {
+  const run = async (): Promise<void> => {
     signal?.throwIfAborted();
     let effectiveDir = dir;
     if (target.status === 'archived' && restoreArchivedStatus) {
@@ -76,6 +77,11 @@ return async function restoreScheduledTarget(
       }
     }
     signal?.throwIfAborted();
-  }, signal, () => stage);
+  };
+  if (options?.routeLockHeld) {
+    await run();
+  } else {
+    await withSessionRouteLock(sessionId, run, signal, () => stage);
+  }
 };
 }

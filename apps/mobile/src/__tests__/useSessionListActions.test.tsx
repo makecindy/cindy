@@ -1557,4 +1557,51 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(closeOther).not.toHaveBeenCalled();
     expect(actions.swipeRegistry.closeOpenRow()).toBe(true);
   });
+
+  it('fails closed on inbox Done without archiving when resolveSessionWriteDevices returns null', async () => {
+    const unresolved = {
+      id: 'unresolved-done',
+      status: 'active',
+      inboxHandledAt: null,
+    } as unknown as RemoteSession;
+    const storeMod = await import('@/session/remoteSessionStore');
+    const resolveSpy = vi.spyOn(storeMod, 'resolveSessionWriteDevices')
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(null)
+      .mockReturnValue({ rpcDeviceId: 'host', shardId: 'old-shard' });
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', {
+      ...unresolved,
+      deviceLinkDeviceId: 'old-shard',
+      canonicalDeviceId: 'host',
+    });
+    mocks.invoke.mockImplementation((_host, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+      if (channel === 'local-db:sessions:patch-meta') {
+        return Promise.resolve({ ...unresolved, inboxHandledAt: '2026-12-08T12:00:00.000Z' });
+      }
+      return Promise.resolve(undefined);
+    });
+    try {
+      mount();
+      await act(async () => {
+        actions.sessionSwipeControls.onComplete?.(unresolved);
+      });
+      await vi.waitFor(() => {
+        expect(mocks.invoke).toHaveBeenCalledWith(
+          'host',
+          'local-db:sessions:patch-meta',
+          ['unresolved-done', { inboxHandled: null }],
+        );
+      });
+      expect(mocks.invoke).not.toHaveBeenCalledWith(
+        'host',
+        'local-db:sessions:patch-meta',
+        ['unresolved-done', expect.objectContaining({ status: 'archived' })],
+        expect.anything(),
+      );
+      expect(remoteSessionStore.getSessions().find((s) => s.id === 'unresolved-done')?.status).toBe('active');
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  });
 });

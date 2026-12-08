@@ -24,6 +24,7 @@ import {
   acquireScheduledWorktreeLease,
   recordScheduledWorktreeChild,
   releaseScheduledWorktreeLease,
+  resolveScheduledWorkingDir,
   scheduledManagedWorktreeRoot,
   type WorktreeRuntimeLease,
 } from './preRunHookWorktreeLease.js';
@@ -246,6 +247,7 @@ export class ScriptScheduleRunner {
       throw new Error('script execution does not support worktrees or persistent sessions');
     }
 
+    const effectiveWorkingDir = resolveScheduledWorkingDir(schedule.workingDir) ?? schedule.workingDir;
     const hasPreRunHook = Boolean(schedule.preRunHook?.command?.trim());
     let worktreeLease: WorktreeRuntimeLease | null = null;
     try {
@@ -255,11 +257,11 @@ export class ScriptScheduleRunner {
         const retired = await this.retireUnavailableOwner(schedule, ctx, restoreMode);
         if (retired) return retired;
         if (moved) return moved;
-        if (restoreMode === 'worktree-only' && scheduledManagedWorktreeRoot(schedule.workingDir)) {
+        if (restoreMode === 'worktree-only' && scheduledManagedWorktreeRoot(effectiveWorkingDir)) {
           let retriedOutcome: FireResult | null = null;
           worktreeLease = await acquireLeasedWorktreeAfterRestore(
             `script-schedule:${schedule.targetSessionId}:${ctx.runId}`,
-            schedule.workingDir,
+            effectiveWorkingDir,
             async () => {
               retriedOutcome = await this.retireUnavailableOwner(schedule, ctx, 'worktree-only');
               return retriedOutcome === null;
@@ -267,16 +269,16 @@ export class ScriptScheduleRunner {
             this.deps.logger,
           );
           if (retriedOutcome) return retriedOutcome;
-        } else if (scheduledManagedWorktreeRoot(schedule.workingDir)) {
+        } else if (scheduledManagedWorktreeRoot(effectiveWorkingDir)) {
           worktreeLease = await acquireScheduledWorktreeLease(
             `script-schedule:${schedule.targetSessionId}:${ctx.runId}`,
-            schedule.workingDir,
+            effectiveWorkingDir,
           );
         }
-      } else if (scheduledManagedWorktreeRoot(schedule.workingDir)) {
+      } else if (scheduledManagedWorktreeRoot(effectiveWorkingDir)) {
         worktreeLease = await acquireScheduledWorktreeLease(
           `script-schedule:${schedule.id}:${ctx.runId}`,
-          schedule.workingDir,
+          effectiveWorkingDir,
         );
       }
 
@@ -292,7 +294,7 @@ export class ScriptScheduleRunner {
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
-        cwd: schedule.workingDir,
+        cwd: effectiveWorkingDir,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
         onSpawn: (pid) => recordScheduledWorktreeChild(worktreeLease, pid),
@@ -303,7 +305,7 @@ export class ScriptScheduleRunner {
           runId: ctx.runId,
           firedAt: ctx.firedAt,
           ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          workingDir: schedule.workingDir,
+          workingDir: effectiveWorkingDir,
           lastFinishedAt: schedule.lastFinishedAt,
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
         },
@@ -366,7 +368,7 @@ export class ScriptScheduleRunner {
     try {
       child = spawn(config.command, {
         shell: true,
-        cwd: schedule.workingDir,
+        cwd: effectiveWorkingDir,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: buildScriptEnv(),

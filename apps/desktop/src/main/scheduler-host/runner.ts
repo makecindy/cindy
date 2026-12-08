@@ -27,6 +27,7 @@ import {
   leaseCoversWorkingDir,
   recordScheduledWorktreeChild,
   releaseScheduledWorktreeLease,
+  resolveScheduledWorkingDir,
   scheduledManagedWorktreeRoot,
   type WorktreeRuntimeLease,
 } from './preRunHookWorktreeLease.js';
@@ -427,6 +428,12 @@ const UNATTENDED_PLAN_REVIEW_DECLINED_NOTE =
   '[plan review declined] This scheduled run is unattended, so its plan was not approved automatically and nothing was executed. The plan above is the result — approve it in the session to continue.';
 
 class ScheduledDispatchStoppedError extends Error {}
+
+class DeferredTargetRestoreError extends Error {
+  constructor(readonly causeError: unknown) {
+    super(causeError instanceof Error ? causeError.message : String(causeError));
+  }
+}
 
 interface TurnCompletionWaiter {
   turnFinished: Promise<void>;
@@ -1236,10 +1243,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (ctx.expectedPreRunWorkingDir !== undefined && hookCwd !== ctx.expectedPreRunWorkingDir) {
         throw new Error('Schedule execution directory changed; refresh before executing the approved action');
       }
-      const effectiveHookCwd =
+      const recoveredHookCwd =
         schedule.targetSessionId && hookCwd
           ? (this.runtime.resolveRecoveredWorkingDir?.(schedule.targetSessionId, hookCwd) ?? hookCwd)
           : hookCwd;
+      const effectiveHookCwd = resolveScheduledWorkingDir(recoveredHookCwd) ?? recoveredHookCwd;
       if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
         return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
       }
@@ -1327,25 +1335,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
     }
 
-    if (deferredArchivedTargetRestore && schedule.source !== 'bot' && schedule.targetSessionId) {
-      throwIfFireAborted(ctx.signal, 'agent turn dispatch');
-      const latestTarget = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
-      boundTarget = latestTarget;
-      if (primaryHostTargetIsRemote(schedule, latestTarget)) {
-        return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
-      }
-      if (latestTarget && !schedule.persistentSession && (latestTarget.status === 'deleted'
-        || (latestTarget.status === 'archived' && this.runtime.isManagedScheduledTarget(latestTarget)))) {
-        return this.retireHeartbeat(schedule, ctx, latestTarget.status);
-      }
-      if (latestTarget && latestTarget.status !== 'deleted') {
-        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, latestTarget, ctx.signal);
-      }
-    }
-    } finally {
-      await releaseScheduledWorktreeLease(targetWorktreeLease, this.deps.logger);
-    }
-
     if (!ctx.resumeSessionId && !schedule.model?.trim()) {
       const inherited = await this.deps.resolveInheritedModel?.(schedule);
       ctx.assertFireContext?.();
@@ -1379,6 +1368,71 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let heartbeatProviderId: string | null = null;
     let heartbeatAgentDeviceId: string | undefined;
     let resolvedSelection: ScheduledModelSelection | undefined;
+    let deferredSelection: ScheduledModelSelection | undefined;
+    let deferredSelectionNeedsApply = false;
+    const isTargetArchivedDeferred = (row: SessionRowSnapshot | null): boolean =>
+      deferredArchivedTargetRestore &&
+      schedule.source !== 'bot' &&
+      row?.status === 'archived' &&
+      !this.runtime.isManagedScheduledTarget(row);
+    const unarchiveDeferredTargetForDispatch = async (
+      opts?: { confirmAlreadyChecked?: boolean },
+    ): Promise<FireResult | null> => {
+      if (!deferredArchivedTargetRestore || schedule.source === 'bot' || !schedule.targetSessionId) {
+        return null;
+      }
+      throwIfFireAborted(ctx.signal, 'agent turn dispatch');
+      const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
+      if (dispatchMoveBlock) {
+        return this.settleTaskMoveBlock(schedule, ctx, dispatchMoveBlock);
+      }
+      if (
+        !opts?.confirmAlreadyChecked &&
+        ((ctx.confirmDispatch && !(await ctx.confirmDispatch())) || ctx.canDispatch?.() === false)
+      ) {
+        return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId);
+      }
+      const latestTarget = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
+      boundTarget = latestTarget;
+      if (primaryHostTargetIsRemote(schedule, latestTarget)) {
+        return skipPrimaryHostRun(
+          ctx,
+          'The persistent task moved off the automation host.',
+          schedule.targetSessionId,
+        );
+      }
+      if (
+        latestTarget &&
+        !schedule.persistentSession &&
+        (latestTarget.status === 'deleted' ||
+          (latestTarget.status === 'archived' && this.runtime.isManagedScheduledTarget(latestTarget)))
+      ) {
+        return this.retireHeartbeat(schedule, ctx, latestTarget.status);
+      }
+      if (!latestTarget || latestTarget.status === 'deleted') {
+        const errMsg = `target session not available (${latestTarget?.status ?? 'missing'})`;
+        if (!schedule.persistentSession) {
+          await this.scheduler?.pause(schedule.id, { exemptRunId: ctx.runId }).catch((err) => {
+            this.deps.logger.warn?.('scheduler.pause failed', err);
+          });
+        }
+        await this.notifyFailureSilent(schedule, ctx, errMsg);
+        throw new Error(errMsg);
+      }
+      await this.runtime.restoreScheduledTarget(
+        schedule.targetSessionId,
+        latestTarget,
+        ctx.signal,
+        holder.releaseAgentSwitchLock ? { routeLockHeld: true } : undefined,
+      );
+      deferredArchivedTargetRestore = false;
+      if (holder.sessionId) {
+        holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
+      }
+      await releaseScheduledWorktreeLease(targetWorktreeLease, this.deps.logger);
+      targetWorktreeLease = null;
+      return null;
+    };
 
     if (isHeartbeat) {
       throwIfFireAborted(ctx.signal, 'credential switch setup');
@@ -1447,7 +1501,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (primaryHostTargetIsRemote(schedule, initialRow) || primaryHostTargetIsRemote(schedule, resolvedSelection)) {
         return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', sessionId);
       }
-      const archived = !initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted';
+      const archived =
+        !initialRow ||
+        initialRow.status === 'deleted' ||
+        (initialRow.status === 'archived' && !isTargetArchivedDeferred(initialRow));
       if (archived) {
         holder.releaseAgentSwitchLock?.();
         holder.releaseAgentSwitchLock = undefined;
@@ -1464,6 +1521,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
           isHeartbeat = false;
+          deferredArchivedTargetRestore = false;
           confirmedBoundSessionId = undefined;
           resolvedSelection = undefined;
           sessionId = randomUUID();
@@ -1482,6 +1540,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           throw new Error(errMsg);
         }
       } else {
+        if (deferredArchivedTargetRestore && initialRow.status === 'active') {
+          deferredArchivedTargetRestore = false;
+        }
+        if (deferredArchivedTargetRestore && selection && initialRow.status === 'archived') {
+          deferredSelection = selection;
+          deferredSelectionNeedsApply = true;
+        }
         confirmedBoundSessionId = sessionId;
         let meta = initialMeta;
         let row = initialRow;
@@ -1559,7 +1624,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
               this.runtime.getSessionRowSnapshot(sessionId),
             ]);
             throwIfFireAborted(ctx.signal, 'credential switch setup');
-            if (!nextRow || nextRow.status === 'archived' || nextRow.status === 'deleted') {
+            if (
+              !nextRow ||
+              nextRow.status === 'deleted' ||
+              (nextRow.status === 'archived' && !isTargetArchivedDeferred(nextRow))
+            ) {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
               throw error;
             }
@@ -1576,7 +1645,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   this.deps.maker.getSessionMeta(sessionId).catch(() => null),
                   this.runtime.getSessionRowSnapshot(sessionId),
                 ]);
-                if (!lockedRow || lockedRow.status === 'archived' || lockedRow.status === 'deleted') {
+                if (
+                  !lockedRow ||
+                  lockedRow.status === 'deleted' ||
+                  (lockedRow.status === 'archived' && !isTargetArchivedDeferred(lockedRow))
+                ) {
                   await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
                   throw error;
                 }
@@ -1606,13 +1679,57 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (this.deps.schedulerQueue.hasQueuedPrompt(sessionId, schedule.id)) {
             return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
           }
+          const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+          if (deferredOutcome) return deferredOutcome;
+          let dispatchSelection = activeSelection;
+          if (deferredSelectionNeedsApply && activeSelection && this.deps.acquirePendingAgentSwitch) {
+            try {
+              const reapplied = await this.deps.acquirePendingAgentSwitch(
+                sessionId,
+                ctx.signal,
+                activeSelection,
+                undefined,
+                () => assertModelFireCurrent(ctx),
+              );
+              if (typeof reapplied === 'function') {
+                reapplied();
+                throw new Error('Scheduled model selection was not resolved');
+              }
+              try {
+                dispatchSelection = reapplied.selection;
+                deferredSelectionNeedsApply = false;
+              } finally {
+                reapplied.release();
+              }
+            } catch (error) {
+              if (error instanceof ScheduledModelSelectionBusyError && this.canDefer(schedule, ctx)) {
+                return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
+              }
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            const [refreshedMeta, refreshedRow] = await Promise.all([
+              this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+              this.runtime.getSessionRowSnapshot(sessionId),
+            ]);
+            if (refreshedMeta) currentMeta = refreshedMeta;
+            if (refreshedRow) currentRow = refreshedRow;
+            route = {
+              providerId: dispatchSelection?.providerId ?? currentRow.providerId ?? null,
+              agentDeviceId: dispatchSelection?.agentDeviceId !== undefined
+                ? dispatchSelection.agentDeviceId
+                : (currentRow.agentDeviceId ?? null),
+              model: dispatchSelection?.model ?? currentMeta?.model,
+              effort: dispatchSelection?.effort ?? currentMeta?.effort,
+            };
+          }
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: 'acp',
             agentDeviceId: route.agentDeviceId,
             model: route.model,
             effort: route.effort,
             providerId: route.providerId,
-            ...(activeSelection ? { resolvedSelection: activeSelection } : {}),
+            ...(dispatchSelection ? { resolvedSelection: dispatchSelection } : {}),
           }, { enqueuePrompt });
         };
         if (pluginEngineTarget && (!selection || resolvedSelection?.agentKind === 'acp')) {
@@ -1628,6 +1745,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
               if (queuedBaseline) {
                 holder.releaseAgentSwitchLock?.();
                 holder.releaseAgentSwitchLock = undefined;
+                const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+                if (deferredOutcome) return deferredOutcome;
                 return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, queuedBaseline, {
                   enqueuePrompt,
                 });
@@ -1663,6 +1782,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           holder.releaseAgentSwitchLock?.();
           holder.releaseAgentSwitchLock = undefined;
+          const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+          if (deferredOutcome) return deferredOutcome;
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: meta?.agentKind,
             model: meta?.model,
@@ -1713,6 +1834,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             if (queuedBaseline) {
               holder.releaseAgentSwitchLock?.();
               holder.releaseAgentSwitchLock = undefined;
+              const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+              if (deferredOutcome) return deferredOutcome;
               return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, queuedBaseline, {
                 enqueuePrompt,
               });
@@ -1844,7 +1967,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           rawModel,
         )) ?? null;
     }
-    const model = pluginEngineRoute
+    let model = pluginEngineRoute
       ? pluginEngineRoute.model
       : followsNewTaskDefault ? (dynamicDefaultRoute?.model ?? '') : rawModel!;
     if (!model) {
@@ -2156,6 +2279,60 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       }
     }
+    if (isHeartbeat && deferredSelectionNeedsApply && deferredSelection && this.deps.acquirePendingAgentSwitch) {
+      const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+      if (deferredOutcome) return deferredOutcome;
+      holder.releaseAgentSwitchLock?.();
+      holder.releaseAgentSwitchLock = undefined;
+      try {
+        const lease = await this.deps.acquirePendingAgentSwitch(
+          sessionId,
+          ctx.signal,
+          deferredSelection,
+          undefined,
+          () => assertModelFireCurrent(ctx),
+        );
+        holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
+        if (!lease || typeof lease === 'function') {
+          throw new Error('Scheduled model selection was not resolved');
+        }
+        resolvedSelection = lease.selection;
+        deferredSelectionNeedsApply = false;
+      } catch (error) {
+        if (error instanceof ScheduledModelSelectionBusyError && this.canDefer(schedule, ctx)) {
+          return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
+        }
+        await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+        throw error;
+      }
+      schedule = {
+        ...schedule,
+        agentKind: resolvedSelection.agentKind,
+        model: resolvedSelection.model,
+        providerId: resolvedSelection.providerId ?? undefined,
+        effort: resolvedSelection.effort ?? undefined,
+        fastMode: resolvedSelection.fastMode,
+      };
+      model = resolvedSelection.model;
+      createProviderId = resolvedSelection.providerId;
+      agentDeviceId = resolvedSelection.agentDeviceId ?? null;
+      fastMode = resolvedSelection.fastMode;
+      reconciledEffort = resolvedSelection.effort ?? undefined;
+      const [refreshedMeta, refreshedRow] = await Promise.all([
+        this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+        this.runtime.getSessionRowSnapshot(sessionId),
+      ]);
+      resumeSessionId = refreshedMeta?.sdkSessionId;
+      heartbeatModel = refreshedMeta?.model;
+      heartbeatEffort = refreshedMeta?.effort;
+      heartbeatProviderId = refreshedRow?.providerId ?? null;
+      if (refreshedRow) {
+        heartbeatPermissions = routinePermissionSnapshot(undefined, {
+          permissionMode: refreshedRow.permissionMode,
+          planModeEnabled: refreshedRow.planModeEnabled,
+        }) ?? heartbeatPermissions;
+      }
+    }
     if (!agentDeviceId && isHeartbeat && effectiveAgentKind === 'pi' && !reusedLiveSession && resumeSessionId) {
       if (!this.deps.applyPiModelSelectionUnderLock) {
         throw new Error('Scheduled Pi model selection is not available');
@@ -2219,7 +2396,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw err;
     }
     holder.sessionId = session.id;
-    holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
+    holder.keepAlive =
+      (!deferredArchivedTargetRestore || reusedLiveSession) &&
+      (isHeartbeat || !!schedule.persistentSession);
     holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(
       session.id,
       holder,
@@ -2428,6 +2607,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (this.deps.schedulerQueue) {
       holder.releaseAgentSwitchLock?.();
       holder.releaseAgentSwitchLock = undefined;
+      const deferredOutcome = await unarchiveDeferredTargetForDispatch();
+      if (deferredOutcome) return deferredOutcome;
       return this.fireHeartbeatViaQueue(
         schedule,
         ctx,
@@ -2632,9 +2813,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       const replyRequest = await this.deps.replyRequest?.(schedule);
-      sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
+      let deferredOutcome: FireResult | null;
+      try {
+        deferredOutcome = await unarchiveDeferredTargetForDispatch({ confirmAlreadyChecked: true });
+      } catch (err) {
+        throw new DeferredTargetRestoreError(err);
+      }
+      if (deferredOutcome) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        return deferredOutcome;
+      }
+      sendStarted = true;
       let providerDispatchStarted = false;
       const sendWithReplySource = <T>(send: () => Promise<T>): Promise<T> => {
         if (!this.runtime.withReplySource) {
@@ -2796,6 +2988,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.deps.onUndispatchedUserTurn?.(session.id);
         baselineStarted = false;
       }
+      if (err instanceof DeferredTargetRestoreError) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        throw err.causeError;
+      }
       if (ctx.signal.aborted || err instanceof ScheduledDispatchStoppedError) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
@@ -2867,6 +3064,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       waiter.getAssistantText(),
       waiter.finalTextMatchesStream(), holder, waiter.isSilentCompletion(),
     );
+    } finally {
+      await releaseScheduledWorktreeLease(targetWorktreeLease, this.deps.logger);
+    }
   }
 
   private async settleDuplicateQueuedFire(

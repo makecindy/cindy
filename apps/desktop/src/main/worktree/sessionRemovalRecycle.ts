@@ -1,12 +1,13 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { auditRegisteredWorktrees } from './recycleMaintenance';
 
 import { hasLiveSessionReference, pathKey } from './liveSessionRefs';
 import { removeWorktreeForSession } from './WorktreeManager';
 import * as store from './worktreeStore';
+import { hasActiveBoundAutomationInDb } from '../localDb/activeAutomationLookup.js';
 import { getDbClient } from '../localDb/client/current';
 import type { DbClient } from '../localDb/client/DbClient';
-import { schedules, sessions } from '../localDb/schema';
+import { sessions } from '../localDb/schema';
 import { isSessionWorktreeRecyclable } from '../localDb/worker/worktreeReferences';
 import { createLogger } from '../logger';
 
@@ -61,8 +62,8 @@ async function recycleOwnWorktreeForRemovedSession(
   const db = options.db ?? getDbClient().drizzle;
   const isOwnerCurrent = options.isOwnerCurrent ?? (() => true);
   if (!isOwnerCurrent()) return;
-  const removable = await isSessionStillRemovable(sessionId, db);
-  if (!removable) {
+  const recyclable = await isSessionWorktreeStillRecyclable(sessionId, db);
+  if (!recyclable) {
     log.info(
       `[sessionRemovalRecycle] skip worktree recycle for session ${sessionId}: session not recyclable`,
     );
@@ -72,7 +73,7 @@ async function recycleOwnWorktreeForRemovedSession(
     isSessionRuntimeAlive: options.isSessionRuntimeAlive,
     canRemove: async () => {
       if (!isOwnerCurrent()) return false;
-      return isSessionStillRemovable(sessionId, db);
+      return isSessionWorktreeStillRecyclable(sessionId, db);
     },
   });
 }
@@ -115,47 +116,16 @@ interface SessionRecycleSnapshot {
   hasActiveAutomation: boolean;
 }
 
-function collectErrorMessages(err: unknown): string {
-  const parts: string[] = [];
-  const seen = new Set<unknown>();
-  let cursor: unknown = err;
-  while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
-    seen.add(cursor);
-    if (cursor instanceof Error) {
-      if (cursor.message) parts.push(cursor.message);
-      cursor = (cursor as { cause?: unknown }).cause;
-    } else if (typeof cursor === 'object' && 'message' in cursor) {
-      const msg = (cursor as { message?: unknown }).message;
-      if (typeof msg === 'string' && msg) parts.push(msg);
-      cursor = (cursor as { cause?: unknown }).cause;
-    } else {
-      parts.push(String(cursor));
-      break;
-    }
-  }
-  return parts.join('\n');
-}
-
 export async function hasActiveBoundAutomationForSession(
   sessionId: string,
   db: DbClient['drizzle'] = getDbClient().drizzle,
 ): Promise<boolean> {
-  try {
-    const [row] = await db
-      .select({ id: schedules.id })
-      .from(schedules)
-      .where(and(eq(schedules.targetSessionId, sessionId), eq(schedules.status, 'active')))
-      .limit(1);
-    return typeof row?.id === 'string' && row.id.length > 0;
-  } catch (err) {
-    const message = collectErrorMessages(err);
-    if (/no such table:\s*schedules/i.test(message)) return false;
+  return hasActiveBoundAutomationInDb(sessionId, db, (message) => {
     log.warn(
       `[sessionRemovalRecycle] active automation lookup failed for ${sessionId}; preserving worktree`,
       message,
     );
-    return true;
-  }
+  });
 }
 
 async function readSessionRecycleSnapshot(
@@ -188,6 +158,14 @@ async function readSessionRecycleSnapshot(
 }
 
 export async function isSessionStillRemovable(
+  sessionId: string,
+  db: DbClient['drizzle'] = getDbClient().drizzle,
+): Promise<boolean> {
+  const status = await readCurrentSessionStatus(sessionId, db);
+  return status === 'deleted' || status === 'archived';
+}
+
+export async function isSessionWorktreeStillRecyclable(
   sessionId: string,
   db: DbClient['drizzle'] = getDbClient().drizzle,
 ): Promise<boolean> {

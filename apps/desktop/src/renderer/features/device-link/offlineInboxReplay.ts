@@ -48,6 +48,7 @@ export interface OfflineInboxReplayDeps {
     deviceId: string,
     sessionId: string,
     includeLeadWorkers: boolean,
+    failClosedOnUnsupported?: boolean,
   ): Promise<OfflineAutomationCheckResult>;
   checkActiveOwnedSharedTask(
     deviceId: string,
@@ -151,7 +152,7 @@ function isDeviceConnectedDefault(deviceId: string): boolean {
 }
 
 type ScheduleTargetLookup =
-  | { ok: true; activeSessionIds: Set<string> }
+  | { ok: true; activeSessionIds: Set<string>; unsupported?: boolean }
   | { ok: false; transient: boolean };
 
 function createDefaultDepsForPass(): OfflineInboxReplayDeps {
@@ -174,7 +175,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
         return { ok: true, activeSessionIds: ids };
       } catch (err) {
         if (isUnsupportedChannelError(err)) {
-          return { ok: false, transient: false };
+          return { ok: true, activeSessionIds: new Set<string>(), unsupported: true };
         }
         return {
           ok: false,
@@ -208,9 +209,10 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
     },
     isRunning: (deviceId, sessionId) =>
       getRemoteSessionActivity(sessionId, deviceId)?.phase === 'running',
-    checkActiveBoundAutomation: async (deviceId, sessionId, includeLeadWorkers) => {
+    checkActiveBoundAutomation: async (deviceId, sessionId, includeLeadWorkers, failClosedOnUnsupported = false) => {
       const result = await loadActiveScheduleTargets(deviceId);
       if (!result.ok) return result.transient ? 'transient' : 'unknown';
+      if (result.unsupported && (failClosedOnUnsupported || includeLeadWorkers)) return 'unknown';
       if (result.activeSessionIds.has(sessionId)) return 'active';
       if (!includeLeadWorkers) return 'none';
 
@@ -228,7 +230,7 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
           continue;
         }
         const lookup = await loadActiveScheduleTargets(worker.deviceId);
-        if (!lookup.ok) return 'unknown';
+        if (!lookup.ok || lookup.unsupported) return 'unknown';
         if (lookup.activeSessionIds.has(worker.sessionId)) return 'active';
       }
       if (localWorkers.length > 0) {
@@ -408,10 +410,11 @@ export function replayOfflineInboxIntentsForDevice(
               deviceId,
               intent.sessionId,
               freshSession?.orcaRole === 'lead',
+              !explicitArchive,
             );
       if (!isStillCurrent(intent)) continue;
       if (automationStatus === 'transient') continue;
-      if (automationStatus === 'unknown') {
+      if (automationStatus === 'unknown' && explicitArchive) {
         await safeRemoveIntent(intent.sessionId);
         deps.notifyRejected(intent, 'preflight-unknown');
         continue;
@@ -421,7 +424,7 @@ export function replayOfflineInboxIntentsForDevice(
         deps.notifyRejected(intent, 'automation');
         continue;
       }
-      if (automationStatus === 'active') {
+      if (automationStatus === 'active' || automationStatus === 'unknown') {
         try {
           const ok = await deps.markAutomationTaskRead(deviceId, intent.sessionId);
           if (!isStillCurrent(intent)) continue;

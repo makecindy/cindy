@@ -14,9 +14,20 @@ import {
 
 export { type WorktreeRuntimeLease } from '../worktree/runtimeLeases.js';
 
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
+export function resolveScheduledWorkingDir(cwd: string | undefined): string | undefined {
+  const trimmed = cwd?.trim();
+  if (!trimmed) return undefined;
+  if (process.platform !== 'win32' && WINDOWS_DRIVE_PATH.test(trimmed)) return trimmed;
+  return path.resolve(trimmed);
+}
+
 export function scheduledManagedWorktreeRoot(cwd: string | undefined): string | null {
-  if (!cwd?.trim() || !path.isAbsolute(cwd)) return null;
-  return managedWorktreeRoot(cwd);
+  const resolved = resolveScheduledWorkingDir(cwd);
+  if (!resolved) return null;
+  if (process.platform !== 'win32' && WINDOWS_DRIVE_PATH.test(resolved)) return null;
+  return managedWorktreeRoot(resolved);
 }
 
 async function isDirectory(dirPath: string): Promise<boolean> {
@@ -40,8 +51,9 @@ export async function acquireScheduledWorktreeLease(
   ownerId: string,
   cwd: string | undefined,
 ): Promise<WorktreeRuntimeLease | null> {
-  if (!scheduledManagedWorktreeRoot(cwd)) return null;
-  return acquireWorktreeRuntimeLease(ownerId, cwd!);
+  const root = scheduledManagedWorktreeRoot(cwd);
+  if (!root) return null;
+  return acquireWorktreeRuntimeLease(ownerId, root);
 }
 
 export async function acquireLeasedWorktreeAfterRestore(
@@ -51,15 +63,15 @@ export async function acquireLeasedWorktreeAfterRestore(
   logger?: Logger,
 ): Promise<WorktreeRuntimeLease | null> {
   const root = scheduledManagedWorktreeRoot(cwd);
-  if (!root || !cwd) return null;
-  const lease = await acquireWorktreeRuntimeLease(ownerId, cwd);
+  if (!root) return null;
+  const lease = await acquireWorktreeRuntimeLease(ownerId, root);
   if (!lease) return null;
   if (await isDirectory(root)) return lease;
   if (!(await hasRemovedRecycleRecord(root))) return lease;
   await releaseScheduledWorktreeLease(lease, logger);
   const shouldContinue = await retryRestore();
   if (shouldContinue === false) return null;
-  const retried = await acquireWorktreeRuntimeLease(ownerId, cwd);
+  const retried = await acquireWorktreeRuntimeLease(ownerId, root);
   if (!retried) return null;
   if (!(await isDirectory(root))) {
     await releaseScheduledWorktreeLease(retried, logger);

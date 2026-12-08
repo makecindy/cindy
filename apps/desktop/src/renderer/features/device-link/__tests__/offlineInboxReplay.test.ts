@@ -178,17 +178,22 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'preflight-unknown');
 
     notifyRejected.mockClear();
-    await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
+    await queueOfflineInboxComplete('dev-1', 'sess-1', makeSession({ inboxHandledAt: null }));
+    const markAutomationTaskRead = vi.fn(async () => true);
+    const handledPatch = vi.fn(async () => makeSession({ inboxHandledAt: '2026-11-26T11:00:00.000Z' }));
     await replayOfflineInboxIntentsForDevice(
       'dev-1',
       makeDeps({
+        fetchFreshSession: async () => makeSession({ inboxHandledAt: null, imAttached: false }),
         checkActiveBoundAutomation: async () => 'unknown',
-        patchMeta,
+        patchMeta: handledPatch,
+        markAutomationTaskRead,
         notifyRejected,
       }),
     );
-    expect(patchMeta).not.toHaveBeenCalled();
-    expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'preflight-unknown');
+    expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', 'sess-1');
+    expect(handledPatch).toHaveBeenCalledWith('dev-1', 'sess-1', { inboxHandled: hostSession.lastActivityAt });
+    expect(notifyRejected).not.toHaveBeenCalled();
 
     notifyRejected.mockClear();
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
@@ -405,16 +410,12 @@ describe('offlineInboxIntents projection & replay', () => {
           'local-db:sessions:patch-meta',
           ['sess-1', expect.objectContaining({ status: 'archived' })],
         );
-        if (workerBindings === 'bound') {
-          expect(invoke).toHaveBeenCalledWith(
-            'dev-1',
-            'local-db:sessions:patch-meta',
-            ['sess-1', { inboxHandled: hostSession.lastActivityAt }],
-          );
-          expect(warning).not.toHaveBeenCalled();
-        } else {
-          expect(warning).toHaveBeenCalledOnce();
-        }
+        expect(invoke).toHaveBeenCalledWith(
+          'dev-1',
+          'local-db:sessions:patch-meta',
+          ['sess-1', { inboxHandled: hostSession.lastActivityAt }],
+        );
+        expect(warning).not.toHaveBeenCalled();
       } finally {
         warning.mockRestore();
       }
@@ -547,8 +548,8 @@ describe('offlineInboxIntents projection & replay', () => {
   it.each([
     { label: 'channel denied', scheduleResult: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] denied') },
     { label: 'malformed schedule entry', scheduleResult: [{ status: 'bogus', targetSessionId: 'sess-1' }] },
-  ])('fails closed without archiving on offline Done when schedule query returns $label', async ({ scheduleResult }) => {
-    const hostSession = makeSession({ imAttached: false });
+  ])('fails closed by marking handled only on offline Done when schedule query returns $label', async ({ scheduleResult }) => {
+    const hostSession = makeSession({ imAttached: false, inboxHandledAt: null });
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
     await queueOfflineInboxComplete('dev-1', hostSession.id, hostSession);
 
@@ -558,6 +559,10 @@ describe('offlineInboxIntents projection & replay', () => {
         if (scheduleResult instanceof Error) throw scheduleResult;
         return scheduleResult;
       }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (channel === 'local-db:sessions:patch-meta') {
+        return { ...hostSession, inboxHandledAt: '2026-11-26T11:00:00.000Z' };
+      }
       if (channel === 'worktree:removal-preview') return { hasWorktree: false };
       return null;
     });
@@ -566,9 +571,45 @@ describe('offlineInboxIntents projection & replay', () => {
     try {
       await replayOfflineInboxIntentsForDevice('dev-1');
       expect(getOfflineInboxIntent('dev-1', hostSession.id)).toBeUndefined();
-      expect(invoke).not.toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', expect.anything());
+      expect(invoke).not.toHaveBeenCalledWith(
+        'dev-1',
+        'local-db:sessions:patch-meta',
+        ['sess-1', expect.objectContaining({ status: 'archived' })],
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        'dev-1',
+        'local-db:sessions:patch-meta',
+        ['sess-1', { inboxHandled: hostSession.lastActivityAt }],
+      );
       expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('active');
-      expect(warning).toHaveBeenCalledOnce();
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('keeps explicit offline archive working on older hosts where maker:schedule:list is not allowed', async () => {
+    const hostSession = makeSession({ imAttached: false });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineSessionArchive('dev-1', hostSession.id, hostSession);
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:get') return hostSession;
+      if (channel === 'maker:schedule:list') throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported');
+      if (channel === 'worktree:removal-preview') return { hasWorktree: false };
+      if (channel === 'local-db:sessions:patch-meta') return { ...hostSession, status: 'archived' };
+      return null;
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    try {
+      await replayOfflineInboxIntentsForDevice('dev-1');
+      expect(invoke).toHaveBeenCalledWith(
+        'dev-1',
+        'local-db:sessions:patch-meta',
+        [hostSession.id, { status: 'archived', pinnedAt: null }],
+      );
+      expect(warning).not.toHaveBeenCalled();
     } finally {
       warning.mockRestore();
     }

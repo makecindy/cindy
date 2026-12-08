@@ -39,6 +39,7 @@ vi.mock('../../localDb/client/current', () => ({
 import {
   hasActiveBoundAutomationForSession,
   isSessionStillRemovable,
+  isSessionWorktreeStillRecyclable,
   recycleWorktreeForRemovedSession,
 } from '../sessionRemovalRecycle';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from '../liveSessionRefs';
@@ -88,16 +89,19 @@ describe('sessionRemovalRecycle active automation retention', () => {
       .run('sch-2', 'task-1', 'active');
 
     expect(await hasActiveBoundAutomationForSession('task-1', h.db as never)).toBe(true);
-    expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(false);
+    expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(true);
+    expect(await isSessionWorktreeStillRecyclable('task-1', h.db as never)).toBe(false);
     await recycleWorktreeForRemovedSession('task-1', { db: h.db as never });
     expect(h.removeWorktreeForSession).not.toHaveBeenCalled();
 
     sqlite.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sch-1'").run();
-    expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(false);
+    expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(true);
+    expect(await isSessionWorktreeStillRecyclable('task-1', h.db as never)).toBe(false);
 
     sqlite.prepare("UPDATE schedules SET status = 'expired' WHERE id = 'sch-2'").run();
     expect(await hasActiveBoundAutomationForSession('task-1', h.db as never)).toBe(false);
     expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(true);
+    expect(await isSessionWorktreeStillRecyclable('task-1', h.db as never)).toBe(true);
     await recycleWorktreeForRemovedSession('task-1', { db: h.db as never });
     expect(h.removeWorktreeForSession).toHaveBeenCalledOnce();
   });
@@ -109,6 +113,7 @@ describe('sessionRemovalRecycle active automation retention', () => {
       .run('sch-1', 'task-1', 'active');
 
     expect(await isSessionStillRemovable('task-1', h.db as never)).toBe(true);
+    expect(await isSessionWorktreeStillRecyclable('task-1', h.db as never)).toBe(true);
     await recycleWorktreeForRemovedSession('task-1', { db: h.db as never });
     expect(h.removeWorktreeForSession).toHaveBeenCalledOnce();
   });
@@ -130,7 +135,8 @@ describe('sessionRemovalRecycle active automation retention', () => {
     };
 
     expect(await hasActiveBoundAutomationForSession('task-1', brokenDb as never)).toBe(true);
-    expect(await isSessionStillRemovable('task-1', brokenDb as never)).toBe(false);
+    expect(await isSessionStillRemovable('task-1', brokenDb as never)).toBe(true);
+    expect(await isSessionWorktreeStillRecyclable('task-1', brokenDb as never)).toBe(false);
   });
 
   it('distinguishes deletion retention from restore occupancy for shared archived active-automation tasks', async () => {

@@ -6,8 +6,11 @@ import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
+import { createLogger } from '../logger';
 import os from 'node:os';
 import path from 'node:path';
+
+const log = createLogger('scheduler:pre-run-hook');
 
 let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
@@ -345,10 +348,14 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
 
-      if (child.pid && child.pid > 0) {
+      if (child.pid && child.pid > 0 && input.onSpawn) {
         try {
-          input.onSpawn?.(child.pid);
-        } catch {
+          input.onSpawn(child.pid);
+        } catch (err) {
+          log.warn('pre-run hook onSpawn callback failed; keeping parent worktree lease active', {
+            pid: child.pid,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
 

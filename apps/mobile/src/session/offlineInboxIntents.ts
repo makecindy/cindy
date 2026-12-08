@@ -404,12 +404,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
           : await deps.checkActiveBoundAutomation(deviceId, freshSession);
       if (!isIntentCurrent(intent)) continue;
       if (automationStatus === 'transient') continue;
-      if (automationStatus === 'unknown') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'preflight-unknown');
-        continue;
-      }
-      if (automationStatus === 'active') {
+      if (automationStatus === 'active' || automationStatus === 'unknown') {
         try {
           await deps.markAutomationTaskRead(deviceId, freshSession);
           if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
