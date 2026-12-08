@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
+import { recordRemoteDaemonError } from '../diagnosticLog.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 
 const MAX_START_ATTEMPTS = 2;
@@ -34,6 +35,12 @@ export async function superviseDaemon(options: {
         throw new Error('REMOTE_DAEMON_STARTUP_ROLLBACK_UNAVAILABLE');
       }
       if (rollback.rolledBack) {
+        recordRemoteDaemonError(store.paths.logsDir, {
+          code: 'DAEMON_ACTIVATION_ROLLBACK',
+          severity: 'error',
+          component: 'supervisor',
+          context: { restoredVersion: rollback.restoredVersion ?? 'unknown' },
+        });
         process.stderr.write('[cindy-remote-daemon] rolled back failed activation to version ' + rollback.restoredVersion + '\n');
       }
 
@@ -55,6 +62,12 @@ export async function superviseDaemon(options: {
           env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: process.execPath },
         });
         child.once('error', (error) => {
+          recordRemoteDaemonError(store.paths.logsDir, {
+            code: 'DAEMON_SPAWN_FAILED',
+            severity: 'error',
+            component: 'supervisor',
+            error,
+          });
           process.stderr.write('[cindy-remote-daemon] startup failed: ' + error.message + '\n');
           resolve(1);
         });
