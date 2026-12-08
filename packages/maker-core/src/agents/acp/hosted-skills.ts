@@ -16,7 +16,12 @@ function isInsideRoot(target: string, root: string): boolean {
 }
 
 function normalizeRelativeDir(dir: string): string {
-  return dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normalized = dir.replace(/\\/g, '/');
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '/') start += 1;
+  while (end > start && normalized[end - 1] === '/') end -= 1;
+  return normalized.slice(start, end);
 }
 
 async function isSymlinkPath(target: string): Promise<boolean> {
