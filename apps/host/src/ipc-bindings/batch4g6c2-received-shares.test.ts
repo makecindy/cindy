@@ -11,7 +11,7 @@ const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(
 async function withShareList(t: TestContext, encryptedSharing = false) {
   const server = createParityServer();
   const shares = assembleHostReceivedShares(t, server, { encryptedSharing: () => encryptedSharing });
-  const f = await fixture(t, { receivedShares: shares.guest });
+  const f = await fixture(t, { receivedShares: shares.guest, profileHold: shares.profileHold });
   f.desktopReplace(f.files.groups, { groups: { anthropic: { members: [LOCAL, MINI, SHARE] } } });
   return { f, server, ...shares };
 }

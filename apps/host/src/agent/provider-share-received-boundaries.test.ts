@@ -35,15 +35,14 @@ function countingServerApi() {
 }
 
 test('switching to encrypted-only demotes the cached list and the binding before any new poll, and only a new read confirms again', async t => {
-  let encrypted = false;
-  const { guest, server } = setup(t, { encryptedSharing: () => encrypted });
-  const group = await providerGroupFixture(t, { receivedShares: guest });
+  const { guest, server, policy, profileHold } = setup(t);
+  const group = await providerGroupFixture(t, { receivedShares: guest, profileHold });
   server.reply({ rows: ['share-a'] });
   guest.start();
   await guest.refresh('join start');
   assert.equal(guest.state(), 'confirmed');
   const epochBefore = guest.accessEpoch('share-a');
-  encrypted = true;
+  policy.set(true);
   assert.equal(guest.state(), 'unavailable');
   assert.deepEqual(guest.list().map(share => share.shareId), []);
   assert.deepEqual(guest.list({ retainUnavailable: true }).map(share => share.shareId), ['share-a']);
@@ -54,7 +53,7 @@ test('switching to encrypted-only demotes the cached list and the binding before
   await guest.refresh('encrypted read');
   assert.equal(server.hits, 1);
   assert.equal(guest.state(), 'unavailable');
-  encrypted = false;
+  policy.set(false);
   assert.equal(guest.state(), 'unavailable');
   server.reply({ rows: ['share-a'] });
   await guest.refresh('legacy read again');
@@ -186,4 +185,82 @@ test('looking up the source of every row of the largest supported list stays lin
   t.diagnostic(`source lookup rows=${count} scanned=${scanned} elapsedMs=${elapsedMs.toFixed(2)}`);
   assert.equal(found, count);
   assert.ok(scanned <= count, `scanned ${scanned} rows`);
+});
+
+function policyToggles(t: TestContext) {
+  let encrypted = false, generation = 0;
+  const shares = setup(t, { encryptedSharing: () => encrypted, sharingPolicyGeneration: () => generation });
+  return { ...shares, toggle: (value: boolean) => { encrypted = value; generation++; } };
+}
+
+const view = (guest: ReturnType<typeof setup>['guest']) => ({ state: guest.state(), list: guest.list().map(share => share.shareId),
+  regions: guest.snapshot().confirmedRegions });
+
+test('turning encrypted-only on and back off with no read in between leaves the old list unconfirmed and moves the binding', async t => {
+  const { guest, server, toggle } = policyToggles(t);
+  server.reply({ rows: ['share-a'] });
+  guest.start();
+  await guest.refresh('join start');
+  const epoch = guest.accessEpoch('share-a');
+  toggle(true);
+  toggle(false);
+  assert.deepEqual(view(guest), { state: 'unavailable', list: [], regions: [] });
+  assert.notEqual(guest.accessEpoch('share-a'), epoch);
+  server.reply({ offline: true });
+  await guest.refresh('first read after the round trip is offline');
+  assert.deepEqual(view(guest), { state: 'unavailable', list: [], regions: [] });
+  server.reply({ rows: ['share-b'] });
+  await guest.refresh('fresh read');
+  assert.deepEqual(view(guest), { state: 'confirmed', list: ['share-b'], regions: ['global'] });
+});
+
+test('after an observed switch back, an offline first refresh still delivers no item from the earlier policy', async t => {
+  const { guest, server, toggle } = policyToggles(t);
+  server.reply({ rows: ['share-a'] });
+  guest.start();
+  await guest.refresh('join start');
+  toggle(true);
+  assert.equal(guest.state(), 'unavailable');
+  toggle(false);
+  assert.equal(guest.state(), 'unavailable');
+  server.reply({ offline: true });
+  await guest.refresh('switch-back read is offline');
+  assert.deepEqual(view(guest), { state: 'unavailable', list: [], regions: [] });
+  server.reply({ rows: ['share-b'] });
+  await guest.refresh('fresh read');
+  assert.deepEqual(view(guest).list, ['share-b']);
+});
+
+test('on, off, on and then off again with an offline refresh delivers no old item at any step', async t => {
+  const { guest, server, toggle } = policyToggles(t);
+  server.reply({ rows: ['share-a'] });
+  guest.start();
+  await guest.refresh('join start');
+  const delivered: string[] = [];
+  for (const encrypted of [true, false, true, false]) {
+    toggle(encrypted);
+    server.reply({ offline: true });
+    await guest.refresh('offline after toggle');
+    delivered.push(...guest.list().map(share => share.shareId));
+    assert.equal(guest.state(), 'unavailable');
+  }
+  assert.deepEqual(delivered, []);
+});
+
+test('a hold taken through the joint provider-group fixture keeps both list 401s from refreshing or invalidating', async t => {
+  const { calls, serverApi } = countingServerApi();
+  const { guest, server, profileHold } = setup(t, { serverApi });
+  const group = await providerGroupFixture(t, { receivedShares: guest, profileHold });
+  group.release();
+  group.hold();
+  server.reply({ status: 401, code: 'UNAUTHORIZED' }, { status: 401, code: 'ACCOUNT_UNAVAILABLE' });
+  guest.start();
+  await guest.refresh('held first read');
+  await guest.refresh('held second read');
+  assert.equal(server.hits, 2);
+  assert.deepEqual(calls, { refresh: 0, invalidate: 0 });
+  group.release();
+  server.reply({ status: 401, code: 'UNAUTHORIZED' });
+  await guest.refresh('released read');
+  assert.deepEqual(calls, { refresh: 1, invalidate: 0 });
 });

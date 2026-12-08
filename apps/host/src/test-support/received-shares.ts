@@ -9,11 +9,21 @@ import {
   createHostProviderShareGuest, createHostReceivedShareAuthority, type HostReceivedSharesDeps,
 } from '../agent/provider-share-received.ts';
 
+export function sharingPolicySource(encrypted = false) {
+  const source = {
+    encrypted, generation: 0,
+    set(value: boolean) { if (value !== source.encrypted) { source.encrypted = value; source.generation++; } },
+  };
+  return source;
+}
+
 export function assembleHostReceivedShares(t: TestContext, server: ParityServer, overrides: Partial<HostReceivedSharesDeps> = {}) {
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, beforeDispatch?: () => void) => {
     beforeDispatch?.();
     return server.fetch(url, request);
   });
+  const profileHold = { held: false };
+  const policy = sharingPolicySource();
   const deps: HostReceivedSharesDeps = {
     serverApi: createHostServerApi({ token: () => 'synthetic-share-list-token', refresh: async () => false, invalidate: async () => {},
       locale: () => 'en' }),
@@ -26,13 +36,14 @@ export function assembleHostReceivedShares(t: TestContext, server: ParityServer,
     shareOwnerKey: () => `${getActiveAppSession().mode}:${getActiveAppSession().dataOwnerId ?? 'none'}`,
     isAuthenticated: () => true,
     isBoundaryPending: isAppSessionBoundaryPending,
-    isProfileHeld: () => false,
+    isProfileHeld: () => profileHold.held,
     authRealm: () => 'global',
-    encryptedSharing: () => false,
+    encryptedSharing: () => policy.encrypted,
+    sharingPolicyGeneration: () => policy.generation,
     ...overrides,
   };
   const authority = createHostReceivedShareAuthority(deps);
   const guest = createHostProviderShareGuest(deps, authority);
   t.after(guest.stop);
-  return { guest, authority };
+  return { guest, authority, profileHold, policy };
 }
