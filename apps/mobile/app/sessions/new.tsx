@@ -100,6 +100,8 @@ import { NewSessionLayout } from '@/session/NewSessionLayout';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { canHoldToTalk } from '@/session/composerHoldToTalk';
+import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import { DockKeyboardBottomSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -2098,9 +2100,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
   });
-  const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
-  const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
       hasTrailingAction: composerShowCreateButton,
@@ -2175,7 +2174,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       && (draft.firstMessage.includes('\n') || composerInputContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
   const composerInputScrollEnabled = composerResize.scrollEnabled;
   const voiceDraftShowsListeningPrompt = voiceIsListening && draft.firstMessage.length === 0;
-  const composerPlaceholder = t('session.new.composerPlaceholder');
   const composerListeningPlaceholder = buildSessionComposerLayout({
     attachmentBusy: false,
     attachmentCount: attachments.length + pendingUploads.length,
@@ -2221,6 +2219,38 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       patch,
     );
   }, [editRecoveredDraft]);
+  const holdToTalkCreatePendingRef = useRef<string | null>(null);
+  const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+    const end = action.text.length;
+    holdToTalkCreatePendingRef.current = action.type === 'send' ? action.text : null;
+    patchDraft({ firstMessage: action.text });
+    firstMessageSelectionRef.current = { start: end, end };
+    setFirstMessageSelection({ start: end, end });
+    if (action.type !== 'edit') return;
+    if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
+    else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
+  }, [composerPillOpen.onCollapsedPress, patchDraft]);
+  const holdToTalk = useComposerHoldToTalk({
+    enabled: canHoldToTalk({
+      editable: !creating && !creationPending,
+      draftEmpty: draft.firstMessage.length === 0,
+      voiceBusy: voiceIsBusy,
+      voiceStartPending,
+      sending: creating,
+    }),
+    onAction: handleHoldToTalkAction,
+    testID: 'newSession.holdToTalk',
+  });
+  const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
+    ? t('session.new.holdToTalkPlaceholder')
+    : t('session.new.composerPlaceholder');
+  const canOpenVoiceSettings = holdToTalk.notice
+    ? holdToTalk.notice === 'micDenied'
+    : isMobileVoiceMicPermissionError(voiceError);
+  const voiceStatusText = holdToTalk.noticeText
+    ?? voiceError
+    ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
+  const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);
 
   const openPluginPalette = useCallback(() => {
     openNewSessionPluginPalette({
@@ -6689,6 +6719,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (command.action === 'set') await createGoalSession({ objective: command.objective });
   }, [attachmentsRef, createGoalSession, createMessageSession, pendingUploads.length, slashCommands, t, voiceIsBusy]);
 
+  useEffect(() => {
+    const pending = holdToTalkCreatePendingRef.current;
+    if (pending === null || draft.firstMessage !== pending) return;
+    holdToTalkCreatePendingRef.current = null;
+    void create();
+  }, [create, draft.firstMessage]);
+
   const goalDraftCommand = parseMobileDesktopCommand(draft.firstMessage, slashCommands);
   const goalDraftObjective = goalDraftCommand?.name === 'goal' && pendingGoalSkillRef.current !== 'goal'
     ? goalDraftCommand.args
@@ -7251,7 +7288,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     >
                       <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                     </Pressable>
-                  ) : failedVoiceRetry.canRetry && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                  ) : failedVoiceRetry.canRetry && voiceError && !holdToTalk.notice && !voiceIsBusy && !voiceStartPending ? (
                     <Pressable
                       accessibilityLabel={t('composer.voice.retryRecognition')}
                       accessibilityRole="button"
@@ -7291,6 +7328,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     collapseProgress={composerResize.collapseProgress}
                   inputFrameMinHeight={Platform.OS !== 'ios' && voiceIsListening ? MOBILE_COMPOSER_MIN_TOUCH_TARGET : undefined}
                   inputOverlay={renderComposerInputOverlay()}
+                  holdToTalk={holdToTalk.element}
                   {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage: draft.firstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
                   inputTestID="newSession.firstMessageInput"
                   maxHeight={composerResize.inputMaxHeight}

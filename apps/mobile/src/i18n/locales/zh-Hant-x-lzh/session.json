@@ -426,6 +426,7 @@
     "discardQueueEdit": "棄排隊訊之修改",
     "savingHint": "方存所改，畢後再為。",
     "composerPlaceholder": "書遠端之訊",
+    "holdToTalkPlaceholder": "且續談之，或按住而言",
     "openSessionMenu": "啟差事選單",
     "searchTitle": "尋此差事",
     "searchPlaceholder": "尋此差事之訊",
@@ -476,6 +477,7 @@
     "workspaceProject": "案",
     "selectProject": "擇案",
     "composerPlaceholder": "今日欲展何宏圖？吾候君令~",
+    "holdToTalkPlaceholder": "今日何為？或按住而言",
     "voiceSelectDeviceFirst": "請擇裝置，再用語音輸入。",
     "creatingSession": "方立差事",
     "slowSend": {
