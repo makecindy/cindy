@@ -23,6 +23,20 @@ export function isHiddenPendingQueueClientId(clientId: unknown): boolean {
   return isAnsweredAsyncQuestionClientId(clientId) || isRemoteExecBackgroundWakeupClientId(clientId);
 }
 
+export interface SessionQueueBlock {
+  code: 'NOT_FOUND';
+  queuedMessageId: string;
+  nextAction: 'list_session_queue';
+}
+
+export function visibleSessionQueueBlock(value: unknown): SessionQueueBlock | undefined {
+  if (!value || typeof value !== 'object' || !('code' in value) || value.code !== 'NOT_FOUND'
+    || !('nextAction' in value) || value.nextAction !== 'list_session_queue' || !('queuedMessageId' in value)) return;
+  const id = value.queuedMessageId;
+  if (typeof id !== 'string' || !id || id.length > 256 || isHiddenPendingQueueClientId(id)) return;
+  return { code: 'NOT_FOUND', queuedMessageId: id, nextAction: 'list_session_queue' };
+}
+
 export function mapVisibleQueueTargetIndex(
   fullQueue: readonly { clientId: string }[],
   visibleQueue: readonly { clientId: string }[],

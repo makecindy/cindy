@@ -4,12 +4,12 @@ import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activi
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
-import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionRowSnapshotStrict, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
+import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -144,6 +144,10 @@ export function createHostSessionControl(ports: {
         : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
+        queueBlock: meta && !meta.remoteHostId ? await readVisibleSessionQueueBlock(
+          () => ports.input.profileHoldReason() ? undefined : coordinator().getVisibleQueueBlock(id),
+          () => readSessionSource(id),
+        ) : undefined,
         permissionMode: meta?.permissionMode,
         runtimeGeneration: profiles.control.generation,
         baselineProfile: profiles.baseline,

@@ -35,6 +35,26 @@ function setup(watched: Record<string, WatchedSession> = {}) {
 }
 
 describe('task digest assembly', () => {
+  it('shows a private blocked head beside the finished turn on either device', async () => {
+    const { read, deps } = setup();
+    const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    deps.local.readActivity = async () => ({ phase: 'completed', queueBlock: block });
+    const remote = deps.remote!;
+    remote.readActivity = async () => ({ phase: 'completed' });
+    remote.readQueueState = async () => ({ queuedCount: 2 });
+    remote.readQueueBlock = vi.fn(async () => block);
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
+        phase: 'finished', queue_block: block, queued_count: 2, error: null, suggested_route: null,
+      } });
+    }
+    remote.readSession = async () => ({ title: 'shared', status: 'active', shared: true, route });
+    for (const sessionId of ['shared-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).not.toHaveProperty('digest.queue_block');
+    }
+    expect(remote.readQueueBlock).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves out the conversation text of a task shared with guests and flags it', async () => {
     const { read } = setup();
     const result = await read({ sessionId: 'shared-1', callerSessionId: 'bot-main' });

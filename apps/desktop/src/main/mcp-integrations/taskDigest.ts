@@ -28,6 +28,7 @@ export interface TaskDigestSessionFacts {
 
 export interface TaskDigestActivity {
   phase: string;
+  queueBlock?: TaskDigestWire['queue_block'];
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -73,6 +74,7 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
+    readQueueBlock?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestWire['queue_block']>;
     readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
@@ -222,6 +224,9 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
+      const queueBlock = !facts.shared && !queueState.queuePaused && queueState.queuedCount
+        ? await settle(() => remote.readQueueBlock?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(undefined), undefined)
+        : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,
@@ -231,7 +236,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           exchange, prStatus, error,
           local: false,
           device: watched?.deviceName ?? deviceName ?? deviceId,
-          queuedCount: queueState.queuedCount,
+          queuedCount: queueState.queuedCount, queueBlock,
           queuePaused: facts.shared ? undefined : queueState.queuePaused,
           suggestedRoute: null,
           runtimeGeneration: activity?.runtimeGeneration ?? facts.runtimeGeneration ?? null,
@@ -264,6 +269,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
       ok: true,
       digest: assemble({
         key, now, watched, facts, activity, exchange, prStatus, queuedCount, suggestedRoute, error,
+        queueBlock: activity?.queueBlock,
         queuePaused: facts.shared ? undefined : deps.local.queuePaused?.(key),
         local: true,
         device: null,
@@ -284,6 +290,7 @@ function assemble(input: {
   prStatus: string | null;
   queuedCount: number | null;
   queuePaused?: boolean;
+  queueBlock?: TaskDigestWire['queue_block'];
   suggestedRoute: TaskDigestRoute | null;
   runtimeGeneration: number | null;
   local: boolean;
@@ -327,6 +334,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
+    ...(!input.facts.shared && input.queuedCount !== 0 && !input.queuePaused && input.queueBlock && { queue_block: input.queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,

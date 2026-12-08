@@ -34,6 +34,8 @@ function deferred<T>() {
 it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: id => id === 'child'
+      ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
       model: 'saved', effort: 'high', permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
@@ -57,7 +59,7 @@ it('reads the current live ACP task and a persisted child through get_session_ru
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
       turn_generation: 3, generation: 4, fallback_enabled: true, baseline: { model: 'saved' },
       effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
-    expect(await query('child')).toMatchObject({ ok: true, phase: 'completed', source: 'persisted',
+    expect(await query('child')).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
       turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
@@ -68,6 +70,7 @@ it('reads the current live ACP task and a persisted child through get_session_ru
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: () => undefined,
     readAcpTask: async (id) => (id === 'remote-acp' ? {
       model: 'gemini-4-neon',
       effort: 'high',

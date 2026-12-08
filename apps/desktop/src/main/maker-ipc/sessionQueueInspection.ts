@@ -1,4 +1,17 @@
+import type { SessionQueueBlock } from '@cindy/maker-shared/queue';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+
+export async function readVisibleSessionQueueBlock(
+  current: () => SessionQueueBlock | undefined,
+  source: () => Promise<string | null>,
+) {
+  const initial = current();
+  if (!initial) return;
+  const sessionSource = await source();
+  if (!sessionSource || sessionSource === 'shared') return;
+  const latest = current();
+  return latest?.queuedMessageId === initial.queuedMessageId ? latest : undefined;
+}
 
 export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
   return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);

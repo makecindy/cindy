@@ -33,6 +33,7 @@ import {
 type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
 
 interface RuntimeLike {
+  queueBlock?: TaskDigestActivity['queueBlock'];
   phase?: unknown;
   source?: unknown;
   interactionKind?: unknown;
@@ -63,6 +64,7 @@ export interface DesktopTaskDigestHost {
   readPersistedRouteChange?: (sessionId: string) => Promise<unknown>;
   getSessionRuntime(sessionId: string): Promise<{ ok: true; runtime: RuntimeLike } | { ok: false }>;
   listSessionQueuedCounts(sessionIds: string[]): Promise<{ ok: true; counts: Record<string, number> } | { ok: false }>;
+  readRemoteQueueBlock?: NonNullable<TaskDigestDeps['remote']>['readQueueBlock'];
   readLocalQueuePaused?(sessionId: string): boolean | undefined;
   readWorktreeProvisioning?(sessionId: string): {
     status: 'provisioning' | 'failed';
@@ -301,6 +303,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           : runtime.lastRouteChange;
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
+          queueBlock: runtime.queueBlock,
           phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
           source: typeof runtime.source === 'string' ? runtime.source : undefined,
           interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
@@ -474,6 +477,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const result = await readRemoteMessageItems(host.invokeRemote, deviceId, sessionId, 20);
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
       },
+      readQueueBlock: host.readRemoteQueueBlock,
       readQueueState: async (deviceId, sessionId) => {
         const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId, { summary: true }]);
         if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
