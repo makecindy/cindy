@@ -1,11 +1,3 @@
-/**
- * 供应商组替受邀者中转(docs/product-rules/provider-groups.md §4、§9)，三端同进程、经 JSON 往返模拟设备互联：
- * 受邀者 G ⇄ 组所在电脑 O(createRemoteAgentHost + groupRelay) ⇄ 组内电脑 M(createRemoteAgentHost)。
- *  - 受邀者的新任务按组交给 M；M 按受邀者隔离运行(受邀者目录、会话索引按 relay 分开)；
- *  - 两个受邀者用同一个任务 id 不会在 M 上撞车；续接只回到当初那台；不能接回别的受邀者的会话；
- *  - 启动阶段那台接不下(不支持按受邀者隔离)就换下一台；
- *  - 删掉受邀者时请 M 清掉它留下的东西，M 只清调用方自己的 relay。
- */
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -54,11 +46,8 @@ interface Started {
   sends: unknown[];
   modelChanges: unknown[][];
   modelProbes: unknown[][];
-  /** 让这台上的 Agent 发出一个事件。 */
   emit(event: AgentEvent): void;
-  /** 这台上是否正在运行一轮(写进状态)。 */
   running: boolean;
-  /** 这台上的 Agent 事件流意外结束(进程退出等)。 */
   end(error?: Error): void;
 }
 
@@ -73,15 +62,12 @@ function fakeAgentHost(name: string, started: Started[], options: {
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
-  /** 这台的 Agent 启动失败(启动前受邀者目录已经建好)。 */
   failStart?: boolean;
   beforeStart?: (input: HostedStartInput) => Promise<void>;
   canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
-  /** 这台的 Agent 一启动就结束。 */
   endImmediately?: boolean;
   onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
-  /** 转分享的同意(本机是分享者)。 */
   reshare?: Parameters<typeof createRemoteAgentHost>[0]['reshare'];
   resolveProvider?: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>['resolve'];
   modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
@@ -199,9 +185,6 @@ async function waitFor(condition: () => boolean, ms = 3_000): Promise<void> {
   }
 }
 
-// An open ACK precedes native startup and guest-index persistence. In the
-// forget races, a start-failed event must report its cause instead of becoming
-// a started.length timeout. Keep the existing three-second observation budget.
 async function waitForStarted(host: ReturnType<typeof fakeAgentHost>, peer: string, id: string): Promise<void> {
   const deadline = Date.now() + 3_000;
   const splitter = new LineSplitter(64 * 1024 * 1024);
@@ -239,7 +222,6 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
   ) {
     await Promise.allSettled([env.relay.forget.mock.results[requestIndex].value]);
   }
-  // 远端删目录后还会写索引；等组所在电脑确认远端完成并落盘，避免 teardown 与后台写入竞争。
   await waitFor(() =>
     Object.values(readOwnerGuestIndex()).every((record) => record.controller !== controller),
   );
@@ -248,7 +230,6 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
 const MEMBER_MINI: GroupRelayMember = { memberKey: 'device:mini:anthropic-2', agentDeviceId: 'mini', providerId: 'anthropic-2', sameAccount: true };
 const MEMBER_STUDIO: GroupRelayMember = { memberKey: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: true };
 
-/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误、组成员变更和自动切换开关。 */
 function startFailurePolicy(
   autoSwitch: boolean,
   options: { members?: GroupRelayMember[]; groupDeleted?: boolean; router?: ProviderGroupRouter } = {},
@@ -273,13 +254,11 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  /** mini 这台的 Agent 表现。 */
   mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
     log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  /** 组所在电脑本机的 Agent 表现(组选中本机这一台时)。 */
   owner?: { failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -291,7 +270,6 @@ function setup(options: {
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
     log?: Parameters<typeof createRemoteAgentHost>[0]['log'] };
-  /** 截住组所在电脑发给组内电脑的请求(模拟回包丢失、应答慢)。 */
   intercept?: (agentDeviceId: string, request: Record<string, unknown>, forward: () => Promise<unknown>) => Promise<unknown>;
 } = {}) {
   const memberStarted: Record<string, Started[]> = { mini: [], studio: [] };
@@ -307,7 +285,6 @@ function setup(options: {
   };
   const memberInvoke = (agentDeviceId: string) => async (args: unknown[]) => {
     const request = jsonRoundTrip(args[0]) as Record<string, unknown>;
-    // 不在组里的设备 id(模拟连不上的电脑)在这里抛错。
     const forward = async () => jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
     return options.intercept ? options.intercept(agentDeviceId, request, forward) : forward();
   };
@@ -324,7 +301,6 @@ function setup(options: {
       return { invoke: poller.invoke, poller };
     }),
     ...(options.isMemberAllowed ? { isMemberAllowed: vi.fn(options.isMemberAllowed) } : {}),
-    // 与本机任务同一个判定：默认换下一台(guestRelay 的判定见 provider-group/__tests__/guestRelay.test.ts)。
     noteStartFailure: vi.fn<RemoteAgentGroupRelayDeps['noteStartFailure']>(() => true),
     noteRunFailure: vi.fn((_providerId: string, _member: GroupRelayMember, failure: RelayRunFailure) =>
       options.switchWorthy?.(failure) ?? true),
@@ -361,7 +337,6 @@ function runId(): string {
 async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>) {
   const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(guest, jsonRoundTrip(args[0]))));
   let counter = 0;
-  /** 受邀者按顺序收到的事件与状态。 */
   const stream: Array<{ t: 'event'; event: AgentEvent } | { t: 'state'; state: Record<string, unknown> }> = [];
   const client = new RemoteAgentRunClient(runId(), poller, {
     onEvent: (event) => {
@@ -398,8 +373,6 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
-  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
-  // An outstanding guest prompt must retain its request id across repeated member polls.
   it('renews only the current member connection while a guest walk prompt is open', async () => {
     const observed: Array<{ connId: string; requestId: number }> = [];
     const env = setup({ intercept: async (_device, request, forward) => {
@@ -427,10 +400,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
-  // Existing relay tests only observed closed frames, not the consuming handle.
-  // An unfinished EOF also follows the existing group failure policy (§6.1).
-  // This fixture has no backup: check availability, retain the close, never replay.
   it('delivers a member EOF to the unfinished guest turn even after an idle snapshot', async () => {
     let interrupt = false;
     const env = setup({
@@ -491,9 +460,6 @@ describe('provider group relay for shared users', () => {
       [signedOutProvider], 'shared-provider', () => allowed, kind, model, providerId, context,
     );
 
-  // Unit / PR #8475 review, provider-sharing.md §5.1: the real Host.open must reach group allocation
-  // and deliver a turn to M when O's own provider is signed out. Earlier relay fixtures returned a fixed
-  // provider ID and could not reproduce connected:false failing in resolveGuestProviderId before plan().
   it('starts and sends through a signed-out group computer using the real provider resolver', async () => {
     const env = setup({ owner: { resolveProvider: signedOutResolver() } });
     try {
@@ -510,8 +476,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // PR #8475 follow-up: coordinator authorization also applies to ongoing model changes and forks.
-  // The startup regression alone never called these separate production paths with connected:false.
   it.each(['model', 'fork'] as const)('performs %s on the executor through a signed-out coordinator', async operation => {
     const env = setup({ owner: { resolveProvider: signedOutResolver() } });
     try {
@@ -570,7 +534,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // The group preflight must not authorize local execution, assigned executions, other models or revoked access.
   it.each([
     ['local', {}, true, 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED'],
     ['no-group', {}, true, 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED'],
@@ -603,8 +566,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // The member owner's deliberate disconnect must survive the intermediary and
-  // must not offer the guest another computer to undo that decision.
   it('forwards an intentional member disconnect without offering a group switch', async () => {
     const env = setup({ plans: [{ kind: 'member', ...MEMBER_MINI }] });
     const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
@@ -636,9 +597,6 @@ describe('provider group relay for shared users', () => {
       expect(env.memberStarted.studio).toHaveLength(0);
     } finally { await env.owner.dispose(); await Promise.all(Object.values(env.members).map(member => member.dispose())); }
   });
-  // Unit regression for provider-sharing.md §3: first local work must reach the member with its push,
-  // before either poll batch can report hold. Existing relay cases did not carry this busy-state field.
-  // Real guest -> owner Host.handle -> member RunClient.push with JSON serialization on both hops.
   it('forwards the first local hold with the process startup reply to the group member', async () => {
     let forwarded: Record<string, unknown> | undefined;
     const env = setup({ intercept: async (_device, request, forward) => {
@@ -662,9 +620,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Review 4328897446, unit: the old three-host harness never exercised the
-  // original member's model restrictions at the executing computer. A allows
-  // only opus, while the executor offers opus and sonnet; revoke opus mid-run.
   it('projects the original member catalog and rechecks every child call across the relay', async () => {
     const allowed = new Set(['claude-opus']);
     const ledger = createProviderShareUsageStore(path.join(root, 'ratio-usage.json'));
@@ -746,9 +701,6 @@ describe('provider group relay for shared users', () => {
       } finally { await client.close('close', 'navigation'); }
     } finally { for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); } }
   });
-  // Unit regression for review 4328468761: existing three-computer tests stubbed
-  // the production binding. The real binder must start an owner-relayed guest,
-  // keep its isolated home/provider, and release the proxy token on close.
   it('starts and releases a same-account group relay through the production guest binder', async () => {
     const binder = createGuestProviderRouteBinder({
       readProviders: async () => [],
@@ -776,10 +728,7 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Public G -> O -> M handlers, with JSON serialization: a fork must remain pinned
-  // to its original member and preserve the guest ownership needed for another fork.
   it('forks and resumes on the original member without allocating another group member', async () => {
-    // The group owner need not have the member's harness installed.
     const env = setup({ owner: { isAgentAvailable: () => false } });
     const first = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     const request = { op: 'fork', sourceSessionId: SESSION, newSessionId: 'child-task',
@@ -796,8 +745,6 @@ describe('provider group relay for shared users', () => {
     expect(env.relay.plan).toHaveBeenCalledTimes(1);
     await resumed.client.close('close', 'navigation');
   });
-  // The guest cannot see or fix the member computer: a member whose agent went away
-  // before the fork must surface as the neutral unavailable error, not "install it there".
   it('masks a member whose agent became unavailable before a guest fork', async () => {
     let available = true;
     const env = setup({ mini: { isAgentAvailable: () => available } });
@@ -817,7 +764,6 @@ describe('provider group relay for shared users', () => {
     expect(input.guest).toBe(true);
     expect(input.guestProvider?.providerId).toBe('anthropic-2');
     expect(input.options.providerId).toBe('anthropic-2');
-    // 组内电脑上的任务 id 按受邀者派生，不是受邀者原来的 id。
     expect(input.hostSessionId).not.toBe(hostSessionIdFor(OWNER_DEVICE, SESSION));
     expect(input.guestHome).toContain(path.join('mini', 'guest-homes'));
     expect(started.id).toBe(`sdk-mini-${input.hostSessionId}`);
@@ -827,7 +773,6 @@ describe('provider group relay for shared users', () => {
     await client.close('close', 'navigation');
   });
 
-  // #6420: the relay must retain the member's task/relay receipt, not just restage its bytes.
   it('carries the upstream artifact identity and clear generation through the provider-group relay', async () => {
     let finishPreparation!: () => void;
     const waiting = new Promise<void>((resolve) => { finishPreparation = resolve; });
@@ -907,7 +852,6 @@ describe('provider group relay for shared users', () => {
     const env = setup({ owner: { failStart: true }, plans: [{ kind: 'local' }, { kind: 'member', ...MEMBER_MINI }] });
     const { client } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     expect(env.memberStarted.mini).toHaveLength(1);
-    // 与组内电脑接不下同一个判定；换下一台时不再回到本机这一台。
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', expect.objectContaining({ memberKey: 'local' }), expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set(['local']) }));
     await client.close('close', 'navigation');
@@ -974,15 +918,12 @@ describe('provider group relay for shared users', () => {
     expect(fs.existsSync(homeA)).toBe(false);
     expect(env.relay.forget).toHaveBeenCalledWith('mini', relayKeyFor(GUEST_A));
     expect(fs.existsSync(homeB)).toBe(true);
-    // 另一个控制端拿着同一个 relay 键也清不掉别人的。
     await env.members.mini.handle('someone-else', { op: 'forget', relay: relayKeyFor(GUEST_B) });
     expect(fs.existsSync(homeB)).toBe(true);
     await b.client.close('close', 'navigation');
     void a;
   });
 
-  // Unit / real host.handle: service-only tests cannot prove old O history
-  // bypasses allocation or that accepted fallback reaches the durable handoff.
   it('locates only for guests, preserves legacy O tasks, and claims a fresh fallback', async () => {
     const started: Started[] = [];
     const locate = vi.fn(async () => null);
@@ -1014,7 +955,6 @@ describe('provider group relay for shared users', () => {
       host = makeHost();
       expect(await host.handle(GUEST_A, request)).toBeNull();
       expect(allocate).not.toHaveBeenCalled();
-      // Equal task IDs under a different guest have their own route namespace.
       expect(await host.handle(GUEST_B, request)).toMatchObject({ deviceId: 'member' });
       expect(allocate).toHaveBeenCalledTimes(1);
     } finally {
@@ -1023,8 +963,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Direct G→M has no relay key. The production host entry must persist O's
-  // authenticated grant before allowing a later, idempotent deletion (unit tier).
   it('forgets only the direct guest delegated by this owner, including after the lease is gone', async () => {
     const started: Started[] = [];
     const purge = vi.fn(async () => undefined);
@@ -1080,8 +1018,6 @@ describe('provider group relay for shared users', () => {
       const directAttachments = path.join(base, 'attachments', peerHash, directRunId);
       const relayWorkspace = path.join(base, 'workspaces', peerHash, hostSessionIdFor(relayScope, 'task-relay'));
       const relayAttachments = path.join(base, 'attachments', peerHash, relayRunId);
-      // A restarted M has no live Run to clean. Recreate failed shutdown
-      // residue under the real on-disk layout, alongside same-peer relay data.
       host.dispose();
       await waitFor(() => !fs.existsSync(directWorkspace) && !fs.existsSync(relayWorkspace)
         && !fs.existsSync(directAttachments) && !fs.existsSync(relayAttachments));
@@ -1093,7 +1029,7 @@ describe('provider group relay for shared users', () => {
         guestDeviceId: 'guest-pc', forgetId: '22222222-2222-4222-8222-222222222222', cleanupEpoch: 1 } };
       await expect(host.handle('other-owner', forget)).rejects.toThrow('REMOTE_AGENT_INVALID');
       await expect(host.handle(peer, forget)).rejects.toThrow('REMOTE_AGENT_INVALID');
-      ownerGeneration = 2; // same account, a newer app-session generation
+      ownerGeneration = 2;
       await host.handle(OWNER_DEVICE, forget);
       expect(purge).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(directHome)).toBe(false);
@@ -1105,9 +1041,8 @@ describe('provider group relay for shared users', () => {
       expect(fs.existsSync(relayAttachments)).toBe(true);
       expect(purge).toHaveBeenCalledWith(expect.arrayContaining([hostSessionIdFor(peer, 'task-direct')]),
         expect.arrayContaining([expect.stringContaining('sdk-direct-member')]));
-      await host.handle(OWNER_DEVICE, forget); // lost ACK: no second purge
+      await host.handle(OWNER_DEVICE, forget);
       expect(purge).toHaveBeenCalledTimes(1);
-      // A delayed old deletion can arrive after the same member rejoins on M.
       await host.handle(OWNER_DEVICE, grant('share-a', 'member-a', 'guest-pc', 2, 'task-new'));
       await open(peer, 'task-new');
       await waitFor(() => started.length === 4);
@@ -1120,12 +1055,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Unit / real host.handle + disk index: transcript-failure tests did not fail
-  // the tombstone's atomic rename. A failed rename followed by the same forget
-  // ID must keep rejecting (O keeps it pending), then survive retry and restart
-  // with no old native IDs (provider-sharing-direct-execution, deletion rules).
-  // CI #41004717568 exhausted the setup poll's 3s deadline before exercising
-  // forget. Await the real index rename instead; keep disk assertions and EIO injection.
   it('acknowledges a repeated direct forget only after its tombstone is durable', async () => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-durable', 'member-durable', 'guest-pc');
@@ -1209,7 +1138,7 @@ describe('provider group relay for shared users', () => {
       await newNativeIdWritten;
       expect(started).toHaveLength(2);
       expect(readRecord().nativeIds).toHaveLength(1);
-      await forget(); // old epoch must not delete the newly granted task
+      await forget();
       expect(readRecord().cleanupEpoch).toBe(2);
       expect(readRecord().nativeIds).toEqual([`sdk-direct-forget-durable-${started[1].input.hostSessionId}`]);
       expect(fs.existsSync(started[1].input.guestHome!)).toBe(true);
@@ -1220,9 +1149,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Unit: real Host.handle(allocate) admission. Repeated identical allocation
-  // attempts used to fill the mutation budget behind a slow first attempt;
-  // revocation deduplication did not cover this path. No real model or timer.
   it.each([false, true])('joins pending allocation retries without consuming other guests admission (failure=%s)', async failFirst => {
     let enter!: () => void;
     let release!: () => void;
@@ -1258,8 +1184,6 @@ describe('provider group relay for shared users', () => {
       if (!failFirst) expect(results.every(result => result.status === 'fulfilled'
         && JSON.stringify(result.value) === JSON.stringify({ ...allocation, directStatusBatch: true }))).toBe(true);
       expect(allocate).toHaveBeenCalledTimes(2);
-      // Only in-flight work joins. A failure or an expired successful lease
-      // cannot be kept as an authorization/result cache.
       await expect(host.handle(peer, request)).resolves.toEqual({ ...allocation, directStatusBatch: true });
       expect(allocate).toHaveBeenCalledTimes(3);
     } finally { release(); await head; await duplicates; await host.dispose(); }
@@ -1302,8 +1226,6 @@ describe('provider group relay for shared users', () => {
       ]);
       release(); await head; await waiting;
       expect(order).toEqual(['allocate:model', 'allocate:other-model', 'allocate:model', 'revoke', 'allocate:model']);
-      // A new owner scope must execute independently. Work queued under the
-      // old account must fail its original owner check rather than lend an ACK.
       first = true;
       const old = Promise.allSettled([host.handle(peer, request)]);
       ownerScope = 'another-owner';
@@ -1312,8 +1234,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); await head; await waiting; await host.dispose(); }
   });
 
-  // Host.handle unit: a stable account key does not imply a current app-session
-  // generation. Existing account-change tests changed the key, hiding stale joins.
   it.each(['allocate', 'revoke', 'forget'] as const)('does not join a queued %s from an older owner generation', async kind => {
     let enter!: () => void;
     let release!: () => void;
@@ -1360,15 +1280,11 @@ describe('provider group relay for shared users', () => {
       }) })]);
       expect((await current).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
       expect(mutate).toHaveBeenCalledTimes(1);
-      // After actual settlement the result is not an authorization cache.
       await host.handle(controller, request);
       expect(mutate).toHaveBeenCalledTimes(2);
     } finally { release(); await head; await old; await current; await host.abortAll(); await host.dispose(); }
   });
 
-  // A direct open must reserve its mutation boundary before its first await,
-  // including real uploaded-payload decoding. Earlier tests only interposed
-  // already-queued mutations and missed allocation -> preparing open -> retry.
   it.each(['inline', 'uploaded', 'invalid-upload'] as const)('reserves a preparing %s open before another allocation', async mode => {
     let enter!: () => void;
     let release!: () => void;
@@ -1433,9 +1349,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); await opening; await host.abortAll(); await host.dispose(); }
   });
 
-  // Host.handle unit: completed preparation failures must not remain charged
-  // behind a slow mutation. The single-invalid-open case only checked order
-  // after releasing the head, missing exhausted admission for another guest.
   it.each(['gzip', 'json'] as const)('retires failed %s preparations while a prior mutation is still running', async mode => {
     let enter!: () => void;
     let release!: () => void;
@@ -1465,8 +1378,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); await head; await host.abortAll(); await host.dispose(); }
   });
 
-  // Host.handle unit: the relay bypass remains usable at capacity, but is still
-  // an allocation boundary. Previously only the non-full bypass was covered.
   it('fences allocation receipts when a relay open bypasses the full direct queue', async () => {
     let enter!: () => void;
     let release!: () => void;
@@ -1492,12 +1403,10 @@ describe('provider group relay for shared users', () => {
     let later: Promise<PromiseSettledResult<unknown>[]> | undefined;
     try {
       await entered;
-      // The distinct operations are real admitted work, not duplicate waiters.
       fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
       const uploadId = '33333333-3333-4333-8333-333333333333';
       const bytes = Buffer.from('invalid gzip');
       await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
-      // A refused reservation still owns observation of its late decode failure.
       await expect(host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
         payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
       await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
@@ -1555,9 +1464,6 @@ describe('provider group relay for shared users', () => {
       } finally { release(); await head; await waiting; await host.dispose(); }
     });
 
-  // Unit, #12552: real Host.handle(delegate) queue admission. Existing forget
-  // deduplication missed repeated revokes while native cleanup was pending;
-  // 256 copies could consume the shared mutation budget and refuse another peer.
   it.each([false, true])('coalesces pending revocation retries without consuming other peers admission (failure=%s)', async failFirst => {
     let release!: () => void;
     let enter!: () => void;
@@ -1590,7 +1496,6 @@ describe('provider group relay for shared users', () => {
       const results = [...await firstResult, ...await duplicates];
       expect(results.every(result => result.status === (failFirst ? 'rejected' : 'fulfilled'))).toBe(true);
       expect(delegate).toHaveBeenCalledTimes(2);
-      // A failed close must remain retryable; dedupe lasts only while pending.
       await expect(host.handle(OWNER_DEVICE, revoke)).resolves.toEqual({});
       expect(delegate).toHaveBeenCalledTimes(3);
     } finally { release(); await firstResult; await duplicates; await host.dispose(); }
@@ -1636,9 +1541,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); await head; await result; await host.dispose(); }
   });
 
-  // Host.handle regression (unit): sequential forget coverage missed F1/F2
-  // sharing an ID while F1 is still deleting transcripts. An early F2 ACK let
-  // a new epoch open before F1 overwrote its native IDs and cleanup epoch.
   it.each([false, true])('joins duplicate direct forgets until cleanup settles (failure=%s)', async (failFirst) => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-race', 'member-race', 'guest-pc');
@@ -1691,8 +1593,6 @@ describe('provider group relay for shared users', () => {
         await grant('new-task', 2);
         await open('new-task', newRunId);
       }, () => undefined);
-      // Give the duplicate real file I/O a short scheduling window. F1 is held
-      // by an explicit barrier; no wall-clock timeout releases the deletion.
       await new Promise((resolve) => setTimeout(resolve, 30));
       const earlyResults = [...results];
       releasePurge();
@@ -1701,7 +1601,6 @@ describe('provider group relay for shared users', () => {
       expect(results.sort()).toEqual(failFirst ? ['F1:failed', 'F2:failed'] : ['F1:ok', 'F2:ok']);
       expect(purge).toHaveBeenCalledTimes(1);
       if (failFirst) {
-        // Failed cleanup must release its queue and dedupe entry for retry.
         await host.handle(OWNER_DEVICE, forget);
         await grant('new-task', 2);
         await open('new-task', newRunId);
@@ -1711,7 +1610,6 @@ describe('provider group relay for shared users', () => {
       const session = started[1].input;
       const indexFile = path.join(root, 'direct-forget-race', 'guest-sessions.json');
       await waitFor(() => fs.readFileSync(indexFile, 'utf8').includes(`sdk-direct-forget-race-${session.hostSessionId}`));
-      // Also reject a delayed older epoch with a different ID, after persistence.
       await host.handle(OWNER_DEVICE, { ...forget, directGuest: { ...forget.directGuest,
         forgetId: '33333333-3333-4333-8333-333333333333' } });
       const records = JSON.parse(fs.readFileSync(indexFile, 'utf8')) as Record<string,
@@ -1727,8 +1625,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Unit, #7783 integration: per-task revocation with an authorized sibling
-  // used to return missing, which restart recovery interpreted as a lost process.
   it('ends a revoked direct task without exposing its buffer or restarting it', async () => {
     const started: Started[] = [];
     const sessions = new Set(['revoked', 'sibling']);
@@ -1762,8 +1658,6 @@ describe('provider group relay for shared users', () => {
     } finally { host.dispose(); }
   });
 
-  // Unit: shutdown must publish a busy boundary before waiting for a direct
-  // native startup; disposal must still drain that startup's late writes.
   it('drains a direct startup after publishing the shutdown boundary', async () => {
     const started: Started[] = [];
     let release!: () => void;
@@ -1794,9 +1688,6 @@ describe('provider group relay for shared users', () => {
     } finally { release(); host.dispose(); }
   });
 
-  // Host.handle(open/forget/delegate), unit: forgetting during native startup
-  // must drain its late file writes before a newer grant/open. Sequential tests
-  // miss this; a same-peer relay and poll must still progress while it drains.
   it('drains direct startup before forgetting and queues a newer grant/open without blocking relay or poll', async () => {
     const started: Started[] = [];
     const peer = providerShareGuestPeer('share-start', 'member-start', 'guest-pc');
@@ -1815,8 +1706,6 @@ describe('provider group relay for shared users', () => {
         if (input.hostSessionId !== oldSessionId) return;
         enteredStart();
         await barrier;
-        // A native startup already in progress may still create its files
-        // after finishRun has marked the Run closing.
         fs.mkdirSync(input.guestHome!, { recursive: true });
         fs.writeFileSync(path.join(input.guestHome!, 'late-native.txt'), 'old history');
       },
@@ -1891,8 +1780,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // #16159: the latest route may be shared even though the sending device
-  // belongs to the owner. Its open invalidates the previous native receipt.
   it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
     const member = fakeAgentHost('member', [], { trust: () => 'owner' });
     const target = { op: 'worker-archive', sessionId: 'worker' };
@@ -1910,6 +1797,7 @@ describe('provider group relay for shared users', () => {
       await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
       await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
       await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
     } finally { await member.dispose(); }
   });
 
@@ -1928,7 +1816,6 @@ describe('provider group relay for shared users', () => {
     expect(started[0].input.guest).toBe(true);
     expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(`${OWNER_DEVICE}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
     expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(`${GUEST_A}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
-    // 被中转的任务不能凭 id 接上这台用户自己的会话。
     await expect(new RemoteAgentRunClient(runId(), poller, {
       onEvent: () => undefined,
       onState: () => undefined,
@@ -1958,9 +1845,6 @@ describe('provider group relay for shared users', () => {
     }
   });
 
-  // Direct routing regression (provider-sharing-direct-execution.md): Host.handle(open)
-  // must use M's server-checked task grant. Earlier cases all supplied groupAssigned,
-  // so a G omitting that untrusted hint made M forward to its own group (unit tier).
   it('runs a delegated guest locally when G omits groupAssigned while ordinary guests still use the group', async () => {
     const env = setup();
     const started: Started[] = [];
@@ -1975,7 +1859,6 @@ describe('provider group relay for shared users', () => {
         ownerScope: () => 'account-one',
         allocate: async () => null, status: () => undefined, release: async () => undefined,
         switch: async () => ({}),
-        // Production sessionAllowed also permits an ordinary guest with no lease.
         sessionAllowed: () => true,
         sessionDelegated: (controller, sessionId) => delegated.has(grantKey(controller, sessionId)),
         usage: () => undefined,
@@ -2026,9 +1909,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await client.close('close', 'navigation');
   });
 
-  // Unit: Host.handle(open) must release a reserved group slot if final admission throws.
-  // Regression #7666/r4398894989: existing cleanup tests covered boolean denials, not budget exceptions.
-  // Minimal input: group plan reserves a slot, then isAllowed throws the stable pause error before runs.set.
   it('releases reserved group load when final admission throws a member budget pause', async () => {
     const load = { setRunning: vi.fn(), release: vi.fn() };
     const paused = Object.assign(new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] Model share reached'), {
@@ -2060,7 +1940,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await waitFor(() => localLoad.release.mock.calls.length > 0);
 
     const relayed = await openAsGuest(env, GUEST_A, openPayload('task-2'));
-    // 选中时预占的负载直接交给中转任务，不再另记一份。
     expect(env.relay.trackRun).not.toHaveBeenCalled();
     await relayed.client.close('close', 'navigation');
     await waitFor(() => memberLoad.release.mock.calls.length > 0);
@@ -2156,7 +2035,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     await env.owner.purgeControllers((controller) => controller === GUEST_A);
     await waitFor(() => env.relay.forget.mock.calls.length === 1);
     await waitFor(() => Object.values(readOwnerGuestIndex()).some((record) => record.forgetPending?.includes('mini')));
-    // 本机这边已经清掉，只留下还要通知的那台。
     expect(Object.values(readOwnerGuestIndex()).every((record) => record.nativeIds.length === 0)).toBe(true);
 
     await env.owner.purgeControllers((controller) => controller === GUEST_A);
@@ -2208,7 +2086,6 @@ describe('provider group relay: starting, load and cleanup', () => {
   });
 
   it('passes on the end of a task that finished on the computer right after starting', async () => {
-    // 那台的任务启动又结束了才放行拉取：启动与结束在同一次拉取里一起带回。
     const holder: { env?: ReturnType<typeof setup> } = {};
     holder.env = setup({
       mini: { endImmediately: true },
@@ -2232,7 +2109,6 @@ describe('provider group relay: starting, load and cleanup', () => {
         const result = await forward();
         if (device === 'mini' && request.op === 'close') closed.push(request.runId);
         if (device === 'mini' && request.op === 'open' && lostRunId === undefined) {
-          // 那台已经收下了打开，回包在路上丢了。
           lostRunId = request.runId;
           throw Object.assign(new Error('request timed out'), { code: 'INVOKE_TIMEOUT' });
         }
@@ -2241,7 +2117,6 @@ describe('provider group relay: starting, load and cleanup', () => {
     });
     const { client } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
     expect(env.memberStarted.studio).toHaveLength(1);
-    // 换下一台之前已经用同一个任务 id 请那台关掉，那台上没有留下没人管的任务。
     expect(closed).toContain(lostRunId);
     await waitFor(() => env.members.mini.runCount() === 0);
     await client.close('close', 'navigation');
@@ -2249,9 +2124,6 @@ describe('provider group relay: starting, load and cleanup', () => {
 });
 
 describe('provider group "switch to another computer" for shared users', () => {
-  // Unit, direct-execution §7: an owner-verified account replacement may keep M
-  // once, with a fresh isolated native session. Empty exclusions are a valid
-  // token, not a missing token; it must still retire the old durable direct pin.
   it('accepts an account-handoff token with no excluded machines once per round', async () => {
     const switched = vi.fn(async () => true).mockResolvedValueOnce(false);
     const env = setup({ owner: { directGuestExecution: { switched, ownerScope: () => 'owner',
@@ -2281,11 +2153,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
     }
   });
-  // provider-groups.md §6.1, unit: exercise the real host, relay and run client.
-  // Existing cases emitted a terminal event independently of send(), missing the
-  // quota RPC rejection that could overtake the switch offer and lose recovery.
-  // Cover quota/auth, local/relayed execution and both native-event orders; one failure must
-  // produce one offer/error before rejecting send, then one send on the new host.
   it.each((['local', 'member'] as const).flatMap(placement => (['quota', 'auth'] as const).map(cause => ({ placement, cause }))))(
     'settles $cause replies through one switch offer on $placement', async ({ placement, cause }) => {
     const rejection = cause === 'quota' ? 'You have hit your usage limit' : '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
@@ -2317,7 +2184,6 @@ describe('provider group "switch to another computer" for shared users', () => {
         expect(first.stream.findIndex(item => item.t === 'state' && item.state.providerGroupSwitch === token))
           .toBeLessThan(first.stream.findIndex(item => item.t === 'event' && item.event.type === 'error'));
 
-        // A late or repeated SDK terminal must not offer another switch or resume.
         record.emit(terminal);
         record.emit({ type: 'status', source: 'claude-code', data: { status: 'quota-tail-flushed' } });
         await waitFor(() => first.stream.some(item => item.t === 'event'
@@ -2529,9 +2395,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // A delayed group decision used to let the RPC rejection overtake its terminal
-  // event. Keep it pending while another controller completes a send on the same
-  // member: the failure's scope is one run, without resetting any shared link.
   it('holds a quota rejection behind its switch decision without blocking another controller', async () => {
     const env = setup({
       plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_MINI }],
@@ -2573,9 +2436,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // Review r4386499053: an SDK stream/legacy member can end after rejecting send,
-  // before the next-member decision completes. Only passive shutdown must wait;
-  // otherwise closing invalidates the pending offer before it reaches the guest.
   it.each([
     ['local', 'end'], ['local', 'error'], ['local', 'explicit'],
     ['member', 'end'], ['member', 'error'], ['member', 'explicit'],
@@ -2587,7 +2447,6 @@ describe('provider group "switch to another computer" for shared users', () => {
         { kind: 'member', ...MEMBER_MINI },
       ],
       owner: { onSend: () => { throw new Error('You have hit your usage limit'); } },
-      // Model an older member returning a quota rejection without a native error.
       intercept: async (_device, request, forward) => {
         if (rejectQuota && request.op === 'call' && request.method === 'send') {
           rejectQuota = false;
@@ -2622,7 +2481,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       }
       record.end(endKind === 'error' ? new Error('agent stream ended unexpectedly') : undefined);
       if (memberEnded) await waitFor(() => memberEnded.mock.calls.length > 0);
-      // Another full round trip lets the passive end propagate while plan waits.
       await other.client.call('send', [{ content: 'unrelated task' }, {}]);
       expect(first.isClosed()).toBe(false);
       expect(other.isClosed()).toBe(false);
@@ -2664,19 +2522,12 @@ describe('provider group "switch to another computer" for shared users', () => {
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
     await first.client.close('close', 'navigation');
 
-    // 受邀者交接后带着凭证重新打开(全新会话)：组所在电脑避开出问题的那台。
     const reopened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
     expect(env.memberStarted.studio).toHaveLength(1);
     await reopened.client.close('close', 'navigation');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 Host → relay → guest 事件流；失败时日志能说明稳定错误码和凭证是否发出。
-  // - Bug／规则依据：任务 A 的远程换号诊断；现场只有 start-failed，无法判断是否收到换号凭证。
-  // - 现有覆盖缺口：相邻用例只断言事件顺序和凭证值，不检查结构化日志或敏感字段边界。
-  // - 最小失败输入：一台组内电脑产生一次 usage-limit 终态并有可用替代电脑。
-  // - tier：unit；单进程 fake transport 仍走生产 Host/relay 入口。
   it('records a stable switch decision without token or account details', async () => {
     const logs: Array<{ message: string; meta?: Record<string, unknown> }> = [];
     const env = setup({
@@ -2689,7 +2540,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     });
     const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
     try {
-      // Pi puts the upstream error text into sdkError; it must not reach the decision log.
       env.memberStarted.mini[0].emit({ type: 'error', data: { message: 'You have hit your usage limit', isTerminal: true,
         usageLimit: true, sdkError: 'upstream body quoting private-notes.md from the chat' } } as AgentEvent);
       await waitFor(() => switchTokenIn(task.stream) !== undefined);
@@ -2739,7 +2589,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }, () => `33333333-3333-4333-8333-${String(runSeq).padStart(12, '0')}`);
     await expect(client.open('claude-code', openPayload(SESSION, { acceptsGroupSwitch: true, options: { resumeSessionId: nativeId } })))
       .rejects.toThrow();
-    // 续接只能回到原来那台：那台接不下时凭证排在启动失败前面，受邀者交接后作为全新任务重新打开，组换一台。
     expect(stream.some((state) => typeof state.providerGroupSwitch === 'string')).toBe(offersSwitch);
     expect(env.relay.plan).toHaveBeenCalledTimes(offersSwitch ? 2 : 1);
     if (offersSwitch) {
@@ -2747,12 +2596,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 Host → 真实 guestRelay.noteStartFailure → 受邀者事件流与换机重开；原成员被移出组并拒绝续接时，受邀者收到换电脑凭证并成功落到组内健康成员。
-  // - Bug／规则依据：线上供应商组移除关闭远程调用的成员后，历史中转会话续接触发 REMOTE_AGENT_PROVIDER_NOT_ALLOWED 且被 noteStartFailure 拒签，受邀者陷入持续重连循环；与 provider-groups.md §4 续接换机规则一致。
-  // - 现有覆盖缺口：上一个用例中 mini 仍在组内，未覆盖原成员已移出组且拒绝续接时的签发、冷却隔离与边界条件。
-  // - 最小失败输入：受邀者会话曾落到 mini，随后 mini 移出组并在续接时返回 REMOTE_AGENT_PROVIDER_NOT_ALLOWED（对照 autoSwitch=false、组已删除、INVALID_PARAMS）。
-  // - tier：unit；单进程 fake transport 走真实 Host 与 guestRelay 入口。
   it.each([
     { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: false, offersSwitch: true },
     { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: false, groupDeleted: false, offersSwitch: false },
@@ -2777,7 +2620,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     await first.client.close('close', 'navigation');
     await waitFor(() => env.members.mini.runCount() === 0);
 
-    // mini 已被移出供应商组，组内仅剩 studio（或整组已删除）。
     env.relay.noteStartFailure.mockImplementation(startFailurePolicy(autoSwitch, {
       members: [MEMBER_STUDIO],
       groupDeleted,
@@ -2807,9 +2649,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // Unit regression: A was shared before B joined its pool. Resuming A's exhausted
-  // account must offer a context handoff within A, even without a computer group.
-  // Existing startup tests only offered another computer, missing a pool on O itself.
   it.each(['available', 'no-spare', 'revoked', 'unconfirmed'] as const)('recovers an old shared task within its local account pool: %s', async mode => {
     let exhausted = false;
     let allowed = true;
@@ -2827,7 +2666,6 @@ describe('provider group "switch to another computer" for shared users', () => {
         }
       },
     } });
-    // No computer group: ordinary shared provider A now contains several accounts.
     env.relay.plan.mockResolvedValue(null);
     env.relay.noteStartFailure.mockReturnValue(false);
     try {
@@ -2848,7 +2686,6 @@ describe('provider group "switch to another computer" for shared users', () => {
         const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
         expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
         await fresh.client.close('close', 'navigation');
-        // Do not loop on the same account pool if the replacement also fails.
         const again: Record<string, unknown>[] = [];
         await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
           acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
@@ -2862,9 +2699,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  // Self-review regression: the new asynchronous local probe can outlive an abort
-  // or replacement send. Its late result must neither issue a token nor consume
-  // the replacement turn's one local handoff. Earlier cases only revoked access.
   it.each(['abort', 'new-send', 'model-change'] as const)('discards a stale local-pool probe after %s', async action => {
     let entered!: () => void;
     const probing = new Promise<void>(resolve => { entered = resolve; });
@@ -2917,7 +2751,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       env.ownerStarted[0].emit(USAGE_LIMIT_ERROR);
       await waitFor(() => task.stream.some(item => item.t === 'event' && item.event.type === 'error'));
       expect(switchTokenIn(task.stream)).toBeTruthy();
-      // The other account is healthy: do not cool the entire local member.
       expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
       await task.client.close('close', 'navigation');
     } finally {
@@ -2975,7 +2808,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
     await waitFor(() => legacy.stream.some((item) => item.t === 'event' && item.event.type === 'error'));
     expect(switchTokenIn(legacy.stream)).toBeUndefined();
-    // 没声明的受邀者：那台照样按组的口径冷却。
     expect(env.relay.noteRunFailure).toHaveBeenCalledTimes(1);
     await legacy.client.close('close', 'navigation');
 
@@ -3046,7 +2878,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       record.emit({ type: 'status', data: {} } as AgentEvent);
       await waitFor(() => guest.stream.slice(beforeIdle).some(item => item.t === 'state' && item.state.turnRunning === false));
     }
-    // 本机的 Agent 进程退出：事件流没有 done 就结束了。
     record.end();
     await waitFor(() => guest.isClosed());
     expect(switchTokenIn(guest.stream)).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
@@ -3066,7 +2897,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     record.running = true;
     record.emit({ type: 'text', data: { text: 'working' } } as AgentEvent);
     await waitFor(() => guest.stream.some((item) => item.t === 'state' && item.state.turnRunning === true));
-    // 那台把组所在电脑的任务结束了(撤权、崩溃等)，不是正常收尾。
     await env.members.mini.purgeControllers((controller) => controller === OWNER_DEVICE);
     await waitFor(() => guest.isClosed());
     expect(switchTokenIn(guest.stream)).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
@@ -3078,7 +2908,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     );
   });
 
-  // A transport EOF is not a product terminal, even if its last snapshot is idle.
   it.each([
     { reason: 'ended', idle: false }, { reason: 'ended', idle: true },
     { reason: 'closed', idle: true }, { reason: 'detached', idle: true },
@@ -3215,7 +3044,6 @@ describe('provider group "switch to another computer" for shared users', () => {
       if (record.sends.length === 2 && idlePhase === 'during-dispatch') {
         record.emit({ type: 'status', source: 'claude-code', data: { isRunning: false } } as AgentEvent);
         record.emit(error);
-        // Both queued old events drain before the new send is accepted.
         await waitFor(failureSeen);
       }
     };
@@ -3453,7 +3281,6 @@ describe('provider group "switch to another computer" for shared users', () => {
     }));
     expect(switchTokenIn(second.stream)).toBeUndefined();
 
-    // 用户亲自重试开始新的一轮：已经恢复的那台又能接手。
     await second.client.call('send', [{ content: 'try again', attachments: [] }, { groupNewRound: true }]);
     env.memberStarted.studio[0].emit(USAGE_LIMIT_ERROR);
     await waitFor(() => switchTokenIn(second.stream) !== undefined);
@@ -3462,11 +3289,8 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 });
 
-// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机用户 A 同意过 C 时运行。
 describe('provider group reshare consent', () => {
-  /** B 的组所在电脑在 A 这台上的身份(A 的受邀者)。 */
   const B_GROUP = providerShareGuestPeer('a-share', 'b-member', 'b-device');
-  /** C(B 分享的人)在 B 那台上的身份。 */
   const C_AT_B = providerShareGuestPeer('b-share', 'c-member', 'c-device');
   const C_KEY = reshareKeyFor('b-share', 'c-member');
 
@@ -3501,7 +3325,6 @@ describe('provider group reshare consent', () => {
     expect(await env.host.handle(B_GROUP, { op: 'reshare', entries: [{ key: C_KEY, name: 'Carol' }], batch }))
       .toEqual({ entries: [{ key: C_KEY, state: 'approved' }], batch: { ...batch, complete: false } });
     expect(env.sync).toHaveBeenCalledWith(B_GROUP, [{ key: C_KEY, name: 'Carol' }], batch);
-    // 同账号电脑经组使用不需要同意，也不能报人。
     await expect(env.host.handle('same-account-mac', { op: 'reshare', entries: [] })).rejects.toThrow(/REMOTE_AGENT_INVALID/);
   });
 
@@ -3510,11 +3333,9 @@ describe('provider group reshare consent', () => {
     const env = memberHost(approved);
     await expect(env.open({ relay: relayKeyFor(C_AT_B), groupAssigned: true, reshareKey: C_KEY }))
       .rejects.toThrow(/REMOTE_AGENT_RESHARE_NOT_ALLOWED/);
-    // 旧组所在电脑不带转分享键：回已有的错误码，它照常换组里下一台。
     await expect(env.open({ relay: relayKeyFor(C_AT_B), groupAssigned: true }))
       .rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
     expect(env.host.runCount()).toBe(0);
-    // 受邀者 B 自己的任务(不是被转来的)不需要同意。
     await env.open({ groupAssigned: true });
     await waitFor(() => env.started.length === 1);
     approved.add(C_KEY);
@@ -3532,7 +3353,6 @@ describe('provider group reshare consent', () => {
     expect(env.host.runCount()).toBe(2);
     approved.delete(C_KEY);
     await env.host.abortReshare((controller) => controller === B_GROUP, C_KEY);
-    // 只结束 C 的任务，B 自己的照常运行。
     await waitFor(() => env.host.runCount() === 1);
     await env.host.abortAll();
   });
@@ -3575,17 +3395,13 @@ describe('provider group reshare consent', () => {
     });
     const first = await openAsGuest(env, C_AT_B, openPayload(SESSION, { reshareKey: 'f'.repeat(32) }));
     expect(env.relay.plan).toHaveBeenCalledWith(expect.objectContaining({ reshareKey: C_KEY }));
-    // 带的是本机按分享与成员派生的键，受邀者自己填的不转发。
     expect(opens[0]).toMatchObject({ relay: relayKeyFor(C_AT_B), groupAssigned: true, reshareKey: C_KEY });
     await first.client.close('close', 'navigation');
     const second = await openAsGuest(env, C_AT_B, openPayload('task-2'));
-    // 同账号的组内电脑不需要同意，不带键。
     expect(opens[1]).not.toHaveProperty('reshareKey');
     await second.client.close('close', 'navigation');
   });
 
-  // 受邀者按组所在电脑的指纹只报了名字：组内电脑有同样一份的继续只报名字，没有的由组所在电脑补上文件；
-  // 旧版组内电脑不认单独的托管额度，文件放回 files。
   it('fills in managed skills the chosen group computer does not have', async () => {
     const own = (name: string) => {
       const dir = path.join(root, 'own', name);
@@ -3596,7 +3412,6 @@ describe('provider group reshare consent', () => {
     const pr = own('pr');
     const learn = own('learn');
     const secret = own('secret');
-    // 指纹允许比同步限制更大的 Skill：补文件时也要按同步限制，放不下就整个不带。
     const big = own('big');
     fs.writeFileSync(path.join(big, 'asset.bin'), Buffer.alloc(600 * 1024, 1));
     const opens: Array<{ personal: Record<string, unknown> }> = [];
@@ -3621,7 +3436,6 @@ describe('provider group reshare consent', () => {
       { command: 'cindy:pr', dir: '.claude/skills/cindy-pr', digest: await managedSkillDigest(pr), reuse: true },
       { command: 'cindy:learn', dir: '.claude/skills/cindy-learn', digest: await managedSkillDigest(learn), reuse: true },
       { command: 'cindy:big', dir: '.claude/skills/cindy-big', digest: await managedSkillDigest(big), reuse: true },
-      // 受邀者点名提供者装的插件 Skill：组所在电脑不替它补文件。
       { command: 'cindy-plugin-x:secret', dir: '.claude/skills/cindy-plugin-x-secret-00000000', digest: await managedSkillDigest(secret), reuse: true },
     ] };
     const learnFile = { path: '.claude/skills/cindy-learn/SKILL.md', data: Buffer.from('learn').toString('base64') };
@@ -3705,15 +3519,11 @@ describe('provider group reshare consent', () => {
     expect(capsChecks).toBe(2);
     expect(opens).toBe(1);
     expect(env.memberStarted.studio).toHaveLength(1);
-    // 续接使用已有绑定，没有经过 plan，仍必须挡住旧端。
     expect(env.relay.plan).toHaveBeenCalledTimes(1);
     await env.owner.abortAll();
   });
 });
 
-// Unit: real Host.handle and the existing disk/agent boundary fixture. F3 was
-// missed by write-only tombstone tests: one failed initial read, malformed tail,
-// or failed strict rename must not erase ownership or acknowledge cached state.
 describe('guest index failure recovery', () => {
   const peer = providerShareGuestPeer('share-index', 'member-index', 'guest-pc');
   const otherPeer = providerShareGuestPeer('share-other', 'member-other', 'other-pc');
@@ -3779,7 +3589,6 @@ describe('guest index failure recovery', () => {
       expect(saved[digest(otherPeer)].members['native-other'].sameAccount).toBe(false);
       await expect(env.fork(otherPeer)).rejects.toThrow('REMOTE_AGENT_INVALID');
       await expect(env.fork()).resolves.toMatchObject({ newSdkSessionId: 'native-old-fork' });
-      // A same-account caller does not acquire the guest index boundary.
       await expect(env.host.handle(OWNER_DEVICE, { op: 'caps' })).resolves.toMatchObject({ version: 1 });
     } finally { spy.mockRestore(); await env.host.dispose(); }
   });
@@ -3836,7 +3645,6 @@ describe('guest index failure recovery', () => {
   });
 });
 
-// Strict session writes must remain retryable as well as initial owner writes.
 it('does not acknowledge a repeated direct fork whose native index write failed', async () => {
   const peer = providerShareGuestPeer('share-write', 'member-write', 'guest-pc');
   const host = fakeAgentHost('index-fork-write', [], {
@@ -3872,16 +3680,12 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
   } finally { spy.mockRestore(); await host.dispose(); }
 });
 
-// Unit, production runHost open/fork entry: concurrent non-strict guest-sessions.json writes must
-// coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
-// strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
 it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
   const burstSize = 9;
   const nativeStartGate = Promise.withResolvers<void>();
   let nativeStartsReady = 0;
   const host = fakeAgentHost('index-coalesce', [], {
     beforeStart: async () => {
-      // Workspace I/O can finish at different times. Start native registration as one burst.
       if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
       await nativeStartGate.promise;
     },
@@ -3935,18 +3739,14 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
   };
 
   try {
-    // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
     const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
     await firstRenameReady.promise;
-    // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
     const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
     const guests = (await Promise.all([batch1, batch2])).flat();
-    // Let the open continuations enqueue initial registration against the already-loaded index.
     await new Promise<void>((resolve) => { setImmediate(resolve); });
     firstRenameGate.resolve();
     await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
 
-    // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
     expect(indexRenames).toBeLessThanOrEqual(6);
     const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
@@ -3956,7 +3756,6 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
       expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
     }
 
-    // 3. A failing strict write must reject without dropping a concurrent non-strict update.
     const directPeer = providerShareGuestPeer('share-strict', 'member-strict', 'guest-strict');
     failStrictWrite = true;
     const strictOp = host.handle(OWNER_DEVICE, {
@@ -3981,14 +3780,10 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     await host.dispose();
   }
 
-  // 4. Stale tmp leftovers were swept cleanly.
   expect(fs.existsSync(deadTmp)).toBe(false);
   expect(fs.existsSync(agedLegacyTmp)).toBe(false);
 });
 
-// Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing a group member must
-// immediately block the next send or resume on existing relayed and local-hosted guest sessions,
-// emitting a group-switch token when a replacement exists and never invoking the disabled member.
 describe('immediate pause/remove enforcement on existing guest sessions', () => {
   it('blocks next send on a live relayed guest run after member pause and emits switch token', async () => {
     let miniAllowed = true;
@@ -4006,7 +3801,6 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
     expect(miniSends).toBe(1);
 
-    // Pause/remove MINI while the guest session stays live.
     miniAllowed = false;
     await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
     expect(miniSends).toBe(1);
@@ -4014,7 +3808,6 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     const token = switchTokenIn(guest.stream)!;
     await guest.client.close('close', 'navigation');
 
-    // Guest hands off with the token and seamlessly reopens on STUDIO.
     const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
       acceptsGroupSwitch: true,
       groupSwitchToken: token,
@@ -4037,7 +3830,6 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     await first.client.close('close', 'navigation');
     expect(env.memberStarted.mini).toHaveLength(1);
 
-    // Pause MINI, then guest attempts to resume its native session on O.
     miniAllowed = false;
     const stream: Array<{ t: 'state'; state: Record<string, unknown> }> = [];
     const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
@@ -4052,7 +3844,6 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
       acceptsGroupSwitch: true,
       options: { resumeSessionId: nativeId },
     }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
-    // MINI must never be opened again for the paused resume.
     expect(env.memberStarted.mini).toHaveLength(1);
     await expect(env.owner.handle(GUEST_A, { op: 'worker-archive', sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
     const memberSession = relaySessionIdFor(GUEST_A, SESSION);
@@ -4084,8 +3875,6 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
     expect(ownerSends).toBe(1);
 
-    // O pauses its own local member ("暂停对外分配"): guest's next send is blocked immediately,
-    // does not swap to another local account on O, and gets a switch token for STUDIO.
     localAllowed = false;
     await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
     expect(ownerSends).toBe(1);

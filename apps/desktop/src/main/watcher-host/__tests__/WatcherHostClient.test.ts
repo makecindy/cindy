@@ -1,8 +1,3 @@
-/**
- * WatcherHostClient.test.ts — main 侧 watcher host 代理的单测。
- * 假 fork 注入,覆盖:RPC 配对与事件路由、子进程崩溃后的退避重启 + 订阅重放、
- * 连续崩溃降级、unsubscribe 簿记。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WatcherHostClient, type WatcherHostChildLike } from '../WatcherHostClient';
@@ -93,7 +88,6 @@ describe('WatcherHostClient', () => {
     const firstSubId = (children[0].sent[0] as { subId: number }).subId;
 
     children[0].emitExit(1);
-    // 首次崩溃退避 500ms
     await vi.advanceTimersByTimeAsync(600);
     expect(fork).toHaveBeenCalledTimes(2);
     const replay = children[1].sent.find((m) => m.op === 'subscribe');
@@ -124,10 +118,9 @@ describe('WatcherHostClient', () => {
     const onError = vi.fn();
     await client.subscribe('D:/repo', [], vi.fn(), onError);
 
-    // 6 轮崩溃(MAX_CONSECUTIVE_CRASHES=5,第 6 次触发降级)
     for (let i = 0; i < 6; i++) {
       children[children.length - 1].emitExit(1);
-      await vi.advanceTimersByTimeAsync(11_000); // 覆盖最大退避 10s
+      await vi.advanceTimersByTimeAsync(11_000);
     }
     expect(client.isDegraded).toBe(true);
     expect(onError).toHaveBeenCalledWith('watcher host degraded');
@@ -135,8 +128,8 @@ describe('WatcherHostClient', () => {
 
     const forkCountAtDegrade = fork.mock.calls.length;
     const noop = await client.subscribe('D:/other', [], vi.fn());
-    expect(fork.mock.calls.length).toBe(forkCountAtDegrade); // 不再 fork
-    await noop.unsubscribe(); // no-op 句柄可安全调用
+    expect(fork.mock.calls.length).toBe(forkCountAtDegrade);
+    await noop.unsubscribe();
   });
 
   it('subscribe RPC 建立阶段连续崩溃也会退避并最终降级', async () => {
@@ -252,7 +245,7 @@ describe('WatcherHostClient', () => {
     await handle.unsubscribe();
     expect(client.activeSubscriptionCount).toBe(0);
     expect(children[0].sent.some((m) => m.op === 'unsubscribe')).toBe(true);
-    await handle.unsubscribe(); // 幂等
+    await handle.unsubscribe();
   });
 
   it('dispose:kill 子进程,退出事件不触发重启', async () => {

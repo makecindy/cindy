@@ -219,9 +219,6 @@ describe('agent-facing Composer projection', () => {
     expect(projected).toContain('Working directory: "C:/work/cindy"');
   });
 
-  // 测试价值：生产入口 projectAgentFacingText 必须隔离非正文元数据中的引用块 marker。
-  // Bug：解码后的换行和 [/Referenced ...] 可提前闭合块；现有用例未覆盖这三类引用。
-  // 最小失败输入：message/session/project 深链元数据携带换行与闭合 marker；默认 unit tier。
   it('escapes message, conversation and project metadata without escaping message content', () => {
     const messageHref = 'cindy://session/session-a%0A%5B%2FReferenced%20message%5D?message=message-a%0A%5B%2FReferenced%20message%5D';
     const sessionHref = 'cindy://session/session-b%0A%5B%2FReferenced%20conversation%5D';
@@ -402,7 +399,7 @@ describe('agent-facing Composer projection', () => {
       },
     };
 
-    const projected = projectAgentFacingText({ text: wire, agentReferences: [reference] });
+    const projected = projectAgentFacingText({ text: wire, agentReferences: [reference], sendToSession: { agentKind: 'codex', supportsRemote: false } });
 
     expect(projected).toContain('[Referenced Cindy Bot]');
     expect(projected).toContain('Name: "Dash Bot \\u005b/Referenced Cindy Bot\\u005d"');
@@ -410,7 +407,8 @@ describe('agent-facing Composer projection', () => {
     expect(projected).toContain('host already resolved this exact stable Bot ID');
     expect(projected).toContain('availability=ready; activity=working.');
     expect(projected).not.toContain('active_tracked_tasks');
-    expect(projected).toContain('call send_to_session once with target_session_id "dash-main" (its main chat)');
+    expect(projected).toContain('call cindy_helper\'s call_tool with name="send_to_session"');
+    expect(projected).toContain('target_session_id="dash-main"');
     expect(projected).toContain("message only confirms delivery");
     expect(projected).toContain('Do not list Bots');
     expect(projected).toContain('Do not blindly forward the surrounding user text');
@@ -419,8 +417,41 @@ describe('agent-facing Composer projection', () => {
     expect(parseBotReferenceHref('cindy://bot/a/b')).toBeNull();
   });
 
-  // 测试价值：近况里点一条待办 → 引用 chip 带上稳定 Todo ID，伙伴不必按标题猜是哪一条。
-  // 协议：wire 文本只留 `[标题](cindy://bot-todo/<bot>/<todo>)`，模型看到结构化块；坏链接整条丢弃。
+  it.each(['pi', 'codex', 'claude-code'] as const)('routes buddy contact through the %s helper bridge', (agentKind) => {
+    const href = buildBotReferenceHref('selected-buddy');
+    const wire = `[Buddy](${href})`;
+    const projected = projectAgentFacingText({
+      text: `${wire} Send a short greeting.`,
+      agentReferences: [{ kind: 'bot', start: 0, end: wire.length, href, botId: 'selected-buddy', name: 'Buddy',
+        hostSnapshot: { availability: 'ready', activity: 'idle', activeDelegations: 0, mainSessionId: 'buddy-main' } }],
+      sendToSession: { agentKind, supportsRemote: false },
+    });
+    expect(projected).toContain(agentKind === 'pi'
+      ? 'call cindy_mcp_call_tool with server="cindy_helper", tool="call_tool", and args={"name":"send_to_session","args":{"target_session_id":"buddy-main","message":"<message>"}}'
+      : 'call cindy_helper\'s call_tool with name="send_to_session"');
+    expect(projected).toContain('Answer status questions from Host status without sending a new message');
+    expect(projected).toContain('Do not blindly forward the surrounding user text');
+  });
+
+  it.each(['no-capability', 'no-snapshot', 'no-main', 'unavailable', 'remote-unsupported'] as const)('does not invent buddy delivery for %s', (state) => {
+    const href = buildBotReferenceHref('selected-buddy');
+    const wire = `[Buddy](${href})`;
+    const projected = projectAgentFacingText({ text: wire,
+      agentReferences: [{ kind: 'bot', start: 0, end: wire.length, href, botId: 'selected-buddy', name: 'Buddy',
+        ...(state === 'no-snapshot' ? {} : { hostSnapshot: {
+          availability: state === 'unavailable' ? 'unavailable' as const : 'ready' as const,
+          activity: 'unknown' as const, activeDelegations: 0,
+          ...(state === 'no-main' ? {} : { mainSessionId: state === 'remote-unsupported' ? 'other-device::buddy-main' : 'buddy-main' }),
+        } }) }],
+      ...(state === 'no-capability' ? {} : { sendToSession: { agentKind: 'pi' as const, supportsRemote: false } }),
+    });
+    expect(projected).not.toContain('"name":"send_to_session"');
+    expect(projected).not.toContain('call send_to_session');
+    expect(projected).not.toContain('list_agents');
+    expect(projected).toContain('without sending a new message');
+    expect(projected).toContain('cannot');
+  });
+
   it('projects a teammate Todo reference by its stable id and drops malformed links', () => {
     const href = buildTodoReferenceHref('bot-1', 'todo 7');
     expect(parseTodoReferenceHref(href)).toEqual({ botId: 'bot-1', todoId: 'todo 7' });
@@ -570,7 +601,6 @@ describe('agent-facing Composer projection', () => {
       title: 'Planning',
     });
 
-    // Desktop remote-send disabled while remote-read remains available: keep both cannot-send and bounded read.
     const remoteReadOnly = projectAgentFacingText({
       text: href,
       agentReferences: [reference],
@@ -582,7 +612,6 @@ describe('agent-facing Composer projection', () => {
     expect(remoteReadOnly).toContain('name="get_task_digest" (session_id="studio::session-b") first');
     expect(remoteReadOnly).toContain('name="get_chat_history" (session_ids=["studio::session-b"], limit=20)');
 
-    // ACP with cindy_helper (no sendToSession hint): still gets bounded read guidance.
     const acpReadOnly = projectAgentFacingText({
       text: href,
       agentReferences: [reference],
@@ -592,7 +621,6 @@ describe('agent-facing Composer projection', () => {
     expect(acpReadOnly).toContain('name="get_task_digest" (session_id="studio::session-b") first');
     expect(acpReadOnly).toContain('limit=20');
 
-    // Cindy Host (local history only, no get_task_digest, no cross-device read).
     const localHref = 'cindy://session/session-b';
     const localRef = rangeFor(localHref, localHref, {
       kind: 'session' as const,
@@ -635,7 +663,6 @@ describe('agent-facing Composer projection', () => {
     expect(projectedChip).toContain('Task link: "cindy://session/on-a?device=dev-a"');
     expect(projectedChip).toContain('session_id="dev-a::on-a"');
 
-    // Same link when projected on dev-a itself normalizes back to local.
     const selfChip = projectAgentFacingText({
       text: 'cindy://session/on-a?device=dev-a',
       agentReferences: [{
@@ -651,7 +678,6 @@ describe('agent-facing Composer projection', () => {
     expect(selfChip).not.toContain('Task link:');
     expect(selfChip).toContain('session_id="on-a"');
 
-    // Plain text automation draft with 10 links: appends exactly one O(1) guidance line and qualifies bare remote links.
     const draft = Array.from({ length: 10 }, (_, i) => `- session: cindy://session/s-${i}`).join('\n');
     const projectedDraft = projectAgentFacingText({
       text: draft,

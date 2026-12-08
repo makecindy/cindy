@@ -1,5 +1,3 @@
-// Run under the exact, checksum-locked Electron used to package the application.
-// The shipped Cindy fuse stays unchanged; no debug entry is added to the product.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');

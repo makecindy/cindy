@@ -27,9 +27,7 @@ import { withRemoteOauthContext, type RemoteOauthContext } from './context.js';
 export interface OauthCardBinding {
   ghostId: string;
   settingsPage?: true;
-  /** Page actions belong to the controller that opened that page. */
   controllerDeviceId?: string;
-  /** Must become false on card cancellation, session close/rewind or replacement. */
   current(): boolean;
 }
 export interface OauthTransactionDeps {
@@ -90,7 +88,6 @@ interface Transaction {
 const terminal = (phase: PluginOauthPhase) => ['succeeded', 'failed', 'cancelled'].includes(phase);
 const failure = () => new Error('OAUTH_BRIDGE_UNAVAILABLE');
 
-/** Process-local, peer/owner/card-bound transactions. Restart requires a fresh human action. */
 export class OauthTransactions {
   private readonly entries = new Map<string, Transaction>();
   private readonly starts = new Set<string>();
@@ -129,7 +126,6 @@ export class OauthTransactions {
     delete t.key;
     delete t.callbackBox;
   }
-  /** All offer modes share the same lifetime and single-use exchange. */
   private waitForReply<T>(t: Transaction, exchange: OfferExchange<T>): Promise<T> {
     this.assertCurrent(t);
     const { offer, signal } = exchange;
@@ -243,7 +239,6 @@ export class OauthTransactions {
       },
     };
   }
-  /** Called by link/owner teardown; one peer failing does not cancel other peers. */
   cancelPeer(peer?: string) {
     if (peer) this.peerEpochs.set(peer, (this.peerEpochs.get(peer) ?? 0) + 1);
     else {
@@ -305,7 +300,6 @@ export class OauthTransactions {
           throw failure();
         const key = new OauthBox();
         const id = randomUUID();
-        // Validate the offered public key before starting any OAuth side effects.
         key.seal(request.publicKey, id, 'offer', {});
         const t: Transaction = {
           id,
@@ -344,7 +338,6 @@ export class OauthTransactions {
     }
     if (request.op === 'status') return { phase: t.phase, ...(t.offer ? { offer: t.offer } : {}) };
     this.assertCurrent(t);
-    // An identical retry can acknowledge an in-flight exchange, never exchange again.
     if (t.phase === 'exchanging' && request.box === t.callbackBox) return { accepted: true };
     if (t.phase !== 'authorizing' || !t.key) throw failure();
     const rawCallback = t.key.open(t.publicKey, t.id, 'callback', request.box);

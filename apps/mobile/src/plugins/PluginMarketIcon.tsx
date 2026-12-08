@@ -6,12 +6,6 @@ import { iconSize, radius, useTheme } from "@/theme";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
 import { pluginMarketIconUri } from "./pluginMarketCatalog";
 
-/**
- * Market icons arrive as short-lived presigned HTTPS URLs, paired with an immutable content
- * `sha256`. Keying `expo-image`'s `memory-disk` cache by `sha256` lets refreshes and restarts
- * reuse the local disk copy without re-downloading when the signed URL rotates.
- */
-/** Row icons match the installed list (54pt); the detail hero matches the installed detail (72pt). */
 const EDGE = { row: 54, hero: 72 } as const;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 

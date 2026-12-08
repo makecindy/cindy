@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果:渲染真实 WorktreeRestoreBanner,断言横幅是否出现、文案里
- *   是否带 worktree 名字、是否给任务打红点。
- * - Bug/规则依据:用户反馈(2026-11-11)「点关闭后,下次打开任务横幅又弹出来」,且
- *   横幅没说是哪个 worktree。
- * - 现有覆盖缺口:该组件此前没有任何测试;main 侧 worktreeRestore.test.ts 只管状态查询。
- * - 最小失败输入:状态恒为 restorable,点 X 后卸载再挂载同一任务 —— 修复前横幅重新出现。
- * - tier:unit(jsdom),只 mock IPC 与红点 store,关闭记录走真实 localStorage。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from '@/lib/toast';
@@ -17,17 +7,22 @@ import { worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-proje
 
 const mocks = vi.hoisted(() => ({
   addSessionAttention: vi.fn(),
+  refreshWorktreeForSession: vi.fn(),
+  restoreForSession: vi.fn(),
   restoreStatus: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string }) =>
-      options?.name === undefined ? key : `${key}|${options.name}`,
+    t: (key: string, options?: { name?: string; message?: string }) => {
+      if (options?.name !== undefined) return `${key}|${options.name}`;
+      if (options?.message !== undefined) return `${key}|${options.message}`;
+      return key;
+    },
   }),
 }));
 vi.mock('@/contexts/WorktreeContext', () => ({
-  useRefreshWorktreeForSession: () => vi.fn(),
+  useRefreshWorktreeForSession: () => mocks.refreshWorktreeForSession,
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
   addSessionAttention: mocks.addSessionAttention,
@@ -58,7 +53,6 @@ function mountBanner(sessionId = 's1', deviceId?: string) {
   return render(banner(sessionId, deviceId));
 }
 
-/** 等这次挂载的状态自查跑完,再断言「没有横幅」,避免把「还没查完」当成「不显示」。 */
 async function expectNoBannerAfterStatusCheck(callCount: number) {
   await waitFor(() => expect(mocks.restoreStatus).toHaveBeenCalledTimes(callCount));
   await Promise.resolve();
@@ -72,6 +66,7 @@ describe('WorktreeRestoreBanner', () => {
     mocks.restoreStatus.mockResolvedValue(RECYCLED);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       worktreeRestoreStatus: mocks.restoreStatus,
+      worktreeRestoreForSession: mocks.restoreForSession,
     };
   });
 
@@ -136,12 +131,10 @@ describe('WorktreeRestoreBanner', () => {
     expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
     first.unmount();
 
-    // 重开同一个任务:状态仍是「已被回收」,但关过的提示不再弹出,也不再打红点。
     mountBanner();
     await expectNoBannerAfterStatusCheck(2);
     expect(mocks.addSessionAttention).toHaveBeenCalledTimes(1);
 
-    // 另一个任务的同类提示不受影响。
     cleanup();
     mountBanner('s2');
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
@@ -153,13 +146,11 @@ describe('WorktreeRestoreBanner', () => {
     fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
     first.unmount();
 
-    // 之后 worktree 被恢复(例如继续发消息时自动重建):自查到目录已在。
     mocks.restoreStatus.mockResolvedValue({ state: 'present', worktreePath: WORKTREE_PATH });
     const restored = mountBanner();
     await expectNoBannerAfterStatusCheck(2);
     restored.unmount();
 
-    // 再次被回收是一条新提示。
     mocks.restoreStatus.mockResolvedValue(RECYCLED);
     mountBanner();
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
@@ -183,9 +174,68 @@ describe('WorktreeRestoreBanner', () => {
     );
   });
 
-  // 2026-12 用户反馈:旧任务的 worktree 被回收后,只想当新任务继续聊,不想每次看到提示。
-  // 新被控端带 autoRestoreFailed:能在发消息时自动重建就不提示;只有重建失败才提示原因。
-  // 不带该字段的旧被控端仍走上面「目录缺失就提示」的用例。
+  it('restores locally, hides the banner, and refreshes the session worktree on success', async () => {
+    mocks.restoreForSession.mockResolvedValueOnce({ ok: true, snapshotApplied: true });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).toHaveBeenCalledWith('s1');
+    expect(mocks.refreshWorktreeForSession).toHaveBeenCalledWith('s1');
+    expect(toast.success).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restored');
+  });
+
+  it('switches to pending snapshot state and keeps retry available when snapshot apply fails', async () => {
+    mocks.restoreForSession
+      .mockResolvedValueOnce({ ok: true, snapshotApplied: false })
+      .mockResolvedValueOnce({ ok: true, snapshotApplied: true });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    const retryButton = await screen.findByText('chat.worktreeRestoreBanner.applySnapshotAction');
+    const banner = screen.getByTestId('worktree-restore-banner');
+    expect(banner.textContent).toContain(
+      'chat.worktreeRestoreBanner.textPendingSnapshot|bold-hertz',
+    );
+    expect(toast.warning).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restoredNoSnapshot');
+    expect(mocks.refreshWorktreeForSession).toHaveBeenCalledWith('s1');
+
+    fireEvent.click(retryButton);
+
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).toHaveBeenNthCalledWith(2, 's1');
+    expect(toast.success).toHaveBeenCalledWith('chat.worktreeRestoreBanner.restored');
+  });
+
+  it('keeps the banner visible and shows the mapped error when local restore fails or rejects', async () => {
+    mocks.restoreForSession
+      .mockRejectedValueOnce(new Error('DbClient not ready'))
+      .mockResolvedValueOnce({ ok: false, reason: 'git-error' });
+    mountBanner('s1');
+
+    fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.unknown',
+      ),
+    );
+    expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+    expect(mocks.refreshWorktreeForSession).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('chat.worktreeRestoreBanner.restoreAction'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.gitError',
+      ),
+    );
+    expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+    expect(mocks.refreshWorktreeForSession).not.toHaveBeenCalled();
+  });
+
   it('stays hidden for a recycled worktree that sending a message can rebuild', async () => {
     mocks.restoreStatus.mockResolvedValue({ ...RECYCLED, autoRestoreFailed: false });
     mountBanner();
@@ -194,7 +244,6 @@ describe('WorktreeRestoreBanner', () => {
   });
 
   it('rechecks after a refused send and shows why the automatic rebuild failed, despite an old dismissal', async () => {
-    // 旧行为下关过的「目录不存在」提示,不能压住新的失败。
     const legacy = mountBanner();
     await screen.findByTestId('worktree-restore-banner');
     fireEvent.click(screen.getByLabelText('chat.worktreeRestoreBanner.dismissTitle'));

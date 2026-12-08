@@ -1,4 +1,3 @@
-/** Real-process acceptance; separate from the unit suite. Never uses a real profile. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -14,46 +13,60 @@ import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import { deriveLinuxOsCryptKey } from '../src/credentials/oscrypt.mjs';
 import { createCredentialStore } from '../src/credentials/store.mjs';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../src/control.mjs';
+import { readProcessIdentity, releaseLauncher, verifyPackagedHost } from './host-package-launch.ts';
 
-const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-lifecycle-'));
+const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy host lifecycle '));
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const releaseDir = process.env.CINDY_TEST_HOST_RELEASE;
-const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: '0',
+const windows = process.platform === 'win32';
+const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_APP_DATA_DIR: path.join(profile, 'app-data'),
+  CINDY_HOST_PORT: '0',
   XDT_DEVICE_ID_OVERRIDE: 'cindy-lifecycle-isolated-test' };
 env.HOME = path.join(profile, 'home');
 env.USERPROFILE = env.HOME;
 await fs.mkdir(env.HOME);
-delete env.CINDY_HOST_OWNER;
-delete env.CINDY_HOST_OWNER_KEY;
-delete env.NODE_OPTIONS;
-delete env.NODE_PATH;
+for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'CINDY_HOST_API', 'CINDY_HOST_INSTANCE',
+  'CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 let background;
 async function stopBackground() {
-  await requestHostStop(profile);
+  assert.deepEqual(await requestHostStop(profile), { stopping: true });
   const deadline = Date.now() + 10_000;
   while (readHostEndpoint(profile) && Date.now() < deadline) await delay(25);
   assert.equal(readHostEndpoint(profile), null, 'Host must release its profile before removing the fixture');
+  if (background?.identity) {
+    while (readProcessIdentity(background.pid) && Date.now() < deadline) await delay(50);
+    assert.equal(readProcessIdentity(background.pid), null, 'Background Host must exit after managed stop');
+  }
   background = null;
 }
+
+async function cleanupWindowsBackground() {
+  const current = readProcessIdentity(background.pid);
+  if (current) {
+    assert.deepEqual(current, background.identity, 'Only the owned background Host can be cleaned up');
+    await promisify(execFile)('taskkill.exe', ['/pid', String(background.launcherPid), '/t', '/f'],
+      { timeout: 10_000, windowsHide: true });
+    assert.equal(readProcessIdentity(background.pid), null, 'Background process survived fixture cleanup');
+  }
+  background = null;
+}
+
 async function attachFromShortLivedLauncher() {
   const startedAt = performance.now();
-  const options = { profile, command: releaseDir
-    ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
-    args: releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
-      : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'],
-    cwd: releaseDir ? profile : appDir };
-  // A real launcher exits completely; no parent object can keep its child alive.
-  const child = spawn(process.execPath, ['--input-type=module', '-e',
-    'const {ensureBackgroundHost}=await import(process.argv[1]); console.log(JSON.stringify(await ensureBackgroundHost(JSON.parse(process.argv[2]))));',
-    new URL('../src/background.mjs', import.meta.url).href, JSON.stringify(options)],
-    { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const options = { profile, command: process.execPath,
+    args: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'], cwd: appDir };
+  const args = releaseDir ? ['--import', 'tsx', 'scripts/host-package-background.ts', releaseDir, profile] :
+    ['--input-type=module', '-e',
+      'const {ensureBackgroundHost}=await import(process.argv[1]); console.log(JSON.stringify(await ensureBackgroundHost(JSON.parse(process.argv[2]))));',
+      new URL('../src/background.mjs', import.meta.url).href, JSON.stringify(options)];
+  const child = spawn(process.execPath, args, { cwd: appDir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   children.add(child);
   child.once('exit', () => children.delete(child));
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
-  const [code, signal] = await once(child, 'exit');
+  const [code, signal] = await once(child, 'close');
   assert.equal(code, 0, `${stderr || '(no stderr)'} (${formatExitContext(code, signal, performance.now() - startedAt)})`);
   return JSON.parse(stdout);
 }
@@ -72,14 +85,15 @@ function formatExitContext(code, signal, elapsedMs) {
 }
 function launch({ profile: dataDir = profile, env: childEnv = env } = {}) {
   const startedAt = performance.now();
-  const child = spawn(releaseDir ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
-    releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
-      : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'], {
-    cwd: releaseDir ? dataDir : appDir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const entry = releaseDir ? releaseLauncher(releaseDir, ['serve']) : {
+    command: process.execPath, args: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'],
+    windowsVerbatimArguments: false,
+  };
+  const child = spawn(entry.command, entry.args, { cwd: releaseDir ? dataDir : appDir, env: childEnv,
+    windowsVerbatimArguments: entry.windowsVerbatimArguments, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   children.add(child);
   let output = '';
-  const exit = once(child, 'exit').then(([code, signal]) => { children.delete(child); return { code, signal, output }; });
+  const exit = once(child, 'close').then(([code, signal]) => { children.delete(child); return { code, signal, output }; });
   const listening = new Promise((resolve, reject) => {
     child.stdout.on('data', chunk => { output += chunk; if (output.includes('cindy-host listening on ')) resolve(); });
     child.stderr.on('data', chunk => { output += chunk; });
@@ -91,12 +105,34 @@ function launch({ profile: dataDir = profile, env: childEnv = env } = {}) {
   listening.catch(() => undefined);
   return { child, exit, listening };
 }
-// Test value (integration): start the real Linux serve CLI for a freshly signed-in
-// profile and observe authenticated readiness. #14827 field acceptance found two
-// missing keyring application arguments: first owner discovery and provider route
-// store setup. The existing locked-owner test explicitly names the owner, and its
-// secret-tool always returns one key. Here a profile has no owner DB, and the
-// default and custom application names return different keys and record lookups.
+async function launcherStatus(endpoint) {
+  const entry = releaseLauncher(releaseDir, ['status', '--json']);
+  const child = spawn(entry.command, entry.args, { cwd: profile, env, windowsHide: true,
+    windowsVerbatimArguments: entry.windowsVerbatimArguments, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.add(child);
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  try {
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, stderr);
+    const status = JSON.parse(stdout);
+    assert.equal(status.instanceId, endpoint.instanceId);
+    assert.equal(status.pid, endpoint.pid);
+  } finally { children.delete(child); }
+}
+
+async function terminateLauncher(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (windows) {
+    try {
+      await promisify(execFile)('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { timeout: 10_000, windowsHide: true });
+    } catch (error) {
+      if (child.exitCode === null && child.signalCode === null) throw error;
+    }
+  } else child.kill('SIGKILL');
+}
+
 async function checkKeyringStartup() {
   const bin = path.join(profile, 'fixture-bin');
   const ca = path.join(profile, 'fixture-ca.pem');
@@ -120,7 +156,6 @@ esac
   const accessToken = 'synthetic-lifecycle-access';
   const refreshToken = 'synthetic-lifecycle-refresh';
   const keyFile = path.join(profile, 'fixture-key.pem');
-  // This helper runs before any tracked Host process. Bound the wait even if it ignores SIGTERM.
   await promisify(execFile)('openssl', [
     'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
     '-keyout', keyFile, '-out', ca, '-subj', '/CN=localhost',
@@ -205,7 +240,7 @@ esac
 
 const deadline = setTimeout(() => {
   timedOut = true;
-  for (const child of children) child.kill('SIGTERM');
+  for (const child of children) void terminateLauncher(child).catch(error => console.error(error));
 }, LIFECYCLE_TIMEOUT_MS);
 try {
   if (process.platform === 'linux' && !releaseDir) await checkKeyringStartup();
@@ -213,16 +248,18 @@ try {
   const first = launch();
   await first.listening;
   const endpoint = readHostEndpoint(profile);
-  assert.equal(endpoint.pid, first.child.pid);
-  assert.equal((await readHostProcessStatus(profile)).running, true);
+  const status = await readHostProcessStatus(profile);
+  assert.equal(status.running, true);
+  assert.equal(status.instanceId, endpoint.instanceId);
   if (releaseDir) {
-    // A copied release must serve its compiled adapter without esbuild, tsx,
-    // a development cwd, or a neighboring Desktop renderer directory.
-    const shim = await fetch(`${endpoint.baseUrl}/shim.js`);
+    const identity = verifyPackagedHost(releaseDir, endpoint.pid, first.child.pid);
+    await launcherStatus(endpoint);
+    console.log(`PASS: release launcher served from bundled Node (pid=${endpoint.pid}, instance=${endpoint.instanceId}, started=${identity.started})`);
+    const shim = await fetch(`${endpoint.baseUrl}/shim.js`, { signal: AbortSignal.timeout(10_000) });
     assert.equal(shim.status, 200);
     assert.match(shim.headers.get('content-type'), /javascript/);
     assert.match(await shim.text(), /electronAPI/);
-  }
+  } else assert.equal(endpoint.pid, first.child.pid);
   beginStage('busy');
   const second = launch();
   const secondExit = await second.exit;
@@ -233,27 +270,33 @@ try {
   assert.equal((await first.exit).code, 0);
   assert.equal(readHostEndpoint(profile), null);
   assert.deepEqual(await readHostProcessStatus(profile), { running: false });
-  // The operating-system lease must be reusable after an orderly stop.
   beginStage('replacement');
   const replacement = launch();
   await replacement.listening;
   assert.notEqual(readHostEndpoint(profile).instanceId, endpoint.instanceId);
-  replacement.child.kill('SIGTERM');
+  if (windows) assert.deepEqual(await requestHostStop(profile), { stopping: true });
+  else replacement.child.kill('SIGTERM');
   assert.equal((await replacement.exit).code, 0);
   assert.equal(readHostEndpoint(profile), null);
   beginStage('background');
   background = await attachFromShortLivedLauncher();
   assert.equal(background.started, true);
   assert.equal((await readHostProcessStatus(profile)).instanceId, background.instanceId);
-  // New launcher (possibly from a new source checkout) reuses the live backend.
   beginStage('reattach');
   const reattached = await attachFromShortLivedLauncher();
   assert.equal(reattached.started, false);
   assert.equal(reattached.pid, background.pid);
   assert.equal(reattached.instanceId, background.instanceId);
-  await stopBackground();
-  console.log(`PASS: ${releaseDir ? 'installed' : 'source'} Host start, duplicate exclusion, authenticated managed stop, signal shutdown and restart`);
-  console.log('PASS: background Host survives launcher exit; replacement launcher attaches to the same process and instance');
+  console.log(`PASS: ${releaseDir ? 'installed' : 'source'} Host foreground start, duplicate exclusion, authenticated managed stop and restart`);
+  if (!windows) console.log('PASS: POSIX SIGTERM shutdown');
+  console.log('PASS: background Host survives supervisor exit and reattaches to the same process and instance');
+  if (windows && releaseDir) {
+    await cleanupWindowsBackground();
+    console.log('PENDING (7F): Windows background managed stop and process-tree exit; forced cleanup does not count');
+  } else {
+    await stopBackground();
+    console.log('PASS: background managed stop');
+  }
 } finally {
   clearTimeout(deadline);
   if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
@@ -262,10 +305,20 @@ try {
   const remaining = [...children];
   const exits = remaining.map(child => child.exitCode !== null || child.signalCode !== null
     ? Promise.resolve() : once(child, 'exit'));
-  for (const child of remaining) child.kill('SIGTERM');
+  await Promise.all(remaining.map(terminateLauncher));
   await Promise.all(exits);
-  // A detached child can have published its endpoint before the launcher fails
-  // to return its receipt. The private fixture profile remains the authority.
-  if (background || readHostEndpoint(profile)) await stopBackground();
+  if (background && windows && releaseDir) await cleanupWindowsBackground();
+  else if (background) {
+    const owned = background;
+    try { await stopBackground(); }
+    catch (error) {
+      if (owned.identity && !windows && readHostEndpoint(profile)?.instanceId === owned.instanceId) {
+        const identity = readProcessIdentity(owned.pid);
+        if (identity?.started === owned.identity.started && identity.executable === owned.identity.executable) process.kill(owned.pid, 'SIGKILL');
+      }
+      throw error;
+    }
+  }
   await fs.rm(profile, { recursive: true, force: true });
+  assert.equal(timedOut, false, 'Lifecycle exceeded its deadline');
 }

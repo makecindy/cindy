@@ -103,7 +103,6 @@ describe('Bot profile deletion transaction', () => {
     const tx = vi.fn(h.tx!);
     h.tx = tx;
     let rejection!: Promise<void>;
-    // Hold the real lock so the account switch occurs before deletion can write.
     await withDefaultBotProvisioningLock(path.join(h.root, 'owner-a'), () => {}, async () => {
       rejection = expect(commitBotProfileDeletion(deletion)).rejects.toThrow('Account changed');
       h.owner = 'owner-b';
@@ -146,7 +145,6 @@ describe('Bot profile deletion transaction', () => {
     const tx = vi.fn(h.tx!);
     h.tx = tx;
     const deletion = commitBotProfileDeletion({ botId: 'bot-1', sessionIds: [], keepTaskHistory: false });
-    // Let deletion reach the file lock while initialization is paused past fs.access.
     await new Promise(resolve => setTimeout(resolve, 80));
     expect(tx).not.toHaveBeenCalled();
     releaseHistory();
@@ -241,8 +239,6 @@ describe('Bot profile deletion transaction', () => {
       .toEqual({ id: 'other-ref' });
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'canonical'").get())
       .toEqual({ source: 'desktop', status: 'archived' });
-    // #16278 / #10688: never-used bot sessions stay source='bot' and are
-    // soft-deleted instead of becoming archived desktop tasks.
     expect(sqlite.prepare("SELECT source, status FROM sessions WHERE id = 'route'").get())
       .toEqual({ source: 'bot', status: 'deleted' });
     expect(result.sessionStates).toEqual([
@@ -270,12 +266,8 @@ describe('Bot profile deletion transaction', () => {
     expect(snapshot().bot_direct_messages).toEqual(before.bot_direct_messages);
   });
 
-  // Tier: behavior. Deleting a teammate left the tasks in its project (automation runs, tasks it opened
-  // there) in the task list under a project that no longer exists (2026-11-10).
   it.each([true, false])('applies the keep-or-delete choice to the teammate project tasks (keep=%s)', async (keepTaskHistory) => {
     sqlite.exec(`INSERT INTO sessions VALUES ('project-run', 'scheduler', 'active', 1, NULL), ('project-gone', 'desktop', 'deleted', 1, NULL)`);
-    // DB behavior: profile deletion must remove drafts only for tasks it deletes,
-    // including hidden group lanes even when ordinary history is kept.
     sqlite.exec("ALTER TABLE bot_session_links ADD COLUMN role TEXT; UPDATE bot_session_links SET role='group' WHERE session_id='route'");
     for (const sessionId of ['canonical', 'route', 'project-run', 'ordinary']) {
       sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?)').run('card-' + sessionId, sessionId, '{}');

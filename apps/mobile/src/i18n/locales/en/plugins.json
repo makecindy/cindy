@@ -52,6 +52,7 @@
   "notConnected": "Not connected",
   "loadFailed": "Could not load plugin details. Try again.",
   "actionFailed": "The action did not complete. Check your connection and retry.",
+  "mailSending": "Sending…",
   "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
   "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
   "noResults": "No matching plugins.",

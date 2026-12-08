@@ -1,41 +1,3 @@
-/**
- * apps/desktop/src/main/maker-ipc/schedule.ts
- *
- * maker:schedule:* IPC handler 注册 + Scheduler → renderer 事件桥接。
- *
- * ── 设计 ────────────────────────────────────────────────────────────────
- *
- * 1. 写入路径**全部走 scheduler 实例方法**(create/update/pause/resume/delete/runNow)。
- *    严禁绕过去直插 storage —— Scheduler.activeSchedules Map 只在 create() 时填充,
- *    绕过 IPC 直插 storage 的 row 不会被 runtime pickup(必须重启 desktop 才看见)。
- *
- * 2. 错误模式:throwIpcError(code, msg) 抛带 code 的 Error,与 fork.ts:22-30 同范式,
- *    不允许裸 throw。
- *
- * 3. scheduler.on listener 共用一个 `MAKER_PUSH.SCHEDULE_EVENT` channel,renderer 按
- *    payload.type ('fired'|'completed'|'failed'|'changed'|'ready'|...) 分支。
- *
- * ── 启动模型 (重构: 解决 cold-start race) ───────────────────────────────
- *
- * 老问题: scheduler 真正 ready 晚于 maker IPC 注册时机(依赖 user login → localDb
- * ensureReady → attemptStartScheduler),renderer mount useSchedules 命中
- * "No handler registered" 错误,且 hook 没有 retry → UI 永久卡死。
- *
- * 新模型: 借鉴 gRPC Health Checking Protocol "eager registration + readiness
- * signal" + K8s Readiness Probe:
- *   - `registerScheduleHandlers()` 在 boot 早期一次性挂全部 ipcMain.handle;
- *     handler 内部 `withScheduler(...)` 等真实 scheduler 实例,无超时上限 IPC 30s。
- *   - `attachSchedulerEventListeners(scheduler, storage)` 在 attemptStartScheduler
- *     拿到 scheduler 后调,挂 scheduler.on(...) + setSchedulerReady + 最后 broadcast
- *     'ready' 让 renderer schedulesStore 在切账号 relogin 路径下后台预热 cache。
- *   - `resetSchedulerReady()` 在 auth:logout 调,清掉 holder;下一次 IPC await 重新
- *     pending,直到 relogin 后的 setSchedulerReady 喂入**新实例**。
- *
- * Readiness 用 mutable holder + drainable resolvers 而非单 promise — 单 promise 会
- * 被首次 resolve 锁死值,切账号后所有 handler 拿到 stopped 旧 scheduler 实例,等于
- * 把多账号污染风险换层皮。
- */
-
 import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
 
@@ -110,14 +72,11 @@ const operationEvents = {
   warn: (message: string) => log.warn(message),
 };
 
-/** Refuses only plugin-engine tasks; every other engine keeps its existing path unchanged. */
 function runsOnBuiltinEngine<T extends { agentKind: EngineKind }>(value: T): value is T & { agentKind: AgentKind } {
   return !isPluginEngineTask(value);
 }
 
 function broadcast(channel: string, payload: unknown): void {
-  // device-link tap:schedule:event 在 PUSH_FORWARD_ALLOWLIST,补 tap 才会真正转发给控制端,
-  // 否则远程自动化「能操作但状态不回流」(列表/角标停在旧值)。
   tapWindowBroadcast(channel, payload);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -129,11 +88,6 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-/**
- * 旧版远端桌面 / 旧版手机在周期任务 skipped 时不读 skipped 事件上的排期时间戳,只认 changed 刷新列表下次时间。
- * 在源端按 scheduleId 做有界合并(10s 静默 / 30s 封顶),只向 device-link tap 发一条合并后的 changed,
- * 不广播给本机 BrowserWindow、也不触发本机 ScheduleWebhookHost / 用量对账;若期间已有真实 changed 或切账号则取消。
- */
 const REMOTE_SKIPPED_CHANGED_QUIET_MS = 10_000;
 const REMOTE_SKIPPED_CHANGED_MAX_WAIT_MS = 30_000;
 const pendingRemoteSkippedChanged = new Map<
@@ -199,15 +153,11 @@ function broadcastSchedulerEvent(event: SchedulerEvent): void {
   }
 }
 
-/** 非 Scheduler 引擎写入 run 衍生数据后，通知各端重新读取该任务。 */
 export function broadcastSchedulerChanged(scheduleId: string): void {
   if (!scheduleId) return;
   broadcastSchedulerEvent({ type: 'changed', scheduleId });
 }
 
-// ── Scheduler readiness holder ────────────────────────────────────────────
-// Mutable holder + drainable resolvers,支持 logout → login 循环切账号,每次都
-// resolve 新 Scheduler 实例。30s 超时兜底,防止 scheduler 启动卡死时 IPC 永久 hang。
 const READINESS_TIMEOUT_MS = 30_000;
 
 interface SchedulerDeps {
@@ -218,11 +168,6 @@ interface SchedulerDeps {
 let _current: SchedulerDeps | null = null;
 let _pending: Array<(v: SchedulerDeps) => void> = [];
 
-/**
- * 由 attachSchedulerEventListeners 在 scheduler 真正 ready 后调。
- * 第一次调:resolve 所有 pending await;后续调(切账号 relogin):覆盖 _current,
- * 之后 await 直接拿新实例。
- */
 export function setSchedulerReady(scheduler: Scheduler, storage: DrizzleScheduleStorage): void {
   _current = { scheduler, storage };
   const resolvers = _pending;
@@ -230,12 +175,6 @@ export function setSchedulerReady(scheduler: Scheduler, storage: DrizzleSchedule
   resolvers.forEach((r) => r(_current!));
 }
 
-/**
- * 由 bootstrap auth:logout handler 在 resetScheduler() 之后调。
- * 不 reject _pending — 让在途 IPC 继续等下次 setSchedulerReady,30s 超时兜底。
- * reject 会让 renderer 立刻拿到 "scheduler not ready" 错误;而 logout → login 通常
- * < 30s,用户切账号期间打开自动化页应当看到 loading 而非错误。
- */
 export function resetSchedulerReady(): void {
   _current = null;
   clearCoalescedRemoteSkippedChanges();
@@ -246,11 +185,6 @@ function awaitReady(): Promise<SchedulerDeps> {
   return new Promise((r) => _pending.push(r));
 }
 
-/**
- * Testing 入口:把 holder 完全清零(_current = null + _pending = [])。
- * 仅 vitest 用,不要在 production 代码里 import。resetSchedulerReady() 与之不同 —
- * 后者是生产逻辑,故意不清 _pending(留给在途 IPC 等下一次 setReady)。
- */
 export function __resetReadinessForTest(): void {
   _current = null;
   _pending = [];
@@ -270,13 +204,10 @@ export async function awaitReadyWithTimeout(): Promise<SchedulerDeps> {
       }),
     ]);
   } finally {
-    // 防 timer 堆积:scheduler 已 resolve 时若不 clear,setTimeout 仍会 30s 后 fire,
-    // reject 被 race 忽略但 timer 句柄不释放,高频 IPC 下 N 个并发 = N 个 timer。
     if (timer) clearTimeout(timer);
   }
 }
 
-/** Join the existing bounded scheduler gate without carrying a call into another owner. */
 export async function awaitAccountSchedulerReady(): Promise<void> {
   const scope = activeOwnerScopeKey();
   if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'account is changing');
@@ -290,11 +221,6 @@ export async function awaitAccountSchedulerReady(): Promise<void> {
   }
 }
 
-/**
- * Handler 通用 wrapper:等 scheduler ready,再跑业务 cb,捕获业务异常 rewrap 成
- * IPC error。readiness 失败和业务失败分两层 try/catch,避免 readiness timeout
- * 被 rewrapSchedulerError 的 message 嗅探误判成 INVALID_PARAMS。
- */
 async function withScheduler<T>(cb: (deps: SchedulerDeps) => Promise<T>): Promise<T> {
   let deps: SchedulerDeps;
   try {
@@ -312,15 +238,10 @@ async function withScheduler<T>(cb: (deps: SchedulerDeps) => Promise<T>): Promis
   }
 }
 
-/**
- * Pause as the Automations page does. Also clears the automation's unread results: pausing
- * means the owner no longer cares about the current batch. Shared with the teammate settings pages.
- */
 export async function pauseScheduleClearingUnread(scheduleId: string): Promise<Schedule> {
   return pauseSchedule(withScheduler, operationEvents, scheduleId);
 }
 
-/** The registered create and delete operations: same checks as the Automations page and remote callers. */
 let scheduleOperations: ReturnType<typeof createScheduleOperations> | null = null;
 let restoreMovedSchedule: ((input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => Promise<Schedule>) | null = null;
 function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeof MAKER_INVOKE.SCHEDULE_DELETE>(key: K) {
@@ -328,15 +249,10 @@ function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeo
   return scheduleOperations[key];
 }
 
-/** The scheduler calls of the teammate settings pages; the same instance the Automations page uses. */
 export const scheduleHostAccess = {
   list: () => withScheduler(({ scheduler }) => scheduler.list()),
   inflight: (scheduleId: string) => withScheduler(({ scheduler }) => Promise.resolve(scheduler.getInflightCount(scheduleId))),
   resume: (scheduleId: string) => withScheduler(({ scheduler }) => scheduler.resume(scheduleId)),
-  /**
-   * Creates an automation through the registered operation. Inside a device-link request it gets
-   * the remote checks (paths must exist here); never authorizes external delivery.
-   */
   create: (input: CreateScheduleInput) =>
     scheduleOperation(MAKER_INVOKE.SCHEDULE_CREATE)(input) as Promise<Schedule>,
   restoreMoved: (input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => {
@@ -388,15 +304,6 @@ function buildCreateScheduleInput(
   };
 }
 
-/**
- * boot 早期一次性挂全部 maker:schedule:* IPC handler。
- *
- * 调用时机:跟 registerMakerIpc 同期(maker 实例 ready 之前都可以,handler 内部
- * 会 await scheduler ready)。**只调一次**,无需 removeHandler 防重 — 这是相对
- * 老 registerMakerScheduleIpc 的关键差异:老 API 在 logout → login 时被重复
- * 调用,因此需要每次先 removeHandler;新 API handler 不依赖 scheduler 实例闭包,
- * scheduler 切换通过 setSchedulerReady 喂入,handler 本身永远不需要重注册。
- */
 export function registerScheduleHandlers(
   getMaker?: () => Maker | null,
   getGroupService: GroupServiceGetter = () => null,
@@ -436,7 +343,6 @@ export function registerScheduleHandlers(
       if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
-        // Changing another field on an old automation is not consent to begin external delivery.
         if (saved && isDataOwnerBroadcastScopeCurrent(owner)) {
           if (saved.targetSessionId) await authorizeSavedSchedule(saved, 'desktop');
           if (saved.groupDelivery || saved.targetSessionId) {
@@ -497,15 +403,6 @@ export function registerScheduleHandlers(
     });
   }
 
-  // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
-  // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,
-  // 生成器识别出旧脚本路径时覆写同一文件(命令不变)。
-  // 与 MCP schedule_set_pre_run_hook 共用同一统一安装通道 installHookScript
-  // (落盘路径规范 + 落盘即自测),返回的 test 让 UI 直接回显自测结果。
-  // 绑定会话(heartbeat)任务的表单没有 workingDir(hideWorkspaceFields),真实
-  // 运行 cwd 是绑定会话的 meta.workDir —— 测试 / AI 生成必须用同一目录,否则
-  // repo-relative 检查在弹窗里给出与生产运行相反的误导结果。renderer 只传
-  // targetSessionId,解析在 main 用代码完成(规则 9)。
   const resolveHookWorkingDir = async (body: Record<string, unknown>): Promise<string | undefined> => {
     const explicit =
       typeof body.workingDir === 'string' && body.workingDir.trim() ? body.workingDir : undefined;
@@ -525,8 +422,6 @@ export function registerScheduleHandlers(
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, async (event, payload: unknown) => {
     const body = requireObject(payload, 'payload');
     const description = requireString(body.description, 'description');
-    // The script helper uses direct utility HTTP calls. Never interpret a remote
-    // provider id as a local credential (including a coincidentally identical id).
     const unsupportedRemoteGeneration = (providerId: unknown, model: unknown, agentKind: unknown) => ({
       ok: false as const, reason: 'no_candidate' as const,
       attempts: [{ providerId: typeof providerId === 'string' ? providerId : '',
@@ -553,20 +448,12 @@ export function registerScheduleHandlers(
       targetSessionId,
       resolveBoundSessionRoute: body.resolveBoundSessionRoute === true,
     })) {
-      // Explicit local choices resolve only against the host catalog. The bound
-      // task still supplies cwd, but its remote model/provider must not leak in.
       const explicitLocal = body.modelAgentDeviceId === '';
       const session = explicitLocal
         ? requestedAgentKind ? { agentKind: requestedAgentKind, model: model ?? '', agentDeviceId: null } : null
         : await maker.getSessionMeta(targetSessionId).catch(() => null);
       if (session?.agentDeviceId) return unsupportedRemoteGeneration(providerId, model ?? session.model, session.agentKind);
-      // A plugin-engine task has no catalog route for utility generation, and
-      // schedules do not run on plugin engines (docs/plans/acp-plugin-bridge.md).
-      // Fail closed with no candidate instead of guessing a built-in transport.
       if (session && !runsOnBuiltinEngine(session)) return { ok: false as const, reason: 'no_candidate' as const, attempts: [] };
-      // Bound-session fallback must use the same live connection snapshot as
-      // the provider picker. Never turn an unconnected built-in provider into
-      // a routable candidate just because it exists in the catalog.
       const { getDesktopProviderService } = await import('../maker-host/createDesktopProviderService.js');
       const trustedCaller = isDeviceLinkInvoke() || isTrustedAppRendererEvent(event);
       const providers = await getDesktopProviderService().listProviders({
@@ -625,8 +512,6 @@ export function registerScheduleHandlers(
     }
   });
 
-  // 表单「测试运行」:立即执行一次前置检查脚本并回显结果(exit code / stdout /
-  // stderr / 耗时 / 放行判定)。不依赖 scheduler 实例、不落任何记录 —— 纯诊断。
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, async (_e, payload: unknown) => {
     const body = requireObject(payload, 'payload');
     const command = requireString(body.command, 'command');
@@ -634,7 +519,6 @@ export function registerScheduleHandlers(
       typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
         ? body.timeoutMs
         : undefined;
-    // 绑定会话任务:workingDir 空时按 targetSessionId 解析会话目录(与生产运行一致)
     const workingDir = await resolveHookWorkingDir(body);
     const effectiveCommand = remapMissingPluginSkillProjection(
       command,
@@ -658,8 +542,6 @@ export function registerScheduleHandlers(
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_COST_SUMMARIES, async () => []);
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_TEMPLATES, async () => {
-    // Templates 不依赖 scheduler 实例,但走 withScheduler 让 readiness window
-    // 内的调用也排队等(与其他 schedule IPC 行为一致,避免协议表面不一)。
     return withScheduler(async () => listAllTemplates());
   });
 
@@ -684,7 +566,6 @@ export function registerScheduleHandlers(
         paramValues,
         template.parameters,
       );
-      // overrides 可带 preRunHook:与普通创建走同一套路径稳定化与语法校验。
       const normalized = await stabilizePreRunHookForCreate(
         buildCreateScheduleInput(template, prompt, overrides),
         hookPathDeps,
@@ -733,7 +614,6 @@ export function registerScheduleHandlers(
     });
   });
 
-  /** 地址和密钥只在任务所在电脑管理；两个通道都不在 Device Link 白名单内。 */
   const withWebhookHost = <T>(id: unknown, run: (host: ScheduleWebhookHost, schedule: Schedule) => Promise<T>) => {
     const scheduleId = requireString(id, 'id');
     if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Webhook endpoints can only be managed on the computer running this schedule');
@@ -745,7 +625,6 @@ export function registerScheduleHandlers(
       try {
         return await run(host, schedule);
       } catch (error) {
-        // 用户能修正的错误带上稳定的错误码，界面据此提示。
         const message = error instanceof Error ? error.message : String(error);
         if (message === 'WEBHOOK_SECRET_INVALID' || message === 'WEBHOOK_UNSIGNED') throwIpcError('INVALID_PARAMS', message);
         throw error;
@@ -762,8 +641,6 @@ export function registerScheduleHandlers(
     withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
-    // 查询型 handler(规则 13 例外):探测失败不该挡住表单——返回空列表,
-    // renderer 视为"未知",不标警示也不报错。
     try {
       const ghosts = getGhostManager()
         .list()
@@ -778,31 +655,14 @@ export function registerScheduleHandlers(
   log.info('maker:schedule:* IPC handlers registered');
 }
 
-/**
- * attemptStartScheduler 拿到新 Scheduler 实例后调一次。
- *
- * 关键时序(spec worker 锦上添花 #7):必须**最后**调 broadcast('ready'),让
- * renderer schedulesStore 收到 ready 时,main 端的 5 个 scheduler.on listener
- * 已全连上,接下来的 'changed' / 'fired' / ... 不会漏接。
- *
- * setSchedulerReady 同时 resolve 此前所有在途 IPC 的 awaitReady promise — handler
- * 立刻拿到新实例继续业务。
- */
 export function attachSchedulerEventListeners(
   scheduler: Scheduler,
   storage: DrizzleScheduleStorage,
 ): void {
-  // 单一 channel 多事件类型:renderer 按 event.type 分支
   subscribeSchedulerEvents(scheduler, broadcastSchedulerEvent);
 
-  // 必须在 .on 全挂完之后调:setSchedulerReady 会立即 resolve 在途 await,
-  // 之后业务 IPC 跑起来可能触发 changed/fired,listener 漏挂会丢事件。
   setSchedulerReady(scheduler, storage);
 
-  // 必须最后:'ready' 是 store 后台预热信号(切账号 relogin 场景),收到时
-  // 期待事件通道已全连上。冷启动场景下,store ensure() 已经在 awaitReady,
-  // setSchedulerReady 一调 list() 就返回真数据,'ready' 不重复触发预热
-  // (store 用 wasReset flag 区分)。
   broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'ready' });
 
   log.info('scheduler ready: listeners attached + ready broadcast sent');

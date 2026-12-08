@@ -1,6 +1,5 @@
 import type { AppearanceResourceDefinition } from './appearanceDefinition';
 
-/** File-level format; legacy ghost.json plugins do not need this manifest. */
 export const CINDY_PACKAGE_MANIFEST = 'cindy.json';
 export const CINDY_PACKAGE_FORMAT_VERSION = 2;
 
@@ -22,7 +21,6 @@ export class CindyFileError extends Error {
   }
 }
 
-/** Portable package paths, never a host path, URL, drive or Windows ADS. */
 export function isCindyPackagePath(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096
     && !/[\\:<>"|?*\x00-\x1f]/.test(value)
@@ -37,8 +35,6 @@ export function parseCindyPackageManifest(raw: unknown): CindyThemePackageManife
     || typeof value.type !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(value.type)) {
     throw new CindyFileError('invalid');
   }
-  // Check the common header before inspecting any type-specific payload.
-  // Future types and versions must never fall through to the plugin parser.
   if ((value.formatVersion as number) > CINDY_PACKAGE_FORMAT_VERSION || value.type !== 'theme') {
     throw new CindyFileError('unsupported');
   }

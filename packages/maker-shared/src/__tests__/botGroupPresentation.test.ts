@@ -14,6 +14,7 @@ import {
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
   mergeBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   projectBotGroupExecutionFailures,
   botGroupExecutionFailureBatches,
   botGroupSidebarPlanPreview,
@@ -49,8 +50,6 @@ import {
 } from '../botGroupMentions.js';
 import { botGroupDeletedThreadRootIds, botGroupThreadMutationSignature, botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
-// Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
-// the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
   const directory = [{ deviceId: 'b', name: 'Studio' }, { deviceId: 'other', name: 'Laptop' }];
@@ -63,8 +62,6 @@ it('labels eligible group computers from the directory without changing their ro
   expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
 });
 
-// Unit: filter retired devices only once an authoritative directory is loaded, disambiguate names
-// after filtering, retain the bound selection, never empty a non-empty list, and order self/online first.
 it('filters retired computers, keeps selected/self fallback, disambiguates remaining names, and sorts self and online first', () => {
   const computers = [
     { id: 'old-studio', name: 'DashdeMac-Studio.local' },
@@ -80,7 +77,6 @@ it('filters retired computers, keeps selected/self fallback, disambiguates remai
   ];
   const registeredIds = new Set(directory.map(device => device.deviceId));
 
-  // Authoritative directory drops retired devices (keeping selectedId) before numbering duplicates.
   expect(groupAssistantComputerOptions(computers, directory, 'Computer', {
     registeredIds,
     selectedId: 'retired-selected',
@@ -91,7 +87,6 @@ it('filters retired computers, keeps selected/self fallback, disambiguates remai
     { id: 'offline-mbp', name: 'Work MBP (1)', isSelf: false, online: false },
   ]);
 
-  // Partial/unloaded directory (registeredIds: null) keeps all rows while still honoring selfDeviceId.
   const whileLoading = groupAssistantComputerOptions(computers, null, 'Computer', {
     registeredIds: null,
     selfDeviceId: 'self-studio',
@@ -104,13 +99,11 @@ it('filters retired computers, keeps selected/self fallback, disambiguates remai
     ['retired-selected', false],
   ]);
 
-  // Never empty a non-empty server list into a dead end when no ID matches registeredIds.
   expect(groupAssistantComputerOptions([{ id: 'legacy', name: 'Legacy' }], [], 'Computer', {
     registeredIds: new Set(['unrelated']),
   })).toEqual([{ id: 'legacy', name: 'Legacy', isSelf: false, online: null }]);
 });
 
-// Unit: a public export shares a person's group name, not directory or ownership metadata.
 it('keeps group-share names plain and marks only buddy or delegated replies', () => {
   const human = { authorKind: 'user', authorName: 'Lin' } as const;
   const buddy = { authorKind: 'bot', authorName: 'Cindy' } as const;
@@ -134,9 +127,6 @@ describe('group list activity', () => {
     expect(botGroupActivityAt({ createdAt: 20, lastMessage: { createdAt: NaN } })).toBe(20);
   });
 
-  // Rule: bot-group-chat.md「群里显示什么」第 1–2 条. Regression: a teammate's English task reply inside a
-  // topic became an external group's row (2026-12-01). Each row below is newer than the human message and
-  // must not replace it; the reader sees what was said to the group.
   it('quotes the newest thing said to the group, never topic replies, task progress or private notices', () => {
     const human = { seq: '9007199254740992', deleted: false, threadRootId: null, author: { kind: 'human' },
       content: [{ type: 'text', text: '周五前能合吗' }] };
@@ -168,7 +158,6 @@ describe('group list activity', () => {
   });
 });
 
-// Unit: history browsing needs an actionable count; old-page loads and repeated pushes are not arrivals.
 it('counts only new messages from other people and companions below the observed tail', () => {
   const message = { id: 'new', sequence: 11, kind: 'message', authorKind: 'bot' } as BotGroupMessageView;
   const messages = [message, message, { ...message, id: 'human', isSelf: false, authorKind: 'user' as const },
@@ -179,7 +168,6 @@ it('counts only new messages from other people and companions below the observed
   expect(botGroupNewMessageCount(messages, 10)).toBe(2);
   expect(botGroupNewMessageCount(messages, 11)).toBe(0);
   expect(botGroupNewMessageCount(messages, 10, 'root')).toBe(1);
-  // Mobile presentation indices shift when history is prepended; server positions do not.
   expect(botGroupNewMessageCount([
     { ...message, id: 'history', sequence: 1, serverSequence: '9007199254740991' },
     { ...message, id: 'read', sequence: 2, serverSequence: '9007199254740992' },
@@ -187,8 +175,6 @@ it('counts only new messages from other people and companions below the observed
   ], '9007199254740992')).toBe(1);
 });
 
-// #8443 P2 / unit: delayed capability notices need the same return-to-tail
-// affordance in both clients; ordinary notices must not inflate the count.
 it.each([undefined, 'root'])('counts delayed capability notices in their lane (%s)', threadRootId => {
   const notice = { id: 'capability', sequence: 11, kind: 'notice', authorKind: 'bot',
     capabilityNoticeCode: 'GROUP_AUTHORIZATION_REQUIRED', threadRootId } as BotGroupMessageView;
@@ -236,7 +222,6 @@ describe('group main timeline unread boundary', () => {
     expect(hasUnreadBotGroupMessages(onlyUnread, { kind: 'sequence', sequence: '0', throughSequence: 3n })).toBe(true);
     expect(findFirstUnreadBotGroupMessageId(onlyUnread, { kind: 'sequence', sequence: '0', throughSequence: 3n })).toBeNull();
 
-    // Once an earlier read page is prepended, the true boundary appears above u1.
     const withEarlier = [row('old', 1, { createdAt: 1000 }), row('u1', 2, { createdAt: 2000 })];
     expect(findFirstUnreadBotGroupMessageId(withEarlier, { kind: 'sequence', sequence: '1', throughSequence: 2n })).toBe('u1');
   });
@@ -307,7 +292,6 @@ describe('execution failures are a projection of the current snapshot', () => {
     expect(projectBotGroupExecutionFailures(pages, []).map(item => item.id)).toEqual(['source', 'latest']);
   });
 
-  // Unit: a late failure beside an old request must not pull newer work before its request.
   it('anchors live work to real history when projected failures update or disappear', () => {
     const pages = [{ ...source, createdAt: 10 },
       { ...source, id: 'request', sequence: 5, createdAt: 30 },
@@ -383,12 +367,6 @@ const plan = (overrides: Partial<BotGroupPlanView> = {}): BotGroupPlanView => ({
   ...overrides,
 });
 
-// Test value
-// - Production entry and observable result: botGroupSidebarPlanPreview() chooses the running
-//   sidebar strip, a terminal step label, or the latest-message fallback.
-// - Bug / rule basis: #7084; the plan-level running status must not outlive its current step.
-// - Existing coverage gap: composer and follow-up tests exist, but no sidebar preview branch did.
-// - Minimal failing input: a running open plan whose current step is no longer running; unit tier.
 describe('sidebar plan activity follows the current step', () => {
   const summary = (
     status: BotGroupOpenPlanSummary['status'],
@@ -421,7 +399,6 @@ describe('bot group copy variants (shared by desktop and phone)', () => {
     expect(botGroupNoticeVariant('member-failed', true)).toBe('stepFailed');
     expect(botGroupNoticeVariant('plan-stopped', true)).toBe('planStopped');
     expect(botGroupNoticeVariant(null, true)).toBeNull();
-    // Untrusted codes from a newer host fall back to the message text.
     expect(botGroupNoticeVariant('toString' as BotGroupNoticeCode, false)).toBeNull();
   });
 
@@ -463,8 +440,6 @@ describe('plan follow-up and composer state', () => {
     expect(botGroupComposerPlanState(plan())).toEqual({ kind: 'waiting', botName: 'A', stepDone: true });
   });
 
-  // bot-group-chat.md §4.0: only words that will reach the speaking teammate are promised to it.
-  // Legacy work plans still block a new division even when ordinary text stays quiet (unit).
   it.each(['running', 'waiting'] as const)('keeps the %s work-plan gate without promising unmentioned delivery', status => {
     const state = botGroupComposerPlanState(plan({ kind: 'work', status }), 'mentioned');
     expect(state).toMatchObject({ kind: status, botName: '' });
@@ -481,8 +456,6 @@ describe('plan follow-up and composer state', () => {
   });
 });
 
-// A queue lane keeps the grant's boundary: a chat-only queue turn is chat-only (no tools, no owner
-// files) and works in its group lane's place (bot-group-chat.md §7.0).
 describe('queue lanes', () => {
   it.each([['chat', true], ['owner', false], ['tools', false]] as const)('a %s queue lane is chat-only: %s', (mode, chatOnly) => {
     const key = chatGroupTalkRouteKey('g1', { mode, revision: 2 }, 'q1');
@@ -491,7 +464,6 @@ describe('queue lanes', () => {
   });
 });
 
-// #6550: display-only projection. Existing presentation tests had no component bodies.
 describe('group body component display', () => {
   const rich = (...nodes: Array<Record<string, unknown>>) => '```cindy-ui\n' + nodes.map((node, i) => JSON.stringify({ version: 1, seq: i + 1, op: 'create', id: `n${i}`, ...node })).join('\n') + '\n```';
   it('preserves a code caption as literal text after the code', () => {
@@ -542,8 +514,6 @@ describe('group body component display', () => {
         .toEqual([{ kind: 'text', content: 'Title\nDescription\nCaption' }]);
     }
   });
-  // #7492 review: public media are not uploaded as attachments. Removing their
-  // source erases the only access path; keep descriptions literal and emit a web link.
   it.each(['image', 'video', 'audio'])('preserves a public %s link with and without a description', kind => {
     const src = `https://example.test/public-${kind}`;
     expect(botGroupBodyParts(rich({ kind, props: { src, caption: '*literal* [caption]' } }), 'bot')).toEqual([
@@ -574,7 +544,6 @@ describe('group body component display', () => {
   });
 });
 
-// An assigned talk turn may still be waiting for its device. Both UIs use these facts.
 describe('unclaimed talk turn controls', () => {
   it('allows future pending turns only on capable hosts and leaves running turns protected', () => {
     const current = { position: 0, botId: 'a', botName: 'A', task: '', status: 'running' as const, executionId: 'run', executionStatus: 'running' };
@@ -614,9 +583,6 @@ describe('unclaimed talk turn controls', () => {
     expect(botGroupPlanFollowUp({ ...value, kind: 'work' })).toBeNull();
   });
 
-  // #9909: a discussion turn that answered NO_REPLY publishes no group message at all, so the
-  // queue card must show it as skipped rather than spoken. Only an explicit `null` means "no
-  // message": a legacy projection omits the field and keeps the plain done state.
   it('shows a discussion turn that published nothing as skipped', () => {
     const value = plan({ kind: 'talk', steps: [
       { position: 0, botId: 'a', botName: 'A', task: '', status: 'done', resultMessageId: null },
@@ -626,13 +592,10 @@ describe('unclaimed talk turn controls', () => {
     expect(botGroupPlanStepState(value, value.steps[0])).toBe('skipped');
     expect(botGroupPlanStepState(value, value.steps[1])).toBe('done');
     expect(botGroupPlanStepState(value, value.steps[2])).toBe('done');
-    // A division step hands work over; it is never a spoken turn.
     expect(botGroupPlanStepState({ ...value, kind: 'work' }, value.steps[0])).toBe('done');
   });
 });
 
-// Unit: live executions were appended after newer chat messages on both clients.
-// Their original timestamps, independent identities and removal must survive refreshes.
 it('keeps concurrent execution updates between their original neighboring messages', () => {
   const messages = [{ id: 'request', createdAt: 10 }, { id: 'later', createdAt: 30 }];
   const first = { id: 'first', startedAt: 20, status: 'running' };
@@ -692,7 +655,6 @@ describe('collapseBotGroupMemberJoined', () => {
   });
 });
 
-// Server receipts can precede their durable message row; source identity must beat delayed starts.
 describe('receipt-backed live execution placement', () => {
   it('uses the source row before a delayed start without cloning the work', () => {
     const work = { executionId: 'a', sourceMessageId: 'request', startedAt: 50 };
@@ -712,7 +674,6 @@ describe('receipt-backed live execution placement', () => {
   });
 });
 
-// Optimistic timestamps use the local clock; persisted row order remains authoritative.
 it('pins receipt-backed work to its exact row despite differing source clocks', () => {
   const own = { executionId: 'a', sourceMessageId: 'server-own' };
   const other = { executionId: 'b', sourceMessageId: 'other' };
@@ -720,8 +681,6 @@ it('pins receipt-backed work to its exact row despite differing source clocks', 
   expect(entries.map(entry => entry.kind === 'message' ? entry.value.id : entry.value.executionId)).toEqual(['local-own', 'a', 'other', 'b']);
 });
 
-// Basis: bot-group-chat.md §5 enterprise identity; verifies · Org suffix, nickname override,
-// idempotency, and companion owner name without nested org suffix (unit tier).
 describe('enterprise human display name formatting', () => {
   it('appends · OrgName only for humans with showOrgName and no group nickname', () => {
     expect(chatGroupHumanDisplayName({ actorKind: 'human', name: '林知行', orgName: '星辰科技', showOrgName: true })).toBe('林知行 · 星辰科技');
@@ -739,13 +698,6 @@ describe('enterprise human display name formatting', () => {
   });
 });
 
-// Basis: bot-group-chat.md「群里显示什么」— only a companion someone else brought reads
-// 「伙伴名 (所属用户)」; one's own companions read plainly. With other people in the group a namesake
-// keeps the owner, since a plain @ is read by everyone; alone it never does. Companions read
-// namesakes apart either way. Gap: owner labels were only covered for other accounts' companions,
-// so the test build showed 「青禾策划 (chrisz83+cindyqa1)」 to its own owner. Minimal failure: a
-// joined owner viewing its own companion. The @ roster built from these names must still resolve
-// each spelling to exactly one companion. Unit tier: pure projection, no IPC.
 describe('companion labels as the signed-in account reads them', () => {
   const me = { id: 'me', kind: 'human', state: 'joined', name: 'Chris' };
   const ann = { id: 'ann', kind: 'human', state: 'joined', name: 'Ann' };
@@ -776,7 +728,6 @@ describe('companion labels as the signed-in account reads them', () => {
   });
 
   it('never labels my own companions when nobody else is in the group, except for companions reading names', () => {
-    // Ann has left; her companion stays. Nobody but me reads these names.
     const herLeftBehind = { ...hers, ownerName: 'Ann' };
     const alone = [me, { ...ann, state: 'left' }, mine, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
     expect([mine, myNamesake, namesakeOfCindy, herLeftBehind].map(member => chatGroupMemberName(member, alone, 'me')))
@@ -789,8 +740,6 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉 (Chris)');
   });
 
-  // PR #14308: two distinct raw names could project to the same full name, so typing it
-  // targeted neither companion. Cover the shared display and agent rosters (unit, no IPC).
   it.each([false, true])('keeps projected names individually addressable (agent roster: %s)', everyNamesake => {
     const other = companion('other', 'Pico', 'ann');
     const namesake = companion('namesake', 'Pico (Ann)', 'me');
@@ -809,8 +758,6 @@ describe('companion labels as the signed-in account reads them', () => {
     }
   });
 
-  // PR #14308: the earlier collision case required repeated visible names. Here the
-  // two visible names differ, but a literal name steals the other bot's old address (unit).
   it.each(['multiplayer', 'solo agent', 'solo composer'] as const)('does not retarget a legacy complete name (%s)', mode => {
     const pico = companion('pico', 'Pico', 'me');
     const literal = companion('literal', 'Pico (Chris)', 'me');
@@ -857,7 +804,6 @@ describe('companion labels as the signed-in account reads them', () => {
       name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupMemberName(member, group)] }));
     const target = (text: string) => resolveBotGroupMentions(text, { members: roster, allLabels: [] }).botIds;
     expect(target('@蓝杉 看一下')).toEqual(['mine']);
-    // Written before the suffix was dropped, e.g. in a teammate's earlier turns.
     expect(target('@蓝杉 (Chris) 看一下')).toEqual(['mine']);
     expect(target('@青禾 (Ann) 看一下')).toEqual(['hers']);
     expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
@@ -865,8 +811,6 @@ describe('companion labels as the signed-in account reads them', () => {
     expect(target('@Cindy (Chris) 看一下')).toEqual(['cindy-namesake']);
   });
 
-  // Basis: task-and-conversation-naming.md「新建任务的自动标题」— strip leading @mentions
-  // from group task title seeds without touching mid-sentence mentions or @scope/pkg tokens.
   it.each([
     ['@小助理🐈‍⬛ 排查 429 报错', '排查 429 报错'],
     ['@小助理🐈‍⬛排查 429 报错', '排查 429 报错'],
@@ -893,8 +837,6 @@ describe('companion labels as the signed-in account reads them', () => {
   });
 });
 
-// Basis: bot-group-chat.md §10「群聊里的话题索引与提示」— decouples findability (participated /
-// read @mentions / followed) from quiet actionable unreads without letting old unreads scramble order.
 describe('in-group thread index filtering and quiet unread projection', () => {
   const thread = (overrides: Partial<BotGroupThreadSummary> & { rootId: string }): BotGroupThreadSummary => ({
     rootAuthorName: 'Alice',
@@ -943,7 +885,6 @@ describe('in-group thread index filtering and quiet unread projection', () => {
 
   it('extracts newest PR/MR and Issue links from thread messages, skips quote cards, and matches ref numbers in search', () => {
     const refs = extractBotGroupThreadCodeRefsFromMessages([
-      // Newest reply: newer PR supersedes older PR; live task card also carries a PR URL.
       {
         content: [
           { type: 'text', text: 'Updated in [PR #13080](https://github.com/makecindy/cindy/pull/13080/files) and https://git.internal.example/team/cindy/-/merge_requests/42' },
@@ -958,7 +899,6 @@ describe('in-group thread index filtering and quiet unread projection', () => {
           }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
         ],
       },
-      // Older reply: quoted link is ignored, real older PR & issue are collected.
       {
         content: [
           buildBotGroupQuoteCard({
@@ -1010,7 +950,6 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     expect(formatBotGroupThreadRootTitle({ rootText: taskFallback!.text, rootKind: taskFallback!.kind }, labels))
       .toBe('[任务] 修复 Windows 群聊顶部群名提示');
 
-    // A human cannot forge a teammate task card; it degrades to generic card.
     expect(describeBotGroupThreadRootFallback({ author: { kind: 'human' }, content: [liveTaskCard] }))
       .toEqual({ kind: 'card', text: '' });
 
@@ -1034,7 +973,6 @@ describe('in-group thread index filtering and quiet unread projection', () => {
   });
 });
 
-// Unit: `@` mention candidate ranking and role badges shared by Desktop & Mobile
 describe('group @ mention candidate sorting', () => {
   const mk = (overrides: Partial<BotGroupMemberView> & { botId: string; name: string }): BotGroupMemberView => ({
     avatar: '',
@@ -1070,7 +1008,6 @@ describe('group @ mention candidate sorting', () => {
       ['admin-1', 'admin'],
       ['h2', null],
     ]);
-    // An assistant's group identity takes priority over ownership and manager roles.
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBe('buddy');
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, isOwned: true, role: 'admin' }))).toBe('assistant');
   });
@@ -1085,10 +1022,6 @@ describe('group @ mention candidate sorting', () => {
   });
 });
 
-// Unit: fixed Members directory ordering shared by Desktop & Mobile
-// (owner -> admin -> group Cindy -> own buddies -> other AI assistants & buddies -> human members).
-// Covers full tier precedence, input-order stability, isSelf retention in its own role tier,
-// bot/assistant role-field immunity, paused buddies, integration actors, and legacy local groups.
 describe('group members directory sorting', () => {
   const mk = (overrides: Partial<BotGroupMemberView> & { botId: string; name: string }): BotGroupMemberView => ({
     avatar: '',
@@ -1154,9 +1087,6 @@ describe('group members directory sorting', () => {
   });
 });
 
-// Unit, PR #15099 Codex P2 (use unread.latest boundary when clearing retained historical rows):
-// Existing read-reconciliation tests used readSeq >= lastReplySeq; when the newest reply is the reader's own,
-// mobile markRead() stops at unread.latest < lastReplySeq. Minimal input: lastReplySeq=100, unread.latest=90, readSeq=90.
 it('clears retained historical thread unreads when readSeq covers unread.latest below a newer self lastReplySeq', () => {
   const row: BotGroupThreadSummary = {
     rootId: 'root-self-tail',
@@ -1182,7 +1112,6 @@ it('clears retained historical thread unreads when readSeq covers unread.latest 
   expect(cleared[0]?.unread).toEqual({ count: 0, mentioned: false });
 });
 
-// Unit, PR #15099: marking one mention read must invalidate an in-flight older page even before rows arrive.
 it('resets pagination on a mention read while the first older page is still in flight', () => {
   const head: BotGroupThreadSummary = {
     rootId: 'root-head',
@@ -1205,8 +1134,6 @@ it('resets pagination on a mention read while the first older page is still in f
   expect(merged.paginationReset).toBe(true);
 });
 
-// Unit, PR #15099: a partial cross-device read can clear older mentions without clearing later replies.
-// Neither a retained server row nor an in-flight page response can supply the new aggregate.
 it('revalidates partial cursor advances on retained and in-flight thread pages', () => {
   const row = (rootId: string, lastReplySeq: string, unread: BotGroupThreadSummary['unread']): BotGroupThreadSummary => ({
     rootId, rootAuthorName: 'Alice', rootAuthorBotId: null, rootText: rootId,
@@ -1233,10 +1160,6 @@ it('revalidates partial cursor advances on retained and in-flight thread pages',
   }).olderItems).toEqual([older]);
 });
 
-// Unit, PR #15099 Codex P2 (reset pagination when a head-window thread disappears after its latest reply is deleted):
-// Existing pagination tests only checked head bumps/gaps; when thread 100's latest reply is deleted and its seq drops
-// below the tail while previous.hasMore=false, dropping it without resetting pagination hid the thread permanently.
-// Minimal failing input: previous items seq 100..61 (hasMore=false) -> fresh head seq 99..80 (hasMore=true, nextBefore='80').
 it('resets pagination when a head-window thread disappears from fresh head so demoted threads remain reachable', () => {
   const row = (seq: number): BotGroupThreadSummary => ({
     rootId: `root-${seq}`,
@@ -1266,9 +1189,6 @@ it('resets pagination when a head-window thread disappears from fresh head so de
   expect(merged.olderItems).toEqual([]);
 });
 
-// Unit, PR #15099 Codex P2 (evict deleted historical roots from preserved tail and live overlay):
-// Existing pagination tests retained olderItems strictly by lastReplySeq without evicting deleted roots.
-// Minimal failing input: previous items seq 100..61 (hasMore=false), root-70 deleted -> fresh head 100..81 + deletedRootIds={'root-70'}.
 it('evicts deleted historical thread roots from preserved older pages and live overlay', () => {
   const row = (seq: number): BotGroupThreadSummary => ({
     rootId: `root-${seq}`,
@@ -1297,7 +1217,36 @@ it('evicts deleted historical thread roots from preserved older pages and live o
   expect(merged.items.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
   expect(merged.olderItems.map(item => item.rootId)).toEqual(['root-61']);
 
-  // Even before a head refresh settles, overlay immediately hides the deleted tail root.
   const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+});
+
+it('groups only viewer-relevant runtime failures onto live source messages', () => {
+  const members = [
+    { botId: 'my-bot', actorId: 'my-bot', assistant: false, isOwned: true },
+    { botId: 'peer-bot', actorId: 'peer-bot', assistant: false, isOwned: false },
+    { botId: 'group-cindy', actorId: 'group-cindy', assistant: true, isOwned: false },
+  ];
+  const messages = [
+    { id: 'm-self', authorKind: 'user' as const, isSelf: true, deleted: false },
+    { id: 'm-peer-mine', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-peer-other', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-plan-own', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-deleted', authorKind: 'user' as const, isSelf: true, deleted: true },
+  ];
+  const failures = [
+    { executionId: 'e1', epoch: 1, sourceMessageId: 'm-self', botId: 'group-cindy', botName: 'Cindy', code: 'AUTH_REQUIRED' as const, planId: null },
+    { executionId: 'e2', epoch: 1, sourceMessageId: 'm-peer-mine', botId: 'my-bot', botName: '小满', code: 'RUNTIME_TIMEOUT' as const, planId: null },
+    { executionId: 'e3', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e4', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'group-cindy', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e5', epoch: 1, sourceMessageId: 'm-deleted', botId: 'my-bot', botName: '小满', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e6', epoch: 1, sourceMessageId: 'm-plan-own', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_TIMEOUT' as const, planId: 'plan-1', requesterId: 'peer-actor', planCreatorId: 'self-actor' },
+  ];
+  const grouped = groupOwnBotGroupMessageFailures(messages, failures, members, 'self-actor');
+  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine', 'm-plan-own']);
+  expect(grouped.get('m-self')?.map(f => f.executionId)).toEqual(['e1']);
+  expect(grouped.get('m-peer-mine')?.map(f => f.executionId)).toEqual(['e2']);
+  expect(grouped.get('m-plan-own')?.map(f => f.executionId)).toEqual(['e6']);
+  expect(grouped.has('m-peer-other')).toBe(false);
+  expect(grouped.has('m-deleted')).toBe(false);
 });

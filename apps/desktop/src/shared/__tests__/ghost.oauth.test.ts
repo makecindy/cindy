@@ -1,9 +1,3 @@
-/**
- * ghost · OAuth 凭证声明(source: 'oauth')校验与确认框条目。
- * 独立文件(不并入 ghost.test.ts):OAuth 契约(2026-07-13 通用声明式定案)
- * 的专属回归面——authorizeUrl / tokenUrl 域名钉白名单、scopes 上限、保留
- * 参数拒绝、identity 声明、确认框展示授权域名与 scopes 原文。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -15,7 +9,6 @@ import {
   type GhostManifest,
 } from '../ghost.js';
 
-/** 带 network 槽 + oauth 凭证的最小合法清单。 */
 function oauthManifest(overrides?: {
   secret?: Record<string, unknown>;
   oauth?: Record<string, unknown> | undefined;
@@ -216,7 +209,6 @@ describe('ghost · oauth 凭证声明校验', () => {
     if (ok.ok) {
       expect(ok.manifest.network?.secrets?.[0]?.oauth?.identity?.displayTemplate).toBe('{team} · {user}');
     }
-    // 未声明模板 = 归一化后不带该字段(展示回落 labelPath 值)。
     const plain = validateGhostManifest(
       oauthManifest({ oauth: { ...base, identity: { url: 'https://api.example.com/me', labelPath: 'email' } } }),
     );
@@ -249,7 +241,6 @@ describe('ghost · oauth 凭证声明校验', () => {
     if (ok.ok) {
       expect(ok.manifest.network?.secrets?.[0]?.oauth?.identity?.avatarPath).toBe('data.avatar_thumb');
     }
-    // 未声明 = 归一化后不带该字段(账号无头像,设置页回落首字圆片)。
     const plain = validateGhostManifest(
       oauthManifest({ oauth: { ...base, identity: { url: 'https://api.example.com/me', labelPath: 'email' } } }),
     );
@@ -305,7 +296,6 @@ describe('ghost · oauth 凭证声明校验', () => {
       ).toBeUndefined();
     }
 
-    // 这两个对照防止兼容调整误伤原本合法的显式端口与普通 OAuth。
     expect(
       validateGhostManifest(
         oauthManifest({ oauth: { ...base, tokenBroker: 'jira', redirectPort: 17872 } }),
@@ -321,7 +311,6 @@ describe('ghost · oauth 凭证声明校验', () => {
       clientId: 'builtin-client-id',
       redirectPort: 17872,
     };
-    // broker 模式典型组合:内置 clientId + 无 clientSecret + pkce:false。
     const ok = validateGhostManifest(
       oauthManifest({ oauth: { ...base, tokenBroker: 'jira', pkce: false } }),
     );
@@ -412,7 +401,6 @@ describe('ghost · oauth 凭证声明校验', () => {
     };
     const bounce = { path: '/slack-mcp/bounce', callbackPath: '/slack-mcp/callback' };
 
-    // 合法(全套声明)通过并归一化保留。
     const ok = validateGhostManifest(
       oauthManifest({ oauth: { ...base, tokenBroker: 'slack', redirectPort: 17872, brokerBounce: bounce } }),
     );
@@ -421,7 +409,6 @@ describe('ghost · oauth 凭证声明校验', () => {
       expect(ok.manifest.network?.secrets?.[0]?.oauth?.brokerBounce).toEqual(bounce);
     }
 
-    // 缺 tokenBroker / 缺 redirectPort → 拒(三者是一套约定)。
     expect(
       validateGhostManifest(
         oauthManifest({ oauth: { ...base, redirectPort: 17872, brokerBounce: bounce } }),
@@ -435,7 +422,6 @@ describe('ghost · oauth 凭证声明校验', () => {
       '缺 redirectPort 应拒',
     ).toBe(false);
 
-    // 路径形状:不以 / 开头、带 query、含 .. 段、超长、非字符串 → 拒(path 与 callbackPath 同规则)。
     for (const badPath of [
       'slack-mcp/bounce',
       '/bounce?x=1',
@@ -460,7 +446,6 @@ describe('ghost · oauth 凭证声明校验', () => {
         ).toBe(false);
       }
     }
-    // 非对象形态 → 拒。
     expect(
       validateGhostManifest(
         oauthManifest({ oauth: { ...base, tokenBroker: 'slack', redirectPort: 17872, brokerBounce: '/x' } }),
@@ -487,8 +472,6 @@ describe('ghost · oauth 凭证声明校验', () => {
     }
   });
 
-  // 设备码登录(RFC 8628):新字段只在声明时出现,且固定插在 tokenUrl 之后——市场能力上限
-  // 按归一化 JSON 逐字比较,字段位置变化会让同一清单被判超限;未声明时存量清单输出必须逐字不变。
   it('deviceAuthorizationUrl:合法通过并固定位置保留;未声明时归一化结果不变;越白名单 / 与 broker 同用 → 拒', () => {
     const base = {
       authorizeUrl: 'https://accounts.example.com/authorize',

@@ -23,14 +23,12 @@ import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelection
 type PluginHost = ReturnType<typeof createRuntimePluginHost>;
 type ReadProfiles = ReturnType<typeof createReadSessionRuntimeProfiles>;
 
-/** The task prompt installed at session creation, with the same check before each send. */
 export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles }: {
   maker: Pick<Maker, 'createSession' | 'getSession' | 'closeSession'>;
   ghostTaskSystemPrompt: PluginHost['ghostTaskSystemPrompt'];
   readSessionRuntimeProfiles: ReadProfiles;
 }) {
   const appliedTaskPrompts = new WeakMap<Awaited<ReturnType<typeof maker.createSession>>, string>();
-  // Task-selected static prompt fragments are supported only by the built-in engines.
   const readTaskPrompt = (sessionId: string, agentKind: EngineKind, agentDeviceId?: string | null) =>
     agentKind === 'acp'
       ? ''
@@ -90,9 +88,6 @@ export function createPrepareTaskRuntimePluginTurn({
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
-      // Local Claude Code sessions without an explicit providerId (coerced to 'xd' in readRoute)
-      // fall back to native CLI OAuth (direct Anthropic, bypassing the loopback proxy) when no
-      // gateway key is configured and a native Claude login serves the model.
       const profiles = await readSessionRuntimeProfiles(sessionId);
       const active = profiles?.pendingMutation?.profile ?? profiles?.effective;
       if (active && !active.providerId) {
@@ -132,7 +127,6 @@ export function createPrepareTaskRuntimePluginTurn({
   };
 }
 
-/** The callers are responsible for authorizing their own renderer and transport. */
 export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
   maker, assertCaller, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, assertReviewSettingsUnlocked,
   resolveGhostControlPointPlugin, writeRuntimePluginSettings, broadcastSessionPatched,
@@ -168,7 +162,6 @@ export function createRuntimePluginSettingsHandler<Owner, Caller = unknown>({
   };
 }
 
-/** Local trusted-renderer entry for the companion's independent payload permission. */
 export function createCompanionPayloadPluginHandler<Owner, Caller>({
   assertCaller, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, resolveGhostControlPointPlugin, capturePluginTarget,
 }: {
@@ -235,8 +228,6 @@ export function createRuntimePluginInputHooks({
   broadcastGhostMessageRewritten: typeof import('../cindy-brain/index.js').broadcastGhostMessageRewritten;
 }): Required<Pick<AgentInputCoordinatorDeps, InputHooks>> {
   return {
-    // 意识拦截钩(订阅槽①):派发/落库前问已装钩子意识;fail-open 由
-    // screenGhostUserMessage 内部收敛,快路径(无钩子意识)零开销。
     screenUserMessage: (sessionId, agentFacingText, item) => {
       const session = getStableSessionForTurnBoundary(sessionId);
       const model = resolveGhostUserHookModel(

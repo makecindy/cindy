@@ -1,21 +1,3 @@
-/**
- * RemoteProviderTopology —— Agent-Net「远程供应商」三栏拓扑视图。
- * ---------------------------------------------------------------------------
- * 展示本机活跃任务正在借用哪台远程供应商机器的模型（同账号电脑、本机供应商组、跨账号分享），
- * 以及流量经由直连还是哪台中转站（自建中转、官方中转、分享方自建中转）。
- * 只算本机自己的任务：经远程控制浏览到的、住在别的电脑上的任务跑的是那台电脑自己的模型，不在此列。
- *
- * 性能与零干扰红线：
- * - 只读本机内存与已热缓存（useCCSessions 活跃桶、
- *   useLocalProviderGroups 本机设置、useProviderShareReceived 单例、usePeerLinks 主进程快照），
- *   绝不发任何额外远端 RPC、网络探测帧或新定时器；
- * - 只有切换到「远程供应商」标签时才挂载 RemoteProviderTopologyPanel，停在默认「设备连接」
- *   标签时零订阅、零计算开销；
- * - 对端主机图标严格复用设备连接拓扑的 PlatformGlyph + .rcv2-tile（同账号电脑）与 ShareAvatar
- *   （跨账号分享，永不暴露分享者原始电脑名）；
- * - 流动虚线直接复用 TopologyFlowLayer（纯 Web Animations 合成线程），绝不做 SVG 动画。
- */
-
 import {
   Fragment,
   useCallback,
@@ -115,7 +97,6 @@ function transportBadge(transport: LinkTransport | null): string | null {
   return null;
 }
 
-/** 拓扑图上的协议小标签（Agent-Net 紫色 / Device Link 灰色），样式同设备连接页中转点下面那一行；协议未知时不画。 */
 const MIN_BRANCH_PROTOCOL_WIDTH = 90;
 
 function ProtocolTag({
@@ -144,10 +125,6 @@ function ProtocolTag({
   );
 }
 
-/**
- * 「连接方式」：数据实际走 Agent-Net 还是 Device Link，再加底层传输（如 Agent-Net · UDP、Device Link · WebRTC），
- * 与设备连接卡片同一种写法（2026-11-26 用户要求远程供应商也写出实际协议）。协议不知道时只写传输，都不知道时不显示。
- */
 function ProviderConnectionRow({
   protocol,
   transport,
@@ -211,11 +188,6 @@ function PopoverRow({
   );
 }
 
-/**
- * 与设备连接拓扑完全共用同一套对端主机图标：
- * - 同账号电脑：PlatformGlyph + .rcv2-tile（含绿/蓝/红状态描边、蓝光晕与右上角橙色忙碌圆点）
- * - 跨账号分享：ShareAvatar + 圆形 .rcv2-tile（遵守隐私边界，永不展示分享者电脑名）
- */
 function PeerHostTile({
   kind,
   avatarLabel,
@@ -274,7 +246,6 @@ function PeerHostTile({
   );
 }
 
-/** 弹出层内的任务跳转行：无多余“跳转”文案，悬停高亮，点击直接定位对应任务会话。 */
 function JumpableTaskList({
   tasks,
   onSelect,
@@ -327,7 +298,6 @@ function MachinePopoverBody({
 }: {
   ml: ProviderMachineLayout;
   relay: ProviderTopologyRelay | null;
-  /** 同账号电脑走直连时，备用中转就是本机主中转，用它的名字写「经「X」中转」。 */
   primaryRelayName?: string;
   onOpenTask: (task: ProviderTopologyTask) => void;
   onPathPreferenceChange?: (deviceId: string, preference: DeviceLinkPeerPathPreference) => Promise<boolean | void> | void;
@@ -350,7 +320,6 @@ function MachinePopoverBody({
     return t('settings.remoteControl.v2.providers.status.ready');
   }, [machine.busy, machine.errorReason, machine.online, t]);
 
-  // 与设备连接卡片同一种写法：「连接方式」只写底层传输，直连与中转的延迟放进「线路选择」区逐条列出。
   const activePath =
     machine.status === 'direct' || machine.status === 'relay' ? machine.status : null;
   const directRttMs = machine.directRttMs ?? (activePath === 'direct' ? machine.rttMs : null);
@@ -823,7 +792,6 @@ function IdleStandbyStrip({
 
 export interface RemoteProviderTopologyProps {
   model: ProviderTopologyModel;
-  /** 本机主中转的名字：直连中的同账号电脑在卡片里写备用线路「经「X」中转」。 */
   primaryRelayName?: string;
   onOpenTask: (task: ProviderTopologyTask) => void;
   onPathPreferenceChange?: (deviceId: string, preference: DeviceLinkPeerPathPreference) => Promise<boolean | void> | void;
@@ -924,7 +892,6 @@ export function RemoteProviderTopology({
         ) : (
           <div className="overflow-x-auto">
             <div style={{ width: layout.w, minWidth: layout.w }} className="mx-auto">
-              {/* 三栏标题 */}
               <div
                 className="mb-1 flex items-center justify-between text-11 text-[var(--text-tertiary)]"
                 style={{ paddingLeft: narrow ? 12 : 16, paddingRight: narrow ? 12 : 16 }}
@@ -940,9 +907,7 @@ export function RemoteProviderTopology({
                 </span>
               </div>
 
-              {/* 拓扑画布 */}
               <div className="relative select-none" style={{ width: layout.w, height: layout.h }}>
-                {/* 底层连线 SVG（零动画，纯静态几何） */}
                 <svg
                   width={layout.w}
                   height={layout.h}
@@ -995,10 +960,8 @@ export function RemoteProviderTopology({
                   )}
                 </svg>
 
-                {/* 流动蓝色虚线层（直接复用 TopologyFlowLayer，仅动 transform / opacity） */}
                 {flowLines.length > 0 ? <TopologyFlowLayer lines={flowLines} /> : null}
 
-                {/* 右栏：供应商组外框（先渲染，保证在机器卡片下方） */}
                 {layout.groups.map((gl) => {
                   const onlineIdle = gl.block.idleMembers.filter((m) => m.online && !m.paused).length;
                   const offlineIdle = gl.block.idleMembers.length - onlineIdle;
@@ -1067,7 +1030,6 @@ export function RemoteProviderTopology({
                   );
                 })}
 
-                {/* 左栏：单任务卡片（1–2 个任务）或自适应任务束卡片（≥ 3 个任务） */}
                 {layout.machines.map((ml) => {
                   const dimmed = isMachineDimmed(ml);
                   const isLive = Boolean(ml.flow);
@@ -1222,14 +1184,11 @@ export function RemoteProviderTopology({
                   );
                 })}
 
-                {/* 中栏：直连徽章、中转站节点、中转分支延迟标签 */}
                 {layout.machines.map((ml) => {
                   const dimmed = isMachineDimmed(ml);
                   const isLive = Boolean(ml.flow);
                   const isError = ml.machine.status === 'error';
                   const rtt = rttText(ml.machine.rttMs, t);
-                  // 数据实际走 Agent-Net 还是 Device Link：直连写在线路标签下面；经中转的写在中转站下面，
-                  // 只有同一台中转上混用两种协议时才在各条分支上各写各的（2026-11-26 用户要求）。
                   const protocolTag = (x: number, top: number, maxWidth?: number) => (
                     <ProtocolTag protocol={ml.machine.protocol} x={x} top={top} maxWidth={maxWidth} dimmed={dimmed} />
                   );
@@ -1360,7 +1319,6 @@ export function RemoteProviderTopology({
                   );
                 })}
 
-                {/* 右栏：远程供应商机器卡片 */}
                 {layout.machines.map((ml) => {
                   const machineKey = `machine:${ml.machine.id}`;
                   const protocolOnCard = ml.machine.relayId && mixedRelayIds.has(ml.machine.relayId) &&
@@ -1541,10 +1499,6 @@ export interface RemoteProviderTopologyPanelProps {
   onRemoteDesktop?: (deviceId: string, name: string) => void;
 }
 
-/**
- * 惰性挂载的「远程供应商」面板：仅在用户切到该标签时订阅本机已有内存与缓存，
- * 零远端请求、零额外定时器、零 Agent-Net 数据通路负担。
- */
 export function RemoteProviderTopologyPanel({
   devices,
   peerLinks,
@@ -1558,15 +1512,12 @@ export function RemoteProviderTopologyPanel({
 }: RemoteProviderTopologyPanelProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  // 只看本机自己的任务：住在别的电脑上的任务跑的是那台电脑自己的模型，不是本机在用远程供应商。
   const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
   const runningStatusMap = useSyncExternalStore(
     makerChatStore.subscribeAll,
     makerChatStore.getRunningSnapshot,
     makerChatStore.getRunningSnapshot,
   );
-  // 与侧栏统一本机运行态口径：除了 makerChatStore 主 turn，还要并入后台活动（含插件引擎未闭合
-  // 工具调用与子代理）、后台命令、刚发送启动态，以及主进程 Agent Island 实时活动态（重载兜底）。
   const backgroundModelActivityIds = useBackgroundActivitySessionIds();
   const backgroundCommandWorkIds = useBackgroundCommandWorkSessionIds();
   const islandActivityMap = useAgentIslandActivityMap();

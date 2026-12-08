@@ -11,13 +11,6 @@ import { ResizableComposerInputRow } from './ResizableComposerInputRow';
 import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT } from './MobileComposerInputRow';
 import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { TextInputInstance } from 'react-native';
-/**
- * 群聊输入框（对照桌面 BotGroupComposer.tsx，docs/product-rules/bot-group-chat.md §4.1 / §7.2 / §8）。
- *
- * 输入 `@` 在输入框上方弹出伙伴和成员两组点名候选。发送时以正文重新解析点名
- * （与桌面同一套规则，见 @cindy/maker-shared/botGroupMentions），clientId 作为幂等键：同一段
- * 文字、点名目标和附件未变时重试沿用同一个 clientId。支持附件时，「+」打开附件面板。
- */
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
@@ -68,7 +61,6 @@ import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachmen
 
 const CONTROL_SIZE = 34;
 const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
-/** Five candidate rows stay visible above the keyboard; the rest scroll. */
 const PICKER_VISIBLE_ROWS = 5;
 
 export interface BotGroupSendInput {
@@ -76,7 +68,6 @@ export interface BotGroupSendInput {
   mentions: BotGroupMention;
   clientId: string;
   division: boolean;
-  /** Uploaded attachments, in the same shape the task composer sends; empty when none. */
   attachments: RemoteSerializedAttachment[];
   alsoSendToMain?: true;
 }
@@ -97,9 +88,6 @@ export interface BotGroupComposerHandle {
 
 function focusFromTimeline(input: TextInputInstance | null) {
   if (!input) return;
-  // Android can keep the input focused after Back hides the keyboard.
-  // Avoid blurring on iOS: resigning first responder commits active IME composition
-  // and drops the pending controlled value update until a second long press.
   if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
   input.focus();
 }
@@ -123,16 +111,12 @@ export function BotGroupComposer({
   canStop?: boolean;
   stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
-  /** The active server/computer path takes attachments on send. */
   attachmentsSupported: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
   placeholder?: string;
-  /** The message being replied to; part of the send intent. */
   quoteMessageId?: string;
-  /** Mailbox destination key for OS shares routed into this group chat. */
   incomingShareDestination?: string;
-  /** Rejects with the host's error; the draft comes back and the attachments stay. */
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
 }) {
@@ -167,7 +151,6 @@ export function BotGroupComposer({
     upload: uploadAttachment,
     onPicked: () => { setSheetOpen(false); focusInput(); },
   });
-  // Photos picked with their selection circles wait in the sheet until its bottom button adds them.
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
     getRemainingSlots: tray.getRemainingSlots,
@@ -176,8 +159,6 @@ export function BotGroupComposer({
   });
   const pendingImagePreview = useComposerPendingImagePreview(tray);
   const attachmentsEnabled = attachmentsSupported && online;
-  // Paste handlers stay mounted for the whole screen (the input would remount otherwise); they
-  // check support when an image actually arrives.
   const pasteAllowedRef = useRef(attachmentsSupported);
   pasteAllowedRef.current = attachmentsSupported;
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
@@ -207,7 +188,6 @@ export function BotGroupComposer({
   const tooLong = trimmed.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = activeMembers.length > 0;
   const hasAttachments = tray.count > 0;
-  // Attachments picked while the computer said yes stay unsendable if it later says no.
   const canSend = online && (trimmed.length > 0 || hasAttachments) && !tooLong && hasMembers
     && (attachmentsSupported || !hasAttachments);
   const showStop = canStop && running && trimmed.length === 0 && !hasAttachments;
@@ -302,7 +282,6 @@ export function BotGroupComposer({
       if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
       onParticipate?.();
       const current = textRef.current;
-      // A timeline gesture keeps the whole draft, including any selected text.
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
       insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
       focusFromTimeline(inputRef.current);
@@ -314,7 +293,6 @@ export function BotGroupComposer({
     const draft = text;
     const draftText = trimmed;
     const draftTracked = tracked;
-    // One @ names one member: a typed name several members share stays in the draft to be picked.
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
       members: mentionMembers,
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
@@ -325,11 +303,9 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    // 点击发送后先收起软键盘，不等附件上传或发送返回；仍有待上传附件时托盘保持可见，键盘不再遮挡。
     inputRef.current?.blur();
     setFocused(false);
     Keyboard.dismiss();
-    // Clear at once like any chat; a failed send puts the draft back if nothing new was typed.
     updateText('');
     setCaret(0);
     setTracked([]);
@@ -337,13 +313,9 @@ export function BotGroupComposer({
       if (textRef.current) return;
       updateText(draft);
       setTracked(draftTracked);
-      // The tag comes back only with its own draft, never onto newly typed text.
     };
     let release: (() => void) | null = null;
     try {
-      // A photo picked a moment ago may still be uploading; it goes with this message. A failed
-      // upload stays in the tray with 重试 and nothing is sent. Leaving meanwhile asks first;
-      // once the chat is gone the upload is dropped, so nothing is sent either.
       setWaitingUploads(true);
       const { failedCount, abandoned } = await tray.waitForPendingUploads();
       const discarded = abandoned || await waitForLeaveDecision();
@@ -360,7 +332,6 @@ export function BotGroupComposer({
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
-      // Targets and attachments are part of the same send intent.
       const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attachmentIds, mentions, quoteMessageId);
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
@@ -369,7 +340,6 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      // 发出后再次兜底收起输入框与软键盘(与下拉收起同口径),把屏幕让给群聊;等待期间又打了字就不打断。
       if (!textRef.current) {
         inputRef.current?.blur();
         setFocused(false);
@@ -389,7 +359,7 @@ export function BotGroupComposer({
     if (stopPending || stoppingRef.current) return;
     stoppingRef.current = true;
     setStopping(true);
-    try { await onStop(); } catch { /* the screen reports the failure */ } finally {
+    try { await onStop(); } catch { } finally {
       stoppingRef.current = false;
       setStopping(false);
     }
@@ -440,7 +410,6 @@ export function BotGroupComposer({
   return <View style={styles.wrap} testID="botGroup.composer">
     {pickerOpen && query ? <View style={styles.picker} accessibilityLabel={t('groupChat.mention.label')} testID="botGroup.mentionPicker">
       <ScrollView keyboardShouldPersistTaps="always" style={styles.pickerScroll}>
-        {/* Stagger only the opening viewport so lower rows are ready when scrolled into view. */}
         {options.map((option, index) => {
           const hint = option.kind === 'member' ? option.badge : option.kind;
           const hintText = hint ? t(mentionHintKeys[hint]) : undefined;
@@ -474,7 +443,6 @@ export function BotGroupComposer({
       pullThrough={pullThrough}
       grabberTestID="botGroup.composerResizeGrabber"
       collapsedHeight={composerGeometry.pillHeight}
-      // Text longer than the folded pill reads from its first non-blank line; same overflow rule the resize uses.
       collapsedOverflowText={!cardActive && contentHeight > resize.visibleContentHeight + 1 ? text.trimStart() || undefined : undefined}
       onCollapsedPress={pill.onCollapsedPress}
       expandToken={pill.expandToken}
@@ -544,7 +512,6 @@ export function BotGroupComposer({
       title={moreLabel}
       keyboardAvoidingBehavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       error={tray.error}
-      // If attachment access goes away while open, keep only supported group actions.
       media={mediaLibraryEnabled && attachmentsEnabled ? <RecentPhotosStrip busyAssetIds={tray.busyAssetIds}
         enabled={sheetOpen} onToggleAsset={tray.toggleMediaAsset} selectedAssetIds={tray.selectedAssetIds}
         selection={mediaSelection} testID="botGroup.contextSheetPhotos" /> : null}
@@ -575,7 +542,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicOption: { flexDirection: 'row', flexShrink: 1, minWidth: 0, alignItems: 'center', gap: spacing.sm, minHeight: 44 },
   topicOptionText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
   wrap: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing.sm },
-  // The badge brings its own trailing margin (shared with the task composer).
   leading: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   control: { width: CONTROL_SIZE, height: CONTROL_SIZE, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth },

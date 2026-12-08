@@ -12,9 +12,6 @@ import expo.modules.kotlin.Promise
 class CindyHtmlPreviewModule : Module() {
   private val servers = mutableMapOf<String, HtmlSnapshotServer>()
   private val appServers = mutableMapOf<String, HtmlSnapshotServer>()
-  // A retiring WebView can still be detaching after JS stops its HTTP server.
-  // Never assign its origin to another App in this process. Across process
-  // restarts the trusted storage bootstrap clears that origin before App HTML.
   private companion object {
     val issuedAppOrigins = mutableSetOf<String>()
   }
@@ -63,8 +60,6 @@ class CindyHtmlPreviewModule : Module() {
         handler.post {
           try {
             synchronized(servers) { require(appServers[token] === created) }
-            // Storage is cleared by the trusted bootstrap, which can await
-            // completion. WebStorage.deleteOrigin has no completion callback.
             promise.resolve(url)
           } catch (error: Exception) { reject(error) }
         }

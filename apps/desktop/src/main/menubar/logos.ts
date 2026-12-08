@@ -1,11 +1,3 @@
-/**
- * Monochrome logos for the menu bar panel, as standalone SVG documents.
- *
- * The helper loads them with NSImage and draws them as template images, so every shape is
- * black and the panel tints it for Light and Dark. Unknown providers get a lettered tile
- * instead of a borrowed brand.
- */
-
 import { ANTIGRAVITY_MARK_PATH, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   PROVIDER_LOGO_PATHS,
@@ -23,7 +15,6 @@ import {
 } from '../../shared/brandMarkPaths.js';
 import type { MenubarFamily, MenubarHarness } from './snapshot.js';
 
-/** Sentinel the helper resolves to the built-in Cindy mark, so the long path crosses once. */
 export const MENUBAR_CINDY_LOGO = 'cindy:mark';
 
 const svg = (body: string): string =>
@@ -32,7 +23,6 @@ const svg = (body: string): string =>
 const filled = (d: string, evenOdd = false): string =>
   svg(`<path fill="#000"${evenOdd ? ' fill-rule="evenodd"' : ''} d="${d}"/>`);
 
-// Silhouette of makecindy/cindy-antigravity-plugin's icon.png (blob 99877890).
 export const ANTIGRAVITY_LOGO = filled(ANTIGRAVITY_MARK_PATH);
 
 const BRAND_SVG: Partial<Record<ProviderLogoKind, string>> = {
@@ -44,7 +34,6 @@ function escapeXml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-/** Rounded tile with the first letter of the name, for providers without an official mark. */
 export function monogramLogo(name: string): string {
   const letter = escapeXml([...name.trim()][0]?.toUpperCase() ?? '?');
   return svg(
@@ -66,7 +55,6 @@ export function providerLogo(providerId: string, name: string, routing?: Provide
   return logoForKind(resolveProviderLogoKind(providerId, routing), name);
 }
 
-/** Subscription logos follow the model maker: Anthropic for Claude, OpenAI for Codex, xAI for Grok. */
 export function familyLogo(family: MenubarFamily): string {
   if (family === 'shared') return MENUBAR_CINDY_LOGO;
   if (family === 'claude') return logoForKind('anthropic', 'Claude');
@@ -82,9 +70,6 @@ export function familyLogo(family: MenubarFamily): string {
   return logoForKind('xai', 'Grok');
 }
 
-/**
- * Smart-routing mark shared with the model picker and Settings (`ModelGroupIcon` / Lucide `Sparkles`).
- */
 export const MENUBAR_ROUTE_LOGO = svg(
   '<g fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
     + '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>'
@@ -93,7 +78,6 @@ export const MENUBAR_ROUTE_LOGO = svg(
     + '</g>',
 );
 
-/** Agent identity marks for task rows and the usage chart legend. */
 export const MENUBAR_HARNESS_LOGOS: Record<MenubarHarness, string> = {
   acp: MENUBAR_CINDY_LOGO,
   'claude-code': filled(CLAUDE_CODE_MARK_PATH, true),

@@ -1,6 +1,3 @@
-/**
- * 供应商组设置的 IPC 业务体：入参校验，以及「新加入的电脑必须是这台电脑已经能用的同一个供应商」。
- */
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
@@ -30,7 +27,6 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/index.js', () => ({ broadcast: vi.fn(), getSelfDeviceId: vi.fn(() => 'self'), remoteInvoke: vi.fn(), remoteBackgroundInvoke: vi.fn() }));
-// 同账号管理的转发另有 managementClient.test.ts；IPC 回归只替换转发，不拉进分享运行时。
 vi.mock('../managementClient.js', () => ({ invokeProviderManagement: vi.fn() }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   captureProviderShareGroupRecovery: vi.fn<() => (ids: readonly string[]) => Promise<void>>(() => async () => {}),
@@ -40,7 +36,7 @@ vi.mock('../../device-link/providerShareRuntime.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
-import type { ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
+import type { LocalProviderKeyChecks, ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
 import type { ProviderManagementRequest, ProviderShareManagementCommand } from '../../../shared/providerManagement';
 import {
   executeProviderGroupCommand,
@@ -58,7 +54,7 @@ import { getProviderGroupDirectory, getProviderGroupRouter } from '../runtime';
 import { invokeProviderManagement } from '../managementClient';
 import { captureProviderShareGroupRecovery } from '../../device-link/providerShareGuest';
 import { pruneProviderGroupBindings } from '../bindings.desktop';
-import { readProviderGroup, writeProviderGroup } from '../store';
+import { listProviderGroups, readProviderGroup, writeProviderGroup } from '../store';
 import { broadcast } from '../../device-link/index';
 import { setBroadcastTapListener } from '../../device-link/broadcast-tap';
 import { createProviderGroupDirectory } from '../directory';
@@ -82,8 +78,6 @@ const SHARED = {
   ...MINI, key: 'share:s1:anthropic', kind: 'share' as const, agentDeviceId: 'share:s1', providerId: 'anthropic',
 };
 
-// Unit through the local command handler. Existing fixtures only add remote
-// computers. A model refusal must never commit a scheduling connection.
 it('admits distinct OpenAI connections from either anchor and probes only API keys', async () => {
   const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
   const subscription = (id: string) => ({ id, name: id, source: 'builtin', auth: { method: 'oauth' },
@@ -149,7 +143,6 @@ it('admits distinct OpenAI connections from either anchor and probes only API ke
     await expect(allocate({ order: [accountId, providerId] })).resolves.toMatchObject({
       localAccountSettings: { order: [accountId, providerId] },
     });
-    // 与智能路由同一套选法(旧的四种名字读取时换算，见 shared/routeStrategy.ts)。
     await expect(allocate({ strategy: 'weighted' })).resolves.toMatchObject({ strategy: 'weighted' });
     await expect(allocate({ accountId: 'unrelated', weight: 10 })).rejects.toThrow('PRECONDITION_FAILED');
     expect(d.writeGroup).toHaveBeenCalledWith(providerId, expect.anything(), snapshot);
@@ -160,9 +153,6 @@ it('admits distinct OpenAI connections from either anchor and probes only API ke
   expect(probe.mock.calls).toEqual([['work-key'], ['work-key'], ['lab-key']]);
 });
 
-// Unit: actual account-merge handler, both the former flat group writer and the
-// canonical membership writer. A billing refusal describes health, not ownership;
-// ordinary probe failures still reject and a stale observation must not attach a key.
 function billingMergeFixture(canonical: boolean, keyIsSource: boolean) {
   const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
   const key = { id: 'billing-key', name: 'Key', source: 'user', auth: { method: 'apiKey' }, agents: ['codex'],
@@ -266,7 +256,6 @@ function deps(candidates: ProviderGroupCandidate[], existing: ProviderGroupConfi
 }
 
 describe('parseProviderGroupCommand', () => {
-  // Unit/protocol, §6.2：独立偏好动作不能走一次换号决定，坏布尔值不得触发写入。
   it('validates and saves an explicit per-task balancing preference', async () => {
     const d = deps([]);
     d.rebalancePreference = vi.fn(async () => true);
@@ -278,7 +267,6 @@ describe('parseProviderGroupCommand', () => {
     expect(() => parseProviderGroupCommand({ ...request, enabled: 'false' })).toThrow('enabled must be boolean');
     expect(() => parseProviderGroupCommand({ ...request, sessionId: '../s1' })).toThrow();
   });
-  // Unit: the real command boundary must preserve the confirmed message ID instead of a session-wide decision.
   it('passes a confirmed message id through parsing and execution', async () => {
     const d = deps([]);
     d.rebalanceDecision = vi.fn(async () => true);
@@ -336,6 +324,21 @@ describe('parseProviderGroupCommand', () => {
 });
 
 describe('executeProviderGroupCommand reads', () => {
+  it('includes local connection holds only on the opted-in Settings list', async () => {
+    const health = await import('../localOpenAiAccounts');
+    const checks: LocalProviderKeyChecks[] = [{ providerId: 'fixture-key', checks: [{ agent: 'codex', hold: 'AUTH_INVALID' }] }];
+    const read = vi.spyOn(health, 'localOpenAiKeyChecks').mockReturnValue(checks);
+    onTestFinished(() => read.mockRestore());
+    vi.mocked(listProviderGroups).mockReturnValue({});
+    registerProviderGroupIpc();
+    const listener = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
+    const event = {} as IpcMainInvokeEvent;
+    expect(await listener(event, { action: 'list' })).toEqual({});
+    expect(read).not.toHaveBeenCalled();
+    expect(await listener(event, { action: 'list', includeKeyChecks: true })).toEqual({ groups: {}, keyChecks: checks });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it('lists local groups without touching the network and forwards remote views', async () => {
     const d = deps([]);
     const listGroups = vi.fn(() => ({ anthropic: { strategy: 'expiring', autoSwitch: true, members: [] } }));
@@ -371,12 +374,10 @@ describe('executeProviderGroupCommand reads', () => {
         status('device:vm:anthropic', 'cooling'),
       ],
     };
-    // 这台电脑读不到 mini 的目录(连不上)。
     const readDeviceCatalog = vi.fn(async (agentDeviceId: string): Promise<never[]> => {
       throw new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device ' + agentDeviceId + ' is unresponsive (circuit open)');
     });
     const marked = await markMembersUnreachableHere(view, { readDeviceCatalog }, 'self');
-    // 只核对组所在电脑看着能用、由这台直连的「我的其他电脑」：组所在电脑自己、本机这台、冷却中的都不读。
     expect(readDeviceCatalog.mock.calls.map(([id]) => id)).toEqual(['mini']);
     expect(marked.members.map((m) => [m.key, m.unreachableHere === true])).toEqual([
       ['local', false],
@@ -384,7 +385,6 @@ describe('executeProviderGroupCommand reads', () => {
       ['device:self:anthropic', false],
       ['device:vm:anthropic', false],
     ]);
-    // 其余字段照组所在电脑的回包。
     expect(marked.members[1]).toMatchObject({ state: 'available', running: 2 });
   });
 
@@ -397,7 +397,6 @@ describe('executeProviderGroupCommand reads', () => {
     };
     const reachable = vi.fn(async () => []);
     expect(await markMembersUnreachableHere(view, { readDeviceCatalog: reachable }, 'self')).toBe(view);
-    // 还不知道本机是哪台(没登录)：不判断。
     const unused = vi.fn(async () => []);
     expect(await markMembersUnreachableHere(view, { readDeviceCatalog: unused }, null)).toBe(view);
     expect(unused).not.toHaveBeenCalled();
@@ -409,7 +408,6 @@ describe('executeProviderGroupCommand reads', () => {
       providerId: 'anthropic', config,
       members: [{ key: SHARED.key, kind: SHARED.kind, label: 'Kai', state, running: 4, limit: 4, weight: 1, paused: false }],
     };
-    // 分享按账号收到，跨区连接却按电脑启用：组所在电脑能用，不代表查看电脑也能直连。
     const readDeviceCatalog = vi.fn(async () => { throw new Error('[REMOTE_AGENT_SHARE_REMOVED] share not found'); });
     const result = await markMembersUnreachableHere(view, { readDeviceCatalog }, 'self');
     expect(readDeviceCatalog).toHaveBeenCalledExactlyOnceWith('share:s1');
@@ -426,7 +424,6 @@ describe('executeProviderGroupCommand reads', () => {
         config,
         members: [{ key: member.key, kind: member.kind, label: 'member', state: 'available' as const, running: 0, limit: 4, weight: 1, paused: false }],
       };
-      // 读目录一直没有结果(还没超时、熔断也还没打开)。
       const slow = vi.fn(() => new Promise<never[]>(() => undefined));
       const pending = markMembersUnreachableHere(view, { readDeviceCatalog: slow }, 'self');
       await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_REACHABILITY_CHECK_TIMEOUT_MS);
@@ -456,7 +453,6 @@ describe('provider group IPC remote management', () => {
     { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } },
     { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', config, expectedConfig: config } },
   ];
-  // 走真正注册的 IPC listener，确保进入管理页的路径也使用查看端可达性投影。
   function invokeRemoteCommand(
     d: ProviderGroupCommandDeps,
     remoteManage: (deviceId: string, request: ProviderManagementRequest) => Promise<unknown>,
@@ -517,8 +513,6 @@ describe('provider group IPC remote management', () => {
     expect(sharedView.members[0]).not.toHaveProperty('unreachableHere');
   });
 
-  // Regression 2026-10-26, unit: the settings page uses remote-manage instead of
-  // remote-view. One authorized shared member missing locally used to appear unreachable.
   it.each(groupRequests)('restores a missing shared member before probing the remote $command.action view', async (request) => {
     const d = deps([]);
     const sharedView = {
@@ -578,8 +572,6 @@ describe('provider group IPC remote management', () => {
 });
 
 describe('executeProviderGroupCommand save', () => {
-  // Unit regression (provider-groups.md §3): save rechecks the real candidate directory.
-  // Existing save tests supplied already-accepted candidates and missed the independent-ID filter.
   it('accepts independently adding both subscription connections from the same computer', async () => {
     const accounts = ['openai-sub-12345678', 'openai-sub-abcdef01'].map((id, index): ProviderView => ({
       id, name: `Codex ${index}`, source: 'builtin', connected: true, subscriptionAccountPool: 'openai', auth: { method: 'oauth' },
@@ -684,7 +676,6 @@ describe('executeProviderGroupCommand save', () => {
   it('passes the editing snapshot through candidate validation to the atomic writer', async () => {
     const initial: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
     const d = deps([{ key: MINI.key, kind: 'device', agentDeviceId: 'mini', providerId: MINI.providerId, label: 'Mac mini', providerName: 'Claude' }], initial);
-    // 目录读取期间另一个编辑已落盘；最终写入处检查，而不是只在开始时检查。
     d.writeGroup.mockRejectedValueOnce(new Error('[PROVIDER_GROUP_CHANGED] changed while reading candidates'));
     await expect(executeProviderGroupCommand(d, {
       action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial,
@@ -715,7 +706,6 @@ describe('executeProviderGroupCommand save', () => {
     await executeProviderGroupCommand(d, {
       action: 'save',
       providerId: 'anthropic',
-      // 渲染端带来的账号名只是快照，以目录为准。
       config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, { ...MINI, providerName: 'Stale name' }] },
     });
     const written = d.writeGroup.mock.calls[0][1] as ProviderGroupConfig;
@@ -734,7 +724,6 @@ describe('executeProviderGroupCommand save', () => {
       config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, { ...SHARED, hostDeviceId: 'forged' }] },
     });
     expect((d.writeGroup.mock.calls[0][1] as ProviderGroupConfig).members[1].hostDeviceId).toBe('kai-pc');
-    // 设置页即使带着伪造的快照保存(例如只改了暂停)，也以目录里的值为准。
     await executeProviderGroupCommand(d, {
       action: 'save',
       providerId: 'anthropic',
@@ -855,8 +844,6 @@ describe('provider management receiver account boundary', () => {
     expect(reply.result).toEqual({ providerId: 'anthropic', config, members: [] });
   });
 
-  // 同账号管理：新增备注与转分享决定共用用户操作入口，受邀者读取仍不在此范围。
-  // PR #7772 的分区摘要同样只允许用户读取；复用真实管理 parser，防止新查询在远程被拒。
   it.each([
     { action: 'shared-provider-ids' },
     { action: 'reshare-decide', id: 'rs-pending', decision: 'approve' },
@@ -892,7 +879,6 @@ describe('provider management receiver account boundary', () => {
     expect(persist).not.toHaveBeenCalled();
   });
 
-  // 「用量」块的按天明细(provider-groups.md §7)：只读的分享者查询，和 own-usage 一样经管理通道转交。
   it('accepts the daily usage query as an owner operation', () => {
     const command = { action: 'usage-history', providerId: 'anthropic' } as const;
     vi.mocked(parseProviderShareCommand).mockReturnValueOnce(command);
@@ -924,10 +910,6 @@ describe('provider management receiver account boundary', () => {
   });
 });
 
-// Unit/regression, docs/cloud-instances.md「维护」：同账号电脑经 DeviceLink、云服务网页经中转，都由
-// handleProviderManagementRequest 执行供应商组与分享管理。云实例上，改动从接下到落定都计入维护在途，
-// 维护开始后以可重试的 CLOUD_MAINTENANCE_RETRY 拒绝且不执行；读取照常回答、不计入。修复前只有网页
-// 这条入口计入，另一台电脑经 DeviceLink 保存的组可能在封存之后才写完，进不了升级前的备份。
 describe('provider management on a cloud instance under maintenance', () => {
   const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
   const save = {
@@ -994,14 +976,6 @@ describe('provider management on a cloud instance under maintenance', () => {
   });
 });
 
-/*
- * 4G-6a 表征：组命令的业务体从 ipc.ts 搬到零 Electron 的 ipcCore.ts 之前，这几个动作没有测试。
- * - 生产入口：executeProviderGroupCommand（桌面 ipcMain handler 与 6b 起的 Host 绑定共用）。
- * - 依据：batch4g6-plan.md §7，搬移前后行为必须一致；同一份用例在搬移前的 main 上同样通过。
- * - 最小失败输入：额度刷新不再只回 id/identity/usage，或对未纳入的账号也刷新；移出账号时不按旧值守卫写、
- *   不修剪绑定、不发变更；测试连接对未纳入的账号也发探测；换号建议不按任务转交。
- * - tier：单元，进程内替身，不联网、不写资料。
- */
 describe('provider group account and rebalance actions (characterization)', () => {
   const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
   const subscription = (id: string) => ({ id, name: id, source: 'builtin', auth: { method: 'oauth' },
@@ -1073,13 +1047,6 @@ describe('provider group account and rebalance actions (characterization)', () =
   });
 });
 
-/*
- * 4G-6a 新增端口 allowsRepairWrites：读动作顺带的落盘（get 核对转分享、account-detail 迁移旧版账号组）
- * 可以关掉，6b 的 Host 在桌面接管资料期间据此做到读路径零写。
- * - 生产入口：executeProviderGroupCommand；桌面不传这个端口，行为不变（下面第一个分支）。
- * - 最小失败输入：端口返回 false 时仍调 refreshIfStale 或 migrateLocalAccounts，或不传时不再调用。
- * - tier：单元，进程内替身。
- */
 describe('read actions skip their repair writes when the caller does not allow them', () => {
   it('get still projects the reshare summary but only checks it again when repairs are allowed', async () => {
     const reshare = { summary: vi.fn(() => ({ approved: 1, pending: 0, rejected: 0 }) as never), refreshIfStale: vi.fn() };

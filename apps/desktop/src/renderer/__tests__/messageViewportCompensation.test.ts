@@ -64,10 +64,6 @@ describe('measured message height compensation', () => {
   });
 });
 
-// #7425: a cross-origin iframe chains scroll without a parent wheel event.
-// Existing compensation tests do not distinguish this input from layout settle.
-// Unit tier models measured DOM geometry; the Electron probe exercises the real
-// MessageStream and native iframe wheel chaining, including the old failure.
 describe('restored reading position handoff', () => {
   function setup() {
     const state = { top: 200, height: 4000, width: 800, viewport: 600,
@@ -98,7 +94,7 @@ describe('restored reading position handoff', () => {
     { height: 4200 },
     { width: 700 },
     { viewport: 500 },
-    { anchorTop: 340 }, // Equal total height can still hide displacement above the anchor.
+    { anchorTop: 340 },
     { anchorHeight: 350 },
     { connected: false },
   ])('keeps restoring after a layout/anchor change: %j', (change) => {
@@ -114,12 +110,6 @@ describe('restored reading position handoff', () => {
   });
 });
 
-// Review (#7548): the predicate tests above pass even if MessageStream ignores them. Run the
-// production handleScroll callback (extracted and executed, as in focusScrollWindow.test.ts)
-// with the real takeover predicate and auto-follow rules: after a settled restoration, a
-// layout-stable chained scroll must leave restoration, keep the new position instead of
-// snapping back, save it, and resume following once it reaches the bottom. Removing the
-// takeover branch from handleScroll makes the first case fail (applyRestore runs instead).
 describe('restored reading position handoff through MessageStream.handleScroll', () => {
   const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
     resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
@@ -152,7 +142,6 @@ describe('restored reading position handoff through MessageStream.handleScroll',
       contains: (node: HTMLElement) => node === anchor,
     } as unknown as HTMLElement;
     const bindings = {
-      // Production decisions under test.
       isRestoredScrollTakeover,
       resolveNearBottomOnScroll: autoFollow.resolveNearBottomOnScroll,
       resolveEffectiveNearBottom: autoFollow.resolveEffectiveNearBottom,
@@ -161,7 +150,6 @@ describe('restored reading position handoff through MessageStream.handleScroll',
       shouldBumpSendFollowCancelOnScroll: autoFollow.shouldBumpSendFollowCancelOnScroll,
       TOP_HISTORY_TRIGGER_PX, SCROLL_DIRECTION_DEAD_ZONE_PX: 1,
       RENDER_WINDOW_GROWTH_ITEMS: 80, NO_UNREAD_KEYS: new Set<string>(),
-      // A restoration that has settled at scrollTop 200 with a measured anchor.
       scrollRef: { current: el },
       contentRef: { current: null },
       restoringRef: { current: true },
@@ -180,7 +168,6 @@ describe('restored reading position handoff through MessageStream.handleScroll',
       chipJumpGenerationRef: { current: null },
       chipJumpInProgressRef: { current: false },
       saveScrollSnapshot: vi.fn(), clearChipJumpSuppression: vi.fn(),
-      // CI 41649027355: handleScroll now delegates jump visibility to this hook.
       setIsNearBottom: vi.fn(), setUnreadKeys: vi.fn(), updateJumpDown: vi.fn(),
       setFirstVisibleItemKey: vi.fn(), setAnchoredForwardItems: vi.fn(),
       unpinAutoFollowForUserUpIntent: vi.fn(), bumpSendFollowCancelGeneration: vi.fn(),
@@ -195,19 +182,17 @@ describe('restored reading position handoff through MessageStream.handleScroll',
 
   it('hands a layout-stable chained scroll to the normal path and follows again at the bottom', () => {
     const { state, bindings, scroll } = fixture();
-    state.top = 600; // +400 from an iframe's chained wheel; no layout change
+    state.top = 600;
     scroll();
     expect(bindings.applyRestoreRef.current).not.toHaveBeenCalled();
     expect(bindings.restoringRef.current).toBe(false);
     expect(bindings.clearChipJumpSuppression).toHaveBeenCalledOnce();
     expect(bindings.saveScrollSnapshot).toHaveBeenCalled();
     expect(bindings.isNearBottomRef.current).toBe(false);
-    state.top = 3400; // keep scrolling down to the end of the conversation
+    state.top = 3400;
     scroll();
     expect(bindings.isNearBottomRef.current).toBe(true);
     expect(bindings.setIsNearBottom).toHaveBeenLastCalledWith(true);
-    // #8548: handleScroll feeds every non-restore scroll into the jump-down
-    // visibility hook; both scrolls above take that path (delta 400 / 2800).
     expect(bindings.updateJumpDown).toHaveBeenCalledTimes(2);
     expect(bindings.updateJumpDown).toHaveBeenLastCalledWith(2800, true);
   });

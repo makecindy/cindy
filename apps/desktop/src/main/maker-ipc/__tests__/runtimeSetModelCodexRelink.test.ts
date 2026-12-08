@@ -46,7 +46,6 @@ function rememberSession(sessionId: string): string {
   return sessionId;
 }
 
-// Exercise both credential directions with the actual discounted and subscription IDs.
 const routeCases = ['codex/gpt-5.6-sol', 'codex/gpt-5.6-luna'].flatMap((discounted) => [
   {
     sourceProvider: 'xd',
@@ -93,8 +92,6 @@ describe('Codex writer decision freshness', () => {
     expect(relink).toHaveBeenCalledTimes(state === 'moved' ? 1 : 0);
   });
 
-  // 换源时不再先 fork 旧线程：fork 要向旧账号申请授权，而旧账号正是用户离开的那个
-  // （2026-11-25 实报：换源被旧登录挡住）。交接交给发送前的 rebuild 完成。
   it('hands the thread over instead of forking it into the source the user just left', async () => {
     const sessionId = rememberSession('user-source-switch-handoff');
     setSessionProvider(sessionId, 'cprov-source');
@@ -114,7 +111,6 @@ describe('Codex writer decision freshness', () => {
     expect(getSessionProvider(sessionId)).toBe('cprov-target');
   });
 
-  // 冷会话（没有 live handle）换源也要落路由：不能因为跳过线程迁移就连来源一起丢掉。
   it('publishes the picked source for a cold task without forking its thread', async () => {
     const sessionId = rememberSession('user-source-switch-cold');
     setSessionProvider(sessionId, 'cprov-source');
@@ -130,12 +126,9 @@ describe('Codex writer decision freshness', () => {
       .resolves.toEqual({ status: 'applied' });
     expect(relink).not.toHaveBeenCalled();
     expect(getSessionProvider(sessionId)).toBe('cprov-target');
-    // 冷任务换源同样要记下来：没有 live handle 时也必须能在重启后交接。
     expect(sourceSwitchRecords).toHaveBeenCalledExactlyOnceWith(sessionId, 'cprov-target');
   });
 
-  // 不在交接范围内的换源（BYOK→BYOK、订阅→BYOK 等目标没有本机账号池）照旧先迁移线程：
-  // 那里没有替代交接，跳过 fork 会把请求交给一个读不到旧线程的来源。
   it.each([
     ['byok-a', 'byok-b'],
     ['openai', 'byok-b'],
@@ -155,12 +148,9 @@ describe('Codex writer decision freshness', () => {
       .resolves.toEqual({ status: 'applied', persistedRoute: true, retiredRuntime: true });
     expect(relink).toHaveBeenCalledOnce();
     expect(getSessionProvider(sessionId)).toBe(to);
-    // 不在交接范围的换源不写记录：那里没有替代交接，记录也永远不会被消费。
     expect(sourceSwitchRecords).not.toHaveBeenCalled();
   });
 
-  // 旧账号已失效 + 旧线程仍被另一个进程加载：这就是实测里换源被挡住的组合。
-  // 交接改由发送前完成，入口不去 fork，也就不再向旧账号申请权限；旧的 fork 若被调用会抛错。
   it('does not need the old account when the loaded thread belongs to the source being left', async () => {
     const sessionId = rememberSession('user-source-switch-broken-old-login');
     setSessionProvider(sessionId, 'cprov-source');
@@ -178,7 +168,6 @@ describe('Codex writer decision freshness', () => {
       .resolves.toEqual({ status: 'applied', retiredRuntime: true });
     expect(relink).not.toHaveBeenCalled();
     expect(getSessionProvider(sessionId)).toBe('cprov-target');
-    // 换源记录随已提交的路由落盘；下一步发送据此交接（重启后仍有效）。
     expect(sourceSwitchRecords).toHaveBeenCalledExactlyOnceWith(sessionId, 'cprov-target');
   });
 
@@ -432,7 +421,6 @@ describe.each(routeCases)('Codex route: $sourceModel → $targetModel', (route) 
   });
 });
 
-// 入口判定：只有「用户、codex、本机、目标有账号池、来源确实变了」才算换源交接。
 describe('isUserCodexSourceSwitch', () => {
   const base = { source: 'user', agentKind: 'codex', currentProviderId: 'openai-old',
     nextProviderId: 'openai', local: true, handoffPool: true };

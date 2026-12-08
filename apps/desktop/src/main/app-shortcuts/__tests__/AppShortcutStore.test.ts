@@ -51,8 +51,6 @@ afterEach(() => {
 });
 
 describe('AppShortcutStore', () => {
-  // #15768 / unit. Dynamic profile IDs must round-trip through the actual
-  // override file and participate in the same conflict checks after restart.
   it('reloads both Windows Buddy keys and rejects another action taking either binding', () => {
     const store = makeStore('win32');
     const first = combo('KeyJ', { ctrl: true, alt: true });
@@ -94,13 +92,11 @@ describe('AppShortcutStore', () => {
 
     const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf-8'));
     expect(Object.keys(onDisk.overrides)).toEqual(['toggle-sidebar']);
-    // 存储红线: 默认值绝不落盘
     expect(onDisk.overrides['new-maker']).toBeUndefined();
 
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
       expect.objectContaining({ code: 'KeyJ', meta: true }),
     ]);
-    // 未 override 的 id 仍走默认
     expect(store.getEffectiveCombos('new-maker')[0]).toEqual(
       expect.objectContaining({ code: 'KeyN', meta: true }),
     );
@@ -118,16 +114,12 @@ describe('AppShortcutStore', () => {
 
   it('rejects combos conflicting with another shortcut in an overlapping scope', () => {
     const store = makeStore('darwin');
-    // find-in-page 默认 ⌘F, 与 toggle-sidebar 同属 app 域 → 冲突
     expect(store.setOverride('toggle-sidebar', combo('KeyF', { meta: true }))).toBe('conflict');
-    // 与已有 override 也冲突: 先把 toggle-sidebar 改到 ⌘J, 再给 new-maker 绑 ⌘J
     expect(store.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
     expect(store.setOverride('new-maker', combo('KeyJ', { meta: true }))).toBe('conflict');
-    // workdir-doc 与 browser 可同屏挂载, 同键会在 capture 阶段互相抢事件 → 冲突
     expect(
       store.setOverride('browser-focus-url', combo('KeyF', { meta: true, shift: true })),
     ).toBe('conflict');
-    // composer 与 workdir-doc 同屏挂载, 也必须拒绝同键
     expect(
       store.setOverride('cycle-permission-mode', combo('KeyF', { meta: true, shift: true })),
     ).toBe('conflict');
@@ -135,42 +127,31 @@ describe('AppShortcutStore', () => {
 
   it('rejects menu-backed combos that cannot map to an accelerator on darwin', () => {
     const store = makeStore('darwin');
-    // NumpadAdd 无 accelerator 映射; new-maker 在 mac 只有菜单触发路径 → 拒绝
     expect(store.setOverride('new-maker', combo('NumpadAdd', { meta: true }))).toBe(
       'menu-inexpressible',
     );
-    // 非菜单专属 id 不受限 (renderer 匹配路径可用任意 code)
     expect(store.setOverride('save-file', combo('NumpadAdd', { meta: true }))).toBeNull();
-    // win32 上 new-maker 走 before-input-event, 不受菜单可表达性限制
-    // (IntlYen 无 accelerator 映射且不与任何默认组合撞键)
     const winStore = makeStore('win32');
     expect(winStore.setOverride('new-maker', combo('IntlYen', { ctrl: true }))).toBeNull();
   });
 
   it('guards the system-wide screenshot shortcut', () => {
     const store = makeStore('win32');
-    // 全局键在所有应用里截走按键: 占用 Ctrl+C 会让别的应用无法复制
     expect(store.setOverride('region-screenshot', combo('KeyC', { ctrl: true }))).toBe(
       'global-unusable',
     );
-    // globalShortcut 只认 accelerator: NumpadAdd 表达不了, 绑定后永远不会触发
     expect(
       store.setOverride('region-screenshot', combo('NumpadAdd', { ctrl: true, alt: true })),
     ).toBe('global-unusable');
     expect(store.setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true }))).toBeNull();
-    // Cindy 在前台时全局键同样先截走按键, 浏览器域的应用内快捷键也不能与它同键
     expect(
       store.setOverride('browser-focus-url', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('conflict');
-    // Linux 会话未提供 X11 能力时不开放。
     expect(
       makeStore('linux').setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('platform-unavailable');
   });
 
-  // Review P1 (#13932): a key the user bound before the Linux screenshot
-  // default existed (or while on Wayland) keeps working; the new default gives
-  // way in both the registered global shortcut and the settings page.
   it('lets the new Linux screenshot default yield to an existing binding of the same keys', () => {
     const defaultCombo = combo('KeyA', { alt: true, shift: true });
     const wayland = makeStore('linux');
@@ -186,15 +167,11 @@ describe('AppShortcutStore', () => {
     expect(
       findYieldedAppShortcutReason('region-screenshot', {}, 'linux', [defaultCombo], true),
     ).toEqual({ kind: 'voice' });
-    // The user can still give the screenshot another key.
     const other = combo('KeyS', { alt: true, shift: true });
     expect(x11.setOverride('region-screenshot', other)).toBeNull();
     expect(x11.getEffectiveCombos('region-screenshot')).toEqual([other]);
   });
 
-  // Review P1 (#13932, PRRT_kwDOTgdRUs69SplN): a custom screenshot key saved
-  // on X11 is retained but inactive on Wayland. It must still block a Wayland
-  // write of the same keys, and a stored pair must never fire both on X11.
   it('treats a retained X11 screenshot key as occupied while on Wayland', () => {
     const key = combo('KeyA', { ctrl: true, alt: true, shift: true });
     const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
@@ -206,7 +183,6 @@ describe('AppShortcutStore', () => {
     expect(
       findInteractiveAppShortcutConflict('browser-focus-url', key, wayland.getOverrides(), 'linux', [], false),
     ).toBe('region-screenshot');
-    // The screenshot default is not active on Wayland, so it still may be taken.
     expect(wayland.setOverride('browser-focus-url', combo('KeyA', { alt: true, shift: true }))).toBeNull();
 
     const back = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
@@ -256,7 +232,6 @@ describe('AppShortcutStore', () => {
     expect(store.getEffectiveCombos('find-in-page')).toEqual([]);
     const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf-8'));
     expect(onDisk.overrides['find-in-page']).toBeNull();
-    // 恢复默认后回到 registry 默认
     store.clearOverride('find-in-page');
     expect(store.getEffectiveCombos('find-in-page')[0]!.code).toBe('KeyF');
   });
@@ -371,7 +346,6 @@ describe('AppShortcutStore', () => {
 
     store.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }));
     store.clearOverride('toggle-sidebar');
-    // 幂等操作不触发
     store.clearOverride('toggle-sidebar');
     store.resetAll();
 
@@ -405,9 +379,7 @@ describe('AppShortcutStore', () => {
 
     const written = await target.portableSettings().applyPatch(() => ({
       ...exported,
-      // Conflicts with target's existing toggle-sidebar binding (Cmd+Shift+K)
       'save-file': combo('KeyK', { meta: true, shift: true }),
-      // Invalid key
       'unknown-shortcut': combo('KeyP', { meta: true }),
     }));
     expect(written).toBe(true);

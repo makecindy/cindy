@@ -1,16 +1,3 @@
-/**
- * 伙伴 V2(项目模式)。伙伴 = 一个包装过的项目 + 一堆任务。
- *
- * 开启后伙伴的 `workspace/` 就是一个普通 Cindy 项目：
- *   - 登记进项目列表(侧栏可见，名字是伙伴名)；
- *   - 根部的 AGENTS.md 是这个伙伴的项目规则(CLAUDE.md 用 `@AGENTS.md` 指过去)；
- *   - 记忆就是这个项目的记忆，放在项目里的 `.cindy/memory/`(随项目 Git 记版本)；技能就是项目里
- *     `.agents/skills` 下的技能；
- *   - 用 Git 记版本，沿用 Cindy 的快照与回退。
- *
- * 只有身份(名字头像、SOUL、IM 等对外身份)留在伙伴外壳上。
- * 开启时把原来的记忆和技能**复制**进项目(不搬走、不覆盖)，关掉开关就回到原来的伙伴。
- */
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -48,7 +35,6 @@ async function writeIfMissing(filePath: string, content: string): Promise<boolea
   }
 }
 
-/** A folder's entries; a missing folder has none. Any other read failure is thrown, so the upgrade retries. */
 async function readEntries(dir: string) {
   return fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
@@ -61,7 +47,6 @@ async function sameContent(a: string, b: string): Promise<boolean> {
   return left.equals(right);
 }
 
-/** The free name beside `file` for an older copy: `name-from-v1.ext`, then `-2`, … */
 async function besideName(file: string): Promise<string> {
   const ext = path.extname(file);
   const stem = file.slice(0, file.length - ext.length);
@@ -71,10 +56,6 @@ async function besideName(file: string): Promise<string> {
   }
 }
 
-/**
- * The folder beside `dir` for an older copy: an earlier run's `-from-v1` folder is reused (merged
- * into), so a retried upgrade does not copy everything again.
- */
 async function besideDir(dir: string): Promise<string> {
   for (let index = 1; ; index++) {
     const candidate = `${dir}-from-v1${index === 1 ? '' : `-${index}`}`;
@@ -83,16 +64,10 @@ async function besideDir(dir: string): Promise<string> {
   }
 }
 
-/**
- * Copy durable memory records into the project's memory. A record of the same name already there is
- * a later version of the same memory (the project's copy is the newer one) and wins; the older one
- * stays where it was.
- */
 async function copyMemoryRecords(sourceDir: string, targetDir: string): Promise<number> {
   const entries = await readEntries(sourceDir);
   let copied = 0;
   for (const entry of entries) {
-    // Only curated records; MEMORY.md, fts.db and meta.json are rebuilt by the store.
     if (!entry.isFile() || !parseFilename(entry.name)) continue;
     await fs.mkdir(targetDir, { recursive: true });
     try {
@@ -105,13 +80,11 @@ async function copyMemoryRecords(sourceDir: string, targetDir: string): Promise<
   return copied;
 }
 
-/** Whether `target` lies inside `root` (both real paths). */
 function inside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** What is at `file` without following a link: null when nothing is there. */
 async function kindAt(file: string): Promise<'file' | 'dir' | 'other' | null> {
   const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
@@ -121,19 +94,9 @@ async function kindAt(file: string): Promise<'file' | 'dir' | 'other' | null> {
   return stat.isSymbolicLink() ? 'other' : stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
 }
 
-/**
- * Merge one Skill folder into the project's copy, file by file: a missing file is copied, a file the
- * project has with other content keeps the project's and gets the old one beside it (`-from-v1`).
- * A link to something inside the Skill folder is copied as what it points to (each folder once, so
- * a link loop ends); a link leading outside it is not followed (it could expose anything on the
- * computer) and is reported. Nothing is written through a link in the project, or over a file of
- * the other kind: the old copy then goes beside. Returns the files written.
- */
 async function mergeSkillTree(sourceRoot: string, source: string, target: string, skipped: string[],
   ancestors: Set<string>): Promise<number> {
   const realSource = await fs.realpath(source);
-  // Only a folder already being copied above this one is a loop; another link to a folder inside
-  // the Skill is a second name for it and is copied there too.
   if (ancestors.has(realSource)) return 0;
   ancestors.add(realSource);
   try {
@@ -163,7 +126,6 @@ async function mergeSkillEntries(sourceRoot: string, source: string, target: str
     if (!stat.isDirectory() && !stat.isFile()) continue;
     const kind = stat.isDirectory() ? 'dir' : 'file';
     const existing = await kindAt(to);
-    // A link the project made, or a file where a folder was (or the reverse): keep it, put the old beside.
     if (existing !== null && existing !== kind) to = kind === 'dir' ? await besideDir(to) : await besideName(to);
     if (kind === 'dir') {
       if (ancestors.has(real)) continue;
@@ -189,12 +151,10 @@ async function mergeSkillEntries(sourceRoot: string, source: string, target: str
   return written;
 }
 
-/** Merge each Skill folder into the project's Skills; the project's own files are never overwritten. */
 async function copySkillFolders(sourceDir: string, workspace: string): Promise<{ copied: number; skippedLinks: string[]; targetDir: string }> {
   let copied = 0;
   const skippedLinks: string[] = [];
   let targetDir = path.join(workspace, '.agents', 'skills');
-  // The project's Skills folder (or `.agents`) is a link the project set up: never write through it.
   for (const dir of [path.join(workspace, '.agents'), targetDir]) {
     const kind = await kindAt(dir);
     if (kind !== null && kind !== 'dir') { targetDir = await besideDir(path.join(workspace, 'skills')); break; }
@@ -221,7 +181,6 @@ async function isOwnRepository(workspace: string): Promise<boolean> {
 
 async function snapshotTeammateProject(botId: string, workspace: string, label: string): Promise<void> {
   if (!await isOwnRepository(workspace)) return;
-  // The change stays in the project and goes into the first version after the entries are in place.
   if (!await isTeammateProjectIgnoreReady(workspace).catch(() => false)) {
     log.info('teammate project version deferred until its .gitignore is completed', { botId, label });
     return;
@@ -229,20 +188,10 @@ async function snapshotTeammateProject(botId: string, workspace: string, label: 
   try {
     await createSnapshotDetailed(workspace, { label, meta: { sessionId: 'bot-project', kind: 'manual' } });
   } catch (error) {
-    // Versions are an addition: a Git failure must not keep the memories from being used.
     log.warn('teammate project snapshot failed', { botId, error: String(error) });
   }
 }
 
-/**
- * Once per teammate: its project's memory was kept outside the project, like any project's
- * (`<owner>/maker-memory/<scope>`); now it lives in the project. Copies those records in — a record
- * the project already has wins — leaves the old folder untouched as a fallback, tells the memory
- * store the copy is done (so it never copies again over later deletions) and keeps a version. Its
- * derived files are kept out of Git by {@link ensureTeammateProjectIgnored}, which both callers run
- * first; while that is not done the copy still happens and the version waits (snapshotTeammateProject).
- * Returns the records copied; null when already done.
- */
 export async function moveTeammateMemoryIntoProject(input: {
   botId: string;
   ownerRoot: string;
@@ -261,10 +210,6 @@ export async function moveTeammateMemoryIntoProject(input: {
   return copied;
 }
 
-/**
- * An earlier template file, found in the project's own Git history by the hash the template record
- * kept: what a teammate's changed copy started from. Looks back a bounded number of versions.
- */
 export function templateFromProjectHistory(workspace: string): ReadPreviousTemplate {
   return async (relative, sha256) => {
     if (!await isOwnRepository(workspace)) return null;
@@ -278,7 +223,6 @@ export function templateFromProjectHistory(workspace: string): ReadPreviousTempl
   };
 }
 
-/** An upgraded teammate gets the starter template's missing files (or a newer version) once, as a version. */
 export async function ensureTeammateTemplate(input: { botId: string; displayName: string; workspace: string }): Promise<boolean> {
   const applied = await applyTeammateTemplate(input.workspace, input.displayName, undefined, undefined,
     templateFromProjectHistory(input.workspace));
@@ -286,7 +230,6 @@ export async function ensureTeammateTemplate(input: { botId: string; displayName
   return applied;
 }
 
-/** A repository whose root is the workspace itself; an enclosing repo does not count. */
 async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory = true): Promise<'ready' | 'unborn' | 'missing' | 'unavailable'> {
   const before = await detectCwd(workspace, { repairSafeDirectory });
   const probeOptions = { timeoutMs: 10_000, repairSafeDirectory };
@@ -302,8 +245,6 @@ async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory
     } catch (error) {
       if (!(error instanceof GitExecError) || error.exitCode !== 128
         || error.timedOut || error.aborted || error.cleanupUnconfirmed) throw error;
-      // A failed HEAD lookup alone does not mean an unborn branch: a detached HEAD,
-      // unreadable ref or missing commit object must not be repaired by a new commit.
       const { stdout } = await gitExec(['symbolic-ref', '--quiet', 'HEAD'], workspace, probeOptions);
       const branch = stdout.trim();
       if (!branch.startsWith('refs/heads/')) throw error;
@@ -317,8 +258,6 @@ async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory
       throw error;
     }
   }
-  // Discovery can report non-Git for damaged metadata. Never re-init over an existing
-  // .git entry (including a dangling link), or mistake an access failure for absence.
   const gitEntry = await fs.lstat(path.join(workspace, '.git')).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -327,7 +266,6 @@ async function inspectWorkspaceRepository(workspace: string, repairSafeDirectory
   return 'missing';
 }
 
-/** Read-only: opening settings must never create a commit or change Git configuration. */
 export async function readWorkspaceRepositoryStatus(workspace: string): Promise<BotProjectRepositoryStatus> {
   try {
     const state = await inspectWorkspaceRepository(workspace, false);
@@ -346,7 +284,6 @@ export async function readWorkspaceRepositoryStatus(workspace: string): Promise<
 
 const repositoryPreparations = new Map<string, Promise<'initialized' | 'already-git' | 'unavailable'>>();
 
-/** Startup and explicit retries share one in-flight attempt for this workspace. */
 export function ensureWorkspaceRepository(workspace: string): Promise<'initialized' | 'already-git' | 'unavailable'> {
   const key = path.resolve(workspace);
   const pending = repositoryPreparations.get(key);
@@ -362,10 +299,7 @@ async function initializeWorkspaceRepository(workspace: string): Promise<'initia
   const state = await inspectWorkspaceRepository(workspace);
   if (state === 'unavailable') return state;
   if (state === 'ready') return 'already-git';
-  // The first version takes every file in the folder: only once the local entries keep credentials out.
   if (await ensureTeammateProjectIgnored({ workspace }) === 'failed') throw new Error('Buddy project .gitignore could not be completed');
-  // A long-lived teammate folder collects archives, databases and logs; versions are for its
-  // own work, so those stay out of the history from the first snapshot on.
   if (state === 'missing') {
     await writeIfMissing(path.join(workspace, '.gitignore'), BOT_PROJECT_GITIGNORE);
     await gitExec(['init'], workspace, { timeoutMs: 10_000 });
@@ -383,17 +317,14 @@ async function createInitialWorkspaceSnapshot(workspace: string): Promise<void> 
   if (!snapshot.commit) throw new Error('Buddy initial version was not created');
 }
 
-/** Legacy per-teammate nightly review ID (retired in favor of unified Global Memory Tidy). */
 export const BOT_PROJECT_MEMORY_REVIEW_ID = 'teammate-memory-review';
 
 const MEMORY_REVIEW_INSTRUCTIONS = `. Keep only durable, useful knowledge in this project's memory and reusable, proven procedures in its skills. Search existing files first: update a related record or skill instead of adding a duplicate. Review related existing material for duplication, contradictions, obsolete status and unnecessary detail; keep concise facts and actionable steps, not conversation logs or one-off task progress. Preserve the owner's rules and intent. Before merging or removing content, verify the evidence and keep a recoverable copy or a targeted Git commit; leave uncertain items intact. Read .cindy/memory/README.md before memory maintenance. Skills live in .agents/skills; keep SKILL.md focused and move detailed examples to on-demand references when useful. Do not invent a skill just because a review ran. If no meaningful improvement is justified, finish quietly.`;
 
-/** Default Bot tasks inherit at creation; their definitions never contain a model snapshot. */
 export type BotDefaultProjectSchedule = Omit<ProjectScheduleConfig,
   'followTeammateModel' | 'model' | 'agentKind' | 'modelAgentKind' | 'modelAgentDeviceId'
   | 'providerId' | 'agentDeviceId' | 'effort' | 'fastMode'>;
 
-/** Shared creation policy for every supplied task; existing choices have no inferred provenance. */
 export function createBotDefaultProjectSchedule(
   defaults: BotDefaultProjectSchedule,
   current?: ProjectScheduleConfig,
@@ -407,7 +338,6 @@ export function botProjectMemoryReview(input: {
   displayName: string;
   route?: BotModelRoute | null;
   timezone: string;
-  /** Localized "{{name}} · …" title template. */
   title: string;
 }): BotDefaultProjectSchedule {
   const name = input.displayName.trim() || input.botId;
@@ -423,12 +353,6 @@ export function botProjectMemoryReview(input: {
   };
 }
 
-/**
- * Retired: Cindy no longer installs one daily `teammate-memory-review` automation per teammate.
- * Memory and skill maintenance is handled by the unified, cadence-controlled Global Memory Tidy
- * (`globalMemoryTidy.ts`), and untouched legacy per-teammate reviews are cleaned up on startup by
- * `retireLegacyTeammateMemoryReviews` (`botMemoryTidyMigration.ts`).
- */
 export async function ensureBotProjectAutomations(_input: {
   botId: string;
   displayName: string;
@@ -445,7 +369,6 @@ export interface BotProjectPreparation {
   registered: boolean;
   memoriesCopied: number;
   skillsCopied: number;
-  /** Links in the teammate's Skills that lead outside their Skill folder: not copied. */
   skippedSkillLinks: string[];
 }
 
@@ -456,17 +379,12 @@ export interface BotProjectWorkspaceInput {
   legacyUserDataDir?: string;
 }
 
-/** Idempotent. Never overwrites existing files, history or a user-chosen project name. */
 export async function prepareBotProjectWorkspace(
   input: BotProjectWorkspaceInput,
   nameBotProject: ReturnType<typeof createBotProjectNamer>,
 ): Promise<BotProjectPreparation> {
   const workspace = await ensureBotWorkspaceDir(input.ownerRoot, input.botId, input.legacyUserDataDir);
-  // An existing project's `.gitignore` gets the local entries before anything below records a version.
-  // When it cannot, the teammate is still prepared; its versions (and a first commit) wait for the next start.
   const ignore = await ensureTeammateProjectIgnored({ botId: input.botId, workspace });
-  // Memory and Skills become the project's own, before the first V2 turn reads them. A project
-  // memory kept outside the folder (earlier versions) comes first: it is newer than the V1 copy.
   const moved = await moveTeammateMemoryIntoProject({ botId: input.botId, ownerRoot: input.ownerRoot, workspace });
   const alreadyUpgraded = await hasTeammateUpgraded(input.ownerRoot, input.botId);
   const v1Copied = alreadyUpgraded ? 0 : await copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace));
@@ -477,8 +395,6 @@ export async function prepareBotProjectWorkspace(
   if (skills.copied > 0 && skills.targetDir !== path.join(workspace, '.agents', 'skills')) {
     skills.skippedLinks.push(`.agents/skills is a link, so the skills were put in ${path.relative(workspace, skills.targetDir)}/`);
   }
-  // The starter template only fills what the teammate does not have yet: its own skills and
-  // rules (copied just above) win over a template file of the same name. Before the first version.
   const templated = await applyTeammateTemplate(workspace, input.displayName, undefined, undefined, templateFromProjectHistory(workspace));
   await writeIfMissing(path.join(workspace, 'CLAUDE.md'), '@AGENTS.md\n');
   setBotProjectSkillsDir(input.ownerRoot, input.botId, true);
@@ -492,13 +408,9 @@ export async function prepareBotProjectWorkspace(
       await snapshotTeammateProject(input.botId, workspace, `Apply teammate template v${TEAMMATE_TEMPLATE_VERSION}`);
     }
   } catch (error) {
-    // Versions are an addition: a Git failure must not keep the project from opening.
     log.warn('teammate project repository setup failed', { botId: input.botId, error: String(error) });
     repository = 'failed';
   }
-  // Do not register empty teammate workspaces in `recentWorkdirs`: they stay managed under the
-  // teammate itself rather than appearing as extra project folders in the sidebar/pickers.
-  // Still record the standard display alias so if the user ever opens it explicitly, it reads nicely.
   const projectDir = normalizeRecentWorkdirPath(workspace);
   if (projectDir) {
     await nameBotProject(input.botId, projectDir, input.displayName);
@@ -506,15 +418,10 @@ export async function prepareBotProjectWorkspace(
   return { workingDir: workspace, repository, registered: false, memoriesCopied, skillsCopied: skills.copied, skippedSkillLinks: skills.skippedLinks };
 }
 
-/** One recognisable name for every teammate project, so it never reads like a same-named repo. */
 export function botProjectName(displayName: string): string {
   return `Buddy ${displayName.trim()}`;
 }
 
-/**
- * Names the project after the teammate. A name the user gave the project is kept; only no name,
- * the bare teammate name (earlier default) or the standard name for `previousName` is replaced.
- */
 export function createBotProjectNamer(aliases: {
   list(): Promise<readonly { projectKey: string; alias: string }[]>;
   upsert(projectKey: string, alias: string): Promise<unknown>;

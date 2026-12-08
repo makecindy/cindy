@@ -14,9 +14,6 @@ afterEach(async () => {
 });
 
 describe('working directory conversation recovery', () => {
-  // #10553: invalidating a recovery must stop its pending filesystem write,
-  // not merely suppress the note after recreating an abandoned owner directory.
-  // Unit tier; existing clear-during-lookup tests never reached either mkdir.
   it.each(['original', 'fallback'] as const)('does not recreate the %s directory after invalidation during stat', async (kind) => {
     const original = path.resolve('owned', 'bots', 'buddy', 'workspace');
     const fallback = path.resolve('owned', 'dialogues', 'recovery');
@@ -134,8 +131,6 @@ describe('working directory conversation recovery', () => {
     expect(recovery.peek('task')).toBeNull();
   });
 
-  // A rebuilt worktree moved to the default branch keeps its directory; the Agent must still learn
-  // once that earlier work is finished. Unit tier: no other test reaches attachNote.
   it('tells the next message once that a rebuilt worktree starts fresh, without redirecting it', () => {
     const worktree = path.resolve('/repo/.cindy-worktrees/wt1');
     const recovery = createWorkingDirectoryRecovery({ stat: vi.fn(), mkdir: vi.fn() });

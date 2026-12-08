@@ -20,10 +20,6 @@ export interface ReconcileDeletedSessionMediaResult {
   ownerChanged: boolean;
 }
 
-/**
- * Retry session-ref cleanup from durable soft-delete tombstones. The atomic guard
- * preserves refs unless the task remains deleted when the DELETE executes.
- */
 export async function reconcileSessionMediaRefsForDeletedSessions(
   options: ReconcileDeletedSessionMediaOptions,
 ): Promise<ReconcileDeletedSessionMediaResult> {

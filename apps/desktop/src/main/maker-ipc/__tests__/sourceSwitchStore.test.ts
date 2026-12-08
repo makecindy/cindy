@@ -38,18 +38,15 @@ afterEach(() => {
 });
 
 describe('codex source switch record', () => {
-  // 用户换源后重启进程，下一次发送仍要能认出「这个任务换了来源」。
   it('keeps the accepted switch on disk until the handoff consumes it', async () => {
     await recordSourceSwitch('task-a', 'openai');
     expect(matchesSourceSwitch('task-a', 'openai')).toBe(true);
     expect(matchesSourceSwitch('task-a', 'openai-legacy')).toBe(false);
     expect(matchesSourceSwitch('task-b', 'openai')).toBe(false);
-    // 记录在文件里，不是进程内存：重启后由同一条读取路径拿回。
     expect(readFile().switches['task-a']?.providerId).toBe('openai');
 
     await consumeSourceSwitch('task-a');
     expect(matchesSourceSwitch('task-a', 'openai')).toBe(false);
-    // 没有记录时文件被清掉（或留空），两条读路径都只看得出「没有记录」。
     const remaining = fs.existsSync(file()) ? readFile().switches : {};
     expect(remaining).toEqual({});
   });
@@ -76,7 +73,6 @@ describe('codex source switch record', () => {
     expect(matchesSourceSwitch('task-a', 'openai')).toBe(true);
   });
 
-  // 写入失败只记日志：已提交的换源不能被一条记录文件判成失败。
   it('keeps a committed selection when the record cannot be written', async () => {
     fs.mkdirSync(file());
     await expect(recordSourceSwitchBestEffort('task-a', 'openai')).resolves.toBeUndefined();

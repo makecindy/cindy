@@ -1,28 +1,21 @@
-/**
- * loadCodexRewindNativeBoundary 的真实 SQLite 回归 (#4994 review P2)。
- *
- * rewind.test.ts 按队列喂查询结果,不会执行 /clear 截断与 context_rebuild
- * rewind_at 豁免。这里用 drizzle + better-sqlite3 跑同一条 SQL,确认旧线程
- * 边界不会漏进第一轮判定。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
+import { tx } from '../localDb/worker/opHandlers/tx.js';
+import { createSessionActionRuntime } from '../maker-ipc/sessionActionRuntime.js';
 import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
+import type { RewindCommitArgs } from '../localDb/client/tx/types';
 
-// Keep the real local rewind SQL and history helpers without starting the
-// unrelated device-link host (same boundary as rewind.test.ts, #6563).
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
 
-// Local SQL rewind reuses fork helpers without initializing the device-link host.
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
@@ -61,11 +54,16 @@ const fakeSession: FakeSession = {
   previewRewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [] })),
 };
 
+let liveSession: FakeSession | undefined;
+const closeSessionMock = vi.fn(async (_sessionId: string) => { liveSession = undefined; });
+
 vi.mock('../maker-host/index.js', () => ({
   getMaker: () => ({
-    getSession: () => fakeSession,
+    getSession: () => liveSession,
     getSessionMeta: async () => ({ sdkSessionId: fakeSession.sdkSessionId }),
+    closeSession: closeSessionMock,
   }),
+  withRehydrateCloseSuppressed: (_sessionId: string, fn: () => Promise<unknown>) => fn(),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({
@@ -93,15 +91,16 @@ const txMock = vi.fn(async (_name?: string, _args?: unknown): Promise<string[]> 
 let sqlite: Database.Database;
 let client: DbClient;
 
-function insertSession(over: { clearedAt?: number | null } = {}): void {
+function insertSession(over: { clearedAt?: number | null; agentKind?: string } = {}): void {
   client.drizzle
     .insert(sessions)
     .values({
       id: 'sess-1',
       title: 'demo',
+      status: 'active',
       workingDir: '/work',
       model: 'gpt-5.4',
-      agentKind: 'codex',
+      agentKind: over.agentKind ?? 'codex',
       sdkSessionId: 'codex-thread-live',
       createdAt: 1,
       updatedAt: 1,
@@ -145,6 +144,7 @@ const oldAnchorMeta = JSON.stringify({
 
 beforeEach(() => {
   fakeSession.agentKind = 'codex';
+  liveSession = fakeSession;
   sqlite = new Database(':memory:');
   for (const table of [sessions, messages]) {
     const { name, columns } = getTableConfig(table);
@@ -164,6 +164,7 @@ beforeEach(() => {
   txMock.mockResolvedValue([]);
   commitRewindFilesMock.mockReset();
   commitRewindFilesMock.mockResolvedValue({ sdkSessionId: 'fresh-thread' });
+  closeSessionMock.mockClear();
   executeCodexFileRewindPlanWithThreadRollbackMock.mockReset();
   executeCodexFileRewindPlanWithThreadRollbackMock.mockImplementation(
     async (
@@ -272,9 +273,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
   });
 
-  // Orca batch 1d: the normal preceding user target must drop that user turn
-  // plus one native report turn, not one per DB row. Prior SQL tests only
-  // cover single user rows. Minimum: one ordinary user + two reports (unit).
   it.each([false, true])('counts an Orca report batch as one native turn when rewinding an earlier user message (head deleted=%s)', async headDeleted => {
     insertSession();
     insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
@@ -286,7 +284,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
       content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
     insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
-    // Legacy controllers or direct tool actions cannot target a batch member.
     for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
       await expect(commitRewindAtMessage('sess-1', id)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
     }
@@ -296,10 +293,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
   });
 
-  // Production rewind + real SQLite selection: three adapter types, two adjacent
-  // rows in one dispatch with head identity distinct from the chosen follower.
-  // Rule: next-turn batch, worker native rollback count and DB cutoff must agree.
-  // Minimal two rows + prior native turn; prior tests only covered one row/turn.
   it.each(['claude-code', 'codex', 'pi'] as const)(
     '%s: preview and commit either batch row at the shared native boundary', async agent => {
       fakeSession.agentKind = agent;
@@ -326,7 +319,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
           { clientId: 'head', content: 'first message' },
           { clientId: 'follower', content: 'second message' },
         ]);
-        // An old controller cannot acknowledge a group it never displayed.
         await expect(commitRewindAtMessage('sess-1', target)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
         commitRewindFilesMock.mockClear();
         txMock.mockClear();
@@ -424,5 +416,86 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
       tailTurnsToDrop: 1,
       lastTurnId: 'turn-1',
     });
+  });
+});
+
+describe('editing the latest message sent before the task changed engines', () => {
+  it.each(['codex', 'pi'] as const)('%s can rewind again before resending', async (agentKind) => {
+    fakeSession.agentKind = agentKind;
+    insertSession({ agentKind });
+    insertMessage({ id: 'earlier', role: 'user', createdAt: 1000, content: '"earlier question"' });
+    insertMessage({ id: 'target', role: 'user', createdAt: 2000 });
+    insertMessage({ id: 'switch', role: 'agent_switch', createdAt: 3000 });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+    const load = async () => await client.drizzle.select().from(sessions).get();
+    const resume = vi.fn(async () => fakeSession);
+    const prepare = createSessionActionRuntime({
+      getLive: () => liveSession,
+      load,
+      ownerGeneration: () => 1,
+      hasPendingMessageRewind,
+      resume,
+      close: async () => {},
+      holdsPendingRewind: () => false,
+    });
+
+    await expect(prepare('sess-1', 'rewind')).resolves.toBe(fakeSession);
+    await commitRewindAtMessage('sess-1', 'target', { requireLatestUser: true });
+    await prepare.release('sess-1', { rewindCommitted: true });
+    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+
+    await expect(prepare('sess-1', 'rewind')).resolves.toBeNull();
+    await expect(previewRewindAtMessage('sess-1', 'earlier')).resolves.toMatchObject({
+      canRewind: true, conversationOnly: true,
+    });
+    await commitRewindAtMessage('sess-1', 'earlier', { requireLatestUser: true });
+    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    const remaining = sqlite.prepare("SELECT client_id FROM messages WHERE rewind_at IS NULL").all();
+    expect(remaining).toEqual([]);
+    expect(resume).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { agent: 'claude-code', dbAgentKind: 'cc', boundary: 'agent_switch' },
+    { agent: 'pi', dbAgentKind: 'pi', boundary: 'agent_switch' },
+    { agent: 'codex', dbAgentKind: 'codex', boundary: 'context_rebuild' },
+  ] as const)('$agent: resends on the current engine from rebuilt context after $boundary', async ({ agent, dbAgentKind, boundary }) => {
+    fakeSession.agentKind = agent;
+    insertSession({ agentKind: dbAgentKind });
+    insertMessage({ id: 'earlier-user', role: 'user', createdAt: 1000,
+      content: JSON.stringify({ text: '先列出本周待办', images: [], files: [] }) });
+    insertMessage({ id: 'earlier-asst', role: 'assistant', createdAt: 2000, content: JSON.stringify('本周待办有三项') });
+    insertMessage({ id: 'target', role: 'user', createdAt: 3000,
+      content: JSON.stringify({ text: '看看最新回复', images: [], files: [] }) });
+    insertMessage(boundary === 'agent_switch'
+      ? { id: 'switch', role: 'agent_switch', createdAt: 4000, content: JSON.stringify({
+          fromAgentKind: 'acp', toAgentKind: dbAgentKind, fromModel: 'gemini-4-neon', toModel: 'next-model',
+          handoff: 'switch handoff', consumed: true,
+        }) }
+      : { id: 'rebuild', role: 'context_rebuild', createdAt: 4000, rewindAt: 4000,
+          content: JSON.stringify({ reason: 'context-overflow', handoff: 'overflow handoff', consumed: true }) });
+    insertMessage({ id: 'recovery-trigger', role: 'user', createdAt: 4100,
+      content: '[UI_ACTION_TRIGGER] The previous turn errored partway through.' });
+    insertMessage({ id: 'recovery-asst', role: 'assistant', createdAt: 4200, content: JSON.stringify('已继续处理') });
+
+    await expect(previewRewindAtMessage('sess-1', 'target')).resolves.toMatchObject({
+      canRewind: true, conversationOnly: true,
+    });
+    await commitRewindAtMessage('sess-1', 'target', { requireLatestUser: true });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const args = txMock.mock.calls.find(call => call[0] === 'rewind.commit')?.[1] as RewindCommitArgs | undefined;
+    expect(args).toMatchObject({ targetClientId: 'target', targetCreatedAt: 3000, requireLatestUser: true });
+    const marker = JSON.parse(args?.nativeContextReset?.markerContent ?? '{}') as {
+      reason?: string; consumed?: boolean; handoff?: string;
+    };
+    expect(marker).toMatchObject({ reason: 'message-rewind', consumed: false });
+    expect(marker.handoff).toContain('先列出本周待办');
+    expect(marker.handoff).toContain('本周待办有三项');
+    expect(marker.handoff).not.toContain('看看最新回复');
+    expect(marker.handoff).not.toContain('已继续处理');
   });
 });

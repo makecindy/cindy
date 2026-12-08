@@ -10,12 +10,9 @@ import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowP
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
 
-// Execute the production preload `onDeepLinkNavigate` adapter, with its IPC
-// subscription injected, so the main → preload → renderer session payload is
-// exercised end to end instead of only through the renderer type declaration.
 const source = readFileSync(new URL('../preload.ts', import.meta.url), 'utf8');
 const start = source.indexOf('  onDeepLinkNavigate: (');
-const end = source.indexOf('  // 冷启动时', start);
+const end = source.indexOf('  takePendingDeepLink: (', start);
 if (start < 0 || end <= start) throw new Error('onDeepLinkNavigate bridge not found');
 const compiled = ts.transpileModule(`const bridge = {${source.slice(start, end)}};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -50,15 +47,11 @@ function connect() {
 
 afterEach(() => setDeepLinkMainWindow(null));
 
-// Unit regression: a menu-bar click focused the app but preload silently dropped the new payload.
-// Owner request 2026-12-05: the devices page's footer opens the Devices & Status dialog instead of
-// Settings → Remote control. Exercise the real main dispatch and production bridge.
 it('delivers the device management dialog through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
   openMainWindowDeviceManagement();
   const expected = { type: 'device-management' };
   expect(received).toEqual([expected]);
-  // Extra fields stop at the bridge.
   deliver({ type: 'device-management', tab: 'activity' });
   expect(received).toEqual([expected, expected]);
   deliver({ type: 'settings', tab: 'unknown' });
@@ -70,8 +63,6 @@ it('delivers the device management dialog through the live bridge and cold-start
   expect(takePendingDeepLink()).toBeNull();
 });
 
-// Review #8227 (Codex P2): the Computer Use enablement link must reach a running app, not only
-// the cold-start buffer; the preload whitelist had no builtin-tools branch.
 it('delivers cindy://settings/builtin-tools through the live bridge and cold-start buffer', () => {
   const { received } = connect();
   handleIncomingDeepLink('cindy://settings/builtin-tools', 'open-url');
@@ -81,8 +72,6 @@ it('delivers cindy://settings/builtin-tools through the live bridge and cold-sta
   expect(takePendingDeepLink()).toEqual({ type: 'settings', tab: 'builtin-tools' });
 });
 
-// Review 2026-10-29 (Codex P1): the warm-app path dropped installed-plugin payloads because the
-// preload validator had no branch for them; only the cold-start buffer worked.
 it('delivers cindy://plugins links through the live bridge and cold-start buffer', () => {
   const { received } = connect();
   handleIncomingDeepLink('cindy://plugins/my-browser', 'open-url');
@@ -94,8 +83,6 @@ it('delivers cindy://plugins links through the live bridge and cold-start buffer
 });
 
 describe('Agent Island click id across the preload deep-link bridge', () => {
-  // External links must keep their owning computer through both the live bridge
-  // and the cold-start buffer; otherwise a same-id local task wins.
   it('preserves a remote task and message through live delivery and cold start', () => {
     const href = 'cindy://session/same?device=other-mac&message=m-1';
     const expected = { type: 'session', id: 'same', deviceId: 'other-mac', messageClientId: 'm-1' };
@@ -133,10 +120,6 @@ describe('Agent Island click id across the preload deep-link bridge', () => {
   });
 });
 
-// PR #7240: the new plugin intent was parsed by main but dropped by preload,
-// and a loaded login page lost it before MainLayout mounted. The existing
-// session cases cover neither branch. Unit inputs use a public resource ID,
-// a loaded window, and the real one-shot main queue; no Electron is started.
 describe('public plugin entry through the production bridge', () => {
   const pluginId = 'c123456789012345678901234';
   const href = `cindy://plugin/${pluginId}`;
@@ -173,7 +156,6 @@ describe('public plugin entry through the production bridge', () => {
   });
 });
 
-// Unit: both warm/cold delivery must preserve the computer and the requested setting.
 it('delivers device-bound settings through the live bridge and cold-start buffer', () => {
   const { received, deliver } = connect();
   const href = 'cindy://settings-link/appearance?device=computer-a&query=font';
@@ -187,12 +169,6 @@ it('delivers device-bound settings through the live bridge and cold-start buffer
   expect(takePendingDeepLink()).toEqual(expected);
 });
 
-// Unit regression: clicking "Manage in Model Providers" in a plugin's settings page
-// (POST /harnesses/open-settings) returned 200 OK from main, but preload's onDeepLinkNavigate
-// allowlist had no plugin-engine-settings branch and silently dropped the payload.
-// Minimal failure input: openMainWindowPluginEngineSettings('_root__cindy-antigravity-acp:agy')
-// on a loaded main window through the real production preload bridge; also checks legacy root
-// and namespaced instance keys plus rejection of malformed keys and stripping of extra fields.
 it('delivers plugin-engine-settings through the live preload bridge and rejects malformed keys', () => {
   const { received, deliver } = connect();
   const validKeys = [

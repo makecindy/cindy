@@ -1,9 +1,3 @@
-/**
- * GhostHandoffFilesSection — 插件详情页「对话中交给插件的文件」(本机)。
- * ---------------------------------------------------------------------------
- * 列出宿主为该插件保存的对话文件副本(7 天未使用后自动删除),逐个删除前确认。
- * 只在有副本或有工具声明接收时渲染;不显示本机路径,可在访达 / 资源管理器中打开副本目录。
- */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, FolderOpen, RefreshCw } from 'lucide-react';
@@ -33,11 +27,8 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
   const [files, setFiles] = useState<GhostHandoffFile[] | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  // Copies are account data: reload on an account switch and ignore late answers.
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const request = useRef(0);
-  // A delete started for a previous plugin refreshes through its old closure;
-  // skip it before it takes a request number, or it could overwrite this plugin.
   const shownGhost = useRef(ghostId);
   useLayoutEffect(() => {
     shownGhost.current = ghostId;
@@ -67,7 +58,6 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
     void refresh();
   }, [refresh, ownerGeneration]);
 
-  // 不接收交接的插件只在仍有副本时显示;声明接收的插件读取失败要说明。
   if (!declared && (failed || !files?.length)) return null;
   return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} failed={failed} refresh={refresh} />;
 }
@@ -162,9 +152,8 @@ function HandoffFilesBody({
           </Tip>
         </div>
       </div>
-      <p className="mt-2 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.handoff.description')}</p>
-
       <SettingsCard className="mt-4">
+        <p className="plugin-wallpaper-note px-4 pt-4 text-13 leading-[1.54] text-[var(--text-secondary)] last:pb-4">{t('settings.ghosts.handoff.description')}</p>
         {failed ? (
           <p className="p-4 text-13 text-[var(--warning-fg)]">{t('settings.ghosts.handoff.loadFailed')}</p>
         ) : files === null ? null : files.length === 0 ? (

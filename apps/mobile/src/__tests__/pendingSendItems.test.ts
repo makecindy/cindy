@@ -1,14 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-/**
- * 待发送气泡 → 消息流渲染项的构造。
- *
- * 这些气泡原来挂在列表 footer,消息回流时跨 footer↔data 搬家,位置会跳(空会话时被撑满高度
- * 的居中同步占位顶到屏幕中间,实测差约 18% 屏高),用户看到「气泡在中间 → 消失 → 在底部
- * 重新出现」。改成消息流项后靠两点保证连续:key 与正式消息一致(`message-${clientId}`)、
- * 已回流的 clientId 立刻不再产出气泡(避免同一句话双显)。
- */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CONTINUE_AFTER_ERROR_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
@@ -25,13 +17,14 @@ import {
   pendingSendPreparationKey,
   type MobilePendingSendActions,
 } from '@/session/pendingSendItems';
-import type { MobileOutboxDisplayItem } from '@/session/sessionOutbox';
+import { buildOutboxItem, type MobileOutboxDisplayItem } from '@/session/sessionOutbox';
 import type { QueuedRemoteMessage, RemoteMessage } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { buildMobileStreamingRenderWindow } from '@/session/messageRenderStreamingCache';
 import { computeVanishedQueueItems } from '@/session/queueSettling';
-import { appendOptimisticUserMessage, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
+import { appendOptimisticUserMessage, mergeAnchoredOutboxOptimisticUsers, projectOptimisticUserMessages, reconcileOptimisticUserMessages, type OptimisticUserMessage } from '@/session/optimisticUserMessages';
+import { captureOutboxTimelineAnchor, type DurableOutboxRecord } from '@/session/durableOutbox';
 
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_PRESENTATION: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }> = new Map();
@@ -94,7 +87,6 @@ describe('appendPendingSendItems', () => {
     const previous = { key: 'message-previous', type: 'message' };
     const delivered = { key: pendingSendItemKey('sent'), type: 'message' };
     expect(appendPendingSendItems([previous], pending)).toEqual([previous, ...pending]);
-    // The history snapshot advanced, but raw-store token / pending snapshot did not.
     const during = appendPendingSendItems([previous, delivered], pending);
     expect(during).toEqual([previous, delivered, pending[1]]);
     expect(new Set(during.map((row) => row.key)).size).toBe(during.length);
@@ -130,8 +122,6 @@ describe('reply before user echo', () => {
   }
   afterEach(() => { remoteSessionStore.clear(); vi.useRealTimers(); });
 
-  // P3-3 (#14058), unit: a host-retained failed head replaces the local
-  // outbox/settling copies and stays above the next committed user turn.
   it('keeps one unsent row at its original place after the following turn is delivered', () => {
     const old = queued('old', 'Keep the original body');
     push(row('new', 'user', 2));
@@ -150,7 +140,6 @@ describe('reply before user echo', () => {
     push(row('current', 'user', 0));
     push(row('current-reply', 'assistant', 1));
     const previousQueue = [queued('sent')];
-    // Busy sends keep the existing pending tail, without claiming a turn slot.
     expect(render(build({ queue: previousQueue }), []).at(-1)?.key).toBe('message-sent');
     push(row('next-reply', 'assistant', 3));
     if (separateRenders) {
@@ -171,8 +160,6 @@ describe('reply before user echo', () => {
     ]);
   });
 
-  // Unit: a cached echo can be visible even when the legacy proof page missed.
-  // Annotate it in place and keep the later message; no duplicate or skip control.
   it('keeps a visible user row in place while its delivery still needs confirmation', () => {
     const initial = buildMobileMessageRenderItems([
       row('sent', 'user', 0), row('reply', 'assistant', 1),
@@ -222,7 +209,7 @@ describe('reply before user echo', () => {
   it.each(['settling', 'sending'])('keeps the %s bubble before an early reply and replaces it in place', (phase) => {
     push(row('old-user', 'user', 0));
     push(row('old-reply', 'assistant', 1));
-    const slots = reserve(); // The production send path reserves BEFORE enqueue.
+    const slots = reserve();
     const pending = build({
       settling: phase === 'settling' ? [queued('sent')] : [],
       queue: phase === 'sending' ? [queued('sent'), queued('next')] : [queued('next')],
@@ -326,17 +313,438 @@ describe('reply before user echo', () => {
     expect(render(build({ settling: [queued('sent')] }), slots).map((item) => item.key))
       .toEqual(['message-older-user', 'message-old-reply', 'message-sent', 'message-reply']);
   });
+
+  it('places an accepted first-in-session outbox message ahead of a cached reply on reopen', () => {
+    const rendered = buildMobileMessageRenderItems([
+      row('reply-1', 'assistant', 5),
+    ]);
+    const pending = build({
+      outbox: [
+        outboxItem('first-user', {
+          deliveryAccepted: true,
+          dispatching: true,
+          sentAt: Date.parse('2030-01-01T00:00:00Z'),
+          timelineAnchor: { firstInSession: true },
+        }),
+        outboxItem('unsent-follow-up', {
+          sentAt: Date.parse('2020-01-01T00:00:00Z'),
+          timelineAnchor: { precedingClientIds: ['reply-1'], afterCreatedAt: '2026-07-30T00:00:05.000Z' },
+        }),
+      ],
+      outboxWaitingFor: 'computer',
+    });
+    const merged = mergePendingSendItems(rendered, pending, NO_IDS);
+    expect(merged.map((item) => item.key)).toEqual([
+      'message-first-user',
+      'message-reply-1',
+      'message-unsent-follow-up',
+    ]);
+  });
+
+  it('restores turn boundary before grouping so a prior final reply does not fold into the next turn', () => {
+    const u0 = row('u0', 'user', 0);
+    const a0 = row('a0', 'assistant', 1);
+    const thinking1: RemoteMessage = { ...row('thinking-1', 'thinking', 3), content: { text: 'Reasoning' } };
+    const a1 = row('a1', 'assistant', 4);
+    const record = {
+      version: 1,
+      accountId: 'alice',
+      deviceId: 'dev',
+      createdAt: Date.parse('2030-01-01T00:00:00Z'),
+      state: 'host-owned',
+      uploads: [],
+      item: { clientId: 'u1', sessionId, text: 'follow up', attachmentSlots: [] },
+      timelineAnchor: {
+        precedingClientIds: ['u0', 'a0'],
+        afterCreatedAt: a0.createdAt,
+      },
+    } as unknown as DurableOutboxRecord;
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    const projected = projectOptimisticUserMessages([u0, a0, thinking1, a1], slots);
+    const rendered = buildMobileMessageRenderItems(projected, { preserveSourceOrder: true });
+    const pending = build({
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          timelineAnchor: record.timelineAnchor,
+        }),
+      ],
+    });
+    const merged = mergePendingSendItems(rendered, pending, new Set(['u1']));
+    expect(merged.map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-a0',
+      'message-u1',
+      'work-thinking-1',
+      'message-a1',
+    ]);
+    expect(merged[2]).toBe(pending[0]);
+
+    const replyOnly = buildMobileMessageRenderItems([a1]);
+    expect(mergePendingSendItems(replyOnly, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+    ]);
+
+    const olderOnly = buildMobileMessageRenderItems([u0]);
+    expect(mergePendingSendItems(olderOnly, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-u1',
+    ]);
+  });
+
+  it.each(['2020-01-01', '2030-01-01'])('keeps reopened sends in order when the phone clock is %s', (clock) => {
+    const reply = row('reply', 'assistant', 4);
+    const laterReply = row('later-reply', 'assistant', 6);
+    const next = queued('next');
+    next.chatMessage.createdAt = new Date(clock).toISOString();
+    const current = appendOptimisticUserMessage([], [reply], next, sessionId);
+    const records: DurableOutboxRecord[] = ['earlier', 'follow-up'].map((clientId, index) => ({
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: Date.parse(clock) + index, state: 'host-owned', uploads: [],
+      item: buildOutboxItem({ clientId, sessionId, text: clientId, permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+      timelineAnchor: index === 0 ? { afterCreatedAt: row('older-reply', 'assistant', 2).createdAt }
+        : { afterCreatedAt: reply.createdAt, precedingClientIds: [reply.clientId] },
+    }));
+    const slots = mergeAnchoredOutboxOptimisticUsers(current, records, sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages([reply, laterReply], slots).map((message) => message.clientId))
+      .toEqual(['earlier', 'reply', 'follow-up', 'next', 'later-reply']);
+  });
+
+  it.each([true, false])('keeps a new same-millisecond reply after the dispatched send (rowid=%s)', (withRowid) => {
+    const before = { ...row('before', 'assistant', 7), rowid: 30 };
+    const reply = { ...row('reply', 'assistant', 7), rowid: 32 };
+    const captured = captureOutboxTimelineAnchor({ busy: false, observedMessages: [before] });
+    expect(captured).toEqual({ precedingClientIds: ['before'], afterCreatedAt: before.createdAt, afterRowid: 30 });
+    const anchor = withRowid ? captured : { precedingClientIds: ['before'], afterCreatedAt: before.createdAt };
+    const pending = build({ outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: anchor })] });
+    const source = [before, reply];
+    const optimistic = { message: row('sent', 'user', 9), ...anchor, precedingClientIds: new Set(['before']) };
+    expect(projectOptimisticUserMessages(source, [optimistic]).map(message => message.clientId))
+      .toEqual(['before', 'sent', 'reply']);
+    const children = source.flatMap(message => buildMobileMessageRenderItems([message])).filter(item => item.type === 'message');
+    expect(children).toHaveLength(2);
+    const group = { type: 'work_group' as const, key: 'work', children };
+    expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+    const [beforeItem, replyItem] = children;
+    expect(mergePendingSendItems([beforeItem, replyItem], pending, NO_IDS)).toEqual([beforeItem, pending[0], replyItem]);
+  });
+
+  it('keeps a dispatched send with no visible predecessor before the unsent tail', () => {
+    const marker = { type: 'bot_started_tasks' as const, key: 'bot-tasks', tasks: [] };
+    const pending = build({
+      outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: { precedingClientIds: ['evicted'] } })],
+      unsent: [{ item: queued('unsent'), generation: 'retained-generation', receivedAt: 100 }],
+    });
+    const sent = pending.find(item => item.clientId === 'sent');
+    const unsent = pending.find(item => item.clientId === 'unsent');
+    expect(sent).toBeDefined();
+    expect(unsent).toBeDefined();
+    expect(mergePendingSendItems([marker], pending, NO_IDS)).toEqual([sent, marker, unsent]);
+  });
+
+  it('retains the last host rowid when a deferred work summary ends in the same millisecond', () => {
+    const reply = { ...row('reply', 'assistant', 7), rowid: 32 };
+    const children = buildMobileMessageRenderItems([reply]).filter(item => item.type === 'message');
+    expect(children).toHaveLength(1);
+    const group = {
+      type: 'work_group' as const, key: 'work', children,
+      deferred: {
+        timelineBoundaries: [{ lastMessageId: reply.id, endedAtMs: Date.parse(reply.createdAt), isStreaming: false }],
+        expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
+      },
+    };
+    const pending = build({ outbox: [outboxItem('sent', {
+      deliveryAccepted: true, dispatching: true,
+      historyAnchor: { createdAt: reply.createdAt, rowid: 31 },
+    })] });
+    expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+  });
+
+  it.each([0, 32])('uses the captured summary terminal across expansion with %s cached rows', (cachedCount) => {
+    const visible = row('visible', 'assistant', 7);
+    const summary = {
+      key: 'summary', revision: '1', anchorClientId: 'hidden', firstMessageId: 'hidden-start', lastMessageId: 'hidden-end',
+      startedAtMs: Date.parse(visible.createdAt) - 1000, endedAtMs: Date.parse(visible.createdAt),
+      messageCount: 2, toolCount: 0, isStreaming: false,
+    };
+    const timelineAnchor = captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: Array.from({ length: cachedCount }, (_, index) => row(`cached-${index}`, 'assistant', 7)),
+      historySnapshot: {
+        ready: true, hasMore: false, items: [{ type: 'work', key: summary.key, summary }],
+      },
+    });
+    expect(timelineAnchor?.precedingClientIds).toHaveLength(1 + Math.min(16, cachedCount));
+    const terminal = { ...visible, id: summary.lastMessageId };
+    const reply = row('reply-later', 'assistant', 7);
+    const slots = [{ ...timelineAnchor, message: row('sent', 'user', 8),
+      precedingClientIds: new Set(timelineAnchor?.precedingClientIds) }];
+    expect(projectOptimisticUserMessages([terminal, reply], slots).map(message => message.clientId))
+      .toEqual([terminal.clientId, 'sent', reply.clientId]);
+    const pending = build({ outbox: [outboxItem('sent', {
+      deliveryAccepted: true, dispatching: true, timelineAnchor,
+    })] });
+    const children = buildMobileMessageRenderItems([visible]).filter(item => item.type === 'message');
+    expect(children).toHaveLength(1);
+    const collapsed = {
+      type: 'work_group' as const, key: summary.key, children: [],
+      deferred: { key: summary.key, timelineBoundaries: [summary], expanded: false, loading: false,
+        failed: false, toggle: vi.fn(), retry: vi.fn() },
+    };
+    const expanded = { ...collapsed, children, deferred: { ...collapsed.deferred, expanded: true } };
+    const changed = { ...expanded, deferred: { ...expanded.deferred,
+      timelineBoundaries: [{ ...summary, lastMessageId: 'new-end' }] } };
+    const combined = { ...expanded, deferred: { ...expanded.deferred,
+      timelineBoundaries: [summary, { ...summary, key: 'new-summary', lastMessageId: 'new-end' }] } };
+    for (const group of [collapsed, expanded]) {
+      expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([group, pending[0]]);
+    }
+    for (const group of [changed, combined]) {
+      expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+    }
+  });
+
+  it.each([false, true])('keeps consecutive sends above local cards after the host boundary is consumed (live=%s)', (withLive) => {
+    const previous = { ...row('previous', 'assistant', 7), rowid: 30 };
+    const card = row('mobile-system-help', 'system', 9);
+    const live = { ...row('live', 'assistant', 10), agentMeta: { isStreaming: true } };
+    const source = [previous, card, ...(withLive ? [live] : [])];
+    const timelineAnchor = { precedingClientIds: [previous.clientId], afterCreatedAt: previous.createdAt, afterRowid: 30 };
+    const slots = ['first', 'second'].map(clientId => ({
+      message: row(clientId, 'user', 8), ...timelineAnchor, precedingClientIds: new Set(timelineAnchor.precedingClientIds),
+    }));
+    expect(projectOptimisticUserMessages(source, slots).map(message => message.clientId))
+      .toEqual(['previous', 'first', 'second', card.clientId, ...(withLive ? [live.clientId] : [])]);
+    const rendered = source.flatMap(message => buildMobileMessageRenderItems([message], { isSessionStreaming: withLive }));
+    const pending = build({ outbox: slots.map(({ message }) => outboxItem(message.clientId, {
+      deliveryAccepted: true, dispatching: true, timelineAnchor,
+    })) });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS)).toEqual([rendered[0], ...pending, ...rendered.slice(1)]);
+  });
+
+  it('does not let an old captured local card or streaming row pull a send past its reply', () => {
+    const previous = row('previous', 'assistant', 1);
+    const reply = row('reply', 'assistant', 3);
+    const card = row('mobile-system-help', 'system', 8);
+    const stream = { ...row('live', 'assistant', 9), agentMeta: { isStreaming: true } };
+    const anchor = { precedingClientIds: [previous.clientId, card.clientId, stream.clientId], afterCreatedAt: previous.createdAt };
+    const source = [previous, reply, card, stream];
+    const slot = { message: row('sent', 'user', 2), precedingClientIds: new Set(anchor.precedingClientIds), afterCreatedAt: anchor.afterCreatedAt };
+    expect(projectOptimisticUserMessages(source, [slot]).map((message) => message.clientId))
+      .toEqual(['previous', 'sent', 'reply', 'mobile-system-help', 'live']);
+    const rendered = source.flatMap((message) => buildMobileMessageRenderItems([message]));
+    const pending = build({ outbox: [outboxItem('sent', { deliveryAccepted: true, dispatching: true, timelineAnchor: anchor })] });
+    const merged = mergePendingSendItems(rendered, pending, NO_IDS);
+    expect(merged.indexOf(pending[0])).toBe(1);
+  });
+
+  it.each(['observed history', 'empty task'])('keeps the host echo in place after offline enqueue with %s', (boundary) => {
+    const olderReply = row('older-reply', 'assistant', 1);
+    const desktopSend = { ...row('desktop-send', 'user', 3), rowid: 2 };
+    const desktopReply = { ...row('desktop-reply', 'assistant', 4), rowid: 3 };
+    const mobileEcho = { ...row('mobile-send', 'user', 4), rowid: 4 };
+    const mobileReply = { ...row('mobile-reply', 'assistant', 4), rowid: 5 };
+    const timelineAnchor = boundary === 'observed history' ? { afterCreatedAt: olderReply.createdAt } : { firstInSession: true as const };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [], timelineAnchor,
+      item: buildOutboxItem({ clientId: mobileEcho.clientId, sessionId, text: 'sent offline', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+    };
+    const source = [olderReply, desktopSend, desktopReply, mobileEcho, mobileReply];
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages(source, slots)).toEqual(source);
+  });
+
+  it.each([
+    { role: 'assistant', exact: true, clock: '2020-01-01' },
+    { role: 'thinking', exact: true, clock: '2030-01-01' },
+    { role: 'assistant', exact: false, clock: '2020-01-01' },
+    { role: 'thinking', exact: false, clock: '2030-01-01' },
+  ] as const)('puts the send before live $role without trusting its $clock timestamp (exact=$exact)', ({ role, exact, clock }) => {
+    const card = row('mobile-system-help', 'system', 7);
+    const live = { ...row('live', role, 6), content: { text: 'Live activity' }, createdAt: new Date(clock).toISOString(), agentMeta: { isStreaming: true } };
+    const source = [card, live];
+    const message = row('sent', 'user', 3);
+    const anchor = exact
+      ? { historyAnchor: { createdAt: message.createdAt, rowid: 3 } }
+      : { timelineAnchor: { afterCreatedAt: row('cached-before', 'assistant', 2).createdAt } };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [], ...anchor,
+      item: buildOutboxItem({ clientId: message.clientId, sessionId, text: 'sent', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+    };
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages(source, slots).map((item) => item.clientId)).toEqual([card.clientId, message.clientId, live.clientId]);
+
+    const beforeLive = buildMobileMessageRenderItems([card]);
+    const liveItems = buildMobileMessageRenderItems([live], { isSessionStreaming: true });
+    const pending = build({ outbox: [outboxItem(message.clientId, { deliveryAccepted: true, dispatching: true, ...anchor })] });
+    expect(liveItems.length).toBeGreaterThan(0);
+    expect(mergePendingSendItems([...beforeLive, ...liveItems], pending, NO_IDS)).toEqual([...beforeLive, ...pending, ...liveItems]);
+  });
+
+  it.each(['cached echo', 'exact host anchor'])('keeps the %s between the store’s previous and current reply cohorts', (mode) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2030-01-01'));
+    const previousUser = { ...row('previous-user', 'user', 1), rowid: 1 };
+    const echo = { ...row('mobile-send', 'user', 5), rowid: 2 };
+    const stream = (clientId: string) => {
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', {
+        sessionId, persistId: clientId, event: { type: 'text', data: { text: clientId, isFinal: false } },
+      });
+      vi.runOnlyPendingTimers();
+    };
+    stream('previous-live');
+    remoteSessionStore.markDeviceOffline('dev');
+    remoteSessionStore.upsertDeviceSession('dev', 'Mac', {
+      id: sessionId, userId: 'alice', title: 'Reply order', workingDir: '/repo', workspaceKind: 'project',
+      model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc',
+      createdAt: previousUser.createdAt, userSendAt: echo.createdAt, updatedAt: echo.createdAt,
+    });
+    stream('current-live');
+    push(previousUser);
+    push(echo);
+
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [],
+      timelineAnchor: { afterCreatedAt: previousUser.createdAt, precedingClientIds: [previousUser.clientId] },
+      ...(mode === 'exact host anchor' ? { historyAnchor: { createdAt: echo.createdAt, rowid: echo.rowid } } : {}),
+      item: buildOutboxItem({ clientId: echo.clientId, sessionId, text: 'sent offline', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+    };
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    const source = remoteSessionStore.getMessages(sessionId);
+    expect(source.map((message) => message.clientId)).toEqual(['previous-user', 'previous-live', 'mobile-send', 'current-live']);
+    expect(projectOptimisticUserMessages(source, slots)).toEqual(source);
+    const reconnectWindow = source.map((message) => message.clientId === 'previous-live'
+      ? { ...message, agentMeta: { ...message.agentMeta, isStreaming: true } }
+      : message);
+    expect(reconnectWindow[1].rowid).toBeUndefined();
+    expect(projectOptimisticUserMessages(reconnectWindow, slots)).toEqual(reconnectWindow);
+  });
+
+  it('moves the host anchor cursor back when the next send removes an echo ahead of it', () => {
+    const first = { ...row('first', 'user', 2), rowid: 3 };
+    const next = { ...row('next', 'user', 3), rowid: 4 };
+    const slots = [first, next].map((message) => ({
+      message,
+      precedingClientIds: NO_IDS,
+      historyAnchor: { createdAt: message.createdAt, rowid: message.rowid },
+    }));
+    const staleEcho = { ...next, createdAt: row('stale-time', 'user', 0).createdAt };
+    const projected = projectOptimisticUserMessages([staleEcho, row('previous', 'assistant', 1), row('reply', 'assistant', 4)], slots);
+    expect(projected.map((message) => message.clientId)).toEqual(['previous', 'first', 'next', 'reply']);
+    expect(projected[2]).toBe(staleEcho);
+  });
+
+  it('orders confirmed outbox items by host historyAnchor (createdAt, rowid) and preserves fork_origin', () => {
+    const sameMs = '2026-07-30T00:00:02.000Z';
+    const raw: RemoteMessage[] = [
+      { ...row('u0', 'user', 0), rowid: 1 },
+      { ...row('a0', 'assistant', 1), createdAt: sameMs, rowid: 2 },
+      { ...row('a1', 'assistant', 2), createdAt: sameMs, rowid: 4 },
+      { ...row('a2', 'assistant', 5), rowid: 7 },
+    ];
+    const records = [
+      {
+        version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [],
+        item: { clientId: 'u1', sessionId, text: 'first', attachmentSlots: [] },
+        historyAnchor: { createdAt: sameMs, rowid: 3 },
+        timelineAnchor: { firstInSession: true as const },
+      },
+      {
+        version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 2, state: 'host-owned', uploads: [],
+        item: { clientId: 'u2', sessionId, text: 'second', attachmentSlots: [] },
+        historyAnchor: { createdAt: '2026-07-30T00:00:04.000Z', rowid: 6 },
+      },
+    ] as unknown as DurableOutboxRecord[];
+    const slots = mergeAnchoredOutboxOptimisticUsers([], records, sessionId, NO_IDS, NO_IDS);
+    const projected = projectOptimisticUserMessages(raw, slots);
+    const rendered = [
+      { type: 'fork_origin' as const, key: 'fork-origin', parentSessionId: 'p', forkedAtMessageId: 'm0' },
+      ...buildMobileMessageRenderItems(projected, { preserveSourceOrder: true }),
+    ];
+    const pending = build({
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          historyAnchor: { createdAt: sameMs, rowid: 3 },
+          timelineAnchor: { firstInSession: true },
+        }),
+        outboxItem('u2', {
+          deliveryAccepted: true,
+          dispatching: true,
+          historyAnchor: { createdAt: '2026-07-30T00:00:04.000Z', rowid: 6 },
+        }),
+      ],
+    });
+    expect(mergePendingSendItems(rendered, pending, new Set(['u1', 'u2'])).map((item) => item.key)).toEqual([
+      'fork-origin',
+      'message-u0',
+      'message-a0',
+      'message-u1',
+      'message-a1',
+      'message-u2',
+      'message-a2',
+    ]);
+    const directRendered = [
+      { type: 'fork_origin' as const, key: 'fork-origin', parentSessionId: 'p', forkedAtMessageId: 'm0' },
+      ...buildMobileMessageRenderItems([{ ...row('a1', 'assistant', 2), createdAt: sameMs, rowid: 4 }]),
+    ];
+    expect(mergePendingSendItems(directRendered, [pending[0]], NO_IDS).map((item) => item.key)).toEqual([
+      'fork-origin',
+      'message-u1',
+      'message-a1',
+    ]);
+    expect(mergeAnchoredOutboxOptimisticUsers([], records, sessionId, new Set(['u1', 'u2']), NO_IDS)).toEqual([]);
+  });
+
+  it('keeps an unsent waiting outbox item at the tail even when timelineAnchor was captured', () => {
+    const rendered = buildMobileMessageRenderItems([
+      row('u0', 'user', 0),
+      row('a0', 'assistant', 1),
+      row('other-user', 'user', 2),
+      row('other-reply', 'assistant', 3),
+    ]);
+    const pending = build({
+      outbox: [
+        outboxItem('waiting-send', {
+          timelineAnchor: {
+            precedingClientIds: ['u0', 'a0'],
+            afterCreatedAt: '2026-07-30T00:00:01.000Z',
+          },
+        }),
+      ],
+      outboxWaitingFor: 'network',
+    });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u0',
+      'message-a0',
+      'message-other-user',
+      'message-other-reply',
+      'message-waiting-send',
+    ]);
+  });
+
+  it('carries outbox timelineAnchor through a settling bubble when both exist for the same clientId', () => {
+    const rendered = buildMobileMessageRenderItems([row('a1', 'assistant', 4)]);
+    const pending = build({
+      settling: [queued('u1')],
+      outbox: [
+        outboxItem('u1', {
+          deliveryAccepted: true,
+          dispatching: true,
+          timelineAnchor: { firstInSession: true },
+        }),
+      ],
+    });
+    expect(mergePendingSendItems(rendered, pending, NO_IDS).map((item) => item.key)).toEqual([
+      'message-u1',
+      'message-a1',
+    ]);
+  });
 });
 
 describe('buildPendingSendItems', () => {
-  // User-reported cold-start wait: an acknowledged message must say Preparing,
-  // not Thinking, before the host starts the turn. Existing spinner tests only
-  // covered the message badge. Exercise the production projection and caption
-  // selector with ACK -> running / history, including older hosts without ACK.
-  // Minimal input: one accepted outbox row and no running evidence. Tier: unit.
-  // Local validation: 3 related files, 90.23s wall / 52.23s collection; this
-  // file's 52 cases executed in 844ms. The existing renderer/store fixture
-  // dominates collection; reuse it instead of adding another heavy test file.
   it('shows preparing only between durable acknowledgement and execution or history', () => {
     const input = { outbox: [outboxItem('preparing', { deliveryAccepted: true })] };
     const status = { turnRunning: false, replyStreaming: false, runStatus: { isRunning: false, sideTaskRunning: false }, blocked: false };
@@ -347,17 +755,11 @@ describe('buildPendingSendItems', () => {
     }
     expect(pendingSendPreparationKey(items, { ...status, runStatus: { ...status.runStatus, sideTaskRunning: true } })).toBeNull();
     expect(pendingSendPreparationKey(build({ ...input, hiddenClientIds: new Set(['preparing']) }), status)).toBeNull();
-    // A legacy host can supply history without a new running notification.
     expect(pendingSendPreparationKey(build({ outbox: [outboxItem('legacy', { dispatching: true })] }), status)).toBeNull();
     expect(pendingSendPreparationKey(build({ queue: [queued('preparing')], ...input }), status)).toBeNull();
     expect(pendingSendPreparationKey(build({ outbox: [outboxItem('failed', { deliveryAccepted: true, failed: true })] }), status)).toBeNull();
   });
 
-  // PR #13895 real-device regression: enqueue preview already broadcasts running
-  // before cold startup. Previous selector tests bypassed the store signals used
-  // by the screen. Exercise those production signals with one accepted message;
-  // also restore execution from list-active when the start push was missed. Unit,
-  // in-memory only; reuse this file's store fixture/collection cost.
   it('keeps the accepted message preparing through enqueue preview, then exits on runtime evidence', () => {
     const id = 'preparing-runtime';
     const items = build({ outbox: [outboxItem(id, { deliveryAccepted: true })] });
@@ -374,7 +776,6 @@ describe('buildPendingSendItems', () => {
       expect(caption()).toBe('session.screen.preparing');
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false, activityPhase: 'running', activityAttention: false }]);
       expect(caption()).toBe('session.screen.preparing');
-      // No maker status was received: reconnect's existing snapshot is enough.
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }]);
       expect(remoteSessionStore.isSessionMakerTurnRunning(id)).toBe(false);
       expect(caption()).toBeNull();
@@ -396,9 +797,6 @@ describe('buildPendingSendItems', () => {
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforeDone);
       remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
       expect(caption()).toBe('session.screen.preparing');
-      // A mid-fetch activity preview or tool_use push must not block an authoritative
-      // isTurnRunning: true snapshot from restoring execution (nor drop isRunning on cold reopen),
-      // while an older isTurnRunning: false snapshot still yields to a newer running preview.
       const beforePreview = remoteSessionStore.captureActiveSessionSnapshotEpoch();
       remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforePreview);
@@ -418,11 +816,6 @@ describe('buildPendingSendItems', () => {
     }
   });
 
-  // PR #13895 device regression: a durable ACK arrived before cold Agent startup,
-  // but the message kept spinning until history arrived. Existing phase cases
-  // had no accepted outbox overlapping sending/settling projections.
-  // Production entry: buildPendingSendItems; observable: one stable, non-spinning
-  // bubble until history replaces it, without hiding unknown/failed delivery. Tier: unit.
   it.each(['outbox', 'sending', 'settling'] as const)('stops the accepted %s bubble before history arrives', (stage) => {
     const accepted = outboxItem('ack', { deliveryAccepted: true, dispatching: true });
     const projection = stage === 'sending' ? { queue: [queued('ack')], sendingClientIds: new Set(['ack']) }
@@ -455,8 +848,6 @@ describe('buildPendingSendItems', () => {
     expect(result[4].historyConfirmation).toBe('unconfirmed');
   });
 
-  // PR #9727: history can be absent while an answer is queued or settling.
-  // Existing dedup tests did not cover card-only replies. Tier: unit.
   it.each(['queued', 'settling', 'outbox'] as const)('keeps card answers out of %s bubbles and menus', (phase) => {
     const answerId = 'question-reply:answered:request-1';
     const supplementId = 'question-reply:request-2';
@@ -509,7 +900,6 @@ describe('buildPendingSendItems', () => {
     });
     expect(items).toHaveLength(1);
     expect(items[0].phase).toBe('queued');
-    // 回到队列的条目重新可操作(取消 / 编辑 / 插队)。
     expect(items[0].actions).not.toBeNull();
     expect(items[0].queueIndex).toBe(1);
   });
@@ -534,7 +924,6 @@ describe('buildPendingSendItems', () => {
     });
     expect(items.map((entry) => entry.phase)).toEqual(['uploading', 'sending', 'failed']);
     expect(items[2].errorText).toBe('boom');
-    // 失败条目不给队列操作(它还没入队),重试 / 删除走 outbox 侧动作。
     expect(items[2].actions).toBeNull();
   });
 
@@ -550,13 +939,10 @@ describe('buildPendingSendItems', () => {
     });
     expect(ready).toMatchObject({ phase: 'waiting', waitingFor: 'computer' });
     expect(isPendingSendItemSelected(ready, 'ready')).toBe(true);
-    // 断开时附件上传也停着:写等待,图片不转圈。
     expect(uploading).toMatchObject({ phase: 'waiting', waitingFor: 'computer' });
     expect(uploading.thumbs.every((thumb) => !thumb.uploading)).toBe(true);
     expect(failed.phase).toBe('failed');
-    // 已交给电脑的条目在等对账,不是在等着发。
     expect(handed.phase).toBe('sending');
-    // 发件箱的发送时刻带进气泡,伙伴对话按它分组。
     expect(handed.sentAt).toBe(1_700_000_000_000);
     expect(build({ outbox: [outboxItem('ready')] })[0].phase).toBe('sending');
   });
@@ -713,7 +1099,6 @@ describe('pending bubble source labels', () => {
     origin,
   }) as QueuedRemoteMessage;
 
-  // 回归：合批数量不能被首个 Worker 的名字替代；正文保持原样（unit）。
   it('labels a system batch by count while preserving every report', () => {
     const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
     const [item] = build({ queue: [withOrigin('batch', { kind: 'orca', senderLabel: 'A',
@@ -727,7 +1112,6 @@ describe('pending bubble source labels', () => {
       queue: [
         withOrigin('auto', { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'PR 心跳' }),
         withOrigin('auto-redacted', { kind: 'scheduler' }),
-        // Hook 渠道消息复用 scheduler 形态:不是自动化,与历史消息一致不出自动化标签。
         withOrigin('hook', { kind: 'scheduler', scheduleId: 'hook:conn-1', scheduleName: 'Hook · Team Slack' }),
         withOrigin('task', { kind: 'session', senderSessionId: 's1', senderSessionTitle: '发布清单', displayText: 'body' }),
         withOrigin('task-redacted', { kind: 'session', senderSessionId: '', displayText: 'body' }),
@@ -752,18 +1136,15 @@ describe('pending bubble source labels', () => {
       ['plugin', 'plugin', '由插件「日报」发送'],
       ['mine', null, null],
     ]);
-    // 来源 ID 随标签保留(长按显示);脱敏来源与 Orca 没有。
     expect(Object.fromEntries(items.map((item) => [item.clientId, item.source?.idText ?? null]))).toMatchObject({
       auto: '自动化 ID：sch-1',
       'auto-redacted': null,
       task: '任务 ID：s1',
       'task-redacted': null,
-      // 伙伴来源与模型说明一致:伙伴 ID + 来源任务 ID。
       mate: '伙伴 ID：b1\n任务 ID：s2',
       plugin: '插件 ID：pl-1',
       mine: null,
     });
-    // Orca 条目显示正文,不显示发给 Agent 的前缀或落库 JSON。
     expect(items.find((item) => item.clientId === 'lead')?.text).toBe('先跑测试');
     expect(items.find((item) => item.clientId === 'worker')?.text).toBe('完成');
     for (const item of items) expect(item.text).not.toMatch(/orcaSource|\[From Orca/);
@@ -774,7 +1155,6 @@ describe('pending bubble source labels', () => {
     const items = build({
       queue: [
         queued('synthetic', hidden),
-        // 发给 Agent 的 text 带前缀、落库正文不带:仍按 text 判定为合成指令。
         withOrigin('synthetic-auto', { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: '巡检' }, hidden, 'regenerate image 42'),
         queued('continue', CONTINUE_AFTER_ERROR_PROMPT),
       ],
@@ -787,8 +1167,6 @@ describe('pending bubble source labels', () => {
     expect(items[1].source?.label).toBe('由自动化「巡检」发送');
   });
 
-  // Unit: cindy_exec background-command wakeups should never surface as a
-  // 「系统指令」 pending bubble on mobile, and visible rows keep contiguous queueIndex.
   it('omits remote-exec background wakeups from queue and settling while keeping contiguous queueIndex', () => {
     const bgQueued = queued('remote-exec-bg:batch-1', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_1 exited.`);
     const bgSettling = queued('remote-exec-bg:batch-0', `${UI_ACTION_TRIGGER_PREFIX}Background command bg_0 exited.`);
@@ -809,8 +1187,6 @@ describe('pending bubble source labels', () => {
 });
 
 
-// Unit regression: remote pending bubble used to expose transport escapes. The
-// original queue item is retained for sending; a human draft is not decoded.
 it('decodes only attributed forwarded pending bubbles', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n第二段"';
   const item = { ...queued('forwarded', content), origin: { kind: 'session' as const, senderSessionId: 'sender' } };
@@ -852,8 +1228,6 @@ describe('lag-resilient ordering and creation failure deduplication', () => {
 
   it('preserves same-phone outbox order for accepted items even under clock skew', () => {
     const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
-    // msg-a is in queue; msg-b follows msg-a in outbox (ACK arrived before projection)
-    // with a skewed earlier sentAt -> must STILL stay after msg-a.
     const ackBeforeProjection = build({
       queue: [queued('msg-a', 'first')],
       outbox: [
@@ -863,8 +1237,6 @@ describe('lag-resilient ordering and creation failure deduplication', () => {
     });
     expect(ackBeforeProjection.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
 
-    // msg-a precedes msg-b in outbox (msg-a drained from queue, msg-b still queued)
-    // even with a skewed later sentAt -> must STILL stay before msg-b.
     const drainedBeforeQueued = build({
       queue: [queued('msg-b', 'second')],
       outbox: [

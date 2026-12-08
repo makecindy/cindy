@@ -1,5 +1,3 @@
-/** Platform operations stay with the signed client. Only undispatched work may
- * wait for its replacement; a dispatched operation is never replayed. */
 export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, isRetired = async (_identity) => false }) {
   let client = null, paused = false, closed = false, lost = false;
   let inFlight = 0, preparing = false, prepared = false;
@@ -43,7 +41,6 @@ export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, i
       }
       const selected = client;
       if (sessionId) sessionClients.set(sessionId, { id: selected.id, pid: selected.pid });
-      // No await between selection and admission: prepare() cannot miss a call.
       inFlight++;
       try {
         const result = await selected.call(operation, { signal });
@@ -53,8 +50,6 @@ export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, i
       } finally { inFlight--; }
     },
     async cleanupSession(sessionId, operation) {
-      // Cleanup belongs to the process that executed the task, never to its
-      // replacement. A frozen/disconnected executor cleans up on its own exit.
       const identity = sessionClients.get(sessionId);
       sessionClients.delete(sessionId);
       if (closed) return;
@@ -73,8 +68,6 @@ export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, i
       let safeToResume = true;
       try {
         if (inFlight) throw Error('PLATFORM_OPERATIONS_BUSY');
-        // The client must freeze local admissions (remote input, page creation)
-        // while proving there is no live state which would be lost by exit.
         safeToResume = false;
         const detachable = await selected.canDetach();
         if (detachable === false) { safeToResume = true; throw Error('PLATFORM_STATE_REQUIRES_CLIENT'); }
@@ -106,8 +99,6 @@ export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, i
       check();
       if (!matches(identity)) return;
       lost = true; paused = true;
-      // In-flight requests remain owned by their original transport and settle
-      // there as success/uncertain. Never put them back in the waiting queue.
     },
     async retireLost(identity) {
       check();
@@ -118,9 +109,6 @@ export function createPlatformClientHandoff({ assertCurrent, maxWaiting = 128, i
       if (client !== selected || inFlight) throw Error('PLATFORM_CLIENT_CHANGED');
       client = null;
     },
-    // The same signed process may reconnect only after its old executor has
-    // drained. Preserve an acknowledged local freeze; a socket recovery is not
-    // permission to cancel a pending upgrade. Identity is a process nonce + PID.
     reconnect(next, frozen) {
       check();
       if (!matches(next) || !lost || inFlight || preparing || typeof frozen !== 'boolean')

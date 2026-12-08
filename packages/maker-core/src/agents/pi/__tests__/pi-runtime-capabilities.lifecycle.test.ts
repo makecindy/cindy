@@ -27,7 +27,6 @@ vi.mock('../transport.js', () => ({
     env: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
-    // session 身份/env/args 断言移到 transport 工厂(spawn 行为在 stdio transport)。
     const state = {
       sessionId: opts.env.CINDY_PI_SESSION_ID ?? '',
       sdkSessionId: `/mock/${opts.env.CINDY_PI_SESSION_ID || 'fork'}.jsonl`,
@@ -94,8 +93,6 @@ vi.mock('../rpc-client.js', () => ({
     }
     send(): void {}
     async close(): Promise<void> {
-      // The mocked Pi process has exited. Its real config-home cleanup may
-      // retry Windows file locks and must no longer run on discovery's clock.
       vi.useRealTimers();
       this.isClosed = true;
       this.state.closed = true;
@@ -169,9 +166,6 @@ describe('Pi runtime capability lifecycle', () => {
     expect(changes).toHaveLength(1);
     expect(changes[0]).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:s1' }] });
     expect(captured.instances[0]?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(1);
-    // PR #9754 Windows CI, unit: discovery uses fake time, but close performs
-    // real filesystem cleanup. Existing close cases never forced its 25ms
-    // retry, so a transient lock could leave the cleanup on a frozen clock.
     const configRoot = path.join(home, 'run-tmp');
     const configHome = path.join(configRoot, readdirSync(configRoot)[0]!);
     const originalRm = fs.rm;
@@ -268,9 +262,6 @@ describe('Pi runtime capability lifecycle', () => {
     await handle.close();
   });
 
-  // #9620 (unit): startSession/send must await the pending discovery retry,
-  // not reject a pinned Skill using its published failed/unknown snapshot.
-  // Existing lifecycle cases only dispatched unpinned messages during discovery.
   it.each([
     { status: 'failed', error: 'discovery rejected' },
     { status: 'unknown', error: 'Unknown command: get_commands' },
@@ -296,8 +287,6 @@ describe('Pi runtime capability lifecycle', () => {
       ]);
     } finally {
       captured.runtimeRelease?.();
-      // Real config-home cleanup may retry a transient Windows file lock.
-      // Keep fake time for discovery assertions, not filesystem teardown.
       vi.useRealTimers();
       await handle.close();
     }
@@ -328,9 +317,6 @@ describe('Pi runtime capability lifecycle', () => {
     }
   });
 
-  // #9626 review (unit): Stop must release Session's dispatch reservation before
-  // discovery settles. The previous case advanced the full retry chain after
-  // abort, so it could not detect a blocked next send or a terminal-drain fence.
   it.each([
     { phase: 'retry backoff', elapsed: 0 },
     { phase: 'pending catalog RPC', elapsed: 4_000 },
@@ -355,14 +341,12 @@ describe('Pi runtime capability lifecycle', () => {
       expect(outcome).toBe('pending');
       await expect(session.send('overlapping send')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
       await session.abort();
-      // Do not advance discovery's retry clock: cancellation itself must settle.
       await vi.advanceTimersByTimeAsync(0);
       expect(outcome).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
       await send;
       expect(captured.instances[0]!.requests.filter((request) => request.type === 'prompt')).toEqual([]);
       await expect(session.send('continue normally')).resolves.toEqual({ accepted: true });
 
-      // The shared discovery still completes, but cannot revive the cancelled input.
       await vi.advanceTimersByTimeAsync(4_000 - elapsed);
       expect(captured.runtimeRelease).toBeTypeOf('function');
       captured.runtimeRelease?.();
@@ -493,8 +477,6 @@ describe('Pi runtime capability lifecycle', () => {
       hostedGuestHome: home,
     });
     expect(fork.runtimeCapabilities).toBeUndefined();
-    // #14457 argv contract with native Pi: the one-shot fork disables implicit
-    // skill/prompt discovery; the resumed session below still loads its catalog.
     expect(captured.instances.at(-1)?.args).toEqual(expect.arrayContaining([
       '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates',
       '--session-dir', path.join(home, 'pi-sessions'),

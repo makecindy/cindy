@@ -2,9 +2,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginUsageBucketFormat } from '@cindy/plugin-protocol';
 import { PluginUsageBuckets } from '../buckets.js';
 
-// Unit uses the production scheduler with a clock and ACK sink. The previous
-// SQLite outbox tests could not cover two releases in one slice, sealed replay,
-// byte bounds or disable/re-enable while the original transport is pending.
 afterEach(() => vi.useRealTimers());
 
 it('coalesces calls by UTC window and release, then drains partial receipts with the same sealed increment', async () => {

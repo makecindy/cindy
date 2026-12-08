@@ -8,9 +8,6 @@ import { CodexAgent } from './index.js';
 import type { AgentSessionHandle, AgentMcpServerToolsReport } from '../base-agent.js';
 import type { Logger } from '../../interfaces/logger.js';
 
-// Integration tier: real native process and loopback MCP/Responses fixtures, no account.
-// Units cannot prove that Codex accepts the feature-only Apps restriction or that
-// the thread actually exposes only the selected external transport.
 const binaryPath = process.env.CINDY_TEST_CODEX_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
