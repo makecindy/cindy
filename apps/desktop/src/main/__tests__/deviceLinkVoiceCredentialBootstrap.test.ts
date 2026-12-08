@@ -273,6 +273,38 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     expect(deviceLinkHost).toContain('isPermanentSubscriptionReplayError(error, presenceAvailableByDevice.get(deviceId))');
   });
 
+  it('emits only one peer-reopen projection for a successful timeout recovery', () => {
+    const hostDeclaration = deviceLinkSource.statements
+      .filter(ts.isVariableStatement)
+      .flatMap(statement => statement.declarationList.declarations)
+      .find(declaration => ts.isIdentifier(declaration.name)
+        && declaration.name.text === 'transportTimeoutReopen');
+    expect(hostDeclaration?.initializer && ts.isCallExpression(hostDeclaration.initializer)).toBe(true);
+    const options = (hostDeclaration!.initializer as ts.CallExpression).arguments[0];
+    expect(options && ts.isObjectLiteralExpression(options)).toBe(true);
+    const onReopened = (options as ts.ObjectLiteralExpression).properties.find(property =>
+      ts.isPropertyAssignment(property) && property.name.getText(deviceLinkSource) === 'onReopened');
+    expect(onReopened && ts.isPropertyAssignment(onReopened)).toBe(true);
+
+    const callback = new Script(ts.transpileModule(
+      (onReopened as ts.PropertyAssignment).initializer.getText(deviceLinkSource),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText).runInNewContext({
+      broadcast: vi.fn(),
+      DEVICE_LINK_PUSH,
+    }) as (deviceId: string) => void;
+    const broadcast = vi.fn();
+    const isolatedCallback = new Script(ts.transpileModule(
+      (onReopened as ts.PropertyAssignment).initializer.getText(deviceLinkSource),
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText).runInNewContext({ broadcast, DEVICE_LINK_PUSH }) as (deviceId: string) => void;
+
+    isolatedCallback('remote-device');
+
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(callback).toBeTypeOf('function');
+  });
+
   it.each([
     { label: 'ordinary device', peer: 'remote-device', replay: true },
     { label: 'provider-share host', peer: providerShareHostPeer('share', 'remote-device'), replay: false },
