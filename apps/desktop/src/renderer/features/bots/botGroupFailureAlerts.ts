@@ -22,6 +22,7 @@ const MAX_DISMISSED_KEYS = 50;
 let revision = 0;
 const listeners = new Set<() => void>();
 const memoryFallback = new Map<string, StoreState>();
+const firstSightBaselines = new Map<string, number>();
 let storageListenerBound = false;
 
 function currentOwnerKey(): string | null {
@@ -48,6 +49,7 @@ function ensureExternalSync(): void {
   try {
     dataOwnerGeneration.subscribeDataOwnerGeneration?.(() => {
       memoryFallback.delete('__anonymous__');
+      firstSightBaselines.clear();
       notify();
     });
   } catch {
@@ -130,6 +132,32 @@ export function groupFailureBaseline(group: Pick<BotGroupSummary, 'lastMessage'>
   return typeof lastAt === 'number' && Number.isFinite(lastAt) && lastAt > 0 ? Math.floor(lastAt) - 1 : 0;
 }
 
+/**
+ * Returns the pinned baseline for a group: persisted `dismissedBeforeAt` if present,
+ * otherwise the first-observed `lastMessage.createdAt - 1` so subsequent ordinary messages
+ * never push the baseline past an unviewed failure alert.
+ */
+export function resolveGroupFailureBaseline(group: Pick<BotGroupSummary, 'id' | 'lastMessage'>): number {
+  const persisted = readStore()[group.id];
+  if (persisted) return persisted.dismissedBeforeAt;
+  const memKey = `${currentOwnerKey() ?? '__anonymous__'}\0${group.id}`;
+  const existing = firstSightBaselines.get(memKey);
+  if (existing !== undefined) return existing;
+  const baseline = groupFailureBaseline(group);
+  firstSightBaselines.set(memKey, baseline);
+  if (firstSightBaselines.size > MAX_GROUPS) firstSightBaselines.delete(firstSightBaselines.keys().next().value!);
+  return baseline;
+}
+
+/** Persists the first-sight baseline once so an unviewed failure survives reload even as new messages arrive. */
+export function pinGroupFailureBaseline(groupId: string, baseline: number): void {
+  if (!groupId) return;
+  mutateGroup(groupId, (prev) => {
+    if (prev) return null;
+    return { dismissedBeforeAt: Math.max(0, Math.floor(baseline)), dismissedKeys: [] };
+  });
+}
+
 export function subscribeBotGroupFailureAlerts(listener: () => void): () => void {
   ensureExternalSync();
   listeners.add(listener);
@@ -147,7 +175,7 @@ export function getPendingInChatGroupFailures(
   const alerts = group.failureAlerts;
   if (!alerts?.length) return [];
   const state = readStore()[group.id];
-  const beforeAt = state ? state.dismissedBeforeAt : groupFailureBaseline(group);
+  const beforeAt = state ? state.dismissedBeforeAt : resolveGroupFailureBaseline(group);
   const dismissed = state ? new Set(state.dismissedKeys) : null;
   return alerts.filter(alert => alert.updatedAt > beforeAt && !dismissed?.has(alert.key));
 }
@@ -197,5 +225,6 @@ export function dismissAllGroupFailures(
 /** Test-only helper to reset in-memory state between cases. */
 export function resetBotGroupFailureAlertsForTest(): void {
   memoryFallback.clear();
+  firstSightBaselines.clear();
   notify();
 }

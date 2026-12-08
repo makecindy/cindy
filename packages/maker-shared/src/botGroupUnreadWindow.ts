@@ -12,14 +12,32 @@ type WindowState = GroupReadingPage & { failed: boolean; loaded: boolean; before
 const empty: WindowState = { messages: [], plans: [], executionFailures: [], next: null, failed: false, loaded: false };
 
 function mergeReadingFailures(
-  older?: readonly BotGroupExecutionFailureView[],
-  newer?: readonly BotGroupExecutionFailureView[],
+  existing: readonly BotGroupExecutionFailureView[] | undefined,
+  incoming: readonly BotGroupExecutionFailureView[] | undefined,
+  incomingMessages?: readonly Pick<BotGroupMessageView, 'id'>[],
 ): BotGroupExecutionFailureView[] {
-  if (!older?.length && !newer?.length) return [];
+  if (!existing?.length && !incoming?.length) return [];
+  const replacedSources = incomingMessages ? new Set(incomingMessages.map(message => message.id)) : null;
   const byKey = new Map<string, BotGroupExecutionFailureView>();
-  for (const item of older ?? []) byKey.set(`${item.executionId}:${item.epoch}`, item);
-  for (const item of newer ?? []) byKey.set(`${item.executionId}:${item.epoch}`, item);
+  for (const item of existing ?? []) {
+    if (replacedSources?.has(item.sourceMessageId)) continue;
+    byKey.set(`${item.executionId}:${item.epoch}`, item);
+  }
+  for (const item of incoming ?? []) byKey.set(`${item.executionId}:${item.epoch}`, item);
   return [...byKey.values()];
+}
+
+/**
+ * Merges reading-window execution failures with the freshest tail snapshot.
+ * Any source message present in `latestMessages` is authoritatively described by `latestFailures`,
+ * so stale failures from older reading-window fetches disappear once a retry succeeds.
+ */
+export function mergeBotGroupReadingFailures(
+  latestMessages: readonly Pick<BotGroupMessageView, 'id'>[],
+  latestFailures: readonly BotGroupExecutionFailureView[] | undefined,
+  readingFailures: readonly BotGroupExecutionFailureView[] | undefined,
+): BotGroupExecutionFailureView[] {
+  return mergeReadingFailures(readingFailures, latestFailures, latestMessages);
 }
 
 function parseSequence(value: string | number | bigint | null | undefined): bigint | null {
@@ -127,7 +145,7 @@ export class BotGroupUnreadWindow {
         ...this.state,
         messages: mergeReadingMessages(this.state.messages, page.messages),
         plans: [...plans.values()],
-        executionFailures: mergeReadingFailures(this.state.executionFailures, page.executionFailures),
+        executionFailures: mergeReadingFailures(this.state.executionFailures, page.executionFailures, page.messages),
         next: page.next,
         loaded: true,
         failed: false,
@@ -155,7 +173,7 @@ export class BotGroupUnreadWindow {
         before: page.next,
         messages: mergeReadingMessages(page.messages, this.state.messages),
         plans: [...plans.values()],
-        executionFailures: mergeReadingFailures(page.executionFailures, this.state.executionFailures),
+        executionFailures: mergeReadingFailures(this.state.executionFailures, page.executionFailures, page.messages),
       });
     } finally {
       if (!this.closed) this.publish({ ...this.state, loadingBefore: false });
@@ -165,7 +183,9 @@ export class BotGroupUnreadWindow {
     if (this.closed || !this.state.messages.length) return;
     const next = update(this.state.messages);
     if (next === this.state.messages) return;
-    this.publish({ ...this.state, messages: next });
+    const remainingIds = new Set(next.map(message => message.id));
+    const nextFailures = this.state.executionFailures?.filter(item => remainingIds.has(item.sourceMessageId));
+    this.publish({ ...this.state, messages: next, executionFailures: nextFailures });
   }
   reachesTail(tail: readonly BotGroupMessageView[], tailFloor?: string | number | bigint | null) {
     if (!this.state.loaded) return false;

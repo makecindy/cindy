@@ -22,7 +22,7 @@ import { shareSelectionStore, useShareSelectionActive, useShareSelectionRevision
 import { pendingChatMessage } from '@/chat/chatOutbox';
 import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import type { DurableOutboxRecord } from './durableOutbox';
-import { BotGroupUnreadWindow, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
+import { BotGroupUnreadWindow, mergeBotGroupReadingFailures, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { useSyncExternalStore, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator,
@@ -417,7 +417,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     messages: separate ? page.messages : mergeReadingMessages(page.messages, latestGroup.messages),
     plans: [...new Map([...page.plans, ...latestGroup.plans].map(plan => [plan.id, plan])).values()],
     ...(latestGroup.executionFailures !== undefined || page.executionFailures?.length
-      ? { executionFailures: [...(latestGroup.executionFailures ?? []), ...(page.executionFailures ?? [])] }
+      ? { executionFailures: mergeBotGroupReadingFailures(latestGroup.messages, latestGroup.executionFailures, page.executionFailures) }
       : {}),
   }, [latestGroup, page, start, separate, reading]);
   const mask = useGroupPersonalMask(groupId, deviceId, !!group?.serverBacked && group.conversationKind !== 'direct' && (!deviceId || group.supportsPersonalMask === true), chat.act, group);
@@ -828,9 +828,18 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       }
     },
   );
-  const failureBaselineAt = group?.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
-    ? Math.floor(group.lastMessage.createdAt) - 1
-    : 0;
+  const failureBaselineAt = (() => {
+    try {
+      if (typeof remoteResourceCache.resolveRemoteGroupFailureBaseline === 'function') {
+        return remoteResourceCache.resolveRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, group?.lastMessage?.createdAt);
+      }
+    } catch {
+      // Partial test mocks may omit failure baseline helpers.
+    }
+    return group?.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
+      ? Math.floor(group.lastMessage.createdAt) - 1
+      : 0;
+  })();
   const pendingFailures = useMemo(() => {
     void failureCacheRevision;
     if (!group || group.conversationKind === 'direct' || group.archived || group.dissolvedAt) return [];
@@ -849,6 +858,16 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     if (localDismissedFailures.owner !== viewportOwner || !localDismissedFailures.keys.size) return filtered;
     return filtered.filter(alert => !localDismissedFailures.keys.has(alert.key));
   }, [failureCacheRevision, group, threadRootId, user?.id, deviceId, groupId, localDismissedFailures, viewportOwner]);
+  useEffect(() => {
+    if (!pendingFailures.length) return;
+    try {
+      if (typeof remoteResourceCache.pinRemoteGroupFailureBaseline === 'function') {
+        void remoteResourceCache.pinRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, failureBaselineAt);
+      }
+    } catch {
+      // Partial test mocks may omit failure baseline helpers.
+    }
+  }, [pendingFailures.length, user?.id, deviceId, groupId, failureBaselineAt]);
   const dismissFailureKeys = useCallback((keys: readonly string[]) => {
     if (!keys.length) return;
     setLocalDismissedFailures(previous => {
@@ -876,22 +895,61 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       return { owner: viewportOwner, keys: next };
     });
     try {
-      if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
+      // Inside a thread, `pendingFailures` is a subset of the group's alerts; only dismiss
+      // those exact keys so the group-wide watermark never suppresses unviewed main-chat alerts.
+      if (threadRootId) {
+        if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
+          void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
+        }
+      } else if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
         void remoteResourceCache.dismissAllRemoteGroupFailures(user?.id ?? '', deviceId, groupId, pendingFailures, failureBaselineAt);
       }
     } catch {
       // Partial test mocks may omit failure dismissal helpers.
     }
-  }, [pendingFailures, viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
+  }, [pendingFailures, viewportOwner, threadRootId, user?.id, deviceId, groupId, failureBaselineAt]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
-    dismissFailureKeys([alert.key]);
-    if (alert.threadRootId && alert.threadRootId !== threadRootId) {
-      if (!deviceId && chat.server) openTopic(alert.threadRootId, alert.sourceMessageId);
-      else locateMessage(alert.threadRootId);
+    const navigateTo = (resolvedThreadRootId: string | null) => {
+      dismissFailureKeys([alert.key]);
+      if (resolvedThreadRootId && resolvedThreadRootId !== threadRootId) {
+        if (!deviceId && chat.server) openTopic(resolvedThreadRootId, alert.sourceMessageId);
+        else locateMessage(resolvedThreadRootId);
+        return;
+      }
+      locateMessage(alert.sourceMessageId);
+    };
+    if (alert.threadRootId !== undefined) {
+      navigateTo(alert.threadRootId);
       return;
     }
-    locateMessage(alert.sourceMessageId);
-  }, [dismissFailureKeys, threadRootId, deviceId, chat.server, openTopic, locateMessage]);
+    const loaded = groupMessagesRef.current?.find(message => message.id === alert.sourceMessageId);
+    if (loaded) {
+      if (loaded.deleted) {
+        dismissFailureKeys([alert.key]);
+        Alert.alert(t('groupChat.quote.unavailable'));
+        return;
+      }
+      navigateTo(loaded.threadRootId ?? null);
+      return;
+    }
+    if (!deviceId && chat.server && chat.resolveMessage) {
+      const expectedOwner = viewportOwner;
+      void chat.resolveMessage(alert.sourceMessageId).then(resolved => {
+        if (viewport.current.owner !== expectedOwner) return;
+        if (!resolved || resolved.deleted) {
+          dismissFailureKeys([alert.key]);
+          Alert.alert(t('groupChat.quote.unavailable'));
+          return;
+        }
+        navigateTo(resolved.threadRootId ?? null);
+      }).catch(error => {
+        if (viewport.current.owner !== expectedOwner) return;
+        report(error, 'groupChat.loadFailedTitle');
+      });
+      return;
+    }
+    Alert.alert(t('groupChat.quote.unavailable'));
+  }, [dismissFailureKeys, threadRootId, deviceId, chat.server, chat.resolveMessage, openTopic, locateMessage, viewportOwner, report, t]);
   useEffect(() => {
     if (!focused || !foreground || !pendingFailures.length) return;
     const dismissVisible = () => {

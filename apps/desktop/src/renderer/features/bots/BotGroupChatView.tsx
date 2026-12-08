@@ -9,7 +9,7 @@ import {
 import { BotGroupRouteDetailContext, newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
-import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
+import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeBotGroupReadingFailures, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -157,7 +157,8 @@ import {
   dismissAllGroupFailures,
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
-  groupFailureBaseline,
+  pinGroupFailureBaseline,
+  resolveGroupFailureBaseline,
   useBotGroupFailureAlertsRevision,
 } from './botGroupFailureAlerts';
 import {
@@ -927,12 +928,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [members],
   );
   const failuresBySource = useMemo(() => {
-    const combined = [
-      ...(state.kind === 'ready' ? (state.group.executionFailures ?? []) : []),
-      ...(page.executionFailures ?? []),
-    ];
+    const combined = mergeBotGroupReadingFailures(
+      tailMessages,
+      state.kind === 'ready' ? state.group.executionFailures : undefined,
+      page.executionFailures,
+    );
     return groupOwnBotGroupMessageFailures(realMessages, combined, members, selfActorId);
-  }, [state, page.executionFailures, realMessages, members, selfActorId]);
+  }, [state, tailMessages, page.executionFailures, realMessages, members, selfActorId]);
   const sharedReplies = useMemo(() => {
     const shares = new Map<string, { messageId: string; bySelf: boolean }>();
     for (const message of realMessages) {
@@ -1369,12 +1371,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     else void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: null });
   }, [onOpenThread]);
   const failureAlertsRevision = useBotGroupFailureAlertsRevision();
-  const failureBaseline = group ? groupFailureBaseline(group) : 0;
+  const failureBaseline = group ? resolveGroupFailureBaseline(group) : 0;
   const pendingFailures = useMemo(
     () => (group && !direct ? getPendingInChatGroupFailures(group) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [group, direct, failureAlertsRevision],
   );
+  useEffect(() => {
+    if (group && !direct && pendingFailures.length > 0) {
+      pinGroupFailureBaseline(group.id, failureBaseline);
+    }
+  }, [group, direct, pendingFailures.length, failureBaseline]);
   const dismissVisibleFailures = useCallback(() => {
     if (!group || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const scroller = scrollRef.current;

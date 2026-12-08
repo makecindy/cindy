@@ -29,7 +29,9 @@ import {
   dismissAllGroupFailures,
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
+  pinGroupFailureBaseline,
   resetBotGroupFailureAlertsForTest,
+  resolveGroupFailureBaseline,
 } from '../botGroupFailureAlerts';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
 import { BotGroupInlineFailureNote } from '../BotGroupRuntimeFailureNotice';
@@ -75,6 +77,27 @@ describe('botGroupFailureAlerts (in-chat locate state)', () => {
     const brandNew = makeAlert({ key: 'new:1', updatedAt: 4_000 });
     expect(getPendingInChatGroupFailures({ ...group, failureAlerts: [brandNew, recentThread, recentMain] }))
       .toEqual([brandNew]);
+  });
+
+  it('pins the first-sight baseline so subsequent ordinary messages never hide an unviewed failure', () => {
+    const failure = makeAlert({ key: 'unviewed:1', updatedAt: 2_000 });
+    const initialGroup = {
+      id: 'g-baseline-pin',
+      lastMessage: { authorKind: 'user' as const, authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+      failureAlerts: [failure],
+    };
+    const baseline = resolveGroupFailureBaseline(initialGroup);
+    expect(baseline).toBe(1_999);
+    expect(getPendingInChatGroupFailures(initialGroup)).toEqual([failure]);
+    pinGroupFailureBaseline(initialGroup.id, baseline);
+
+    // Later unrelated messages advance lastMessage.createdAt past the failure timestamp;
+    // the unviewed failure must remain pending until viewed, located, or dismissed.
+    const afterNewMessages = {
+      ...initialGroup,
+      lastMessage: { authorKind: 'user' as const, authorName: 'Peer', preview: 'chatting', createdAt: 5_000 },
+    };
+    expect(getPendingInChatGroupFailures(afterNewMessages)).toEqual([failure]);
   });
 });
 

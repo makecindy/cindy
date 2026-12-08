@@ -238,5 +238,5 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
     && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
   return !host.deviceId ? { ...server, server: true, hostOffline: false } : { state: value, reload, act, online, hostOffline, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
-    uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
+    uploadAttachment: undefined, resolveMessage: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
 }

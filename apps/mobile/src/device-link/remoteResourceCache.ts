@@ -21,6 +21,7 @@ let epoch = 0;
 type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
+const firstSightFailureBaselines = new Map<string, number>();
 const unsaved = new Set<string>();
 const listeners = new Set<() => void>();
 let revision = 0;
@@ -596,6 +597,41 @@ function remoteGroupFailureBaseline(lastMessageAt?: number): number {
     : 0;
 }
 
+export function resolveRemoteGroupFailureBaseline(
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  lastMessageAt?: number,
+): number {
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  const persisted = snapshots.get(userId)?.failureDismissed?.[storeKey];
+  if (persisted) return persisted.beforeAt;
+  const memKey = `${userId}\0${storeKey}`;
+  const existing = firstSightFailureBaselines.get(memKey);
+  if (existing !== undefined) return existing;
+  const baseline = remoteGroupFailureBaseline(lastMessageAt);
+  firstSightFailureBaselines.set(memKey, baseline);
+  if (firstSightFailureBaselines.size > MAX_READ_ENTRIES) {
+    firstSightFailureBaselines.delete(firstSightFailureBaselines.keys().next().value!);
+  }
+  return baseline;
+}
+
+export const pinRemoteGroupFailureBaseline = (
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  baselineAt: number,
+) => update(userId, (s) => {
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  if (storeKey.length > 600) return false;
+  const map = s.failureDismissed ??= {};
+  if (map[storeKey]) return false;
+  map[storeKey] = { beforeAt: Math.max(0, Math.floor(baselineAt)), keys: [] };
+  pruneRecord(map, MAX_READ_ENTRIES);
+  return true;
+});
+
 export function filterPendingRemoteGroupFailures(
   userId: string,
   deviceId: string,
@@ -604,8 +640,9 @@ export function filterPendingRemoteGroupFailures(
   lastMessageAt?: number,
 ): BotGroupFailureAlert[] {
   if (!alerts?.length) return [];
-  const state = snapshots.get(userId)?.failureDismissed?.[remoteResourceReadKey(deviceId, resourceId)];
-  const beforeAt = state ? state.beforeAt : remoteGroupFailureBaseline(lastMessageAt);
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  const state = snapshots.get(userId)?.failureDismissed?.[storeKey];
+  const beforeAt = state ? state.beforeAt : resolveRemoteGroupFailureBaseline(userId, deviceId, resourceId, lastMessageAt);
   const dismissed = state ? new Set(state.keys) : null;
   return alerts.filter(alert => alert.updatedAt > beforeAt && !dismissed?.has(alert.key));
 }
@@ -701,7 +738,7 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
 }
 export async function clearRemoteResourceCache(): Promise<void> {
-  epoch += 1; snapshots.clear(); unsaved.clear(); emit();
+  epoch += 1; snapshots.clear(); firstSightFailureBaselines.clear(); unsaved.clear(); emit();
   await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX))).catch(() => undefined);
@@ -729,6 +766,13 @@ export const forgetRemoteResource = (userId: string, resourceId: string) => upda
         delete map[key];
         changed = true;
       }
+    } catch { }
+  }
+  for (const memKey of firstSightFailureBaselines.keys()) {
+    const sep = memKey.indexOf('\0');
+    if (sep === -1) continue;
+    try {
+      if (JSON.parse(memKey.slice(sep + 1))[1] === resourceId) firstSightFailureBaselines.delete(memKey);
     } catch { }
   }
   return changed;

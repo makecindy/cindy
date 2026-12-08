@@ -795,6 +795,36 @@ describe('direct Chat Server client', () => {
       }),
     ]);
   });
+  it('resolves off-window failed source threadRootId in load() and leaves unknown targets undefined instead of null', async () => {
+    const mainMsg = message(20);
+    const offWindowThreadMsg = { ...message(25), threadRootId: mainMsg.id };
+    const missingMsgId = id(26);
+    const transientMsgId = id(27);
+    const snap = { ...snapshot(), messages: [mainMsg] };
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/snapshot')) return snap;
+      if (path.includes('/messages?')) return [mainMsg];
+      if (path.endsWith('/executions')) return [
+        { id: id(40), source_message_id: offWindowThreadMsg.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-04-01T00:02:00Z' },
+        { id: id(41), source_message_id: missingMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+        { id: id(42), source_message_id: transientMsgId, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'NETWORK_ERROR', updated_at: '2026-04-01T00:04:00Z' },
+      ];
+      if (path.includes('/execution-failures?') || path.endsWith('/plans')) return [];
+      if (path.endsWith(`/messages/${offWindowThreadMsg.id}`)) return offWindowThreadMsg;
+      if (path.endsWith(`/messages/${missingMsgId}`)) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+      if (path.endsWith(`/messages/${transientMsgId}`)) throw Object.assign(new Error('BUSY'), { status: 503 });
+      throw new Error(`unexpected route: ${path}`);
+    });
+    const page = await createChatServerClient(request as never).load(id(1));
+    const view = chatGroupView(page, id(11));
+    expect(view.failureAlerts).toEqual([
+      expect.objectContaining({ sourceMessageId: transientMsgId, code: 'NETWORK_ERROR' }),
+      expect.objectContaining({ sourceMessageId: offWindowThreadMsg.id, threadRootId: mainMsg.id, code: 'RUNTIME_TIMEOUT' }),
+    ]);
+    // Transient lookup failure keeps threadRootId undefined rather than fabricating main-chat null;
+    // 404-deleted source is omitted completely.
+    expect(view.failureAlerts?.[0]?.threadRootId).toBeUndefined();
+  });
   it('falls back only for a missing endpoint on an older server', async () => {
     const source = message(20);
     const request = vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce([]).mockResolvedValueOnce([source])

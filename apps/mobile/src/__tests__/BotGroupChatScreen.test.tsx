@@ -70,6 +70,8 @@ const h = vi.hoisted(() => ({
   speakerDisclosure: false,
   scrollToEnd: vi.fn(),
   markRead: vi.fn(),
+  dismissFailureKeys: vi.fn(),
+  dismissAllFailures: vi.fn(),
   localReadAt: vi.fn(async (): Promise<number | null> => null),
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
@@ -259,7 +261,13 @@ vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
   el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
     { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
+vi.mock('@/device-link/remoteResourceCache', () => ({
+  markRemoteResourceRead: h.markRead,
+  peekRemoteResourceReadAt: () => undefined,
+  readRemoteResourceReadAt: h.localReadAt,
+  dismissRemoteGroupFailureKeys: h.dismissFailureKeys,
+  dismissAllRemoteGroupFailures: h.dismissAllFailures,
+}));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
@@ -6083,4 +6091,73 @@ it('opens the multi-failure sheet from the failure locate pill and supports dism
   const dismissAll = byId('botGroup.failureSheet.dismissAll') as HTMLButtonElement | null;
   await act(async () => { dismissAll!.click(); });
   expect(byId('botGroup.failureHint')).toBeNull();
+});
+
+it('resolves unknown threadRootId before dismissing on failure locate and keeps pill when lookup fails', async () => {
+  const resolveMessage = vi.fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ id: 'm-thread-reply', threadRootId: 'root-7', deleted: false });
+  h.chat.server = true;
+  h.chat.resolveMessage = resolveMessage;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'e-unknown:1', executionId: 'e-unknown', epoch: 1, sourceMessageId: 'm-thread-reply', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction).not.toBeNull();
+
+  // First click fails transiently: pill stays visible so the user can retry.
+  await act(async () => { pillAction!.click(); await Promise.resolve(); });
+  expect(resolveMessage).toHaveBeenCalledTimes(1);
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+
+  // Second click resolves threadRootId='root-7': dismisses pill and pushes into the thread.
+  await act(async () => { (byId('botGroup.failureHint.action') as HTMLButtonElement).click(); await Promise.resolve(); });
+  expect(resolveMessage).toHaveBeenCalledTimes(2);
+  expect(byId('botGroup.failureHint')).toBeNull();
+  expect(h.push).toHaveBeenCalledWith(expect.objectContaining({
+    params: expect.objectContaining({ threadRootId: 'root-7', messageId: 'm-thread-reply' }),
+  }));
+});
+
+it('dismissing failures inside a thread clears only thread keys without advancing the group-wide watermark', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('root-9', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'topic root', createdAt: 1_500 }),
+      message('reply-9', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy in topic', threadRootId: 'root-9', createdAt: 2_500 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'thread-fail:1', executionId: 'thread-fail', epoch: 1, sourceMessageId: 'reply-9', threadRootId: 'root-9', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_500 },
+      { key: 'main-fail:1', executionId: 'main-fail', epoch: 1, sourceMessageId: 'm-main', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_000 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'topic root', createdAt: 2_000 },
+  }), 'ready', 'root-9', '');
+
+  const dismissBtn = byId('botGroup.failureHint.dismiss') as HTMLButtonElement | null;
+  expect(dismissBtn).not.toBeNull();
+  await act(async () => { dismissBtn!.click(); });
+
+  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'group-1', ['thread-fail:1'], expect.any(Number));
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
 });

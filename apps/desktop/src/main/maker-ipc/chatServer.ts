@@ -248,12 +248,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const incompleteDetails = new Map<string, DetailMetadata>();
   const rowMainChat = new Map<string, Promise<Message[]>>();
   // Bounded per-room cache for off-window failed-execution sources (prevents repeated HTTP reads on every push).
-  const failureSourceCache = new Map<string, { message: Message | undefined; retryAfter?: number }>();
+  const failureSourceCache = new Map<string, { message: Message | undefined; missing?: true; retryAfter?: number }>();
   const clearRoomFailureSources = (roomId: string) => {
     const prefix = `${roomId}\0`;
     for (const key of failureSourceCache.keys()) if (key.startsWith(prefix)) failureSourceCache.delete(key);
   };
-  const cacheFailureSource = (key: string, entry: { message: Message | undefined; retryAfter?: number }) => {
+  const cacheFailureSource = (key: string, entry: { message: Message | undefined; missing?: true; retryAfter?: number }) => {
     failureSourceCache.delete(key);
     failureSourceCache.set(key, entry);
     if (failureSourceCache.size > 256) failureSourceCache.delete(failureSourceCache.keys().next().value!);
@@ -1307,6 +1307,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   threads.invalidate(roomId, change.entityId);
                   if (typeof change.entityId === 'string') {
                     const entityId = change.entityId;
+                    failureSourceCache.delete(`${roomId}\0${entityId}`);
                     const data = (change as { data?: { threadRootId?: string | null; message?: { threadRootId?: string | null } } }).data;
                     const targetRootId = (typeof data?.threadRootId === 'string' && data.threadRootId)
                       || (typeof data?.message?.threadRootId === 'string' && data.message.threadRootId)
@@ -2470,14 +2471,24 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const ownFailedExecutions = direct ? [] : selectActiveOwnGroupFailures({
       executions: answerableExecutions, plans: serverPlans, archived: s.room.archived, isOwnFailure,
     }).slice(0, 20);
+    for (const updated of projection?.messages ?? []) sourceMessages.set(updated.id, updated);
+    const missingFailureSources = new Set<string>();
     if (!direct && !summaryOnly && ownFailedExecutions.length) {
       const now = Date.now();
       const missingSources: string[] = [];
       for (const { execution } of ownFailedExecutions) {
         const sourceId = execution.source_message_id;
-        if (!sourceId || sourceMessages.has(sourceId) || missingSources.includes(sourceId)) continue;
-        const cached = failureSourceCache.get(`${roomId}\0${sourceId}`);
+        if (!sourceId) continue;
+        const cacheKey = `${roomId}\0${sourceId}`;
+        if (sourceMessages.has(sourceId)) {
+          const fresh = sourceMessages.get(sourceId);
+          if (fresh && failureSourceCache.has(cacheKey)) cacheFailureSource(cacheKey, { message: fresh });
+          continue;
+        }
+        if (missingSources.includes(sourceId)) continue;
+        const cached = failureSourceCache.get(cacheKey);
         if (cached && (!cached.retryAfter || now < cached.retryAfter)) {
+          if (cached.missing) missingFailureSources.add(sourceId);
           sourceMessages.set(sourceId, cached.message);
           continue;
         }
@@ -2497,11 +2508,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
         try {
           const fetched = await readMessage(roomId, sourceId);
-          cacheFailureSource(cacheKey, { message: fetched });
+          if (!fetched) {
+            cacheFailureSource(cacheKey, { message: undefined, missing: true });
+            missingFailureSources.add(sourceId);
+          } else {
+            cacheFailureSource(cacheKey, { message: fetched });
+          }
           sourceMessages.set(sourceId, fetched);
         } catch (error) {
           if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) {
-            cacheFailureSource(cacheKey, { message: undefined });
+            cacheFailureSource(cacheKey, { message: undefined, missing: true });
+            missingFailureSources.add(sourceId);
           } else {
             const retryAfter = error instanceof ChatResponseError && error.retryAt ? error.retryAt : Date.now() + 60_000;
             cacheFailureSource(cacheKey, { message: undefined, retryAfter });
@@ -2518,6 +2535,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!parsed) continue;
         const alertKey = `${parsed.executionId}:${parsed.epoch}`;
         if (seenKeys.has(alertKey)) continue;
+        if (missingFailureSources.has(parsed.sourceMessageId)) continue;
         const source = sourceMessages.get(parsed.sourceMessageId);
         if (source?.deleted) continue;
         seenKeys.add(alertKey);

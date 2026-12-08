@@ -9,7 +9,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, dismissAllRemoteGroupFailures, dismissRemoteGroupFailureKeys, filterPendingRemoteGroupFailures, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, dismissAllRemoteGroupFailures, dismissRemoteGroupFailureKeys, filterPendingRemoteGroupFailures, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, pinRemoteGroupFailureBaseline, readRemoteResourceSnapshot, remoteResourceCacheRevision, resolveRemoteGroupFailureBaseline, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -366,4 +366,16 @@ it('filters and persists dismissed in-chat group failure alerts and clears them 
 
   await forgetRemoteResource('alice', 'group-1');
   expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
+
+  // First-sight baseline stays pinned even as newer ordinary messages arrive (and across reload once persisted).
+  const pinnedBaseline = resolveRemoteGroupFailureBaseline('alice', '', 'group-pin', 2_000);
+  expect(pinnedBaseline).toBe(1_999);
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-pin', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-pin', alerts, 5_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
+  await pinRemoteGroupFailureBaseline('alice', '', 'group-pin', pinnedBaseline);
+  const pinnedSaved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', pinnedSaved);
+  await readRemoteResourceSnapshot('alice');
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-pin', alerts, 9_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
 });

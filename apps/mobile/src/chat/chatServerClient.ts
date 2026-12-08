@@ -94,7 +94,7 @@ export interface ChatExecutionFailure {
   failure_code?: unknown; failure_reason?: unknown; updated_at?: string; plan_id?: string | null;
   requester_id?: string; mask_owner_id?: string;
 }
-export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
+export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; sourceDeleted?: boolean; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
   executor?: { deviceId?: string } | null }
 function mayStopWork(members: ChatMember[], selfId: string, botId: string, requesterId?: string) {
   const member = members.find(member => member.id === botId && member.kind === 'bot');
@@ -730,8 +730,11 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const failureAlerts: BotGroupFailureAlert[] = room.kind === 'group' && !room.archived && !room.dissolved_at
     ? (() => {
         const knownById = new Map<string, ChatMessage>();
+        for (const msg of page.cachedMessages ?? []) knownById.set(msg.id, msg);
+        for (const msg of page.previewMessages ?? []) knownById.set(msg.id, msg);
         for (const msg of page.snapshot.messages) knownById.set(msg.id, msg);
         for (const msg of page.messages) knownById.set(msg.id, msg);
+        for (const msg of page.messageUpdates ?? []) knownById.set(msg.id, msg);
         const failureByExecution = new Map(failures.map(item => [`${item.executionId}:${item.epoch}`, item] as const));
         const activityInput = chatActivityInput(page.snapshot, page.executions ?? [], selfId);
         return selectActiveOwnGroupFailures({
@@ -741,20 +744,26 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
           isOwnFailure: activityInput.isOwnFailure,
         }).slice(0, 20).flatMap(({ execution: row, updatedAt }) => {
           const source = knownById.get(row.source_message_id);
-          if (source?.deleted) return [];
+          if (source?.deleted || row.sourceDeleted) return [];
           const member = members.find(candidate => candidate.id === row.bot_id);
           const epoch = row.epoch ?? 1;
           const failureView = failureByExecution.get(`${row.id}:${epoch}`);
           const parsed = failureView ? null : readBotGroupExecutionFailure(row, room.id);
           const code = failureView?.code ?? parsed?.code ?? 'RUNTIME_ERROR';
           const reason = failureView?.reason ?? parsed?.reason;
-          const threadRootId = row.threadRootId !== undefined ? row.threadRootId : (source?.threadRootId ?? null);
+          const resolvedThreadRootId = row.plan_id
+            ? null
+            : row.threadRootId !== undefined
+              ? row.threadRootId
+              : source !== undefined
+                ? (source.threadRootId ?? null)
+                : undefined;
           return [{
             key: `${row.id}:${epoch}`,
             executionId: row.id,
             epoch,
             sourceMessageId: row.source_message_id,
-            threadRootId,
+            ...(resolvedThreadRootId !== undefined ? { threadRootId: resolvedThreadRootId } : {}),
             botId: row.bot_id,
             botName: member ? memberName(member, ownerMembers, selfId) : '',
             code,
@@ -1446,15 +1455,45 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         plans = nextPlans;
         if (snapshot.room.kind === 'group' && !threadRootId && Array.isArray(executions))
           failurePlans = await degrade(readFailurePlans(room, snapshot, executions, plans ?? []), failurePlans);
-        const sourceMessages = new Map<string, ChatMessage | undefined>([...snapshot.messages, ...messages].map(message => [message.id, message]));
+        const cachedSourceMessages = stored?.cachedMessages?.<ChatMessage>(room) ?? [];
+        const sourceMessages = new Map<string, ChatMessage | undefined>([
+          ...cachedSourceMessages.map(message => [message.id, message] as const),
+          ...snapshot.messages.map(message => [message.id, message] as const),
+          ...messages.map(message => [message.id, message] as const),
+        ]);
         const live = (Array.isArray(executions) ? executions : [])
           .filter(execution => !execution.plan_id && ['queued', 'running', 'needs_input', 'stopping'].includes(execution.status));
-        const unknown = [...new Set(live.map(execution => execution.source_message_id).filter(id => !sourceMessages.has(id)))];
-        if (unknown.length) {
+        const failedActive = snapshot.room.kind === 'group' && !snapshot.room.archived && !snapshot.room.dissolved_at && Array.isArray(executions)
+          ? (() => {
+              const selfId = account.known?.id || '';
+              const input = chatActivityInput(snapshot, executions, selfId);
+              return selectActiveOwnGroupFailures({
+                executions: input.executions,
+                plans: failurePlans ?? plans ?? [],
+                archived: input.archived,
+                ...(selfId ? { isOwnFailure: input.isOwnFailure } : {}),
+              }).slice(0, 20).map(entry => entry.execution);
+            })()
+          : [];
+        const liveUnknown = [...new Set(live.map(execution => execution.source_message_id).filter(id => id && !sourceMessages.has(id)))];
+        const liveUnknownSet = new Set(liveUnknown);
+        const failedUnknown = [...new Set(
+          failedActive
+            .filter(execution => !execution.plan_id && execution.threadRootId === undefined && execution.source_message_id
+              && !sourceMessages.has(execution.source_message_id) && !liveUnknownSet.has(execution.source_message_id))
+            .map(execution => execution.source_message_id),
+        )].slice(0, 10);
+        const deniedSourceIds = new Set<string>();
+        if (liveUnknown.length) {
           try {
-            for (const [id, result] of await lookup(room, unknown.map(chatId))) {
-              if ('error' in result && !denied(result.error)) {
-                noteMetadataFailure(result.error);
+            for (const [id, result] of await lookup(room, liveUnknown.map(chatId))) {
+              if ('error' in result) {
+                if (denied(result.error)) {
+                  deniedSourceIds.add(id);
+                  sourceMessages.set(id, undefined);
+                } else {
+                  noteMetadataFailure(result.error);
+                }
                 continue;
               }
               sourceMessages.set(id, 'message' in result ? result.message : undefined);
@@ -1463,9 +1502,36 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
             noteMetadataFailure(error);
           }
         }
+        if (failedUnknown.length) {
+          try {
+            for (const [id, result] of await lookup(room, failedUnknown.map(chatId))) {
+              if ('error' in result) {
+                if (denied(result.error)) {
+                  deniedSourceIds.add(id);
+                  sourceMessages.set(id, undefined);
+                }
+                continue;
+              }
+              sourceMessages.set(id, 'message' in result ? result.message : undefined);
+            }
+          } catch {
+            // Best-effort enrichment for off-window failed sources: transient failures keep threadRootId undefined.
+          }
+        }
         for (const execution of live) {
           const source = sourceMessages.get(execution.source_message_id);
           if (source) execution.threadRootId = source.threadRootId ?? null;
+        }
+        for (const execution of failedActive) {
+          if (deniedSourceIds.has(execution.source_message_id)) {
+            execution.sourceDeleted = true;
+            continue;
+          }
+          const source = sourceMessages.get(execution.source_message_id);
+          if (source) {
+            execution.threadRootId = source.threadRootId ?? null;
+            if (source.deleted) execution.sourceDeleted = true;
+          }
         }
       }
       const projection = await stored?.projection<ChatMessage>(room, shownMessageIds);

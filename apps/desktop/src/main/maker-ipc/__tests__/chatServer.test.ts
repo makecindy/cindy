@@ -467,11 +467,12 @@ describe('Chat Server result delivery and refresh', () => {
     const missingFail = { ...execution, id: '40000000-0000-4000-8000-000000000096', source_message_id: missingMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:03:00Z' };
     let offWindowFetches = 0;
     let missingFetches = 0;
+    let offWindowDeleted = false;
     fixture.handle.mockImplementation(route => {
       if (route.endsWith('/executions')) return { body: [peerFail, resolvedFail, missingFail] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         offWindowFetches += 1;
-        return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: false, threadRootId: rootMsgId, content: [{ type: 'text', text: '@Bot check' }] } };
+        return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: offWindowDeleted, threadRootId: rootMsgId, content: offWindowDeleted ? [] : [{ type: 'text', text: '@Bot check' }] } };
       }
       if (route.endsWith(`/messages/${missingMsgId}`)) {
         missingFetches += 1;
@@ -494,11 +495,25 @@ describe('Chat Server result delivery and refresh', () => {
     expect(offWindowFetches).toBe(1);
     expect(missingFetches).toBe(1);
     expect(first.ok && first.group.failureAlerts).toEqual([
-      expect.objectContaining({ sourceMessageId: missingMsgId, code: 'RATE_LIMITED' }),
       expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId, code: 'RUNTIME_TIMEOUT' }),
     ]);
-    expect(first.ok && first.group.failureAlerts?.[0]?.threadRootId).toBeUndefined();
     expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
+
+    // When the cached off-window source is later deleted via push, failureSourceCache must invalidate
+    // and drop the deleted source from failureAlerts instead of reusing stale deleted=false data.
+    offWindowDeleted = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    const socket = fixture.sockets.at(-1);
+    expect(socket).toBeTruthy();
+    socket!.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '10',
+      changes: [{ type: 'message.deleted', entityId: offWindowMsgId }],
+    }));
+    const third = await service.getGroup(roomId);
+    expect(offWindowFetches).toBe(2);
+    expect(third.ok && third.group.failureAlerts).toEqual([]);
   });
 
   it('filters unrelated peer failures and clears own failure activity after reading the group', async () => {
