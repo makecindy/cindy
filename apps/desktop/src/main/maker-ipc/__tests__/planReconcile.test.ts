@@ -5,6 +5,7 @@ import {
   buildPlanReconcileNote,
   shouldReconcileSessionPlan,
   summarizeOpenPlan,
+  planRowEngineMatchesSession,
   type PlanReconcileCandidateRow,
 } from '../planReconcile';
 import { shouldPersistSessionPlanSnapshot } from '../../localDb/codexPlanState.js';
@@ -253,5 +254,25 @@ describe('shouldReconcileSessionPlan', () => {
     expect(shouldPersistSessionPlanSnapshot('cc')).toBe(true);
     expect(shouldPersistSessionPlanSnapshot('acp')).toBe(true);
     expect(shouldPersistSessionPlanSnapshot(null)).toBe(false);
+  });
+});
+
+describe('planRowEngineMatchesSession', () => {
+  it('drops legacy claude or codex plan rows from a pi session fallback', () => {
+    expect(planRowEngineMatchesSession('cc', 'pi')).toBe(false);
+    expect(planRowEngineMatchesSession('codex', 'pi')).toBe(false);
+    expect(planRowEngineMatchesSession('acp', 'pi')).toBe(false);
+  });
+
+  it('keeps the rows the current engine wrote, and the claude-code spelling', () => {
+    expect(planRowEngineMatchesSession('pi', 'pi')).toBe(true);
+    expect(planRowEngineMatchesSession('cc', 'claude-code')).toBe(true);
+    expect(planRowEngineMatchesSession('codex', 'codex')).toBe(true);
+  });
+
+  it('keeps unstamped rows so历史会话与迁移前的行仍可见', () => {
+    expect(planRowEngineMatchesSession(null, 'pi')).toBe(true);
+    expect(planRowEngineMatchesSession(undefined, 'pi')).toBe(true);
+    expect(planRowEngineMatchesSession('cc', null)).toBe(true);
   });
 });

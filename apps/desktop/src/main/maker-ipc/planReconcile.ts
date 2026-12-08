@@ -153,19 +153,36 @@ export async function resolveSessionPlanReconcileDecision(
     if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
     return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
   }
-  const rows = await readRecentPlanRows(sessionId);
+  const rows = await readRecentPlanRows(sessionId, row?.agentKind);
   const summary = summarizeOpenPlan(rows);
   return summary ? { note: buildPlanReconcileNote(summary) } : null;
 }
 
 const PLAN_TOOL_NAMES = ['TodoWrite', 'update_plan', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'];
 
+export function planRowEngineMatchesSession(
+  messageAgentKind: string | null | undefined,
+  sessionAgentKind: string | null | undefined,
+): boolean {
+  if (typeof messageAgentKind !== 'string' || messageAgentKind === '') return true;
+  const expected = toMessageAgentKind(sessionAgentKind);
+  if (!expected) return true;
+  return messageAgentKind === expected;
+}
+
+function toMessageAgentKind(sessionAgentKind: string | null | undefined): string | null {
+  if (typeof sessionAgentKind !== 'string' || sessionAgentKind === '') return null;
+  return sessionAgentKind === 'claude-code' ? 'cc' : sessionAgentKind;
+}
+
 async function readRecentPlanRows(
   sessionId: string,
+  sessionAgentKind: string | null | undefined,
   pageSize = 200,
   maxPages = 10,
 ): Promise<PlanReconcileCandidateRow[]> {
   const db = getDbClient().drizzle;
+  const expectedEngine = toMessageAgentKind(sessionAgentKind);
   const toolName = sql<string>`json_extract(${messages.content}, '$.toolName')`;
   const collected: Array<{
     clientId: string;
@@ -187,6 +204,9 @@ async function readRecentPlanRows(
         eq(messages.role, 'tool_result'),
       ),
       isNull(messages.rewindAt),
+      expectedEngine
+        ? or(isNull(messages.agentKind), eq(messages.agentKind, expectedEngine))
+        : undefined,
       sql`${messages.createdAt} > COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions} WHERE ${sessions.id} = ${sessionId}), 0)`,
       sql`json_valid(${messages.content})`,
       cursor
