@@ -6983,6 +6983,7 @@ function CCAgentSessionContent({
                   initialProviderId={session?.providerId ?? null}
                   initialEffort={session?.effort}
                   initialPermissionMode={session?.permissionMode}
+                  localAppToolPolicy={session?.localAppToolPolicy}
                   planModeEnabled={planModeEnabled}
                   onPlanModeChange={
                     pluginEngineTask

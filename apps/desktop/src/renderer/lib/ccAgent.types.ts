@@ -240,6 +240,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;

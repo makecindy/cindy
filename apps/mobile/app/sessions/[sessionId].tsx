@@ -7401,6 +7401,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   const renderSessionPermissionButton = () => {
     if (isSharedTaskPeer(deviceId)) return null;
+    if (currentSession?.localAppToolPolicy) {
+      return <Text style={styles.composerActivityMetaText} testID="session.permissionIndicator">
+        {t(currentSession.localAppToolPolicy === 'native' ? 'models.picker.nativePermissions' : 'models.picker.clientPermissions')}
+      </Text>;
+    }
     const presentation = permissionPresentation(displayPermissionMode, displayPermissionLabel);
     const accent = presentation.accent !== 'neutral'
       ? permissionAccentColor(presentation.accent, colors)
@@ -8776,7 +8781,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ?? displayPermissionMode;
   const selectSessionPermissionMode = useCallback((mode: string) => {
     void (async () => {
-      if (!currentSession) return;
+      if (!currentSession || currentSession.localAppToolPolicy) return;
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
@@ -12340,7 +12345,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}</MountOnFirstOpen>
         {currentSession && runtimeOptions ? (
           <NativePermissionSheet
-            visible={permissionSheetOpen && canUseRemoteSessionControls}
+            visible={permissionSheetOpen && canUseRemoteSessionControls && !currentSession.localAppToolPolicy}
             onClose={() => setPermissionSheetOpen(false)}
             activeMode={displayPermissionMode}
             disabled={controlBusy || !canUseRemoteSessionControls}

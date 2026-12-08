@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
+    "permissionsManaged": "このタスクの権限はローカルアプリが管理しています。",
     "createVisibleSessions": "Cindy に表示するセッションを作成",
     "createVisibleSessionsHint": "今後このアプリが開くセッションに適用します。メッセージは Cindy に保存され、オフにしても既存のセッションは残ります。",
     "saveFailed": "設定を保存できませんでした。もう一度お試しください。",

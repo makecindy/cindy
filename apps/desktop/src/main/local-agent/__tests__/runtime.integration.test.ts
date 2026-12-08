@@ -16,6 +16,7 @@ import { LOCAL_AGENT_CLIENT } from '@cindy/maker-core';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient.js';
 import {
   installLocalAgentVisibleSessionHost,
+  localAppToolPolicy,
   takeOverLocalAgentVisibleSession,
 } from '../visibleSessions.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -65,13 +66,14 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { visible?: boolean; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
   const maker = { startLocalAgentSession: vi.fn(async (..._args: any[]) => first) };
   const host = {
     open: vi.fn(async (_options: any) => first),
+    released: vi.fn(),
     persistInput: vi.fn(async (..._args: any[]) => {}),
     close: vi.fn(async (_id: string, session: any) => session.close()),
   };
@@ -96,7 +98,7 @@ async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'p
         isDefault: true,
         ...(options.route ? { [LOCAL_AGENT_ROUTE]: options.route } : {}),
       },
-      access: 'none',
+      access: options.access ?? 'none',
       tools: [],
       resume: options.resume,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
@@ -340,6 +342,20 @@ describe('local client runtime lifecycle', () => {
     });
     await f.runtime.call('steer', { parts: message.parts });
     expect(delivered).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['none', 'client-only'],
+    ['full', 'native'],
+  ] as const)('projects the %s tool grant only while the app holds the task', async (access, expected) => {
+    const f = await fixture({ visible: true, access });
+    const id = f.runtime.visibleSessionId!;
+    expect(localAppToolPolicy(id)).toBe(expected);
+    expect(f.host.open.mock.calls[0][0].permissionMode).toBe('bypassPermissions');
+    expect(f.host.close).not.toHaveBeenCalled();
+    await takeOverLocalAgentVisibleSession(id);
+    expect(localAppToolPolicy(id)).toBeNull();
+    expect(f.host.released).toHaveBeenCalledWith(id);
   });
 
   it('fences the app before handing the visible task to Cindy', async () => {

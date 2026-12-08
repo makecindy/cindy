@@ -95,6 +95,7 @@ export interface SessionRuntimeRouteSource {
 
 export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> extends SessionActivitySnapshot {
   queueBlock?: SessionQueueBlock;
+  localAppToolPolicy?: 'native' | 'client-only';
   permissionMode?: PermissionMode;
   runtimeGeneration?: number;
   baselineProfile?: SessionRuntimeProfile<Kind>;
@@ -654,6 +655,7 @@ export function registerGetSessionRuntimeTool(
         phase: runtime.phase,
         active: runtime.phase === 'running' || runtime.phase === 'needs-interaction',
         record_status: runtime.recordStatus ?? null,
+        ...(runtime.localAppToolPolicy && { local_app_tool_policy: runtime.localAppToolPolicy }),
         ...(runtime.permissionMode !== undefined ? { permission_mode: runtime.permissionMode } : {}),
         source: runtime.source,
         attention: runtime.attention,

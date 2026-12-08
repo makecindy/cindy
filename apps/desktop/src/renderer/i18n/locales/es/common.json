@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Aplicación local · Acceso completo",
+    "clientPermissions": "Aplicación local · Solo herramientas de la aplicación",
+    "permissionsManaged": "La aplicación local controla los permisos de esta tarea.",
     "createVisibleSessions": "Crear sesiones visibles en Cindy",
     "createVisibleSessionsHint": "Se aplica a las sesiones que esta aplicación abra a partir de ahora. Los mensajes se guardan en Cindy; al desactivarlo, las sesiones existentes se conservan.",
     "saveFailed": "No se pudo guardar esta configuración. Inténtalo de nuevo.",

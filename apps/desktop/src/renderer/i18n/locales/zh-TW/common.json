@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本機應用程式 · 完整存取",
+    "clientPermissions": "本機應用程式 · 僅限應用程式工具",
+    "permissionsManaged": "此任務的權限由本機應用程式控制。",
     "createVisibleSessions": "在 Cindy 中建立可見任務",
     "createVisibleSessionsHint": "僅影響此應用程式之後開啟的任務。訊息會儲存在 Cindy 中，關閉後已有任務仍保留。",
     "saveFailed": "儲存設定失敗，請重試。",

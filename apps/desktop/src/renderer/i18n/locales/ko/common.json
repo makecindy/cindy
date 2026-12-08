@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "로컬 앱 · 전체 접근",
+    "clientPermissions": "로컬 앱 · 앱 도구만",
+    "permissionsManaged": "이 작업의 권한은 로컬 앱에서 관리합니다.",
     "createVisibleSessions": "Cindy에 표시되는 세션 생성",
     "createVisibleSessionsHint": "앞으로 이 앱이 여는 세션에 적용됩니다. 메시지는 Cindy에 저장되며 꺼도 기존 세션은 유지됩니다.",
     "saveFailed": "설정을 저장하지 못했습니다. 다시 시도해 주세요.",
