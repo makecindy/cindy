@@ -467,14 +467,16 @@ describe('one Cindy entry across devices', () => {
     expect(row().getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
   });
 
-  it.each([false, true])('keeps a verified local-only Cindy separate from legacy Cindys (offline restart: %s)', async restartOffline => {
+  it.each(['local-only', 'offline restart', 'capability loss'])('keeps a verified Cindy separate from legacy Cindys (%s)', async mode => {
     const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const localKey = '["cloud","actor-cindy",null]';
     const peerKey = '["peer","cindy-default"]';
     const actor = { id: 'actor-cindy', kind: 'bot', externalId: 'cloud-cindy', name: 'Local Cloud Cindy', homeDeviceId: 'desk' };
     const input = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human' };
     const enabled = companionSnapshot({ ...input, actors: [actor] });
-    const disabled = companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
+    const disabled = mode === 'capability loss'
+      ? companionSnapshot({ ...input, enabled: false, actors: [] })
+      : companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
     mocks.profiles = [{ ...bot({ id: 'cloud-cindy', name: 'Local Cloud Cindy' }), templateId: 'cindy' }];
     mocks.remoteBots = [remote('peer', 'Peer', { name: 'Peer Legacy Cindy' })];
     mocks.cloud = enabled;
@@ -490,11 +492,13 @@ describe('one Cindy entry across devices', () => {
       expect.soft(screen.queryByText('Peer Legacy Cindy')?.closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key')).toBe(peerKey);
     };
     checkIndependent();
+    const beforeTransition = localStorage.getItem(storageKey);
     mocks.cloud = disabled;
     view.rerender(<TeammatesSection />);
     checkIndependent();
+    if (mode === 'capability loss') expect.soft(localStorage.getItem(storageKey)).toBe(beforeTransition);
     const offline = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
-    if (restartOffline) {
+    if (mode === 'offline restart') {
       const beforeRestart = localStorage.getItem(storageKey);
       view.unmount();
       mocks.cloud = offline;
@@ -521,8 +525,8 @@ describe('one Cindy entry across devices', () => {
     view.rerender(<TeammatesSection />);
     checkIndependent();
 
-    if (restartOffline) {
-      mocks.cloud = offline;
+    if (mode !== 'local-only') {
+      mocks.cloud = mode === 'capability loss' ? { ...disabled, selfDeviceId: 'replacement-desk' } : offline;
       mocks.devices = [{ deviceId: 'replacement-desk', name: 'Replacement', isSelf: true }];
       view.rerender(<TeammatesSection />);
       expect(pinned()).toBeNull();
@@ -534,14 +538,20 @@ describe('one Cindy entry across devices', () => {
       expect(pinned()).toBeNull();
       expect(screen.getByText('Local Cloud Cindy').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
         .toBe('["cloud","replacement-actor",null]');
-      mocks.verifiedCloud = offline;
+      mocks.verifiedCloud = mode === 'capability loss' ? disabled : offline;
     }
-    mocks.cloud = disabled;
+    mocks.cloud = mode === 'capability loss' ? enabled : disabled;
     mocks.dataOwnerId = 'other-owner';
     act(() => setDataOwnerGeneration('other-owner'));
     view.rerender(<TeammatesSection />);
     expect(pinned()).toBeNull();
-    expect(screen.queryByTestId('cindy-device-row')).toBeTruthy();
+    if (mode === 'capability loss') {
+      expect(screen.getByText('Local Cloud Cindy').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+        .toBe('[null,"cloud-cindy"]');
+      expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+    } else {
+      expect(screen.queryByTestId('cindy-device-row')).toBeTruthy();
+    }
   });
 
   it.each([true, false])('keeps verified organization when a remote home disables cloud sync (pinned: %s)', async pinned => {

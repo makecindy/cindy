@@ -78,7 +78,7 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  it.each([false, true])('finds the verified local-only Cindy and the legacy Cindy in their own folders (offline restart: %s)', restartOffline => {
+  it.each(['local-only', 'offline restart', 'capability loss'])('finds the verified Cindy and the legacy Cindy in their own folders (%s)', mode => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
     setDataOwnerGeneration(owner);
@@ -101,10 +101,12 @@ describe('teammates in the sidebar-wide search', () => {
         ['/bots/cloud-cindy', 'Projects / Documents'],
       ]);
       checkLocal();
-      mocks.cloud = companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
+      mocks.cloud = mode === 'capability loss'
+        ? companionSnapshot({ ...input, enabled: false, actors: [] })
+        : companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
       view.rerender({ query: 'Documents' });
       checkLocal();
-      if (restartOffline) {
+      if (mode === 'offline restart') {
         view.unmount();
         mocks.cloud = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
         view = renderSearch();

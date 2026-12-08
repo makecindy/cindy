@@ -227,7 +227,8 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
     resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
   const isRetainedLocalCloudBuddy = useCallback((botId: string) => {
     const source = taskBotKey({ id: botId });
+    if (unavailableOnDevice) return resolveBuddyKey(source) !== source;
     return offlineLocalAliases.has(source) || (verifiedCloud.enabled && localOnlyKeys.local.has(source) && rememberedAliases.has(source));
-  }, [offlineLocalAliases, verifiedCloud.enabled, localOnlyKeys, rememberedAliases]);
+  }, [unavailableOnDevice, resolveBuddyKey, offlineLocalAliases, verifiedCloud.enabled, localOnlyKeys, rememberedAliases]);
   return { organization, update, buddyOrganizationKey, resolveBuddyKey, isRetainedLocalCloudBuddy };
 }
