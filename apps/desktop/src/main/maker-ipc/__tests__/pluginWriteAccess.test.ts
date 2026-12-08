@@ -7,6 +7,7 @@ import { isPluginTaskPermissionAllowed, PluginTaskError } from '../pluginTaskSer
 import { PluginWriteAccessGate } from '../pluginWriteAccessGate.js';
 import { withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
+import { hasLocalAgentVisibleRuntime, registerLocalAgentVisibleRuntime, takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions.js';
 import type { PermissionMode } from '@cindy/maker-core';
 import { forgetCredentialGrants, watchCredentialGrantRevocation } from '../../remote-agent/executor/credentialGrants.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
@@ -35,14 +36,14 @@ function putBack(text: string, call: string, body: string): string {
   return text.replace(call, () => body);
 }
 const source = putBack(registerSource, `    return commitSessionPermissionModeWith({
-      maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);`, movedBody('commitSessionPermissionModeWith'))
   .split('  const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });\n').join('')
   .replace('      return handleSetSessionPermissionMode(sessionId, mode);',
     () => movedHandlerBody('createSetSessionPermissionMode', 'sessionId: unknown, mode: unknown'))
   .split(`  const handleSetSessionPlanMode = createSetSessionPlanMode({
-    maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
+    maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
   });
 `).join('')
   .replace('      return handleSetSessionPlanMode(sessionId, enabled);',
@@ -54,8 +55,10 @@ const js = ts.transpileModule(`return async function(pluginId, request, explicit
 const settingSource = source.slice(source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PERMISSION_MODE,'), source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PLAN_MODE,'));
 const permissionCommitSource = source.slice(source.indexOf('  async function commitSessionPermissionMode('), source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PERMISSION_MODE,'));
 const planSource = source.slice(source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PLAN_MODE,'), source.indexOf('  ipcMain.handle(MAKER_INVOKE.EXPORT_SESSION_HTML,'));
-const planJs = ts.transpileModule(planSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const settingJs = ts.transpileModule(permissionCommitSource + settingSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const permissionGuard = registerSource.slice(registerSource.indexOf('  async function assertPermissionSettingsEditable('),
+  registerSource.indexOf('  async function assertReviewSettingsUnlocked('));
+const planJs = ts.transpileModule(permissionGuard + planSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const settingJs = ts.transpileModule(permissionGuard + permissionCommitSource + settingSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function fixture() {
  let identity = 'owner-epoch-install';
  let usesDefaults = true;
@@ -83,7 +86,7 @@ function fixture() {
  let remote = false;
  const persistedResults = new WeakSet<object>();
  const forgetGrants = vi.fn();
- const settingDeps = {...deps, parseScheduledModelBaseline, syncBotLinkedLanePermissions: vi.fn(async()=>{}), forgetCredentialGrants:forgetGrants, log:{warn:vi.fn()}, ipcMain:{handle:(_name:unknown,fn:typeof setMode)=>{setMode=fn;}}, MAKER_INVOKE:{SET_PERMISSION_MODE:'permission'}, isDeviceLinkInvoke:()=>remote, assertTrustedAppRendererEvent:()=>{}, assertReviewSettingsUnlocked:async()=>{}, isSessionPermissionMode:()=>true, throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});}, persistPermissionModeWithoutRuntime:async(_id:string,mode:string)=>(await epoch.client.tx('bots.persistSessionPermission',{mode})).updated, markRemoteSettingPersistedInsideHandler:(result:object)=>persistedResults.add(result)};
+ const settingDeps = {...deps, parseScheduledModelBaseline, syncBotLinkedLanePermissions: vi.fn(async()=>{}), forgetCredentialGrants:forgetGrants, log:{warn:vi.fn()}, ipcMain:{handle:(_name:unknown,fn:typeof setMode)=>{setMode=fn;}}, MAKER_INVOKE:{SET_PERMISSION_MODE:'permission'}, isDeviceLinkInvoke:()=>remote, assertTrustedAppRendererEvent:()=>{}, assertTaskSettingsEditable:async()=>{}, hasLocalAgentVisibleRuntime, isSessionPermissionMode:()=>true, throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});}, persistPermissionModeWithoutRuntime:async(_id:string,mode:string)=>(await epoch.client.tx('bots.persistSessionPermission',{mode})).updated, markRemoteSettingPersistedInsideHandler:(result:object)=>persistedResults.add(result)};
  new Function(...Object.keys(settingDeps), settingJs)(...Object.values(settingDeps));
  expect(setMode, 'SET_PERMISSION_MODE source extraction must register its handler').toBeTypeOf('function');
  const planPersist=vi.fn(async(_id:string,patch:{planModeEnabled:boolean})=>{history.planModeEnabled=patch.planModeEnabled;});
@@ -98,6 +101,25 @@ function fixture() {
  });
  return {hideCard: () => { usesDefaults = false; }, setPlan:(enabled:boolean)=>setPlan({},'task',enabled),planPersist,forgetGrants,runtimePlan:()=>runtimePlan,nativePlan:(enabled:boolean|null)=>{runtimePlan=enabled;},setImMode, setMode:(mode:string)=>setMode({},'task',mode), persistedResults, remote:()=>{remote=true;}, cold:()=>{cold=true;}, runtimeMode:()=>runtimeMode, changeOwner:()=>{ownership.current={};}, run: (mode = 'acceptEdits', explicit = false) => run('plugin', { kind: 'requestWriteAccess', taskId: 'task', mode }, explicit), queue, gate, identity: (next: string) => {identity=next;}, service, live, epoch, dialog, slots, write, history, drain, config: () => cfg, change: (next: Record<string, unknown>) => { cfg = next; } };
 }
+it('keeps permission edits read-only until the visible app releases the task', async () => {
+  const f = fixture();
+  const close = vi.fn(async () => unregister());
+  const unregister = registerLocalAgentVisibleRuntime('task', 'native', close, vi.fn());
+  try {
+    await expect(f.setMode('ask')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(f.setPlan(true)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(close).not.toHaveBeenCalled();
+    expect(f.epoch.client.tx).not.toHaveBeenCalled();
+    expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+    await takeOverLocalAgentVisibleSession('task');
+    await f.setMode('ask');
+    expect(f.history.permissionMode).toBe('ask');
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    unregister();
+  }
+});
+
 describe('shared-provider credential grants on permission changes', () => {
  it.each(['permission', 'plan'] as const)('revokes a cold task on a real %s ABA change and releases its observer', async kind => {
   const f=fixture();f.cold();f.forgetGrants.mockImplementation(forgetCredentialGrants);

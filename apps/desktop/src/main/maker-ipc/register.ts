@@ -1514,6 +1514,8 @@ import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
   installLocalAgentVisibleSessionHost,
   hasLocalAgentVisibleRuntime,
+  localAppToolPolicy,
+  localAgentPermissionMode,
   takeOverLocalAgentVisibleSession,
 } from '../local-agent/visibleSessions.js';
 import { resolveLocalAgentClaudeSessionId } from '../local-agent/runtime.js';
@@ -9752,12 +9754,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await takeOverLocalAgentVisibleSession(sessionId);
   }
 
-  async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
+  async function assertTaskSettingsEditable(sessionId: string): Promise<void> {
     const source = await readSessionSource(sessionId);
     if (source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not have Agent settings');
     if (source === 'review') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
     }
+  }
+
+  async function assertPermissionSettingsEditable(sessionId: string): Promise<void> {
+    await assertTaskSettingsEditable(sessionId);
+    if (hasLocalAgentVisibleRuntime(sessionId)) throwIpcError('PRECONDITION_FAILED', t('localAgent.permissionsManaged'));
+  }
+
+  async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
+    await assertTaskSettingsEditable(sessionId);
     await takeOverLocalAgentVisibleSession(sessionId, sendLockHeld);
   }
 
@@ -10617,6 +10628,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError('PRECONDITION_FAILED', t('localAgent.authorizationRequired'));
     };
     return {
+      released: (id) => {
+        if (localAppOwner === activeOwnerScopeKey()) broadcastSessionPatched(id, { localAppToolPolicy: null });
+      },
       open: (opts) =>
         withSendToSessionLock(opts.id!, async () => {
           assertLocalAppOwner();
@@ -20422,9 +20436,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : readProviderGroupBinding(sessionId)
           ? 'provider-group'
           : null;
+      const toolPolicy = localAppToolPolicy(sessionId);
       return {
         ...activity,
-        permissionMode: meta?.permissionMode,
+        permissionMode: toolPolicy ? localAgentPermissionMode : meta?.permissionMode,
+        ...(toolPolicy && { localAppToolPolicy: toolPolicy }),
         turnGeneration: turnControl?.turnGeneration ?? null,
         gracefulStopState: turnControl?.gracefulStopState ?? 'none',
         runtimeGeneration: profiles.control.generation,
@@ -26096,7 +26112,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
     return commitSessionPermissionModeWith({
-      maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);
   }
@@ -26113,7 +26129,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   const handleSetSessionPlanMode = createSetSessionPlanMode({
-    maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
+    maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
   });
   ipcMain.handle(
     MAKER_INVOKE.SET_PLAN_MODE,

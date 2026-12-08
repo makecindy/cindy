@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Lokale App · Vollzugriff",
+    "clientPermissions": "Lokale App · Nur App-Werkzeuge",
+    "permissionsManaged": "Die lokale App verwaltet die Berechtigungen für diese Aufgabe.",
     "createVisibleSessions": "Sichtbare Sitzungen in Cindy erstellen",
     "createVisibleSessionsHint": "Gilt für Sitzungen, die diese App ab sofort öffnet. Nachrichten werden in Cindy gespeichert; vorhandene Sitzungen bleiben beim Ausschalten erhalten.",
     "saveFailed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut.",
