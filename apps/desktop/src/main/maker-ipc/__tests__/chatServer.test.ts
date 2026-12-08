@@ -1,4 +1,5 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
@@ -26,15 +27,11 @@ vi.mock('../../device-link/remoteMediaPersistentCache.js', () => ({ captureRemot
 vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: string) => name }));
 vi.mock('../chatServerReplyImages.js', () => ({ prepareChatReplyImages: replyImages }));
 const workspaceSettings = vi.hoisted(() => new Map<string, unknown>());
-const workspaceSaveFault = vi.hoisted(() => ({ error: null as Error | null }));
 const taskCardStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const assistantStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   read: (room: string) => workspaceSettings.get(room) ?? null,
-  save: (room: string, value: unknown) => {
-    if (workspaceSaveFault.error) throw workspaceSaveFault.error;
-    workspaceSettings.set(room, value);
-  },
+  save: (room: string, value: unknown) => { workspaceSettings.set(room, value); },
 }), chatServerTaskCards: () => ({
   read: () => structuredClone(taskCardStore.value),
   save: (value: Record<string, unknown>) => { taskCardStore.value = structuredClone(value); },
@@ -42,7 +39,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   read: () => structuredClone(assistantStore.value),
   save: (value: Record<string, unknown>) => { assistantStore.value = structuredClone(value); },
 }) }));
-beforeEach(() => { workspaceSettings.clear(); workspaceSaveFault.error = null; taskCardStore.value = {}; assistantStore.value = {}; });
+beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; assistantStore.value = {}; });
 const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version: 2 } | null>(() => null), save: vi.fn() }));
 const sendJournal = vi.hoisted(() => ({ enabled: false, rows: new Map<string, { intent?: unknown; receipt?: string }>() }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
@@ -453,191 +450,76 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
-  it('filters unrelated peer failures and clears own failure activity after reading the group', async () => {
-    const peerId = '30000000-0000-4000-8000-000000000099';
+  it.each([false, true])('ignores peer-only failures and clears exact acknowledgements (legacy timestamp: %s)', async legacyTimestamp => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';
-    const cindyId = '20000000-0000-4000-8000-000000000088';
-    const sourceMessageId = execution.source_message_id;
-    const members = [
-      { id: selfId, kind: 'human', name: 'Self', state: 'joined', ownerActorId: selfId, ownerName: 'Self', role: 'owner' },
-      { id: peerId, kind: 'human', name: 'Peer', state: 'joined', ownerActorId: peerId, ownerName: 'Peer', role: 'member' },
-      { id: botId, kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: selfId, ownerName: 'Self', role: 'member' },
-      { id: peerBotId, kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: peerId, ownerName: 'Peer', role: 'member' },
-      { id: cindyId, kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', role: 'member' },
-    ];
-    const message = { id: sourceMessageId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
-      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
-    const mainRead = { thread_key: 'main', read_seq: '1', muted: false };
-    let delayRead: (() => Promise<void>) | undefined;
-    let executions: Array<Record<string, unknown>> = [
-      { ...execution, id: '40000000-0000-4000-8000-000000000011', bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:05Z' },
-      { ...execution, id: '40000000-0000-4000-8000-000000000012', bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:06Z' },
-    ];
-    fixture.handle.mockImplementation((route, method) => {
-      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
-      if (route.endsWith('/plans')) return { body: [] };
-      if (route.endsWith('/executions')) return { body: executions };
-      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [message], cursor: '1', reads: [mainRead] } };
-      if (route.includes('/messages')) return { body: [message] };
-      if (route.endsWith('/read') && method === 'POST') {
-        return (delayRead?.() ?? Promise.resolve()).then(() => ({ body: { readSeq: '1' } }));
-      }
-      return response(route);
-    });
-
-    const peerOnly = await service.getGroup(roomId);
-    expect(peerOnly.ok && peerOnly.group.teammateActivity?.phase).toBe('idle');
-
-    executions = [
-      ...executions,
-      { ...execution, id: '40000000-0000-4000-8000-000000000013', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:10Z' },
-    ];
-    const ownBotFailed = await service.getGroup(roomId);
-    expect(ownBotFailed).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' }, latestFailureAt: Date.parse('2026-10-03T00:00:10Z') } });
-
-    const firstFailureAt = Date.parse('2026-10-03T00:00:10Z');
-    const read = (failureReadAt?: number) => service.chatServer!.manage({ groupId: roomId,
-      action: { type: 'read', messageId: sourceMessageId, failureReadAt } });
-    workspaceSaveFault.error = new Error('ENOSPC');
-    expect((await read(firstFailureAt)).ok).toBe(false);
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    workspaceSaveFault.error = null;
-    expect((await read(firstFailureAt)).ok).toBe(true);
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: firstFailureAt });
-    const afterRead = await service.getGroup(roomId);
-    expect(afterRead.ok && afterRead.group.teammateActivity?.phase).toBe('idle');
-
-    executions = [
-      ...executions,
-      { ...execution, id: '40000000-0000-4000-8000-000000000014', bot_id: cindyId, requester_id: selfId, status: 'failed', updated_at: '2026-10-03T00:00:20Z' },
-    ];
-    const newerSelfRequestFailed = await service.getGroup(roomId);
-    expect(newerSelfRequestFailed.ok && newerSelfRequestFailed.group.teammateActivity?.phase).toBe('error');
-
-    mainRead.read_seq = '0';
-    await vi.advanceTimersByTimeAsync(2000);
-    const socket = fixture.sockets.at(-1)!;
-    Object.defineProperty(socket, 'readyState', { value: 1 });
-    socket.emit('message', JSON.stringify({ type: 'ready' }));
-    await vi.advanceTimersByTimeAsync(150);
-    await service.getGroup(roomId);
-    const receiveRead = async (cursor: string, data: unknown) => {
-      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor,
-        changes: [{ type: 'read.changed', entityId: roomId, data }] }));
-      await vi.advanceTimersByTimeAsync(150);
+    const cindyId = '20000000-0000-4000-8000-000000000098';
+    const acknowledged: Record<string, number> = {};
+    let notifyAck: ((groupIds: readonly string[]) => void) | undefined;
+    const onChanged = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChanged,
+      readGroupFailureAcknowledgements: () => acknowledged,
+      onGroupFailureAcknowledged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
     };
-    const started = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    delayRead = () => { started.resolve(); return released.promise; };
-    const pending = read(firstFailureAt);
-    await started.promise;
-    executions.push({ ...execution, status: 'failed', updated_at: '2026-10-03T00:00:25Z' });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { latestFailureAt: Date.parse('2026-10-03T00:00:25Z') } });
-    mainRead.read_seq = '1';
-    await receiveRead('2', { readSeq: '1', threadRootId: null, following: false, muted: false });
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: firstFailureAt });
-    expect((await read()).ok).toBe(true);
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    mainRead.read_seq = '2';
-    await receiveRead('3', { readSeq: '2', threadRootId: null, following: false, muted: false });
-    const newerFailureAt = Date.parse('2026-10-03T00:00:25Z');
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: newerFailureAt });
-    released.resolve();
-    expect((await pending).ok).toBe(true);
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: newerFailureAt });
-    const clearedAgain = await service.getGroup(roomId);
-    expect(clearedAgain.ok && clearedAgain.group.teammateActivity?.phase).toBe('idle');
-
-    executions.push({ ...execution, status: 'failed', updated_at: '2026-10-03T00:00:30Z' });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    mainRead.muted = true;
-    await receiveRead('4', { readSeq: '2', threadRootId: null, following: false, muted: true });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    await receiveRead('5', { readSeq: '3', threadRootId: sourceMessageId, following: true, muted: false });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
-    mainRead.read_seq = '3';
-    await receiveRead('6', { readSeq: '3', threadRootId: null, following: false, muted: true });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
-  });
-
-  it.each([false, true])('keeps the observed failure when a stale list finishes last (older failure: %s)', async olderFailure => {
-    const message = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
-      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
-    const failed = { ...execution, status: 'failed', updated_at: '2026-10-03T00:00:05Z' };
-    let executions = olderFailure ? [failed] : [];
-    let holdPlans = false;
-    const started = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    fixture.handle.mockImplementation((route, method) => {
-      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '1' }] };
-      if (route.endsWith('/executions')) return { body: executions };
-      if (route.endsWith('/plans') && holdPlans) {
-        holdPlans = false;
-        started.resolve();
-        return released.promise.then(() => ({ body: [] }));
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    let executions: Record<string, unknown>[] = [];
+    let mainRead = '0';
+    const failedAt = '2026-10-03T00:05:00Z';
+    const newerAt = '2026-10-03T00:10:00Z';
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/read') && method === 'POST') {
+        mainRead = body.readSeq;
+        return { body: { readSeq: mainRead, following: false, muted: false } };
       }
-      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, messages: [message] } };
-      if (route.includes('/messages?')) return { body: [message] };
-      if (route.endsWith('/read') && method === 'POST') return { body: { readSeq: '1' } };
-      return response(route);
-    });
-    await service.getGroup(roomId);
-    await vi.advanceTimersByTimeAsync(2000);
-    const socket = fixture.sockets.at(-1)!;
-    Object.defineProperty(socket, 'readyState', { value: 1 });
-    socket.emit('message', JSON.stringify({ type: 'ready' }));
-    await vi.advanceTimersByTimeAsync(0);
-    holdPlans = true;
-    const staleList = service.listGroups();
-    await started.promise;
-    const newer = { ...failed, updated_at: '2026-10-03T00:00:10Z' };
-    executions = [newer];
-    socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '2',
-      changes: [{ type: 'conversation.updated', entityId: roomId }] }));
-    await vi.advanceTimersByTimeAsync(0);
-    const failureReadAt = Date.parse(newer.updated_at);
-    try {
-      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { latestFailureAt: failureReadAt } });
-    } finally {
-      released.resolve();
-      await staleList;
-    }
-    expect(await service.chatServer!.manage({ groupId: roomId,
-      action: { type: 'read', messageId: message.id, failureReadAt } })).toMatchObject({ ok: true });
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: failureReadAt });
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
-  });
-
-  it.each(['registry refresh', 'resolved failure'] as const)('can acknowledge a displayed failure after %s', async refresh => {
-    const message = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
-      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
-    const failed = { ...execution, status: 'failed', updated_at: '2026-10-03T00:00:05Z' };
-    let executions = [failed];
-    let botName = 'Bot';
-    fixture.handle.mockImplementation(route => {
-      if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: botName }] };
       if (route.endsWith('/executions')) return { body: executions };
-      if (route.endsWith('/snapshot')) return { body: { ...response(route).body, messages: [message],
-        reads: [{ thread_key: 'main', read_seq: '1' }] } };
-      if (route.includes('/messages?')) return { body: [message] };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Dash', state: 'joined', ownerActorId: selfId },
+          { id: peerId, kind: 'human', name: 'YC', state: 'joined', ownerActorId: peerId },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'Ask Cindy', state: 'joined', ownerActorId: peerId },
+          { id: cindyId, kind: 'bot', name: 'Cindy', assistant: true, state: 'joined', ownerActorId: '' },
+        ],
+        messages: [{ id: execution.source_message_id, seq: '1', authorId: peerId, author: { kind: 'human', name: 'YC' },
+          content: [{ type: 'text', text: 'Question' }], origin: 'user', createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }],
+        reads: [{ thread_key: 'main', read_seq: mainRead }] } };
       return response(route);
     });
-    const failureReadAt = Date.parse(failed.updated_at);
-    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { latestFailureAt: failureReadAt } });
-    if (refresh === 'registry refresh') {
-      botName = 'Renamed bot';
-      const priorActorReads = fixture.handle.mock.calls.filter(([route]) => route === '/actors').length;
-      signalBotProfilesChanged();
-      expect(await service.chatServer!.ownedBots()).toMatchObject({ ok: true });
-      expect(fixture.handle.mock.calls.filter(([route]) => route === '/actors')).toHaveLength(priorActorReads + 1);
-    } else {
-      executions = [];
-      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
-    }
-    expect(await service.chatServer!.manage({ groupId: roomId,
-      action: { type: 'read', messageId: message.id, failureReadAt } })).toMatchObject({ ok: true });
-    expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: failureReadAt });
-    expect(fixture.handle.mock.calls.some(([route, method]) => route.endsWith('/read') && method === 'POST')).toBe(false);
+
+    executions = [{ ...execution, bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const bystander = await service.getGroup(roomId);
+    expect(bystander.ok && bystander.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const peerAssistant = await service.getGroup(roomId);
+    expect(peerAssistant.ok && peerAssistant.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: botId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const ownBotFailed = await service.getGroup(roomId);
+    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: execution.source_message_id,
+      ...(legacyTimestamp ? { failureReadAt: Date.parse(failedAt) } : {}) } })).ok).toBe(true);
+    expect(mainRead).toBe('1');
+    const afterLegacyRead = await service.getGroup(roomId);
+    expect(afterLegacyRead.ok && afterLegacyRead.group.readSequence).toBe('1');
+    expect(afterLegacyRead.ok && afterLegacyRead.group.teammateActivity?.phase).toBe('error');
+
+    onChanged.mockClear();
+    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse('2026-10-03T00:00:00Z');
+    notifyAck?.([roomId]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+    const cleared = await service.getGroup(roomId);
+    expect(cleared.ok && cleared.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, id: '40000000-0000-4000-8000-000000000009', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: newerAt }];
+    const fresh = await service.getGroup(roomId);
+    expect(fresh.ok && fresh.group.teammateActivity?.phase).toBe('error');
   });
 
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
@@ -4648,11 +4530,12 @@ describe('Chat Server result delivery and refresh', () => {
       content: [], origin: 'user', deleted, threadRootId: null, createdAt: '2026-10-03T00:00:00Z' };
     fixture.handle.mockImplementation((route, method, body) => {
       if (route.includes('/messages?')) return { body: deleted ? [source] : [] };
-      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
+      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, requester_id: selfId, updated_at: source.createdAt, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
       return response(route);
     });
     const result = await service.getGroup(roomId);
     if (!result.ok) throw new Error('group missing');
+    expect(result.group.teammateActivity?.phase).toBe(deleted ? 'idle' : 'error');
     expect(projectBotGroupExecutionFailures(result.group.messages, result.group.executionFailures).some(message => message.kind === 'notice')).toBe(false);
   });
 

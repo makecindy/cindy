@@ -347,12 +347,6 @@ function CardControls({
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
   const [countdownNow, setCountdownNow] = useState(Date.now);
-  useEffect(() => {
-    if (!mail?.pendingSend) return;
-    setCountdownNow(Date.now());
-    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [mail?.pendingSend?.deadline]);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const { invoke, status } = useDeviceLink();
   const focused = useIsFocused(),
@@ -433,6 +427,15 @@ function CardControls({
     [actionFailed, setActionFailed] = useState(false),
     [answering, setAnswering] = useState(false);
   const busy = busyAction !== undefined;
+  const mailSendingPending = Boolean(
+    mail && (busyAction === `mail:send:${mail.key}` || busyAction === `mail:now:${mail.key}`),
+  );
+  useEffect(() => {
+    if (!mail?.pendingSend || busyAction === `mail:now:${mail.key}`) return;
+    setCountdownNow(Date.now());
+    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, [mail?.pendingSend?.deadline, mail?.key, busyAction]);
   const current = () =>
     lifetime.current.active && isMobileAuthOwnerCurrent(lifetime.current.owner);
   useEffect(() => {
@@ -624,7 +627,8 @@ function CardControls({
       if (valid() && revisionRef.current === expectedRevision) {
         setPrompt(undefined);
         setDraft("");
-        if (!action.submit) {
+        const waitForRevision = Boolean(action.submit || (mail && action.id === `mail:now:${mail.key}`));
+        if (!waitForRevision) {
           sending.current = false;
           setBusyAction(undefined);
         }
@@ -972,7 +976,9 @@ function CardControls({
             {mail.attachments.length && !form?.some(f => f.kind === 'mail-attachments') ? (
               <Text style={styles.note}>{mail.attachments.join(' · ')}</Text>
             ) : null}
-            <Text style={styles.note}>{mailCardStatus(mail, countdownNow)}</Text>
+            <Text style={[styles.note, styles.mailStatusNote]}>
+              {mailSendingPending ? t("plugins.mailSending") : mailCardStatus(mail, countdownNow)}
+            </Text>
           </View>
         ) : null}
         {prStatus.map((slot) => <PrStatusRow key={slot.key} slot={slot} />)}
@@ -1668,6 +1674,9 @@ const makeStyles = (c: ThemeColors) =>
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
+    },
+    mailStatusNote: {
+      fontVariant: ["tabular-nums"],
     },
     body: {
       color: c.textPrimary,
