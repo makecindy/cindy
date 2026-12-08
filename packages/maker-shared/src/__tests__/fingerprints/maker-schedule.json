@@ -11,9 +11,11 @@
   "maker:schedule:group-delivery": "c7cdd022e41c0864",
   "maker:schedule:group-delivery-targets": "f973d2c1516da19b",
   "maker:schedule:list": "8a68b26cb008f16c",
+  "maker:schedule:list-cost-summaries": "d1d11c46125ac9bd",
   "maker:schedule:list-runs": "07e8e689432b99f5",
   "maker:schedule:list-runs:v2": "2f3b9691d8f68b90",
   "maker:schedule:list-sidebar-index-runs": "12cb0a130ed97c20",
+  "maker:schedule:list-templates": "c26a1984609f001a",
   "maker:schedule:list:v2": "b2d1faa7342be6a0",
   "maker:schedule:mark-all-runs-read": "5343e92a4e960c7d",
   "maker:schedule:mark-run-read": "cb55d676cf3946d6",
@@ -21,6 +23,7 @@
   "maker:schedule:pause": "7e80e07d200b51c7",
   "maker:schedule:resume": "e92e1fbeaf2e79b0",
   "maker:schedule:run-now": "8dfa62bb5f4f5add",
+  "maker:schedule:script-capability-status": "56e4867f65ef859c",
   "maker:schedule:update": "22ac20550fce7396",
   "maker:schedule:update:v2": "c697f14935e13c92"
 }

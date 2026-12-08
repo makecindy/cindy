@@ -771,4 +771,12 @@ describe('bot group remote resources', () => {
     expect(withAssistant.revision).not.toBe(withoutAssistant.revision);
   });
 
+  it('keeps the item revision within the mobile limit for a busy group', () => {
+    const sessionIds = Array.from({ length: 200 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+    const busy = botGroupRemoteItem(summary({ assistantSessionIds: sessionIds }));
+    const changed = botGroupRemoteItem(summary({ assistantSessionIds: [...sessionIds.slice(0, 199), 'replaced'] }));
+    expect(busy.revision.length).toBeLessThanOrEqual(1_024);
+    expect(changed.revision).not.toBe(busy.revision);
+  });
+
 });

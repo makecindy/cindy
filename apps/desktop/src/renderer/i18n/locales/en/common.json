@@ -21235,6 +21235,9 @@
     "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {
+      "githubReviewHint": "Review activity does not include ordinary comments in the PR conversation. Without GitHub App events, replies in existing review threads may also be missed.",
+      "githubHookTimedHint": "Scheduled checks only read PR status. The pre-run script runs when the selected change occurs. Choose Activity to run the script on every scheduled check.",
+      "githubHookEventHint": "The pre-run script runs only for the selected change. Choose Activity to let the script filter PR events, and enable scheduled checks to run it on a schedule.",
       "fallback": "Scheduled checks will continue while GitHub App notifications are unavailable.",
       "label": "PR / MR",
       "url": "PR or MR URL",
@@ -21476,6 +21479,7 @@
       "boundPluginEngineTaskLocationRecovery": "The linked task’s plugin engine location cannot run this automation. Move the task’s engine to a supported computer or link a compatible task.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked task’s plugin engine. Set the automation to follow the task’s model.",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
+      "prHookStatusOnlyRecovery": "This round only checked PR status; the pre-run script was not executed. It runs when the selected change occurs. To run it every round, change the trigger to Activity.",
       "automationHost": {
         "notSelected": "No automation host has been selected for this plugin.",
         "mismatch": "This computer is not the selected automation host.",
@@ -25837,6 +25841,7 @@
     "pluginRevoked": "The plugin was disabled or changed. This page is no longer available.",
     "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
+    "openOnPluginComputer": "Open this page on the computer running this plugin.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
     "pendingApprovals": "{{count}} pending approvals",
