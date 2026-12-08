@@ -3453,3 +3453,51 @@ it('slims listSidebarIndexRuns({ compact: true }) while preserving active badges
     harness.close();
   }
 });
+
+it('cancels pause and delete without mutating another account DB when owner switches during await this.get(id)', async () => {
+  const ownerA = createStorageHarness();
+  const ownerB = createStorageHarness();
+  try {
+    ownerA.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task-a', 'Task A')");
+    ownerB.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task-b', 'Task B')");
+    await ownerA.storage.insert(baseSchedule({ id: 'same-id', targetSessionId: 'task-a', status: 'active' }));
+    await ownerB.storage.insert(baseSchedule({ id: 'same-id', targetSessionId: 'task-b', status: 'active' }));
+
+    let activeDb: SchedulerDrizzleDb = ownerA.db;
+    const sharedStorage = new DrizzleScheduleStorage(() => activeDb);
+    const originalGet = DrizzleScheduleStorage.prototype.get;
+
+    setCurrentDbClient({ drizzle: ownerA.db } as unknown as DbClient, 'owner-a');
+    const switchDuringPauseGet = vi
+      .spyOn(sharedStorage, 'get')
+      .mockImplementationOnce(async function (this: DrizzleScheduleStorage, id: string) {
+        const result = await originalGet.call(this, id);
+        activeDb = ownerB.db;
+        setCurrentDbClient({ drizzle: ownerB.db } as unknown as DbClient, 'owner-b');
+        return result;
+      });
+    await expect(sharedStorage.update('same-id', { status: 'paused' })).rejects.toThrow('[PRECONDITION_FAILED]');
+    switchDuringPauseGet.mockRestore();
+    expect((await ownerA.storage.get('same-id'))?.status).toBe('active');
+    expect((await ownerB.storage.get('same-id'))?.status).toBe('active');
+
+    activeDb = ownerA.db;
+    setCurrentDbClient({ drizzle: ownerA.db } as unknown as DbClient, 'owner-a');
+    const switchDuringDeleteGet = vi
+      .spyOn(sharedStorage, 'get')
+      .mockImplementationOnce(async function (this: DrizzleScheduleStorage, id: string) {
+        const result = await originalGet.call(this, id);
+        activeDb = ownerB.db;
+        setCurrentDbClient({ drizzle: ownerB.db } as unknown as DbClient, 'owner-b');
+        return result;
+      });
+    await expect(sharedStorage.delete('same-id')).rejects.toThrow('[PRECONDITION_FAILED]');
+    switchDuringDeleteGet.mockRestore();
+    expect((await ownerA.storage.get('same-id'))?.status).toBe('active');
+    expect((await ownerB.storage.get('same-id'))?.status).toBe('active');
+  } finally {
+    clearCurrentDbClient();
+    ownerA.close();
+    ownerB.close();
+  }
+});

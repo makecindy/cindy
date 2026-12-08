@@ -230,7 +230,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
         return false;
       }
     }
-    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId, mode: 'restore-occupancy' }))) return false;
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
@@ -313,7 +313,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree);
     }
-    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
+    if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId, mode: 'restore-occupancy' }))) return false;
     await assertManagedResourcePath(record.meta, [worktreePath]);
     await assertWorktreeGitIdentity(record.meta);
     if (!legacyGuardHeld()) return false;

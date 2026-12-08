@@ -985,7 +985,7 @@ describe('recycleSessionWorktreeForStatusChange', () => {
   });
 
   it('marks archived worktrees as wait-automation when an active schedule is bound and reclaims on release', async () => {
-    const worktreePath = '/repo/.cindy-worktrees/auto-task';
+    const worktreePath = path.join(path.resolve('/repo'), '.cindy-worktrees', 'auto-task');
     h.readBindings.mockResolvedValue([{
       status: 'archived',
       source: 'desktop',

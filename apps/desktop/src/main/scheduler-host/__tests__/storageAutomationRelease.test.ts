@@ -1,3 +1,4 @@
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,8 @@ import * as schema from '../../localDb/schema.js';
 
 const h = vi.hoisted(() => ({
   captureSessionRecycleScope: vi.fn(),
+  isSessionRecycleScopeCurrent: vi.fn(() => true),
+  assertSessionRecycleScopeCurrent: vi.fn(),
   scheduleWorktreeRecycleAfterAutomationRelease: vi.fn(),
   withAutomationBindingWorktreeLock: vi.fn(
     async <T>(_sessionId: string, _scope: unknown, task: () => Promise<T>): Promise<T> => task(),
@@ -15,8 +18,10 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
+  assertSessionRecycleScopeCurrent: h.assertSessionRecycleScopeCurrent,
   broadcastSessionPatched: h.broadcastSessionPatched,
   captureSessionRecycleScope: h.captureSessionRecycleScope,
+  isSessionRecycleScopeCurrent: h.isSessionRecycleScopeCurrent,
   scheduleWorktreeRecycleAfterAutomationRelease: h.scheduleWorktreeRecycleAfterAutomationRelease,
   withAutomationBindingWorktreeLock: h.withAutomationBindingWorktreeLock,
 }));
@@ -104,7 +109,7 @@ function makeSchedule(overrides: Partial<Schedule> = {}): Schedule {
     agentKind: 'codex',
     executionMode: 'agent',
     workspaceKind: 'project',
-    workingDir: '/repo/.cindy-worktrees/task-1',
+    workingDir: path.join(path.resolve('/repo'), '.cindy-worktrees', 'task-1'),
     useWorktree: false,
     targetSessionId: 'task-1',
     persistentSession: false,
@@ -130,6 +135,8 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     db = created.db;
     scope = { ownerScope: null, mediaDb: db };
     h.captureSessionRecycleScope.mockReturnValue(scope);
+    h.isSessionRecycleScopeCurrent.mockReturnValue(true);
+    h.assertSessionRecycleScopeCurrent.mockImplementation(() => {});
     storage = new DrizzleScheduleStorage(() => db as never);
   });
 

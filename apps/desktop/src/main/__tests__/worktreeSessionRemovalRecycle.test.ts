@@ -30,9 +30,12 @@ vi.mock('../localDb/client/current', () => ({
   getDbClient: () => ({
     drizzle: {
       select: () => ({
-        from: () => ({
+        from: (table: unknown) => ({
           where: (condition: { queryChunks?: unknown[] }) => {
             if (sessionLookupError) throw sessionLookupError;
+            if (table && typeof table === 'object' && 'targetSessionId' in table) {
+              return { limit: () => [] };
+            }
             const sessionId = (condition?.queryChunks?.[3] as { value?: unknown } | undefined)
               ?.value;
             return typeof sessionId === 'string'
@@ -81,8 +84,11 @@ function dbFor(rows: Array<{ id: string; status: string | null }>) {
   const normalized = rows.map((row) => ({ ...row, source: 'desktop' }));
   return {
     select: () => ({
-      from: () => ({
-        where: () => normalized,
+      from: (table: unknown) => ({
+        where: () =>
+          table && typeof table === 'object' && 'targetSessionId' in table
+            ? { limit: () => [] }
+            : normalized,
       }),
     }),
   };

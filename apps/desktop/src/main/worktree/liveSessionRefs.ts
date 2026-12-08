@@ -4,6 +4,7 @@ import fsPromises from 'node:fs/promises';
 
 import { getDbClient } from '../localDb/client/current';
 import {
+  isSessionWorktreeInactiveForRestore,
   isSessionWorktreeRecyclable,
   type LocalWorktreeReference,
 } from '../localDb/worker/worktreeReferences';
@@ -29,11 +30,14 @@ export function pathKey(p: string | null | undefined): string | null {
 
 export type LiveSessionPathKeys = ReadonlySet<string> | null;
 
+export type LiveSessionReferenceMode = 'retention' | 'restore-occupancy';
+
 export interface LoadLiveSessionPathKeysOptions {
   contextPath?: string;
   excludeSessionId?: string;
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
   preloadedReferences?: readonly LocalWorktreeReference[] | null;
+  mode?: LiveSessionReferenceMode;
 }
 
 export function loadLiveSessionPathKeys(
@@ -91,8 +95,11 @@ async function readLiveSessionPathKeys(
     for (const row of rows) {
       const hasSubagentRuns = subagentReferences.has(row.id);
       const excluded = row.currentDatabase && opts.excludeSessionId && row.id === opts.excludeSessionId;
+      const inactiveForCheck = opts.mode === 'restore-occupancy'
+        ? isSessionWorktreeInactiveForRestore(row)
+        : isSessionWorktreeRecyclable(row);
       const independentlyReferenced = (!hasSubagentRuns || sources !== undefined) && !excluded
-        && !(isSessionWorktreeRecyclable(row)
+        && !(inactiveForCheck
           && (!row.currentDatabase || opts.isSessionRuntimeAlive?.(row.id) !== true));
       if (!hasSubagentRuns && !independentlyReferenced) continue;
       for (const value of [row.workingDir, row.worktreePath]) {

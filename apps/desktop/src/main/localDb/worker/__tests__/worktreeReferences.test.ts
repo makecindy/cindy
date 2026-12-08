@@ -4,7 +4,11 @@ import path from 'node:path';
 import os from 'node:os';
 import Database from 'better-sqlite3';
 
-import { isSessionWorktreeRecyclable, readLocalWorktreeReferences } from '../worktreeReferences';
+import {
+  isSessionWorktreeInactiveForRestore,
+  isSessionWorktreeRecyclable,
+  readLocalWorktreeReferences,
+} from '../worktreeReferences';
 import type { DatabaseConstructor } from '../runtime';
 
 const currentColumns = ['id', 'status', 'working_dir', 'worktree_path', 'source', 'remote_host_id'];
@@ -182,10 +186,13 @@ describe('historical task reference schemas (isolated SQLite)', () => {
 
     expect(archivedActive.hasActiveAutomation).toBe(true);
     expect(isSessionWorktreeRecyclable(archivedActive)).toBe(false);
+    expect(isSessionWorktreeInactiveForRestore(archivedActive)).toBe(true);
     expect(archivedPaused.hasActiveAutomation).toBeUndefined();
     expect(isSessionWorktreeRecyclable(archivedPaused)).toBe(true);
+    expect(isSessionWorktreeInactiveForRestore(archivedPaused)).toBe(true);
     expect(deletedActive.hasActiveAutomation).toBe(true);
     expect(isSessionWorktreeRecyclable(deletedActive)).toBe(true);
+    expect(isSessionWorktreeInactiveForRestore(deletedActive)).toBe(true);
   });
 
   it.each([

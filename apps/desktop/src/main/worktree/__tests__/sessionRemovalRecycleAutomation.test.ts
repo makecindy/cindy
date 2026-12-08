@@ -1,8 +1,13 @@
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as schema from '../../localDb/schema.js';
+import type { LocalWorktreeReference } from '../../localDb/worker/worktreeReferences.js';
+
+const BASE_REPO = path.resolve('/repo');
+const WORKTREE_PATH = path.join(BASE_REPO, '.cindy-worktrees', 'task-1');
 
 const h = vi.hoisted(() => ({
   removeWorktreeForSession: vi.fn(),
@@ -21,6 +26,12 @@ vi.mock('../worktreeStore', () => ({
 vi.mock('../recycleMaintenance', () => ({
   auditRegisteredWorktrees: vi.fn(),
 }));
+vi.mock('../runtimeLeases', () => ({
+  readWorktreeRuntimePaths: vi.fn(async () => new Set<string>()),
+}));
+vi.mock('../piSubagentReferences', () => ({
+  readPiSubagentWorktreeReferences: vi.fn(async () => new Map<string, string[]>()),
+}));
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => ({ drizzle: h.db }),
 }));
@@ -30,6 +41,7 @@ import {
   isSessionStillRemovable,
   recycleWorktreeForRemovedSession,
 } from '../sessionRemovalRecycle';
+import { hasLiveSessionReference, loadLiveSessionPathKeys } from '../liveSessionRefs';
 
 describe('sessionRemovalRecycle active automation retention', () => {
   let sqlite: Database.Database;
@@ -55,8 +67,8 @@ describe('sessionRemovalRecycle active automation retention', () => {
     h.storeGet.mockReturnValue({
       sessionId: 'task-1',
       name: 'task-1',
-      path: '/repo/.cindy-worktrees/task-1',
-      baseRepo: '/repo',
+      path: WORKTREE_PATH,
+      baseRepo: BASE_REPO,
       branch: 'cindy/task-1',
       sourceBranch: 'main',
       createdAt: '2026-12-08T00:00:00Z',
@@ -69,7 +81,7 @@ describe('sessionRemovalRecycle active automation retention', () => {
 
   it('retains archived worktree while any bound automation is active and allows recycle once paused or deleted', async () => {
     sqlite.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path) VALUES (?, ?, ?, ?, ?)')
-      .run('task-1', 'archived', 'desktop', '/repo/.cindy-worktrees/task-1', '/repo/.cindy-worktrees/task-1');
+      .run('task-1', 'archived', 'desktop', WORKTREE_PATH, WORKTREE_PATH);
     sqlite.prepare('INSERT INTO schedules (id, target_session_id, status) VALUES (?, ?, ?)')
       .run('sch-1', 'task-1', 'active');
     sqlite.prepare('INSERT INTO schedules (id, target_session_id, status) VALUES (?, ?, ?)')
@@ -92,7 +104,7 @@ describe('sessionRemovalRecycle active automation retention', () => {
 
   it('still recycles a deleted session even if an active schedule row still references it', async () => {
     sqlite.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path) VALUES (?, ?, ?, ?, ?)')
-      .run('task-1', 'deleted', 'desktop', '/repo/.cindy-worktrees/task-1', '/repo/.cindy-worktrees/task-1');
+      .run('task-1', 'deleted', 'desktop', WORKTREE_PATH, WORKTREE_PATH);
     sqlite.prepare('INSERT INTO schedules (id, target_session_id, status) VALUES (?, ?, ?)')
       .run('sch-1', 'task-1', 'active');
 
@@ -103,7 +115,7 @@ describe('sessionRemovalRecycle active automation retention', () => {
 
   it('fails closed and preserves archived worktrees when the schedule lookup errors', async () => {
     sqlite.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path) VALUES (?, ?, ?, ?, ?)')
-      .run('task-1', 'archived', 'desktop', '/repo/.cindy-worktrees/task-1', '/repo/.cindy-worktrees/task-1');
+      .run('task-1', 'archived', 'desktop', WORKTREE_PATH, WORKTREE_PATH);
     const brokenDb = {
       select: () => ({
         from: (table: unknown) => ({
@@ -119,5 +131,60 @@ describe('sessionRemovalRecycle active automation retention', () => {
 
     expect(await hasActiveBoundAutomationForSession('task-1', brokenDb as never)).toBe(true);
     expect(await isSessionStillRemovable('task-1', brokenDb as never)).toBe(false);
+  });
+
+  it('distinguishes deletion retention from restore occupancy for shared archived active-automation tasks', async () => {
+    const sharedRefs: LocalWorktreeReference[] = [
+      {
+        id: 'owner-a',
+        status: 'archived',
+        source: 'desktop',
+        workingDir: WORKTREE_PATH,
+        worktreePath: WORKTREE_PATH,
+        hasActiveAutomation: true,
+        currentDatabase: true,
+      },
+      {
+        id: 'sharer-b',
+        status: 'archived',
+        source: 'desktop',
+        workingDir: WORKTREE_PATH,
+        worktreePath: WORKTREE_PATH,
+        hasActiveAutomation: true,
+        currentDatabase: true,
+      },
+    ];
+    const target = { path: WORKTREE_PATH };
+
+    const retentionKeys = await loadLiveSessionPathKeys({
+      excludeSessionId: 'owner-a',
+      preloadedReferences: sharedRefs,
+    });
+    expect(hasLiveSessionReference(target, retentionKeys)).toBe(true);
+
+    const restoreKeys = await loadLiveSessionPathKeys({
+      excludeSessionId: 'owner-a',
+      preloadedReferences: sharedRefs,
+      mode: 'restore-occupancy',
+    });
+    expect(hasLiveSessionReference(target, restoreKeys)).toBe(false);
+
+    const restoreKeysWithActivePeer = await loadLiveSessionPathKeys({
+      excludeSessionId: 'owner-a',
+      preloadedReferences: [
+        ...sharedRefs,
+        {
+          id: 'active-c',
+          status: 'active',
+          source: 'desktop',
+          workingDir: WORKTREE_PATH,
+          worktreePath: WORKTREE_PATH,
+          hasActiveAutomation: false,
+          currentDatabase: true,
+        },
+      ],
+      mode: 'restore-occupancy',
+    });
+    expect(hasLiveSessionReference(target, restoreKeysWithActivePeer)).toBe(true);
   });
 });

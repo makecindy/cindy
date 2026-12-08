@@ -319,6 +319,47 @@ function scopedSessionFlightKey(scope: OwnerScope, key: string): string {
   return JSON.stringify([scope?.ownerScopeKey, scope?.ownerStamp?.dataOwnerId, scope?.ownerStamp?.ownerGeneration, key]);
 }
 
+function collectErrorMessages(err: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let cursor: unknown = err;
+  while (cursor !== null && cursor !== undefined && !seen.has(cursor)) {
+    seen.add(cursor);
+    if (cursor instanceof Error) {
+      if (cursor.message) parts.push(cursor.message);
+      cursor = (cursor as { cause?: unknown }).cause;
+    } else if (typeof cursor === 'object' && 'message' in cursor) {
+      const msg = (cursor as { message?: unknown }).message;
+      if (typeof msg === 'string' && msg) parts.push(msg);
+      cursor = (cursor as { cause?: unknown }).cause;
+    } else {
+      parts.push(String(cursor));
+      break;
+    }
+  }
+  return parts.join('\n');
+}
+
+function isMissingWorktreeSessionSchemaError(err: unknown): boolean {
+  return /no such (?:table:\s*["'`]?sessions["'`]?|column:\s*(?:["'`]?sessions["'`]?\.)?["'`]?(?:working_dir|worktree_path|remote_host_id|status|source)["'`]?)/i.test(
+    collectErrorMessages(err),
+  );
+}
+
+export function isSessionRecycleScopeCurrent(scope: SessionRecycleScope): boolean {
+  try {
+    return isOwnerScopeCurrent(scope.ownerScope) && getDbClient().drizzle === scope.mediaDb;
+  } catch {
+    return false;
+  }
+}
+
+export function assertSessionRecycleScopeCurrent(scope: SessionRecycleScope): void {
+  if (!isSessionRecycleScopeCurrent(scope)) {
+    throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
+  }
+}
+
 async function hasActiveBoundAutomationSafe(
   db: DbClient['drizzle'],
   sessionId: string,
@@ -331,7 +372,7 @@ async function hasActiveBoundAutomationSafe(
       .limit(1);
     return typeof row?.id === 'string' && row.id.length > 0;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = collectErrorMessages(err);
     if (/no such table:\s*schedules/i.test(message)) return false;
     log.warn('active automation lookup failed; preserving worktree', { sessionId, message });
     return true;
@@ -889,19 +930,14 @@ export async function withAutomationBindingWorktreeLock<T>(
   capturedScope: SessionRecycleScope,
   task: () => Promise<T>,
 ): Promise<T> {
-  const { ownerScope, mediaDb } = capturedScope;
-  const ownerIsCurrent = (): boolean =>
-    isOwnerScopeCurrent(ownerScope) && getDbClient().drizzle === mediaDb;
-  if (!ownerIsCurrent()) {
-    throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
-  }
+  const { mediaDb } = capturedScope;
+  const ownerIsCurrent = (): boolean => isSessionRecycleScopeCurrent(capturedScope);
+  assertSessionRecycleScopeCurrent(capturedScope);
   let stage = 'sessions:automation-binding:prepare';
   return withSessionRouteLock(
     sessionId,
     async () => {
-      if (!ownerIsCurrent()) {
-        throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
-      }
+      assertSessionRecycleScopeCurrent(capturedScope);
       let row: {
         workingDir: string | null;
         worktreePath: string | null;
@@ -922,16 +958,14 @@ export async function withAutomationBindingWorktreeLock<T>(
           .where(eq(sessions.id, sessionId))
           .limit(1);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (/no such table:\s*sessions/i.test(message)) {
+        if (isMissingWorktreeSessionSchemaError(err)) {
+          assertSessionRecycleScopeCurrent(capturedScope);
           stage = 'sessions:automation-binding:commit';
           return task();
         }
         throwIpcError('PRECONDITION_FAILED', 'Worktree references are temporarily unavailable');
       }
-      if (!ownerIsCurrent()) {
-        throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
-      }
+      assertSessionRecycleScopeCurrent(capturedScope);
       const resources =
         !row || row.remoteHostId
           ? []
@@ -949,17 +983,25 @@ export async function withAutomationBindingWorktreeLock<T>(
       }
       stage = 'sessions:automation-binding:worktree-lock';
       return withWorktreeMutation(effectiveResources, async () => {
-        if (!ownerIsCurrent()) {
-          throwIpcError('PRECONDITION_FAILED', 'Account changed; automation update cancelled');
-        }
+        assertSessionRecycleScopeCurrent(capturedScope);
         stage = 'sessions:automation-binding:commit';
         const result = await task();
         if (!ownerIsCurrent() || !sessionWorktreeRecycle) return result;
-        const [latest] = await mediaDb
-          .select({ status: sessions.status, source: sessions.source })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .limit(1);
+        let latest: { status: string; source: string | null } | undefined;
+        try {
+          [latest] = await mediaDb
+            .select({ status: sessions.status, source: sessions.source })
+            .from(sessions)
+            .where(eq(sessions.id, sessionId))
+            .limit(1);
+        } catch (err) {
+          if (isMissingWorktreeSessionSchemaError(err)) return result;
+          log.warn('could not re-read session status after automation activation', {
+            sessionId,
+            err: collectErrorMessages(err),
+          });
+          return result;
+        }
         if (
           ownerIsCurrent()
           && latest?.status === 'archived'

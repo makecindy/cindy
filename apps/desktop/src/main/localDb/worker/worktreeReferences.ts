@@ -23,6 +23,12 @@ export function isSessionWorktreeRecyclable(
   return row.status === 'archived' && row.hasActiveAutomation !== true;
 }
 
+export function isSessionWorktreeInactiveForRestore(
+  row: Pick<LocalWorktreeReference, 'status' | 'source'>,
+): boolean {
+  return row.source !== 'bot' && (row.status === 'deleted' || row.status === 'archived');
+}
+
 function referenceQuery(db: Database.Database): string {
   const info = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
   const columns = new Set(info.map((column) => column.name));

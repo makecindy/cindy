@@ -842,6 +842,40 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(previous.path, 'draft.txt'), 'utf8')).toBe('history contents\n');
   }, 30_000);
 
+  it('restores a previously recycled worktree shared by archived active-automation tasks while still blocking deletion', async () => {
+    const owner = await createFixture('shared-auto-owner');
+    expect(await recycleManagedWorktree(owner, { canRemove: async () => true })).toBe(true);
+    const ownerRef = {
+      id: owner.sessionId,
+      status: 'archived',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: owner.path,
+      worktreePath: owner.path,
+      hasActiveAutomation: true,
+    };
+    const sharerRef = {
+      id: 'shared-auto-peer',
+      status: 'archived',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: owner.path,
+      worktreePath: owner.path,
+      hasActiveAutomation: true,
+    };
+    state.refs.push(ownerRef, sharerRef);
+
+    expect(await restoreRecordedWorktree(owner.sessionId, owner.path)).toBe(true);
+    expect(await fs.readFile(path.join(owner.path, 'draft.txt'), 'utf8')).toBe('shared-auto-owner contents\n');
+
+    const restoredMeta = state.registry.get(owner.sessionId)!;
+    expect(await recycleManagedWorktree(restoredMeta, { canRemove: async () => true })).toBe(false);
+
+    sharerRef.hasActiveAutomation = false;
+    ownerRef.hasActiveAutomation = false;
+    expect(await recycleManagedWorktree(restoredMeta, { canRemove: async () => true })).toBe(true);
+  }, 30_000);
+
   it('resumes after a crash between recovery mkdir and directory identity journal', async () => {
     const meta = await createFixture('mkdir-crash');
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
