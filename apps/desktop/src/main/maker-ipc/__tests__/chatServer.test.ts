@@ -885,6 +885,37 @@ describe('Chat Server result delivery and refresh', () => {
       if (['keep', 'reset', 'invalid', 'unsupported'].includes(mode)) expect(avatarUpload).not.toHaveBeenCalled();
       expect(fixture.urls.some(url => url.includes('/api/me/profile'))).toBe(false);
     });
+  it.each(['set', 'reset', 'unsupported', 'upload-failure'] as const)('changes the group picture (%s) as the group manager', async mode => {
+    service.dispose();
+    service = withChatServer({ listGroups: async () => ({ ok: true, groups: [] }), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const current = 'https://example.com/current-group.png';
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAvatar: mode === 'unsupported' ? undefined : 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), revision: 7, avatar: current }, members: [
+        { id: selfId, kind: 'human', name: 'Me', ownerActorId: selfId, state: 'joined', role: 'owner', avatar: null },
+      ], messages: [], cursor: '1' } };
+      return response(route);
+    });
+    avatarUpload.mockImplementation(async () => mode === 'upload-failure'
+      ? { ok: false, stage: 'put', status: 500 } : { ok: true, publicUrl: 'https://example.com/new-group.png' });
+    const bytes = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6sQAAAABJRU5ErkJggg==', 'base64'));
+    const avatar = mode === 'reset' ? { type: 'reset' as const } : { type: 'set' as const, data: bytes, mimeType: 'image/png' };
+    const detail = await service.getGroup(roomId);
+    expect(detail.ok && detail.group.avatarUrl).toBe(mode === 'unsupported' ? undefined : current);
+    expect(detail.ok && detail.group.supportsGroupAvatar).toBe(mode === 'unsupported' ? undefined : true);
+    const result = await service.chatServer!.manage({ groupId: roomId, action: { type: 'groupAvatar', avatar } });
+    const writes = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}` && method === 'PATCH');
+    if (mode === 'set' || mode === 'reset') {
+      expect(result).toEqual({ ok: true });
+      expect(writes).toEqual([[`/conversations/${roomId}`, 'PATCH', {
+        operationId: expect.any(String), expectedRevision: 7, avatar: mode === 'reset' ? null : 'https://example.com/new-group.png',
+      }]]);
+    } else {
+      expect(result.ok).toBe(false);
+      expect(writes).toEqual([]);
+    }
+    if (mode !== 'set' && mode !== 'upload-failure') expect(avatarUpload).not.toHaveBeenCalled();
+  });
   it('preserves a server revision conflict after the host precheck', async () => {
     fixture.handle.mockImplementation((route, method) => method === 'PATCH'
       ? { status: 409, body: { error: { code: 'REVISION_CONFLICT', message: 'private server detail' } } }

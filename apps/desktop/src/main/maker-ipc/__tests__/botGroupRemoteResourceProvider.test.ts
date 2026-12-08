@@ -281,6 +281,15 @@ describe('bot group remote resources', () => {
     expect(JSON.stringify(listed)).not.toContain('/Users/me/site');
   });
 
+  it('sends the group picture to the phone and refreshes the row when it changes', () => {
+    const picture = 'https://cdn.example.com/group.png';
+    const pictured = botGroupRemoteItem(summary({ avatarUrl: picture }));
+    expect(pictured.display.avatar).toEqual({ kind: 'image', value: picture, fallbackText: '官' });
+    expect(botGroupRemoteItem(summary()).display.avatar).toBeUndefined();
+    expect(botGroupRemoteItem(summary({ avatarUrl: 'http://cdn.example.com/group.png' })).display.avatar).toBeUndefined();
+    expect(pictured.revision).not.toEqual(botGroupRemoteItem(summary()).revision);
+  });
+
   it('previews paused plan states like the desktop sidebar and keeps the latest message while executing', () => {
     const running = summary({
       openPlan: { id: 'p1', status: 'running', currentStep: 1, stepCount: 3, currentBotName: '阿布', currentStepStatus: 'running' },

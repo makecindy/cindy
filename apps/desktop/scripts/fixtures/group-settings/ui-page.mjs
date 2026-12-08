@@ -29,6 +29,8 @@ export default {
     dissolved: { about: 'Dissolved group: no invite, no personal sections', data: { role: 'member', dissolved: true } },
     'many-teammates': { about: '邀请伙伴 with 30 spare teammates: search and scrolling', data: { role: 'owner', spare: 30 } },
     'group-cindy': { about: 'Server with the group Cindy, on: its switch, 「Cindy 回答」, organizer under 分工, Cindy in 成员 without a menu', data: { role: 'owner', assistant: 'on' } },
+    'group-picture': { about: 'Owner sees the group picture with a camera badge on it', data: { role: 'owner', picture: true } },
+    'group-picture-editor': { about: 'Admin opens 更换群头像 from the group avatar', data: { role: 'admin' } },
     'group-cindy-off': { about: 'The group Cindy switched off: 没有 @ 人的时候 reads as before', data: { role: 'owner', assistant: 'off' } },
   },
   async ready(page) { await page.getByRole('dialog').waitFor(); },
@@ -63,6 +65,19 @@ export default {
       const windowsBounds = await page.getByRole('option', { name: 'Windows', exact: true }).boundingBox();
       assert.equal(macBounds.height, windowsBounds.height, 'a normal hostname fits on one line');
       await ui.capture('choose-computer');
+      return;
+    }
+    if (ui.case === 'group-picture' || ui.case === 'group-picture-editor') {
+      const change = dialog.getByRole('button', { name: await t('changeGroupPicture') });
+      await change.waitFor();
+      if (ui.case === 'group-picture') {
+        await dialog.locator('img').first().waitFor();
+        await ui.capture('group-picture');
+        return;
+      }
+      await change.click();
+      await page.getByText(await t('groupPictureHint')).waitFor();
+      await ui.capture('group-picture-editor');
       return;
     }
     if (ui.case === 'member-invites') {
