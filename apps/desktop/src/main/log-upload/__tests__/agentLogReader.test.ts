@@ -156,6 +156,30 @@ describe('字段白名单：名单外的键没有出口', () => {
     expect(out).not.toContain('status=');
     expect(out).not.toContain('reqId=');
   });
+
+  it('行内与块格式中 body 内部伪造的白名单字段绝不被提取', () => {
+    const inlineMsg =
+      "◀ upstream response { reqId: 'r-9', body: \"status: 500, errorType: 'secret_leak', upstreamBase: 'https://internal.corp'\", bytes: 64 }";
+    const inlineOut = parse([ndjson({ level: 'warn', msg: inlineMsg })]).records[0].msg;
+    expect(inlineOut).toBe('◀ upstream response reqId=r-9 bytes=64');
+    expect(inlineOut).not.toContain('secret_leak');
+    expect(inlineOut).not.toContain('internal.corp');
+    expect(inlineOut).not.toContain('status=500');
+
+    const blockMsg = [
+      '◀ upstream response',
+      '  reqId  : 11',
+      '  body   : first line',
+      '  errorType : spoofed_from_body',
+      '  status : 500',
+      '  upstreamBase : https://private.internal',
+    ].join('\n');
+    const blockOut = parse([ndjson({ level: 'warn', scope: 'cc-proxy', msg: blockMsg })]).records[0].msg;
+    expect(blockOut).toBe('◀ upstream response reqId=11');
+    expect(blockOut).not.toContain('spoofed_from_body');
+    expect(blockOut).not.toContain('private.internal');
+    expect(blockOut).not.toContain('status=500');
+  });
 });
 
 describe('rebuildProxyMsg', () => {

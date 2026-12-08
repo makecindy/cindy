@@ -64,33 +64,18 @@ export function recordRemoteDaemonError(
   }
 }
 
-export function installRemoteDaemonErrorHandlers(
-  logsDir: string,
-  options?: { exitOnUncaught?: boolean },
-): () => void {
-  const onUnhandledRejection = (reason: unknown) => {
+export function installRemoteDaemonErrorHandlers(logsDir: string): () => void {
+  const onUncaughtMonitor = (error: Error, origin: NodeJS.UncaughtExceptionOrigin) => {
+    const isRejection = origin === 'unhandledRejection';
     recordRemoteDaemonError(logsDir, {
-      code: 'DAEMON_UNHANDLED_REJECTION',
-      severity: 'error',
-      component: 'process',
-      error: reason,
-    });
-  };
-  const onUncaughtException = (error: Error) => {
-    recordRemoteDaemonError(logsDir, {
-      code: 'DAEMON_UNCAUGHT_EXCEPTION',
-      severity: 'fatal',
+      code: isRejection ? 'DAEMON_UNHANDLED_REJECTION' : 'DAEMON_UNCAUGHT_EXCEPTION',
+      severity: isRejection ? 'error' : 'fatal',
       component: 'process',
       error,
     });
-    if (options?.exitOnUncaught !== false) {
-      process.exit(1);
-    }
   };
-  process.on('unhandledRejection', onUnhandledRejection);
-  process.on('uncaughtException', onUncaughtException);
+  process.on('uncaughtExceptionMonitor', onUncaughtMonitor);
   return () => {
-    process.off('unhandledRejection', onUnhandledRejection);
-    process.off('uncaughtException', onUncaughtException);
+    process.off('uncaughtExceptionMonitor', onUncaughtMonitor);
   };
 }

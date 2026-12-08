@@ -72,7 +72,6 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   'exec-file-diagnostic',
   'model-group-decisions',
   'main-window-maximize-recovery',
-  'r:render-watchdog',
 ];
 
 const DENIED_SUB_SCOPES: readonly string[] = [

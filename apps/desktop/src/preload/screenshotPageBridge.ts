@@ -3,6 +3,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import type { LocalThemesResult } from '../shared/local-themes';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '../shared/locale';
+import {
+  RENDERER_ERROR_REPORT_CHANNEL,
+  type RendererErrorReportInput,
+} from '../shared/rendererErrorReport';
 
 function readPreferredSystemLocale(): string {
   try {
@@ -24,6 +28,8 @@ export function exposeScreenshotPageElectronApi(): void {
       scope: string,
       msg: string,
     ): void => ipcRenderer.send('renderer:log', level, scope, msg),
+    reportRendererError: (payload: RendererErrorReportInput): void =>
+      ipcRenderer.send(RENDERER_ERROR_REPORT_CHANNEL, payload),
     appearanceSettings: createAppearanceSnapshotBridge(),
     localThemes: {
       listSync: (): LocalThemesResult => {

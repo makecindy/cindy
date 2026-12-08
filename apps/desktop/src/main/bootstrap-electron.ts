@@ -665,6 +665,7 @@ import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
 import { STARTUP_GATE_STALL_CHANNEL } from '../shared/startupGateStall';
 import { createRendererErrorReporter } from './log-upload/rendererErrorReport';
+import { registerBoundHostLogDir } from './log-upload/collectRuntime';
 import { reportDiagnosticError } from './log-upload/reportDiagnosticError';
 import { RENDERER_ERROR_REPORT_CHANNEL } from '../shared/rendererErrorReport';
 import { registerToolErrorDiagnosticSink } from '@cindy/mcps';
@@ -715,6 +716,7 @@ import {
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
+  guardTrustedTopLevelCindyRendererIpcOnEvent,
   isTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
   isTrustedCindyRendererWindow,
@@ -1581,6 +1583,8 @@ function projectWindowOwnerStamp() {
   return { dataOwnerId, ownerGeneration };
 }
 if (hostClientMode) {
+  const hostDataDir = process.env.CINDY_HOST_DATA_DIR?.trim() || app.getPath('userData');
+  registerBoundHostLogDir(path.join(path.resolve(hostDataDir), 'logs'));
   console.log('[bootstrap-electron] client mode requested at startup');
 }
 
@@ -5885,7 +5889,7 @@ const registerIpcHandlers = () => {
     RENDERER_ERROR_REPORT_CHANNEL,
     createRendererErrorReporter({
       isTrustedEvent: (event) =>
-        guardTrustedAppRendererIpcOnEvent(
+        guardTrustedTopLevelCindyRendererIpcOnEvent(
           event as Electron.IpcMainEvent,
           RENDERER_ERROR_REPORT_CHANNEL,
         ),
@@ -5932,6 +5936,47 @@ const registerIpcHandlers = () => {
         const win = event.sender.isDestroyed() ? null : BrowserWindow.fromWebContents(event.sender);
         const context = getRenderWatchdogContext(event.sender, win);
         writeFromRenderer(level, scope, `${msg} ${JSON.stringify(context)}`);
+        if (isTrustedTopLevelCindyRendererEvent(event)) {
+          const code = msg.startsWith('可见状态下动画帧探针超时')
+            ? 'RENDER_LOOP_FRAME_TIMEOUT'
+            : msg.startsWith('动画帧回调恢复')
+              ? 'RENDER_LOOP_RECOVERED'
+              : msg.startsWith('renderer 定时器漂移')
+                ? 'RENDER_LOOP_TIMER_DRIFT'
+                : null;
+          if (code) {
+            const diagContext: Record<string, unknown> = {};
+            if ('backgroundThrottling' in context && typeof context.backgroundThrottling === 'boolean') {
+              diagContext.backgroundThrottling = context.backgroundThrottling;
+            }
+            if ('nativeVisible' in context && typeof context.nativeVisible === 'boolean') {
+              diagContext.nativeVisible = context.nativeVisible;
+            }
+            if ('nativeMinimized' in context && typeof context.nativeMinimized === 'boolean') {
+              diagContext.nativeMinimized = context.nativeMinimized;
+            }
+            const jsonStart = msg.indexOf('{');
+            if (jsonStart >= 0) {
+              try {
+                const parsed = JSON.parse(msg.slice(jsonStart)) as Record<string, unknown>;
+                for (const key of ['driftMs', 'stalledDurationMs', 'probeTimeoutMs']) {
+                  const val = parsed[key];
+                  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+                    diagContext[key] = Math.round(val);
+                  }
+                }
+              } catch {
+              }
+            }
+            reportDiagnosticError({
+              domain: 'renderer',
+              code,
+              severity: 'warn',
+              component: 'render-watchdog',
+              context: diagContext,
+            });
+          }
+        }
       } else {
         writeFromRenderer(level, scope, msg);
       }

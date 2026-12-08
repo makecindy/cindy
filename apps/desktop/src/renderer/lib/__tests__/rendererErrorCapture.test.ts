@@ -21,13 +21,18 @@ describe('rendererErrorCapture', () => {
     window.location.hash = '';
   });
 
-  it('sanitizes dynamic route IDs and strips query parameters', () => {
+  it('sanitizes dynamic route parameters via explicit route templates and strips query parameters', () => {
     expect(
       sanitizeRendererRoute(
         '#/cc-agent/12345678-90ab-4cde-8123-456789abcdef?token=secret',
       ),
-    ).toBe('/cc-agent/:id');
-    expect(sanitizeRendererRoute('#/settings/about')).toBe('/settings/about');
+    ).toBe('/cc-agent/:sessionId');
+    expect(sanitizeRendererRoute('#/cc-agent/new')).toBe('/cc-agent/new');
+    expect(sanitizeRendererRoute('#/apps/my-plugin')).toBe('/apps/:ghostId');
+    expect(sanitizeRendererRoute('#/bots/alice/session/s1')).toBe('/bots/:botId/session/:sessionId');
+    expect(sanitizeRendererRoute('#/skillhub/market/short-skill')).toBe('/skillhub/market/:name');
+    expect(sanitizeRendererRoute('#/settings?tab=about')).toBe('/settings');
+    expect(sanitizeRendererRoute('#/unrecognized/private-name')).toBe('/unknown');
   });
 
   it('captures window error and unhandledrejection events without leaking error text', () => {
@@ -41,7 +46,7 @@ describe('rendererErrorCapture', () => {
       expect(firstPayload.domain).toBe('renderer');
       expect(firstPayload.code).toBe('WINDOW_ERROR');
       expect(firstPayload.errorName).toBe('TypeError');
-      expect(firstPayload.context).toEqual({ route: '/cc-agent/:id' });
+      expect(firstPayload.context).toEqual({ route: '/cc-agent/:sessionId' });
       expect(JSON.stringify(firstPayload)).not.toContain('User secret prompt text');
 
       const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;

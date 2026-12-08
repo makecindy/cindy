@@ -25,7 +25,7 @@ function DiagnosticUploadButtonInner({
 }) {
   const { t } = useTranslation();
   const { state } = useLogUploadSettings();
-  const { uploading, uploadCode, handleUpload } = useManualLogUpload();
+  const { uploading, uploadCode, errorMessage, handleUpload } = useManualLogUpload();
 
   if (state.loading || !state.manualUploadAvailable) return null;
 
@@ -54,6 +54,14 @@ function DiagnosticUploadButtonInner({
           className="select-text font-mono text-12 text-[var(--text-primary)]"
         >
           {t('logSupport.uploaded', { code: uploadCode })}
+        </span>
+      )}
+      {errorMessage && (
+        <span
+          role="alert"
+          className="text-12 text-[var(--status-error,var(--text-secondary))]"
+        >
+          {errorMessage}
         </span>
       )}
     </div>

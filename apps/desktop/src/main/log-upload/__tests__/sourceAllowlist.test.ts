@@ -262,12 +262,13 @@ describe('会打路径的来源被挡在外', () => {
 });
 
 describe('结构化错误与新增低风险基础设施白名单', () => {
-  it('精确放行 diag-error、renderer-error、host-error 与 r:render-watchdog，不放行其子 scope', () => {
-    for (const scope of ['diag-error', 'renderer-error', 'host-error', 'r:render-watchdog', 'agent-net', 'exec-file-diagnostic', 'model-group-decisions']) {
+  it('精确放行 diag-error、renderer-error 与 host-error，拒绝自由文本的 r:render-watchdog 与子 scope', () => {
+    for (const scope of ['diag-error', 'renderer-error', 'host-error', 'agent-net', 'exec-file-diagnostic', 'model-group-decisions']) {
       expect(isAllowedScope(scope)).toBe(true);
       expect(isAllowedScope(`${scope}/child`)).toBe(false);
       expect(isAllowedScope(`${scope}:child`)).toBe(false);
     }
+    expect(isAllowedScope('r:render-watchdog')).toBe(false);
   });
 
   it('放行已审计的低风险基础设施根 scope', () => {

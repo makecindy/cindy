@@ -89,6 +89,47 @@ describe('diagnosticErrors', () => {
     expect(JSON.stringify(classified)).not.toContain('private text');
   });
 
+  it('rejects secret-shaped identifiers in code, component, and errorName', () => {
+    const sanitized = sanitizeDiagnosticError({
+      domain: 'auth',
+      code: 'sk-ant-1234567890abcdef',
+      component: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+      errorName: 'ghp_1234567890abcdefghij',
+    });
+
+    expect(sanitized).toEqual({
+      v: 1,
+      domain: 'auth',
+      code: 'UNKNOWN_ERROR',
+      severity: 'error',
+    });
+
+    const err = Object.assign(new Error('secret failure'), {
+      code: 'sk-proj-secret1234567890',
+      name: 'aigw:secret-token',
+    });
+    const classified = classifyUnknownError(err, 'AUTH_FALLBACK');
+    expect(classified.code).toBe('AUTH_FALLBACK');
+    expect(classified.errorName).toBe('Error');
+    expect(JSON.stringify(classified)).not.toContain('sk-proj');
+    expect(JSON.stringify(classified)).not.toContain('aigw:');
+  });
+
+  it('never parses V8 error header lines or multiline message text as stack frames', () => {
+    const stack = [
+      'TypeError: private document text:12:4',
+      'user prompt line:99:1',
+      'secret:payload:7:3',
+      '    at submitPrompt (/Users/alice/work/apps/desktop/src/renderer/Chat.tsx:45:9)',
+      'handleClick@app/Button.tsx:10:2',
+    ].join('\n');
+
+    expect(sanitizeStackTrace(stack)).toEqual([
+      'submitPrompt@renderer/Chat.tsx:45:9',
+      'handleClick@app/Button.tsx:10:2',
+    ]);
+  });
+
   it('formats a single-line JSON record prefixed with diag-error scope', () => {
     const event = sanitizeDiagnosticError({
       domain: 'renderer',

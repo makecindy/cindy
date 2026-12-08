@@ -39,23 +39,98 @@ const ALLOWED_LEVELS: readonly string[] = ['info', 'warn', 'error', 'fatal'];
 const MAX_MARKER_CHARS = 80;
 
 const PROXY_FIELDS: ReadonlyArray<{ key: string; pattern: RegExp }> = [
-  { key: 'reqId', pattern: /\breqId\s*:\s*(?:'([A-Za-z0-9_-]{1,64})'|([A-Za-z0-9_-]{1,64})(?=\s*(?:[,}\r\n]|$)))/ },
-  { key: 'method', pattern: /\bmethod\s*:\s*(?:'(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)'|(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?=\s*(?:[,}\r\n]|$)))/ },
-  { key: 'status', pattern: /\bstatus\s*:\s*(\d{3})(?=\s*(?:[,}\r\n]|$))/ },
-  { key: 'bytes', pattern: /\bbytes\s*:\s*(\d{1,12})(?=\s*(?:[,}\r\n]|$))/ },
-  { key: 'elapsedMs', pattern: /\belapsedMs\s*:\s*(\d{1,12})(?=\s*(?:[,}\r\n]|$))/ },
-  { key: 'errorType', pattern: /\berrorType\s*:\s*(?:'([A-Za-z0-9_.-]{1,64})'|([A-Za-z0-9_.-]{1,64})(?=\s*(?:[,}\r\n]|$)))/ },
-  { key: 'upstreamBase', pattern: /\bupstreamBase\s*:\s*(?:'([A-Za-z0-9_.:/-]{1,120})'|([A-Za-z0-9_.:/-]{1,120})(?=\s*(?:[,}\r\n]|$)))/ },
-  { key: 'attempt', pattern: /\battempt\s*:\s*(\d{1,4})(?=\s*(?:[,}\r\n]|$))/ },
+  { key: 'reqId', pattern: /^(?:'([A-Za-z0-9_-]{1,64})'|([A-Za-z0-9_-]{1,64}))$/ },
+  { key: 'method', pattern: /^(?:'(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)'|(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS))$/ },
+  { key: 'status', pattern: /^(\d{3})$/ },
+  { key: 'bytes', pattern: /^(\d{1,12})$/ },
+  { key: 'elapsedMs', pattern: /^(\d{1,12})$/ },
+  { key: 'errorType', pattern: /^(?:'([A-Za-z0-9_.-]{1,64})'|([A-Za-z0-9_.-]{1,64}))$/ },
+  { key: 'upstreamBase', pattern: /^(?:'([A-Za-z0-9_.:/-]{1,120})'|([A-Za-z0-9_.:/-]{1,120}))$/ },
+  { key: 'attempt', pattern: /^(\d{1,4})$/ },
 ];
+
+const BLOCK_FIELD_RE = /^ {2}([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.*)$/;
+
+function extractBlockFields(blockText: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rawLine of blockText.split(/\r?\n/)) {
+    const m = BLOCK_FIELD_RE.exec(rawLine);
+    if (!m) continue;
+    const key = m[1];
+    if (key === 'body') break;
+    if (!out.has(key)) {
+      out.set(key, m[2].trim().replace(/,$/, '').trim());
+    }
+  }
+  return out;
+}
+
+function extractInlineObjectFields(inlineText: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const entries: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let escaped = false;
+  let start = 0;
+  let endIdx = inlineText.length;
+
+  for (let i = 0; i < inlineText.length; i += 1) {
+    const ch = inlineText[i];
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '{' || ch === '[' || ch === '(') {
+      depth += 1;
+    } else if (ch === '}' || ch === ']' || ch === ')') {
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+      depth -= 1;
+    } else if (ch === ',' && depth === 0) {
+      entries.push(inlineText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < endIdx) {
+    entries.push(inlineText.slice(start, endIdx));
+  }
+
+  for (const entry of entries) {
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = entry.slice(0, colonIdx).trim();
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || key === 'body') continue;
+    if (!out.has(key)) {
+      out.set(key, entry.slice(colonIdx + 1).trim());
+    }
+  }
+  return out;
+}
 
 function rebuildProxyMsg(msg: string, homeDir?: string): string {
   const markerEnd = msg.search(/[\n{]/);
   const markerRaw = (markerEnd >= 0 ? msg.slice(0, markerEnd) : msg).trim();
   const marker = redact(markerRaw, homeDir).slice(0, MAX_MARKER_CHARS);
+  if (markerEnd < 0) return marker;
+  const extracted =
+    msg[markerEnd] === '\n'
+      ? extractBlockFields(msg.slice(markerEnd + 1))
+      : extractInlineObjectFields(msg.slice(markerEnd + 1));
   const fields: string[] = [];
   for (const { key, pattern } of PROXY_FIELDS) {
-    const m = pattern.exec(msg);
+    const rawVal = extracted.get(key);
+    if (!rawVal) continue;
+    const m = pattern.exec(rawVal);
     const val = m?.[1] ?? m?.[2];
     if (val) fields.push(`${key}=${val}`);
   }

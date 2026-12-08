@@ -468,7 +468,7 @@ describe('computeCoveredAnchors：以 main 为准，agent 不得冒充覆盖', (
 });
 
 describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon 错误日志', () => {
-  it('存在 cindy-update.log 时按 update-script 脱敏采集，并按错误关键词区分 level', async () => {
+  it('cindy-update.log 只采集白名单更新行，过滤未识别输出/超窗旧行/无时间戳行，且绝不采集 cindy-relaunch.log', async () => {
     const logDir = path.join('/tmp', 'cindy-logs');
     const today = dayKey(NOW);
     const { deps } = harness({
@@ -477,36 +477,50 @@ describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon �
         mainLine(NOW - 10_000, 'INFO ', 'updateService', 'launched updater'),
       ].join('\n'),
       [path.join(logDir, 'cindy-update.log')]: [
-        '2026-08-04T11:59:50Z checking staged package at /Users/tester/Library/Caches/cindy',
-        '2026-08-04T11:59:55Z error: signature verification failed',
+        '[Tue Aug  4 11:59:50 UTC 2026] Extracting: ditto -x -k "/Users/tester/Library/Caches/cindy.zip" "/tmp/out"',
+        '[Tue Aug  4 11:59:55 UTC 2026] FATAL: APP MISSING at "/Applications/Cindy.app" after mv',
+        '[2026-08-04 11:59:56.120] [WARN] [installer] retryable copy error',
+        '[2020-01-01 00:00:00.000] [ERROR] [installer] stale entry outside lookback',
+        'undated arbitrary child stdout with private prompt',
+        '[Tue Aug  4 11:59:57 UTC 2026] arbitrary unrecognized tool stderr line',
+      ].join('\n'),
+      [path.join(logDir, 'cindy-relaunch.log')]: [
+        '[Tue Aug  4 11:59:58 UTC 2026] relaunched app raw stdout secret',
       ].join('\n'),
     });
 
     const result = await collectLogs(deps, { reason: 'manual', anchors: [] });
     const updateRecords = result.records.filter((r) => r.scope === 'update-script');
-    expect(updateRecords).toHaveLength(2);
+    expect(updateRecords).toHaveLength(3);
     expect(updateRecords[0].level).toBe('info');
     expect(updateRecords[0].msg).not.toContain('tester');
     expect(updateRecords[1].level).toBe('error');
-    expect(updateRecords[1].msg).toContain('signature verification failed');
+    expect(updateRecords[1].msg).toContain('APP MISSING');
+    expect(updateRecords[2].level).toBe('warn');
+    expect(updateRecords[2].msg).toContain('retryable copy error');
+    expect(JSON.stringify(result.records)).not.toContain('stale entry');
+    expect(JSON.stringify(result.records)).not.toContain('private prompt');
+    expect(JSON.stringify(result.records)).not.toContain('unrecognized tool stderr');
+    expect(JSON.stringify(result.records)).not.toContain('relaunched app raw stdout');
   });
 
-  it('采集 extraMainLogDirs（如 Node Host）时沿用哨兵校验与白名单，并加 host/ 前缀', async () => {
+  it('采集 extraMainLogDirs 与 Remote Daemon diag-error 时保留 severity 且不影响桌面崩溃锚点覆盖判定', async () => {
     const logDir = path.join('/tmp', 'cindy-logs');
     const hostLogDir = path.join('/tmp', 'cindy-host-logs');
     const today = dayKey(NOW);
+    const anchorMs = NOW - 15_000;
     const files: Record<string, string> = {
-      [path.join(logDir, `main-${today}.log`)]: [
-        SENTINEL,
-        mainLine(NOW - 20_000, 'INFO ', 'lifecycle', 'desktop ok'),
-      ].join('\n'),
+      [path.join(logDir, `main-${today}.log`)]: 'legacy unescaped file without sentinel\n',
       [path.join(hostLogDir, `main-${today}.log`)]: [
         SENTINEL,
-        mainLine(NOW - 15_000, 'ERROR', 'diag-error', 'diag-error {"v":1,"domain":"host","code":"HOST_BOOM","severity":"error"}'),
+        mainLine(anchorMs, 'ERROR', 'diag-error', 'diag-error {"v":1,"domain":"host","code":"HOST_BOOM","severity":"error"}'),
         mainLine(NOW - 14_000, 'INFO ', 'host-message-stream', '用户对话正文绝不能带出'),
       ].join('\n'),
-      [path.join('/tmp/remote-daemon', 'remote-daemon-errors.log')]:
-        '2026-08-04T11:59:58Z diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_CRASH","severity":"fatal"}',
+      [path.join('/tmp/remote-daemon', 'remote-daemon-errors.log')]: [
+        `${new Date(NOW - 12_000).toISOString()} diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_RETRY","severity":"warn"}`,
+        `${new Date(NOW - 11_000).toISOString()} diag-error {"v":1,"domain":"remote-daemon","code":"DAEMON_CRASH","severity":"fatal"}`,
+        '2020-01-01T00:00:00.000Z diag-error {"v":1,"domain":"remote-daemon","code":"STALE_CRASH","severity":"fatal"}',
+      ].join('\n'),
     };
 
     const deps: CollectDeps = {
@@ -516,6 +530,7 @@ describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon �
         {
           path: path.join('/tmp/remote-daemon', 'remote-daemon-errors.log'),
           scope: 'remote-daemon/diag-error',
+          format: 'diag-error',
         },
       ],
       listDir: async (dir) => {
@@ -540,10 +555,15 @@ describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon �
       joinPath: (...parts) => path.join(...parts),
     };
 
-    const result = await collectLogs(deps, { reason: 'manual', anchors: [] });
+    const result = await collectLogs(deps, { reason: 'crash-immediate', anchors: [anchorMs] });
     expect(result.records.some((r) => r.scope === 'host/diag-error' && r.msg.includes('HOST_BOOM'))).toBe(true);
-    expect(result.records.some((r) => r.scope === 'remote-daemon/diag-error' && r.msg.includes('DAEMON_CRASH'))).toBe(true);
+    const daemonRecords = result.records.filter((r) => r.scope === 'remote-daemon/diag-error');
+    expect(daemonRecords).toHaveLength(2);
+    expect(daemonRecords.find((r) => r.msg.includes('DAEMON_RETRY'))?.level).toBe('warn');
+    expect(daemonRecords.find((r) => r.msg.includes('DAEMON_CRASH'))?.level).toBe('fatal');
+    expect(JSON.stringify(result.records)).not.toContain('STALE_CRASH');
     expect(JSON.stringify(result.records)).not.toContain('用户对话正文');
+    expect(result.coveredAnchors).toEqual([]);
   });
 });
 

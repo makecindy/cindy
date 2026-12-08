@@ -25,6 +25,8 @@ import {
 import {
   clearVolatileDiagnostics,
   getVolatileDiagnostics,
+  isVolatileProjectionSuppressed,
+  setVolatilePersistedSink,
 } from "./volatileDiagnostics";
 
 const LOOP_LAG_SAMPLE_MS = 250;
@@ -69,7 +71,7 @@ function updateDebugSink(): void {
   setMobileDebugSink(
     enabled
       ? (level, scope, args) => {
-          if (PROJECTABLE_SCOPES.has(scope))
+          if (PROJECTABLE_SCOPES.has(scope) && !isVolatileProjectionSuppressed())
             recordDiagnostic(...args);
           const line = serializeMobileDebugRecord(level, scope, args);
           const bytes = new TextEncoder().encode(line).byteLength;
@@ -143,30 +145,28 @@ export function diagnosticsEnabled(): boolean {
 export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
   await hydrateDiagnostics();
   const persisted = retainedEvents(events);
-  const volatile = getVolatileDiagnostics();
+  const volatile = retainedEvents(getVolatileDiagnostics());
   if (volatile.length === 0) return persisted;
-  const merged: DiagnosticEvent[] = [...persisted];
-  const seen = new Set(
-    persisted.map((e) => `${e.at}|${e.event}|${String(e.fields.code ?? e.fields.kind ?? '')}`),
-  );
-  for (const item of retainedEvents(volatile)) {
-    const key = `${item.at}|${item.event}|${String(item.fields.code ?? item.fields.kind ?? '')}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(item);
-  }
-  merged.sort((a, b) => a.at - b.at);
+  const merged = [...persisted, ...volatile].sort((a, b) => a.at - b.at);
   return merged.slice(-MAX_DIAGNOSTIC_EVENTS);
 }
+
+function recordProjectedDiagnostic(event: DiagnosticEvent): boolean {
+  if (!ready || !enabled) return false;
+  events.push(event);
+  if (events.length > MAX_DIAGNOSTIC_EVENTS)
+    events.splice(0, events.length - MAX_DIAGNOSTIC_EVENTS);
+  dirty = true;
+  return true;
+}
+
+setVolatilePersistedSink(recordProjectedDiagnostic);
 
 export function recordDiagnostic(...args: unknown[]): void {
   if (!ready || !enabled) return;
   const event = projectDiagnostic(args);
   if (!event) return;
-  events.push(event);
-  if (events.length > MAX_DIAGNOSTIC_EVENTS)
-    events.splice(0, events.length - MAX_DIAGNOSTIC_EVENTS);
-  dirty = true;
+  recordProjectedDiagnostic(event);
 }
 
 export function flushDiagnostics(): Promise<void> {

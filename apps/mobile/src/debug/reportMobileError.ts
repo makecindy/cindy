@@ -1,6 +1,9 @@
 import type { DiagnosticDomain } from "@cindy/maker-shared/diagnostic-errors";
 
-import { recordVolatileDiagnostic } from "./volatileDiagnostics";
+import {
+  recordVolatileDiagnostic,
+  runWithSuppressedDiagnosticProjection,
+} from "./volatileDiagnostics";
 import { mobileDebugLog } from "./mobileDebugLog";
 
 export interface MobileDiagnosticErrorInput {
@@ -20,5 +23,7 @@ export function reportMobileDiagnosticError(input: MobileDiagnosticErrorInput): 
     ...(input.elapsedMs !== undefined ? { elapsedMs: input.elapsedMs } : {}),
   };
   recordVolatileDiagnostic("client error", payload);
-  mobileDebugLog("error", "lifecycle", "client error", payload);
+  runWithSuppressedDiagnosticProjection(() => {
+    mobileDebugLog("error", "lifecycle", "client error", payload);
+  });
 }

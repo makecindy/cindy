@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  installRemoteDaemonErrorHandlers,
   recordRemoteDaemonError,
   REMOTE_DAEMON_ERROR_LOG_FILENAME,
 } from '../diagnosticLog.js';
@@ -40,5 +41,22 @@ describe('remote-daemon diagnosticLog', () => {
     expect(content).not.toContain('alice');
     expect(content).not.toContain('sk-ant-');
     expect(content).not.toContain('should-drop');
+  });
+
+  it('installs uncaughtExceptionMonitor without adding terminating-suppressing listeners', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rd-mon-'));
+    dirs.push(dir);
+    const beforeUncaught = process.listenerCount('uncaughtException');
+    const beforeReject = process.listenerCount('unhandledRejection');
+    const beforeMonitor = process.listenerCount('uncaughtExceptionMonitor');
+    const dispose = installRemoteDaemonErrorHandlers(dir);
+    try {
+      expect(process.listenerCount('uncaughtException')).toBe(beforeUncaught);
+      expect(process.listenerCount('unhandledRejection')).toBe(beforeReject);
+      expect(process.listenerCount('uncaughtExceptionMonitor')).toBe(beforeMonitor + 1);
+    } finally {
+      dispose();
+    }
+    expect(process.listenerCount('uncaughtExceptionMonitor')).toBe(beforeMonitor);
   });
 });

@@ -58,6 +58,18 @@ describe('DiagnosticUploadButton', () => {
     expect((await screen.findByRole('status')).textContent).toContain('CN-1234-5678');
   });
 
+  it('renders inline alert when upload fails without relying on toast container', async () => {
+    mocks.uploadLogsNow.mockRejectedValueOnce(new Error('[LOG_UPLOAD_BUSY] busy'));
+    render(<DiagnosticUploadButton compact />);
+    const button = await screen.findByRole('button', {
+      name: zhCN.settings.about.logUpload.uploadButton,
+    });
+    fireEvent.click(button);
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      zhCN.settings.about.logUpload.errorBusy,
+    );
+  });
+
   it('renders nothing when manual upload is unavailable', async () => {
     mocks.getLogUploadSettings.mockResolvedValue({
       targetConfigured: false,

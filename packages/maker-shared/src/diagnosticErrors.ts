@@ -78,25 +78,32 @@ const SENSITIVE_CONTEXT_KEY_RE =
   /(?:prompt|message|body|content|text|transcript|password|passwd|pwd|secret|token|cookie|auth|credential|apikey|api_key|api-key|key|header|path|file|url|uri|email|query|input|output|args|payload|data|stdout|stderr|title|name|user|home|dir|cwd)/i;
 const SAFE_CONTEXT_STRING_RE = /^[A-Za-z0-9_.:/@+-]{1,64}$/;
 const URL_OR_PATH_RE = /(?:https?:\/\/|wss?:\/\/|file:\/\/|\/Users\/|\/home\/|[A-Za-z]:\\)/i;
+const SECRET_TOKEN_RE =
+  /(?:^(?:sk-|pk-|rk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[baprs]-|AIza|AKIA|eyJ[A-Za-z0-9_-]{8,}|Bearer\b|aigw:)|(?:^|[\s=:;])(?:sk-|pk-|rk-|ghp_|github_pat_|eyJ[A-Za-z0-9_-]{8,}|Bearer\s+))/i;
+const CODE_DISALLOWED_RE = /[^A-Za-z0-9_.:-]/g;
 
 const V8_STACK_FRAME_RE = /^\s*at\s+(?:async\s+)?(?:([A-Za-z0-9_$.<>[\]-]+)\s+\()?([^()\r\n]+):(\d+):(\d+)\)?\s*$/;
 const JSC_STACK_FRAME_RE = /^\s*(?:([A-Za-z0-9_$.<>[\]-]+)@)?([^@\r\n]+):(\d+):(\d+)\s*$/;
+const RECOGNIZED_FRAME_LOC_RE = /^(?:node:|[^\s]+?\.(?:[cm]?[jt]sx?|bundle|wasm|html)(?:[?#][^\s]*)?)$/i;
 
 function sanitizeToken(raw: unknown, maxLen: number, allowed: RegExp): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
+  if (URL_OR_PATH_RE.test(trimmed) || SECRET_TOKEN_RE.test(trimmed)) return undefined;
+  if (redactSensitiveText(trimmed) !== trimmed) return undefined;
   const normalized = trimmed
     .replace(/\s+/g, '_')
     .replace(allowed, '_')
     .replace(/_+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, maxLen);
-  return normalized || undefined;
+  if (!normalized || SECRET_TOKEN_RE.test(normalized)) return undefined;
+  return normalized;
 }
 
 function sanitizeCode(raw: unknown): string {
-  return sanitizeToken(raw, MAX_CODE_LEN, /[^A-Za-z0-9_.:-]/g) ?? 'UNKNOWN_ERROR';
+  return sanitizeToken(raw, MAX_CODE_LEN, CODE_DISALLOWED_RE) ?? 'UNKNOWN_ERROR';
 }
 
 function sanitizeComponent(raw: unknown): string | undefined {
@@ -145,13 +152,13 @@ export function sanitizeStackTrace(stack: unknown, maxFrames = MAX_STACK_FRAMES)
       frames.push(formatSafeFrame(v8[1], v8[2], v8[3], v8[4]));
       continue;
     }
+    if (/:\s/.test(rawLine)) continue;
     const jsc = JSC_STACK_FRAME_RE.exec(rawLine);
-    if (jsc && !rawLine.includes('://') && !rawLine.trimStart().startsWith('Error')) {
-      frames.push(formatSafeFrame(jsc[1], jsc[2], jsc[3], jsc[4]));
-      continue;
-    }
-    if (jsc && /\.(?:[cm]?[jt]sx?|bundle)(?:[?#]|$)/.test(jsc[2])) {
-      frames.push(formatSafeFrame(jsc[1], jsc[2], jsc[3], jsc[4]));
+    if (jsc) {
+      const location = jsc[2].trim();
+      if (!/\s/.test(location) && RECOGNIZED_FRAME_LOC_RE.test(location)) {
+        frames.push(formatSafeFrame(jsc[1], location, jsc[3], jsc[4]));
+      }
     }
   }
   return frames;
@@ -260,9 +267,13 @@ export function classifyUnknownError(
   err: unknown,
   fallbackCode = 'UNHANDLED_ERROR',
 ): { errorName: string; code: string; status?: number; stackFrames: string[] } {
+  const safeFallback = sanitizeCode(fallbackCode);
   if (err instanceof Error) {
     const record = err as Error & { code?: unknown; status?: unknown; statusCode?: unknown };
-    const rawCode = typeof record.code === 'string' && record.code.trim() ? record.code : fallbackCode;
+    const safeCode =
+      (typeof record.code === 'string'
+        ? sanitizeToken(record.code, MAX_CODE_LEN, CODE_DISALLOWED_RE)
+        : undefined) ?? safeFallback;
     const rawStatus =
       typeof record.status === 'number'
         ? record.status
@@ -271,14 +282,17 @@ export function classifyUnknownError(
           : undefined;
     return {
       errorName: sanitizeErrorName(err.name) ?? 'Error',
-      code: sanitizeCode(rawCode),
+      code: safeCode,
       ...(sanitizeStatus(rawStatus) !== undefined ? { status: sanitizeStatus(rawStatus) } : {}),
       stackFrames: sanitizeStackTrace(err.stack),
     };
   }
   if (err && typeof err === 'object') {
     const record = err as Record<string, unknown>;
-    const rawCode = typeof record.code === 'string' && record.code.trim() ? record.code : fallbackCode;
+    const safeCode =
+      (typeof record.code === 'string'
+        ? sanitizeToken(record.code, MAX_CODE_LEN, CODE_DISALLOWED_RE)
+        : undefined) ?? safeFallback;
     const rawName = typeof record.name === 'string' ? record.name : 'ObjectError';
     const rawStatus =
       typeof record.status === 'number'
@@ -288,14 +302,14 @@ export function classifyUnknownError(
           : undefined;
     return {
       errorName: sanitizeErrorName(rawName) ?? 'ObjectError',
-      code: sanitizeCode(rawCode),
+      code: safeCode,
       ...(sanitizeStatus(rawStatus) !== undefined ? { status: sanitizeStatus(rawStatus) } : {}),
       stackFrames: sanitizeStackTrace(record.stack),
     };
   }
   return {
     errorName: typeof err === 'string' ? 'StringError' : 'UnknownError',
-    code: sanitizeCode(fallbackCode),
+    code: safeFallback,
     stackFrames: [],
   };
 }

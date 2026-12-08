@@ -48,6 +48,7 @@ const numericKeys = [
   "foregroundElapsedMs",
   "wallElapsedMs",
   "lifecycleElapsedMs",
+  "lagMs",
   "count",
 ];
 const phases = ["subscription", "history", "pending", "projection", "goal"];

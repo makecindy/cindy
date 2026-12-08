@@ -166,6 +166,14 @@ describe("local diagnostic privacy boundary", () => {
     expect(rejected).toEqual({ at: 41, event: "client error", fields: {} });
   });
 
+  it("preserves lagMs on ui thread stall events", () => {
+    expect(projectDiagnostic(["ui thread stall", { lagMs: 420, extra: "drop" }], 50)).toEqual({
+      at: 50,
+      event: "ui thread stall",
+      fields: { lagMs: 420 },
+    });
+  });
+
   it("revalidates saved fields and bounds history", () => {
     const events = restoreDiagnosticEvents(
       Array.from({ length: 1000 }, (_, at) => ({

@@ -3,6 +3,7 @@ import {
   LAUNCH_WINDOW_MS,
   createJsErrorGuard,
   describeJsError,
+  installUnhandledRejectionCapture,
   type ErrorUtilsLike,
 } from "./jsErrorGuard";
 
@@ -97,5 +98,30 @@ describe("describeJsError", () => {
     ["null", null],
   ])("records %s as other without positions", (_label, thrown) => {
     expect(describeJsError(thrown)).toEqual({ name: "other" });
+  });
+});
+
+describe("installUnhandledRejectionCapture", () => {
+  it("wires Hermes native promise rejection tracking when HermesInternal is present", () => {
+    let capturedOnUnhandled: ((id: number, error: unknown) => void) | undefined;
+    const record = vi.fn();
+    const dispose = installUnhandledRejectionCapture(
+      {
+        HermesInternal: {
+          hasPromise: () => true,
+          enablePromiseRejectionTracker: (options) => {
+            expect(options.allRejections).toBe(true);
+            capturedOnUnhandled = options.onUnhandled;
+          },
+        },
+      },
+      record,
+    );
+    const err = new TypeError("hermes async failure");
+    capturedOnUnhandled?.(1, err);
+    expect(record).toHaveBeenCalledExactlyOnceWith("unhandled_rejection", err);
+    dispose();
+    capturedOnUnhandled?.(2, err);
+    expect(record).toHaveBeenCalledTimes(1);
   });
 });

@@ -12,11 +12,13 @@ export function useManualLogUpload() {
   const [uploading, setUploading] = useState(false);
   const inFlight = useRef(false);
   const [uploadCode, setUploadCode] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleUpload = async (options?: ManualLogUploadOptions): Promise<ManualLogUploadOutcome> => {
     if (inFlight.current) return 'failed';
     inFlight.current = true;
     setUploadCode(null);
+    setErrorMessage(null);
     setUploading(true);
     try {
       const result = options?.previewToken
@@ -31,25 +33,27 @@ export function useManualLogUpload() {
       return 'uploaded';
     } catch (err) {
       const code = extractIpcError(err)?.code;
+      const reportFailure = (message: string, outcome: ManualLogUploadOutcome = 'failed') => {
+        setErrorMessage(message);
+        toast.error(message);
+        return outcome;
+      };
       switch (code) {
         case 'LOG_UPLOAD_UNAVAILABLE':
-          toast.error(t('settings.about.logUpload.errorUnavailable'));
-          return 'failed';
+          return reportFailure(t('settings.about.logUpload.errorUnavailable'));
         case 'PRIVACY_CONSENT_REQUIRED':
-          toast.error(t('settings.about.logUpload.errorConsentRequired'));
-          return 'failed';
+          return reportFailure(t('settings.about.logUpload.errorConsentRequired'));
         case 'LOG_UPLOAD_EMPTY':
-          toast.error(t('settings.about.logUpload.errorEmpty'));
-          return 'failed';
+          return reportFailure(t('settings.about.logUpload.errorEmpty'));
         case 'LOG_UPLOAD_BUSY':
-          toast.error(t('settings.about.logUpload.errorBusy'));
-          return 'failed';
+          return reportFailure(t('settings.about.logUpload.errorBusy'));
         case 'LOG_UPLOAD_PREVIEW_EXPIRED':
-          toast.error(t('settings.about.logUpload.errorPreviewExpired'));
-          return 'preview-expired';
+          return reportFailure(
+            t('settings.about.logUpload.errorPreviewExpired'),
+            'preview-expired',
+          );
         default:
-          toast.error(t('settings.about.logUpload.errorFailed'));
-          return 'failed';
+          return reportFailure(t('settings.about.logUpload.errorFailed'));
       }
     } finally {
       inFlight.current = false;
@@ -57,5 +61,5 @@ export function useManualLogUpload() {
     }
   };
 
-  return { uploading, uploadCode, handleUpload };
+  return { uploading, uploadCode, errorMessage, handleUpload };
 }

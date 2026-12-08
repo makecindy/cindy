@@ -6,22 +6,71 @@ import {
 
 import type { RendererErrorReportInput } from '../../shared/rendererErrorReport';
 
-const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LONG_ID_SEGMENT_RE = /^[A-Za-z0-9_-]{16,}$/;
+const KNOWN_ROUTE_TEMPLATES: ReadonlyArray<readonly string[]> = [
+  [],
+  ['login'],
+  ['add-account'],
+  ['sidebar-window'],
+  ['cc-agent'],
+  ['cc-agent', 'boot'],
+  ['cc-agent', 'new'],
+  ['cc-agent', 'new-dialogue'],
+  ['cc-agent', 'scheduled'],
+  ['cc-agent', 'files', ':sessionId'],
+  ['cc-agent', 'orca', 'new'],
+  ['cc-agent', 'orca', ':sessionId'],
+  ['cc-agent', ':sessionId'],
+  ['bots'],
+  ['bots', 'list'],
+  ['bots', 'roster'],
+  ['bots', 'market'],
+  ['bots', 'market', ':packageId'],
+  ['bots', 'groups', ':groupId'],
+  ['bots', 'remote', ':deviceId', ':botId'],
+  ['bots', 'remote', ':deviceId', ':botId', 'session', ':sessionId'],
+  ['bots', 'remote', ':deviceId', ':botId', 'history', ':sessionId'],
+  ['bots', ':botId', 'direct', ':threadId'],
+  ['bots', ':botId', 'session', ':sessionId'],
+  ['bots', ':botId', 'history', ':sessionId'],
+  ['bots', ':botId'],
+  ['issues'],
+  ['skillhub'],
+  ['skillhub', 'detail'],
+  ['skillhub', 'local'],
+  ['skillhub', 'local', 'by-path'],
+  ['skillhub', 'local', ':kind', 'global', ':name'],
+  ['skillhub', 'local', ':kind', 'project', ':projectHash', ':name'],
+  ['skillhub', 'market'],
+  ['skillhub', 'market', 'manage', ':name'],
+  ['skillhub', 'market', ':kind', ':name'],
+  ['skillhub', 'market', ':name'],
+  ['settings'],
+  ['cloud-settings'],
+  ['device-settings'],
+  ['plugins'],
+  ['apps', ':ghostId'],
+  ['billing'],
+  ['maker-experimental'],
+];
 
 export function sanitizeRendererRoute(rawHashOrPath: string): string {
   const withoutHash = rawHashOrPath.replace(/^#/, '');
   const pathOnly = withoutHash.split(/[?#]/, 1)[0] ?? '/';
-  const segments = pathOnly
-    .split('/')
-    .filter((segment) => segment.length > 0)
-    .slice(0, 8)
-    .map((segment) => {
-      if (UUID_SEGMENT_RE.test(segment) || LONG_ID_SEGMENT_RE.test(segment)) return ':id';
-      if (/^\d+$/.test(segment)) return ':num';
-      return segment.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 24);
-    });
-  return `/${segments.join('/')}`;
+  const segments = pathOnly.split('/').filter((segment) => segment.length > 0);
+  for (const template of KNOWN_ROUTE_TEMPLATES) {
+    if (template.length !== segments.length) continue;
+    let matches = true;
+    for (let i = 0; i < template.length; i += 1) {
+      if (!template[i].startsWith(':') && template[i] !== segments[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return `/${template.join('/')}`;
+    }
+  }
+  return '/unknown';
 }
 
 export function reportRendererDiagnosticError(input: RendererErrorReportInput): void {
