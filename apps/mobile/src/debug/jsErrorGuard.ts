@@ -2,6 +2,7 @@ import {
   JS_ERROR_NAMES,
   type JS_ERROR_KINDS,
 } from "./diagnosticEvents";
+import { recordVolatileDiagnostic } from "./volatileDiagnostics";
 import { mobileDebugLog } from "./mobileDebugLog";
 
 export const LAUNCH_WINDOW_MS = 20_000;
@@ -37,10 +38,12 @@ export function describeJsError(
 }
 
 export function recordJsError(kind: JsErrorKind, error: unknown): void {
-  mobileDebugLog("error", "lifecycle", "js error", {
+  const fields = {
     kind,
     ...describeJsError(error),
-  });
+  };
+  recordVolatileDiagnostic("js error", fields);
+  mobileDebugLog("error", "lifecycle", "js error", fields);
 }
 
 export function createJsErrorGuard(deps: {
@@ -83,4 +86,19 @@ export function installJsErrorGuard(): void {
   if (!errorUtils) return;
   installed = true;
   guard.install(errorUtils);
+}
+
+export function installUnhandledRejectionCapture(): () => void {
+  const target = globalThis as {
+    addEventListener?: (type: string, listener: (event: { reason?: unknown }) => void) => void;
+    removeEventListener?: (type: string, listener: (event: { reason?: unknown }) => void) => void;
+  };
+  if (typeof target.addEventListener !== "function") return () => {};
+  const listener = (event: { reason?: unknown }) => {
+    recordJsError("unhandled_rejection", event?.reason);
+  };
+  target.addEventListener("unhandledrejection", listener);
+  return () => {
+    target.removeEventListener?.("unhandledrejection", listener);
+  };
 }

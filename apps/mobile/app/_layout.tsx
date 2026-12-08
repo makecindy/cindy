@@ -16,7 +16,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
-import { noteRootCommitted } from '@/debug/jsErrorGuard';
+import { installUnhandledRejectionCapture, noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
@@ -483,27 +483,27 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   }
   if (!(carPlayCredentialsReadable ?? credentialsReadable)) return null;
   return (
-    <AuthProvider>
-      <AuthHandoffBridge />
-      <PushNotificationsBridge />
-      <DeviceLinkProvider>
-        <NotificationActionBridge />
-        <CarPlayCompanionBridge />
-        <WatchVoiceBridge />
-        <TaskBadgeBridge />
-        <PeerFileTransport />
-        <PrecreatedWorktreeRecoveryBridge />
-        <MobileOutboxBridge />
-        <RemoteHistoryPrefetchBridge />
-        <UsageWidgetBridge />
-        <AgentActivityBridge />
-        <ShortcutsRuntimeBridge />
-        <HandheldModeBridge />
-        <RootErrorBoundary fallback={renderErrorFallback}>
+    <RootErrorBoundary fallback={renderErrorFallback}>
+      <AuthProvider>
+        <AuthHandoffBridge />
+        <PushNotificationsBridge />
+        <DeviceLinkProvider>
+          <NotificationActionBridge />
+          <CarPlayCompanionBridge />
+          <WatchVoiceBridge />
+          <TaskBadgeBridge />
+          <PeerFileTransport />
+          <PrecreatedWorktreeRecoveryBridge />
+          <MobileOutboxBridge />
+          <RemoteHistoryPrefetchBridge />
+          <UsageWidgetBridge />
+          <AgentActivityBridge />
+          <ShortcutsRuntimeBridge />
+          <HandheldModeBridge />
           <NavigationGate />
-        </RootErrorBoundary>
-      </DeviceLinkProvider>
-    </AuthProvider>
+        </DeviceLinkProvider>
+      </AuthProvider>
+    </RootErrorBoundary>
   );
 }
 
@@ -517,6 +517,7 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  useEffect(() => installUnhandledRejectionCapture(), []);
   useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   useEffect(() => {
     noteRootCommitted();

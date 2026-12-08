@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { reportMobileDiagnosticError } from '@/debug/reportMobileError';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
 import { getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 
@@ -28,6 +29,11 @@ export function recordMobileAgentNetRefusal(reason: string): boolean {
   if (!current) return false;
   if (refused?.scope !== current) {
     mobileDebugLog('warn', 'device-link', 'agent-net refused this phone; running on Device Link', { reason });
+    reportMobileDiagnosticError({
+      domain: 'agent-net',
+      code: 'AGENT_NET_REFUSED',
+      stage: reason,
+    });
   }
   refused = { scope: current, reason };
   publish();

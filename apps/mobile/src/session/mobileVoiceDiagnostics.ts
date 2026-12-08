@@ -1,5 +1,6 @@
 import type { VoiceTimelineEvent } from '@cindy/voice-input-core';
 import { mobileDebugLog, type MobileDebugLevel } from '@/debug/mobileDebugLog';
+import { reportMobileDiagnosticError } from '@/debug/reportMobileError';
 
 export type MobileVoiceDiagnosticFields = Record<
   string,
@@ -12,6 +13,15 @@ export function logMobileVoice(
   fields: MobileVoiceDiagnosticFields = {},
 ): void {
   mobileDebugLog(level, 'voice', message, fields);
+  if (level === 'error') {
+    const rawCode = fields.reason ?? fields.failure ?? fields.code ?? 'VOICE_ERROR';
+    reportMobileDiagnosticError({
+      domain: 'voice',
+      code: typeof rawCode === 'string' ? rawCode : 'VOICE_ERROR',
+      stage: typeof fields.stage === 'string' ? fields.stage : undefined,
+      elapsedMs: typeof fields.elapsedMs === 'number' ? fields.elapsedMs : undefined,
+    });
+  }
   if (!__DEV__) return;
   const log = level === 'error' ? console.error : level === 'warn' ? console.warn : console.info;
   log('[mobile-voice]', message, fields);
