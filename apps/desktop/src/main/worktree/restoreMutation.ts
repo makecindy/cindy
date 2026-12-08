@@ -62,13 +62,14 @@ export async function refExists(baseRepo: string, ref: string): Promise<boolean>
   }
 }
 
-async function ensureLocalBranchForRestore(baseRepo: string, branch: string): Promise<void> {
+async function ensureLocalBranchForRestore(baseRepo: string, branch: string, assertWritable: () => void): Promise<void> {
   if (await refExists(baseRepo, localBranchRef(branch))) return;
   const remoteRef = originBranchRef(branch);
   if (!(await refExists(baseRepo, remoteRef))) {
     throw new Error(`restorable branch not found: ${branch}`);
   }
   try {
+    assertWritable();
     await gitExec(['branch', branch, remoteRef], baseRepo);
   } catch (err) {
     if (await refExists(baseRepo, localBranchRef(branch))) return;
@@ -80,17 +81,25 @@ async function addRestoredWorktree(
   baseRepo: string,
   worktreePath: string,
   branch: string,
-  snapshot?: string,
+  snapshot: string | undefined,
+  assertWritable: () => void,
 ): Promise<RestoredWorktreeExtras> {
+  assertWritable();
   await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
   if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() }),
+      () => {
+        assertWritable();
+        return gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() });
+      },
       { baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
-    if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
+    if (snapshot) {
+      assertWritable();
+      await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
+    }
     const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
     const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
     return {
@@ -101,12 +110,15 @@ async function addRestoredWorktree(
   }
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
+    assertWritable();
     await gitExec(addArgs, baseRepo);
   } catch (err) {
     if (!(err instanceof GitExecError) || !/filename too long|core\.longpaths/i.test(err.stderr)) {
       throw err;
     }
+    assertWritable();
     await gitExec(['config', '--global', 'core.longpaths', 'true']);
+    assertWritable();
     await gitExec(addArgs, baseRepo);
   }
   return {};
@@ -117,14 +129,18 @@ async function applyPendingSnapshot(
   worktreePath: string,
   sessionId: string,
   worktreeName: string,
+  assertWritable: () => void,
 ): Promise<boolean> {
   const pending = await findPendingSnapshot({ getRestorableSnapshotSha, getRestorableAutoStashSha }, baseRepo, sessionId, worktreeName);
   if (!pending) return true;
   try {
+    assertWritable();
     await gitExec(['stash', 'apply', pending.sha], worktreePath);
     if (pending.source === 'snapshot') {
+      assertWritable();
       await clearSnapshotRef(baseRepo, sessionId);
     }
+    assertWritable();
     await markSnapshotConsumed(baseRepo, sessionId, pending.sha);
     return true;
   } catch (err) {
@@ -162,8 +178,10 @@ async function finishRestoredWorktree(
   parsed: ParsedManagedPath,
   worktreePath: string,
   branch: string,
-  extras?: RestoredWorktreeExtras,
+  extras: RestoredWorktreeExtras | undefined,
+  assertWritable: () => void,
 ): Promise<void> {
+  assertWritable();
   await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
   }).catch((err) => {
@@ -172,6 +190,7 @@ async function finishRestoredWorktree(
       err instanceof Error ? err.message : String(err),
     );
   });
+  assertWritable();
   await applyWorktreeIncludeFile(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
   }).catch((err) => {
@@ -180,6 +199,7 @@ async function finishRestoredWorktree(
       err instanceof Error ? err.message : String(err),
     );
   });
+  assertWritable();
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
 }
 
@@ -187,6 +207,7 @@ export async function restoreWorktreeFromPlan(
   sessionId: string, plan: Awaited<ReturnType<typeof getWorktreeRestorePlan>>,
   restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<boolean | null>,
   owner = '',
+  assertWritable: () => void = () => {},
 ): Promise<WorktreeRestoreResult & { rebuilt?: true }> {
   const { status } = plan;
   if ('worktreePath' in status && !plan.recordUnreadable) {
@@ -203,6 +224,7 @@ export async function restoreWorktreeFromPlan(
       return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
     }
   }
+  assertWritable();
   if (status.state === 'present') {
     if (plan.recordUnreadable) return { ok: true, snapshotApplied: status.hasSnapshot === false };
     const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
@@ -211,7 +233,7 @@ export async function restoreWorktreeFromPlan(
     if (!status.hasSnapshot) {
       if (!store.get(sessionId) && plan.branch) {
         const extras = pendingRestoredExtras.get(extrasKey);
-        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
+        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable);
         pendingRestoredExtras.delete(extrasKey);
       }
       return { ok: true, snapshotApplied: true };
@@ -228,14 +250,16 @@ export async function restoreWorktreeFromPlan(
       status.worktreePath,
       sessionId,
       parsed.name,
+      assertWritable,
     );
     if (!snapshotApplied) {
+      assertWritable();
       await store.del(sessionId);
       return { ok: true, snapshotApplied: false };
     }
     if (!store.get(sessionId) && plan.branch) {
       const extras = pendingRestoredExtras.get(extrasKey);
-      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
+      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras, assertWritable);
       pendingRestoredExtras.delete(extrasKey);
     }
     return { ok: true, snapshotApplied };
@@ -248,16 +272,18 @@ export async function restoreWorktreeFromPlan(
   let snapshotApplied: boolean;
 
   try {
+    assertWritable();
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
-    await ensureLocalBranchForRestore(parsed.baseRepo, branch);
+    await ensureLocalBranchForRestore(parsed.baseRepo, branch, assertWritable);
     const pending = await findPendingSnapshot({ getRestorableSnapshotSha, getRestorableAutoStashSha }, parsed.baseRepo, sessionId, parsed.name);
-    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
+    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha, assertWritable);
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath, owner);
     snapshotApplied = await applyPendingSnapshot(
       parsed.baseRepo,
       status.worktreePath,
       sessionId,
       parsed.name,
+      assertWritable,
     );
     if (!snapshotApplied) {
       if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
@@ -265,10 +291,11 @@ export async function restoreWorktreeFromPlan(
       } else {
         pendingRestoredExtras.delete(extrasKey);
       }
+      assertWritable();
       await store.del(sessionId);
       return { ok: true, snapshotApplied: false };
     }
-    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras);
+    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras, assertWritable);
     pendingRestoredExtras.delete(extrasKey);
     clearBackgroundCheckoutFailure(sessionId);
   } catch (err) {

@@ -93,7 +93,7 @@ export async function restoreHostWorktree(
       }
       await mkdir(path.join(profile, '.dev-instances'), { recursive: true });
       assertCurrent();
-      return restoreWorktreeFromPlan(sessionId, plan, restoreRecord, ownerId);
+      return restoreWorktreeFromPlan(sessionId, plan, restoreRecord, ownerId, assertCurrent);
     }));
   });
 }
