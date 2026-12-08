@@ -10420,6 +10420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 return {
                   messages: page.messages.filter(message => message.clientId !== unsentClientId),
                   truncated: !page.complete,
+                  overflowCursor: page.overflowCursor,
                 };
               },
               insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body) =>
@@ -12642,7 +12643,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         role: 'replay',
         detectTruncation: true,
       });
-      return { messages: page.messages, truncated: !page.complete };
+      return { messages: page.messages, truncated: !page.complete, overflowCursor: page.overflowCursor };
     },
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),

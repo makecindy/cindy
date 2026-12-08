@@ -2069,6 +2069,27 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     expect(boundary.handoff).toContain('离开期间的问题');
   });
 
+  it.each([
+    { overflowRowid: 8, coverage: 'condensed' },
+    { overflowRowid: 7, coverage: 'complete' },
+  ])('compares the newest omitted row to the parked watermark ($coverage)', async ({ overflowRowid, coverage }) => {
+    const { deps } = makeResumeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [
+          { role: 'plan_review', content: { status: 'approved', plan: 'Older decision' }, createdAt: 1, rowid: 1 },
+          { role: 'user', content: 'Request in the contiguous page', createdAt: 101, rowid: 10 },
+        ],
+        truncated: true,
+        overflowCursor: { createdAt: 100, rowid: overflowRowid },
+      })),
+    });
+    await performSessionAgentSwitch(deps, validParams);
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({ resumed: true, handoffCoverage: coverage });
+    expect(boundary.handoff).toContain('Request in the contiguous page');
+    expect(boundary.handoff?.includes('Some records omitted or abbreviated')).toBe(coverage === 'condensed');
+  });
+
   it('downgrades an overfull parked session to fresh full handoff', async () => {
     const { deps } = makeResumeDeps({
       findParkedEngineSession: vi.fn(async () => ({

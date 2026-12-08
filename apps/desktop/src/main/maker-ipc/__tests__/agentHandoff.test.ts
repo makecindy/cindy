@@ -1768,6 +1768,24 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(compact.handoffTokens).toBeLessThanOrEqual(HANDOFF_MAX_TOKENS_COMPACT);
   });
 
+  it('honors the compact token cap for an ACP target with an unknown context window', () => {
+    const history = Array.from({ length: 40 }, (_, index) =>
+      msg('user', 'Implementation step ' + index + ': ' + '详细需求说明与代码规范 '.repeat(250)),
+    );
+    const opts = {
+      fromLabel: 'Codex',
+      toLabel: 'Plugin',
+      fromAgentKind: 'codex',
+      toAgentKind: 'acp',
+      targetContextWindow: null,
+      maxUtf8Bytes: 100_000,
+    } as const;
+    expect(buildHandoff(history, opts).handoffTokens).toBeGreaterThan(HANDOFF_MAX_TOKENS_COMPACT);
+    const compact = buildHandoff(history, { ...opts, compactMode: true });
+    expect(compact.handoffTokens).toBeLessThanOrEqual(HANDOFF_MAX_TOKENS_COMPACT);
+    expect(compact.handoffCoverage).toBe('condensed');
+  });
+
   it('escapes Claude @image mentions on agent-switch, gates cindy_helper, and preserves leading slash commands', () => {
     const escaped = buildHandoff(
       [

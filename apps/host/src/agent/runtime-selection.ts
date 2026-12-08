@@ -478,7 +478,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         role: 'replay',
         detectTruncation: true,
       });
-      return { messages: page.messages, truncated: !page.complete };
+      return { messages: page.messages, truncated: !page.complete, overflowCursor: page.overflowCursor };
     },
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),

@@ -421,6 +421,8 @@ describe('local-db:messages:list cursor', () => {
       const page = await read();
       const rows = page.messages;
       expect(page.complete).toBe(limit === null);
+      expect(page.overflowCursor).toEqual(limit === null ? undefined
+        : sqlite.prepare("SELECT created_at AS createdAt, rowid FROM messages WHERE id = 't2'").get());
       expect(rows.map(r => r.role)).not.toContain('thinking');
       expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
       const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {

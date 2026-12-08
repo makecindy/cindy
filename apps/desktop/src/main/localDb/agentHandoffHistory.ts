@@ -59,7 +59,7 @@ export function readAgentHandoffHistoryPage(
     before?: HistoryCursor;
     detectTruncation?: boolean;
   },
-): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean }> {
+): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
 }
 
@@ -133,7 +133,7 @@ async function readHistoryPage(
   const checkOverflow = (detectTruncation === true || role === 'replay') && limit !== null;
   const rows = await (limit === null ? query : query.limit(checkOverflow ? limit + 1 : limit));
   const complete = !checkOverflow || limit === null || rows.length <= limit;
-  if (!complete) rows.pop();
+  const overflow = complete ? undefined : rows.pop();
   let orderedRows = rows.reverse();
   if (!complete && role === 'replay' && orderedRows.length > 0) {
     const earliest = orderedRows[0]!;
@@ -208,5 +208,9 @@ async function readHistoryPage(
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
-  return { messages: page, complete };
+  return {
+    messages: page,
+    complete,
+    ...(overflow ? { overflowCursor: { createdAt: overflow.createdAt, rowid: overflow.rowid } } : {}),
+  };
 }

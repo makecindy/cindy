@@ -111,16 +111,20 @@ export interface ParkedEngineSessionRef {
   parkedProviderId?: string | null;
 }
 
-export type HandoffHistoryPageResult =
-  | HandoffSourceMessage[]
-  | { messages: HandoffSourceMessage[]; truncated: boolean };
+interface HandoffHistoryPage {
+  messages: HandoffSourceMessage[];
+  truncated: boolean;
+  overflowCursor?: { createdAt: number; rowid: number };
+}
+
+export type HandoffHistoryPageResult = HandoffSourceMessage[] | HandoffHistoryPage;
 
 function normalizeHandoffHistoryResult(
   result: HandoffHistoryPageResult,
-): { messages: HandoffSourceMessage[]; truncated: boolean } {
+): HandoffHistoryPage {
   return Array.isArray(result)
     ? { messages: result, truncated: false }
-    : { messages: result.messages, truncated: Boolean(result.truncated) };
+    : result;
 }
 
 function resolveHandoffSessionType(row: Pick<AgentSwitchSessionRow, 'source' | 'remoteHostId' | 'orcaRole'>): ContextSessionType {
@@ -1378,17 +1382,12 @@ export async function performSessionAgentSwitch(
   let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
     const watermark = parked;
-    const deltaMessages = fullSourceMessages.filter(
-      message =>
-        message.createdAt > watermark.watermarkCreatedAt ||
-        (message.createdAt === watermark.watermarkCreatedAt && (message.rowid ?? 0) > watermark.watermarkRowid),
-    );
-    const deltaTruncated =
-      fullHistoryPage.truncated &&
-      fullSourceMessages.length > 0 &&
-      (fullSourceMessages[0]!.createdAt > watermark.watermarkCreatedAt ||
-        (fullSourceMessages[0]!.createdAt === watermark.watermarkCreatedAt &&
-          (fullSourceMessages[0]!.rowid ?? 0) > watermark.watermarkRowid));
+    const isAfterWatermark = ({ createdAt, rowid }: { createdAt: number; rowid?: number }) =>
+      createdAt > watermark.watermarkCreatedAt ||
+      (createdAt === watermark.watermarkCreatedAt && (rowid ?? 0) > watermark.watermarkRowid);
+    const deltaMessages = fullSourceMessages.filter(isAfterWatermark);
+    const overflow = fullHistoryPage.overflowCursor;
+    const deltaTruncated = fullHistoryPage.truncated && (!overflow || isAfterWatermark(overflow));
     replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',

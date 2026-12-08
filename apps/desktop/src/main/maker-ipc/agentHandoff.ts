@@ -1319,6 +1319,7 @@ export function buildHandoff(
   const useAcpUnknownTokenBudget = tokens === null && opts.toAgentKind === 'acp' && maxBytes !== null;
   let charLimit = tokens === null && !useAcpUnknownTokenBudget ? HANDOFF_UNKNOWN_WINDOW_CHARS : HANDOFF_MAX_CHARS;
   let tokenLimit = useAcpUnknownTokenBudget ? HANDOFF_ACP_UNKNOWN_WINDOW_TOKENS : tokens;
+  if (opts.compactMode === true) tokenLimit = Math.min(tokenLimit ?? Infinity, HANDOFF_MAX_TOKENS_COMPACT);
   if (opts.reason === 'idle-gap') {
     charLimit = Math.min(IDLE_GAP_MAX_CHARS, tokenLimit ?? IDLE_GAP_MAX_CHARS);
     if (tokenLimit !== null) tokenLimit = Math.min(tokenLimit, IDLE_GAP_MAX_CHARS);
