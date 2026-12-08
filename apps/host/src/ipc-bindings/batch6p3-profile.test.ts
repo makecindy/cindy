@@ -235,6 +235,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       return disconnectedPatch = { ...pause(), committed: Promise.withResolvers<void>() };
     },
     setRemoteName(name: string, email: string | null = null) { remoteName = name; remoteEmail = email; },
+    setRemoteAvatar(url: string | null) { remoteAvatar = url; },
     get: () => proxy.invoke(findHostIpcEntry('profile:get-state')!, []),
     post, url, calls, puts, status: () => status, writes: () => projectedNames.length,
     pauseReadback: () => readback = pause(),
@@ -242,9 +243,9 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       const sequence = service.dispatchProjection();
       const response = await fetch(upstream + '/api/me');
       const { membership } = await response.json();
-      service.adoptProjection(membership.id, sequence, profileIsCurrent => {
+      service.adoptProjection({ id: membership.id, name: membership.displayName, avatar: membership.avatarUrl }, sequence, profile => {
         projectedEmail = membership.email;
-        if (profileIsCurrent) applyProfile({ id: membership.id, name: membership.displayName, avatar: membership.avatarUrl });
+        if (profile) applyProfile({ id: membership.id, ...profile });
       }, 'auth');
     },
     projectedEmail: () => projectedEmail,
@@ -539,29 +540,33 @@ for (const firstReply of ['profile', 'auth'] as const) {
   });
 }
 
-for (const firstReply of ['auth', 'profile'] as const) {
-  test(`a confirmed save survives a stale overlapping auth GET when the ${firstReply} reply arrives first`, async t => {
-    const f = await fixture(t);
-    const commit = f.pausePatchCommit();
-    const write = f.update(rename('Saved'));
-    void write.catch(() => undefined);
-    await commit.reached.promise;
-
-    const email = 'refreshed@example.invalid';
-    f.setRemoteName('Original', email);
-    const snapshot = f.pauseReadback();
-    const refresh = f.refreshProjection();
-    void refresh.catch(() => undefined);
-    await snapshot.reached.promise;
-    if (firstReply === 'auth') {
-      snapshot.release.resolve();
-      await refresh;
-    }
-    commit.release.resolve();
-    assert.deepEqual(await write, { ok: true });
+async function overlapSave(t: TestContext, firstReply: 'auth' | 'profile', pauseSave: 'commit' | 'reply',
+  editElsewhere: (f: Awaited<ReturnType<typeof fixture>>) => void) {
+  const f = await fixture(t);
+  const save = pauseSave === 'commit' ? f.pausePatchCommit() : f.pausePatchReply('Saved');
+  const write = f.update(rename('Saved'));
+  void write.catch(() => undefined);
+  await save.reached.promise;
+  editElsewhere(f);
+  const snapshot = f.pauseReadback();
+  const refresh = f.refreshProjection();
+  void refresh.catch(() => undefined);
+  await snapshot.reached.promise;
+  if (firstReply === 'auth') {
     snapshot.release.resolve();
     await refresh;
+  }
+  save.release.resolve();
+  assert.deepEqual(await write, { ok: true });
+  snapshot.release.resolve();
+  await refresh;
+  return f;
+}
 
+for (const firstReply of ['auth', 'profile'] as const) {
+  test(`a confirmed save survives a stale overlapping auth GET when the ${firstReply} reply arrives first`, async t => {
+    const email = 'refreshed@example.invalid';
+    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteName('Original', email));
     assert.deepEqual(await f.get(), { name: 'Saved', avatarUrl: null });
     assert.equal(f.projectedEmail(), email);
     assert.deepEqual(await f.update(rename('Original')), { ok: true });
@@ -572,6 +577,36 @@ for (const firstReply of ['auth', 'profile'] as const) {
     await f.refreshProjection();
     assert.deepEqual(await f.get(), { name: 'Fresh', avatarUrl: null });
     assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH', 'GET']);
+  });
+
+  test(`an edit from another device after the save commits stays visible when the ${firstReply} reply arrives first`, async t => {
+    const f = await overlapSave(t, firstReply, 'reply', f => f.setRemoteName('Other device', 'new@example.invalid'));
+    assert.equal(f.projectedEmail(), 'new@example.invalid');
+    assert.deepEqual(await f.get(), { name: 'Other device', avatarUrl: null });
+    assert.deepEqual(await f.update(rename('Saved')), { ok: true });
+    assert.equal(f.remoteName(), 'Saved');
+    assert.deepEqual(f.dispatched, ['Saved', 'Saved']);
+    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
+  });
+
+  test(`a read that cannot be ordered against the save forces the next explicit save when the ${firstReply} reply arrives first`, async t => {
+    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteName('Other device'));
+    assert.equal(f.remoteName(), 'Saved');
+    assert.deepEqual(await f.get(), { name: 'Other device', avatarUrl: null });
+    assert.deepEqual(await f.update(rename('Other device')), { ok: true });
+    assert.equal(f.remoteName(), 'Other device');
+    assert.deepEqual(await f.update(rename('Other device')), { ok: true });
+    assert.deepEqual(f.dispatched, ['Saved', 'Other device']);
+    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
+  });
+
+  test(`a read before the save commits keeps the saved name and another device avatar when the ${firstReply} reply arrives first`, async t => {
+    const avatar = 'https://avatar.invalid/other-device.png';
+    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteAvatar(avatar));
+    assert.deepEqual(await f.get(), { name: 'Saved', avatarUrl: avatar });
+    assert.deepEqual(await f.update(rename('Saved')), { ok: true });
+    assert.deepEqual(f.dispatched, ['Saved']);
+    assert.deepEqual(f.calls, ['PATCH', 'GET']);
   });
 }
 

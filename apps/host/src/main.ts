@@ -808,10 +808,10 @@ async function resolveAccountUser(
 function adoptAuthenticatedAccount(
   user: AccountUser, sequence: number, realm: typeof account.realm, source: 'auth' | 'session',
 ): boolean {
-  return hostProfile.adoptProjection(user.id, sequence, profileIsCurrent => {
+  return hostProfile.adoptProjection(user, sequence, profile => {
     const previous = accountUser;
-    accountUser = !profileIsCurrent && previous?.id === user.id
-      ? { ...user, name: previous.name, avatar: previous.avatar } : user;
+    const shown = profile ?? (previous?.id === user.id ? previous : user);
+    accountUser = { ...user, name: shown.name, avatar: shown.avatar };
     account = { authenticated: true, realm };
   }, source);
 }
