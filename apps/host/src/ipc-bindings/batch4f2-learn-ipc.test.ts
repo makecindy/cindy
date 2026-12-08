@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
+import { addAbortListener, once } from 'node:events';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
 import { deliverHostPluginPush } from '../../../desktop/src/main/hostPluginPushDelivery.js';
@@ -456,12 +455,13 @@ test('a hung Learn revision close isolates every entry without blocking owner bo
   const pending: Promise<unknown>[] = [];
   async function bounded<T>(name: string, work: Promise<T> | undefined) {
     const expired = Symbol(name);
-    const timer = new AbortController();
+    const deadline = Promise.withResolvers<typeof expired>();
+    const listener = addAbortListener(AbortSignal.timeout(2_000), () => deadline.resolve(expired));
     try {
-      const result = await Promise.race([work, delay(2_000, expired, { signal: timer.signal })]);
+      const result = await Promise.race([work, deadline.promise]);
       if (result === expired) failures.push(name + ' waited for the old close');
       else return result;
-    } finally { timer.abort(); }
+    } finally { listener[Symbol.dispose](); }
   }
   async function enter(id: string) {
     await bounded('retire before ' + id, f.learn.retire());
