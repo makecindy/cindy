@@ -8118,7 +8118,26 @@
         "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registo na nuvem e voltou ao Device Link. Tente voltar a aderir abaixo ou remova primeiro este dispositivo em Os meus dispositivos noutro dispositivo.",
         "refusedRejoin": "Voltar a aderir ao Agent-Net",
         "refusedRejoining": "A voltar a aderir…",
-        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Os meus dispositivos noutro dispositivo primeiro e depois selecione Voltar a aderir ao Agent-Net aqui."
+        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Os meus dispositivos noutro dispositivo primeiro e depois selecione Voltar a aderir ao Agent-Net aqui.",
+        "unreadableCredentials": {
+          "bannerMessage": "Não é possível desencriptar as credenciais locais do Agent-Net neste computador. Os fornecedores partilhados habituais continuam pelo Device Link, enquanto as funcionalidades encriptadas do Agent-Net ficam em pausa.",
+          "bannerMessageOnlyEncrypted": "Não é possível desencriptar as credenciais locais do Agent-Net neste computador. As ligações e partilhas apenas encriptadas permanecem em pausa até repor as credenciais locais.",
+          "bannerAction": "Guardar cópia e repor",
+          "bannerDismiss": "Fechar aviso",
+          "cardHint": "O armazenamento seguro do sistema não consegue desencriptar os ficheiros locais de credenciais do Agent-Net (por exemplo, após uma alteração de credenciais do Windows). As ligações pelo Device Link e os fornecedores partilhados habituais continuam a funcionar; guarde uma cópia de segurança e reponha as credenciais locais para restaurar o Agent-Net.",
+          "cardHintOnlyEncrypted": "O armazenamento seguro do sistema não consegue desencriptar os ficheiros locais de credenciais do Agent-Net. Como o modo apenas encriptado está ativo, as ligações e partilhas permanecem em pausa até guardar uma cópia de segurança e repor as credenciais locais.",
+          "cardAction": "Guardar cópia e repor credenciais locais",
+          "dialogTitle": "Guardar cópia e repor credenciais locais do Agent-Net",
+          "dialogIntro": "O armazenamento seguro do sistema não consegue desencriptar os ficheiros encriptados locais do Agent-Net neste computador.",
+          "dialogStepBackup": "Os ficheiros encriptados ilegíveis são renomeados como cópias de segurança .bak neste computador e não são eliminados.",
+          "dialogStepRegenerate": "O Cindy gera novas credenciais locais do Agent-Net e volta a ligar este dispositivo automaticamente.",
+          "dialogStepReshare": "As partilhas privadas encriptadas anteriores podem ter de ser novamente aceites; os fornecedores partilhados habituais continuam a funcionar.",
+          "dialogOnlyEncryptedNote": "O modo apenas encriptado permanece ativo até as credenciais locais serem repostas.",
+          "confirmAction": "Guardar cópia e repor credenciais",
+          "resetting": "A repor…",
+          "resetDone": "Cópia das credenciais ilegíveis guardada; religação iniciada",
+          "resetFailed": "Não foi possível repor as credenciais locais do Agent-Net"
+        }
       },
       "sshAccess": {
         "title": "Permitir que os meus outros dispositivos se liguem a este computador por SSH",

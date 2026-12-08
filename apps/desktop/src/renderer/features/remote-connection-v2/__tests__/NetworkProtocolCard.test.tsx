@@ -83,4 +83,47 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
       ),
     );
   });
+
+  it('shows backup-and-reset guidance when local Agent-Net credentials are unreadable and requires confirmation before resetting', async () => {
+    const resetUnreadableCredentials = vi.fn(async () => undefined);
+
+    render(
+      <NetworkProtocolCard
+        v2={{
+          enabled: true,
+          onlyEncrypted: true,
+          setEnabled: vi.fn(),
+          changedBy: null,
+          removed: false,
+          identityRefused: false,
+          localCredentialsUnreadable: { identity: true, sharingVault: true },
+          resetUnreadableCredentials,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.cardAction',
+      }),
+    );
+    expect(resetUnreadableCredentials).not.toHaveBeenCalled();
+
+    const confirmButton = await screen.findByRole('button', {
+      name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+    });
+    fireEvent.click(confirmButton);
+
+    await waitFor(() => expect(resetUnreadableCredentials).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        'settings.remoteControl.v2.unreadableCredentials.resetDone',
+      ),
+    );
+  });
 });

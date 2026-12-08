@@ -88,7 +88,13 @@ import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
-import { forgetAgentNetSharingRelay } from './agentNetSharing.js';
+import {
+  agentNetSharingVaultUnreadable,
+  backupUnreadableAgentNetSharingVaults,
+  forgetAgentNetSharingRelay,
+  onAgentNetSharingVaultUnreadableChange,
+} from './agentNetSharing.js';
+import { backupUnreadableOfficialAgentNetIdentity } from './agentNetOfficial.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -120,7 +126,7 @@ import { getClientEndpoint, getClientEndpointForRealm, loadClientEndpointsForRea
 import { hostJoinBaseUrl, suggestedRelayUrls as suggestedUrls } from './selfHostedRelayAddress.js';
 import { AgentNetClientError, submitJoin, pollJoin, submitTenantJoin, pollTenantJoin, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { startRelayGateway } from '@cindy/agent-net';
-import { agentNetClientForRelay, agentNetIdentityRefusalReason, agentNetIdentityRefused, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetIdentityRefusedChange, onAgentNetRemoved } from './agentNetRuntime.js';
+import { agentNetClientForRelay, agentNetIdentityRefusalReason, agentNetIdentityRefused, agentNetIdentityUnreadable, approveAgentNetMember, clearAgentNetLocalIdentityRefusal, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetIdentityRefusedChange, onAgentNetRemoved } from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
@@ -211,6 +217,12 @@ export function getState(): SelfHostedRelayState {
   const settings = readDeviceLinkSettings();
   const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
   const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
+  const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
+  const unreadableSharingVault = agentNetSharingVaultUnreadable();
+  const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
+    && (unreadableIdentity || unreadableSharingVault)
+    ? { identity: unreadableIdentity, sharingVault: unreadableSharingVault }
+    : null;
   return {
     agentNetEnabled: settings.agentNetEnabled === true,
     agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
@@ -221,9 +233,12 @@ export function getState(): SelfHostedRelayState {
           agentNetIdentityRefused: true,
           agentNetIdentityRefusedReason: refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
             ? 'reenrollment-approval' as const
-            : 'refused' as const,
+            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
+              ? 'identity-unreadable' as const
+              : 'refused' as const,
         }
       : {}),
+    ...(localCredentialsUnreadable ? { agentNetLocalCredentialsUnreadable: localCredentialsUnreadable } : {}),
     available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
     mode: relay ? 'self-hosted' : 'official',
     relay: relay && origin
@@ -1858,6 +1873,28 @@ async function askPeerAgentNet(deviceId: string, request: PeerAgentNetRequest): 
 
 async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> {
   switch (command.type) {
+    case 'reset-unreadable-agent-net-credentials': {
+      const assertOwner = captureOwner();
+      const blocked = requireReady();
+      if (blocked) return { state: getState(), error: blocked };
+      try {
+        const identityBackedUp = await backupUnreadableOfficialAgentNetIdentity();
+        assertOwner();
+        const vaultsBackedUp = backupUnreadableAgentNetSharingVaults();
+        assertOwner();
+        clearAgentNetLocalIdentityRefusal();
+        log.warn('backed up unreadable local Agent-Net credential files and restarting connection', {
+          identityBackedUp,
+          vaultsBackedUp,
+        });
+        restartDeviceLinkForRelayChange();
+        return { state: getState() };
+      } catch (error) {
+        if (error instanceof RelayOperationExpired) throw error;
+        log.warn('failed to back up unreadable local Agent-Net credential files', error);
+        return { state: getState(), error: 'BUSY' };
+      }
+    }
     case 'set-agent-net-encryption': {
       const assertOwner = captureOwner();
       const change = async () => {
@@ -1951,6 +1988,9 @@ export function registerSelfHostedRelayIpc(): void {
     });
   });
   onAgentNetIdentityRefusedChange(() => {
+    emitChanged();
+  });
+  onAgentNetSharingVaultUnreadableChange(() => {
     emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {

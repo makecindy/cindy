@@ -7968,7 +7968,26 @@
         "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "本機加密儲存的 Agent-Net 憑證無法解密。一般共享供應商仍可透過 Device Link 使用，加密通道與私密共享暫時不可用。",
+          "bannerMessageOnlyEncrypted": "本機加密儲存的 Agent-Net 憑證無法解密。目前已開啟僅限加密連線，重設本機憑證前連線與共享將維持暫停。",
+          "bannerAction": "備份並重設",
+          "bannerDismiss": "關閉提示",
+          "cardHint": "系統憑證庫無法解密本機的 Agent-Net 加密憑證檔案（常見於 Windows 憑證或系統金鑰變更後）。目前已退回 Device Link 以維持一般連線與共享供應商可用，可備份並重設本機憑證以恢復 Agent-Net。",
+          "cardHintOnlyEncrypted": "系統憑證庫無法解密本機的 Agent-Net 加密憑證檔案。由於已開啟僅限加密連線，在備份並重設本機憑證前連線與共享將維持暫停。",
+          "cardAction": "備份並重設本機憑證",
+          "dialogTitle": "備份並重設本機 Agent-Net 憑證",
+          "dialogIntro": "系統安全儲存無法解密這台電腦上已儲存的 Agent-Net 加密檔案。",
+          "dialogStepBackup": "無法讀取的加密檔案會先重新命名為 .bak 備份保留在本機，不會直接刪除。",
+          "dialogStepRegenerate": "Cindy 會重新產生本機 Agent-Net 憑證並自動重新連線。",
+          "dialogStepReshare": "先前透過私密加密通道加入的共享可能需要重新加入；一般共享供應商不受影響。",
+          "dialogOnlyEncryptedNote": "重設完成前將繼續維持僅限加密限制，不會降級至非加密通道。",
+          "confirmAction": "備份並重設本機憑證",
+          "resetting": "正在重設…",
+          "resetDone": "已備份無法讀取的本機憑證並開始重新連線",
+          "resetFailed": "無法重設本機 Agent-Net 憑證"
+        }
       },
       "sshAccess": {
         "title": "允許我的其他裝置透過 SSH 連線這台電腦",

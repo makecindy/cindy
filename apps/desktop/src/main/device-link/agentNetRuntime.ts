@@ -390,6 +390,7 @@ export function isAgentNetActive(): boolean {
 }
 let refusedSelection: string | null = null;
 let refusedReason: string | null = null;
+let unreadableIdentitySelection: string | null = null;
 const refusalListeners = new Set<() => void>();
 const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
 function notifyRefusalChanged(): void {
@@ -403,9 +404,30 @@ export function onAgentNetIdentityRefusedChange(listener: () => void): () => voi
 }
 export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRouteScope(); }
 export function agentNetIdentityRefusalReason(): string | null { return agentNetIdentityRefused() ? refusedReason : null; }
+export function agentNetIdentityUnreadable(): boolean {
+  return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRouteScope();
+}
+export function isAgentNetIdentityUnreadable(error: unknown): boolean {
+  return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_UNREADABLE';
+}
+function noteAgentNetIdentityUnreadable(): void {
+  const scope = agentNetRouteScope();
+  if (unreadableIdentitySelection === scope) return;
+  unreadableIdentitySelection = scope;
+  notifyRefusalChanged();
+}
+export function clearAgentNetLocalIdentityRefusal(): void {
+  const changed = refusedSelection !== null || refusedReason !== null || unreadableIdentitySelection !== null;
+  refusedSelection = null;
+  refusedReason = null;
+  unreadableIdentitySelection = null;
+  if (changed) notifyRefusalChanged();
+}
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : '';
-  return /^AGENT_NET_UPGRADE_(401|403)$/.test(message) || ['DEVICE_REVOKED', 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'].includes(String((error as { code?: unknown } | null)?.code));
+  return /^AGENT_NET_UPGRADE_(401|403)$/.test(message)
+    || isAgentNetIdentityUnreadable(error)
+    || ['DEVICE_REVOKED', 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'].includes(String((error as { code?: unknown } | null)?.code));
 }
 export function noteAgentNetIdentityRefused(reason: string): boolean {
   if (agentNetRequiresEncryption()) return false;
@@ -426,11 +448,12 @@ export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Pro
     return 'skipped';
   }
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
-  const wasRefused = refusedSelection !== null;
+  const wasChanged = refusedSelection !== null || unreadableIdentitySelection !== null;
   refusedSelection = null;
   refusedReason = null;
+  unreadableIdentitySelection = null;
   membership.reset();
-  if (wasRefused) notifyRefusalChanged();
+  if (wasChanged) notifyRefusalChanged();
   return 'rejoined';
 }
 export async function officialAgentNetRemoved(): Promise<boolean> {
@@ -490,6 +513,7 @@ export async function createAgentNetOrLegacySocket<T>(
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
     if (scope !== agentNetRouteScope() || isAppSessionBoundaryPending()) throw error;
+    if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) noteAgentNetIdentityUnreadable();
     if (!activeSelfHostedRelay() && agentNetRequiresEncryption()
       && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') {
       throw new DeviceLinkRegistrationRemovedError();
@@ -504,7 +528,14 @@ export async function createAgentNetOrLegacySocket<T>(
     if (!isAgentNetIdentityRefusal(error) || !noteAgentNetIdentityRefused(refusalReason)) throw error;
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
-  if (encrypted) { onTransport?.(true); return encrypted; }
+  if (encrypted) {
+    if (!activeSelfHostedRelay() && unreadableIdentitySelection !== null) {
+      unreadableIdentitySelection = null;
+      notifyRefusalChanged();
+    }
+    onTransport?.(true);
+    return encrypted;
+  }
   if (agentNetRequiresEncryption()) throw new Error('AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED');
   const socket = await legacy();
   onTransport?.(false);
@@ -928,7 +959,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   }); } catch (error) {
     approver.close();
     assertOwner();
-    if (!relay && isAgentNetIdentityRefusal(error)) await checkRemoval();
+    if (!relay && isAgentNetIdentityRefusal(error) && !isAgentNetIdentityUnreadable(error)) await checkRemoval();
     throw error;
   }
   socket.once('close', () => approver.close());

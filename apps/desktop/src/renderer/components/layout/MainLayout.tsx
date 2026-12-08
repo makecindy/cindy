@@ -72,6 +72,7 @@ import {
 } from '@/features/remote-desktop/TaskLiveScreenButtons';
 import { useTaskLiveScreens } from '@/features/remote-desktop/useTaskLiveScreens';
 import { installLiveScreenRelay } from '@/features/remote-desktop/liveScreenRelay';
+import { AgentNetCredentialsBanner } from '@/components/layout/AgentNetCredentialsBanner';
 import { CredentialStoreBanner } from '@/components/layout/CredentialStoreBanner';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIslandRemoteSessions';
@@ -2132,6 +2133,7 @@ export function MainLayout() {
                   }
                 >
                   <CredentialStoreBanner />
+                  <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div

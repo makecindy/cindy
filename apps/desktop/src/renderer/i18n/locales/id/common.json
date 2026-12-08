@@ -8015,7 +8015,26 @@
         "refusedNeedsApproval": "Identitas Agent-Net perangkat ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link. Coba gabung ulang di bawah, atau hapus perangkat ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
         "refusedRejoin": "Gabung ulang ke Agent-Net",
         "refusedRejoining": "Menggabung ulang…",
-        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini."
+        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini.",
+        "unreadableCredentials": {
+          "bannerMessage": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Penyedia bersama reguler tetap berjalan lewat Device Link, sedangkan fitur Agent-Net terenkripsi dijeda.",
+          "bannerMessageOnlyEncrypted": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Koneksi dan berbagi khusus terenkripsi tetap dijeda hingga kredensial lokal direset.",
+          "bannerAction": "Cadangkan & reset",
+          "bannerDismiss": "Tutup pemberitahuan",
+          "cardHint": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal (misalnya setelah perubahan kredensial Windows). Koneksi Device Link dan penyedia bersama reguler tetap berfungsi; cadangkan lalu reset kredensial lokal untuk memulihkan Agent-Net.",
+          "cardHintOnlyEncrypted": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal. Karena mode khusus terenkripsi aktif, koneksi dan berbagi tetap dijeda hingga kamu mencadangkan dan mereset kredensial lokal.",
+          "cardAction": "Cadangkan & reset kredensial lokal",
+          "dialogTitle": "Cadangkan & reset kredensial Agent-Net lokal",
+          "dialogIntro": "Penyimpanan aman sistem tidak dapat mendekripsi berkas Agent-Net terenkripsi lokal di komputer ini.",
+          "dialogStepBackup": "Berkas terenkripsi yang tidak terbaca diganti nama menjadi cadangan .bak di komputer ini dan tidak dihapus.",
+          "dialogStepRegenerate": "Cindy membuat kredensial Agent-Net lokal baru dan menyambungkan ulang perangkat ini secara otomatis.",
+          "dialogStepReshare": "Berbagi terenkripsi privat yang sebelumnya diikuti mungkin perlu diikuti ulang; penyedia bersama reguler tetap berfungsi.",
+          "dialogOnlyEncryptedNote": "Mode khusus terenkripsi tetap diberlakukan hingga kredensial lokal direset.",
+          "confirmAction": "Cadangkan & reset kredensial",
+          "resetting": "Mereset…",
+          "resetDone": "Kredensial yang tidak terbaca dicadangkan dan penyambungan ulang dimulai",
+          "resetFailed": "Tidak dapat mereset kredensial Agent-Net lokal"
+        }
       },
       "sshAccess": {
         "title": "Izinkan perangkat lain terhubung ke komputer ini lewat SSH",

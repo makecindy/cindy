@@ -120,8 +120,18 @@ function scopedApi(route: AgentNetSharingRoute): ProviderShareApi {
     catch (error) { rethrowProviderShareError(error); }
   } });
 }
+function isSharingVaultUnreadable(error: unknown): boolean {
+  return error instanceof Error
+    && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE'
+      || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+}
 function aliasApi(category: 'members' | 'requests' | 'invitations', id: string) {
-  const route = agentNetSharingAlias('provider-share', category, id);
+  let route: AgentNetSharingRoute | null = null;
+  try {
+    route = agentNetSharingAlias('provider-share', category, id);
+  } catch (error) {
+    if (!agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) throw error;
+  }
   return { route, api: route ? scopedApi(route) : legacyProviderShareApi };
 }
 function addAlias(route: AgentNetSharingRoute, category: 'members' | 'requests' | 'invitations', id: string): void {
@@ -219,7 +229,9 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
 };
 
 export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
-  return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
+  if (!agentNetOnlyEncryptedByUser()) return false;
+  try { return !agentNetSharingRoute('provider-share', shareId); }
+  catch { return true; }
 }
 
 export function isLegacyProviderShareAvailabilityAllowed(): boolean {
@@ -478,7 +490,12 @@ export function providerShareLinkApp(): SharedTaskInvitationApp {
 }
 
 export function providerShareLinkFor(invitation: string): string {
-  const route = agentNetSharingAlias('provider-share', 'invitations', sha256Hex(invitation));
+  let route: AgentNetSharingRoute | null = null;
+  try {
+    route = agentNetSharingAlias('provider-share', 'invitations', sha256Hex(invitation));
+  } catch (error) {
+    if (!agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) throw error;
+  }
   if (route) return agentNetSharingInvitation('provider-share', route.resourceId, invitation, providerShareLinkApp())!;
   return buildProviderShareLink(invitation, getClientEndpoint('deviceLinkApiBaseUrl'), providerShareLinkApp());
 }
