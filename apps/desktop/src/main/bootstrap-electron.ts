@@ -1398,7 +1398,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
-import { registerBillingIpc } from './billing/index.js';
+import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
   noteModelAccessAgentBinariesReady,
@@ -1745,6 +1745,15 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'billing:open-subscription-portal') {
+        return openHostBillingPortal({
+          request: () => ipcProxy.invoke(entry, args, document),
+          readOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+            ? null : projectWindowOwnerStamp(),
+          admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
+          signal: document.signal, openExternal: url => shell.openExternal(url),
+        });
+      }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
         const result = await ipcProxy.invoke(entry, args, document);
