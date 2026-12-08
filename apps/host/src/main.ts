@@ -239,6 +239,7 @@ import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
@@ -746,11 +747,18 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
   await monitor.scanNow();
 }
 
+type HostAccountRead = AccountUser & { readonly authEpoch: number; readonly sequence: number };
+
 async function resolveAccountUser(
   expectedOwner: string | null = runtime.owner,
-  expectedRefreshEpoch?: number,
-): Promise<AccountUser | null> {
-  const isStaleEpoch = () => expectedRefreshEpoch !== undefined && (authClosed || expectedRefreshEpoch !== authRefreshEpoch);
+  epoch = authRefreshEpoch,
+): Promise<HostAccountRead | null> {
+  const isStaleEpoch = () => authClosed || epoch !== authRefreshEpoch;
+  let sequence = 0;
+  const onProfileDispatch = () => {
+    if (isStaleEpoch()) throw new Error('Active account changed before reading its profile');
+    sequence = hostProfile.dispatchProjection();
+  };
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoints = readAuthEndpoints(realm);
   const store = await createCredentialStore({
@@ -764,7 +772,7 @@ async function resolveAccountUser(
     region: realm,
     deviceId: verifiedDeviceId,
     clientType: 'desktop',
-    fetch: (input, init) => hostAuthFetch(input, init),
+    fetch: (input, init) => hostAuthFetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
   });
   const { sessionToken } = await refreshHostSession({
     store,
@@ -793,7 +801,24 @@ async function resolveAccountUser(
   }
   currentDeviceId = verifiedDeviceId;
   remoteIdentityReady = canRegisterHostDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(machineIdSync, '', resolveHostDataDir()));
-  return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken) };
+  return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken),
+    authEpoch: epoch, sequence };
+}
+
+function adoptAuthenticatedAccount(
+  user: AccountUser, sequence: number, realm: typeof account.realm, source: 'auth' | 'session',
+): boolean {
+  return hostProfile.adoptProjection(user, sequence, profile => {
+    const previous = accountUser;
+    const shown = profile ?? (previous?.id === user.id ? previous : user);
+    accountUser = { ...user, name: shown.name, avatar: shown.avatar };
+    account = { authenticated: true, realm };
+  }, source);
+}
+
+function adoptAccountRead({ authEpoch: epoch, sequence, ...user }: HostAccountRead, realm: typeof account.realm): boolean {
+  if (authClosed || epoch !== authRefreshEpoch) return false;
+  return adoptAuthenticatedAccount(user, sequence, realm, 'auth');
 }
 
 let accountUser: AccountUser | null = null;
@@ -978,9 +1003,9 @@ async function performAuthRefresh(): Promise<boolean> {
     const user = await resolveAccountUser(runtime.owner, epoch);
     if (authClosed || epoch !== authRefreshEpoch) return false;
     if (user) {
-      accountUser = user;
-      account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
-      eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+      if (adoptAccountRead(user, account.realm ?? resolveHostRegion())) {
+        eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+      }
       scheduleAuthRefresh(epoch);
       void syncHostRemoteDaemonEdgeConfig();
       return true;
@@ -1196,9 +1221,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (!state.authenticated) throw new HostSignInRequiredError();
     if (state.authenticated) {
       const user = await resolveAccountUser(ownerId);
-      if (!user) throw new Error('Unable to verify the signed-in Host account');
-      accountUser = user;
-      account = { authenticated: true, realm: state.realm };
+      if (!user || !adoptAccountRead(user, state.realm)) {
+        throw new Error('Unable to verify the signed-in Host account');
+      }
     }
   }
 
@@ -2866,7 +2891,23 @@ const hostProviderSettings = {
   },
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
-const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user };
+const hostProfile = createHostProfile({
+  ...taskWriteAdmission,
+  account() {
+    if (!account.authenticated || !accountUser || !currentSessionToken || authClosed || shuttingDown) return null;
+    const endpoints = readAuthEndpoints(account.realm === 'cn' ? 'cn' : account.realm === 'global' ? 'global' : resolveHostRegion());
+    return { authEpoch: authRefreshEpoch, id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
+      token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
+  },
+  fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+  applyProfile({ id, name, avatar }) {
+    if (!accountUser || accountUser.id !== id) return;
+    accountUser = { ...accountUser, name, avatar };
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+  },
+  invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },
+});
+const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: hostProfile.readAccount };
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const companionCloudReads = createHostCompanionCloudReadPort({
   runtime: () => companionAssembly?.cloudReads() ?? null,
@@ -2887,6 +2928,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
+  profile: hostProfile,
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -4149,8 +4191,8 @@ const accountSwitcher = createHostAccountSwitcher({
     currentSessionToken = pair.accessToken;
     currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
     remoteIdentityReady = true;
-    accountUser = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
-    account = { authenticated: true, realm };
+    const user = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
+    adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await ensureRuntime(ownerId);
     startDeviceLink();
     void maybeAttachHostRemoteDaemon();
@@ -5283,9 +5325,8 @@ server.listen(PORT, '127.0.0.1', () => {
       throw new HostProfileInUseError(runtime.detail);
     }
     owner = resolved.ownerId;
-    if (resolved.mode === 'session') {
-      accountUser = resolved.user;
-      account = { authenticated: true, realm: resolved.realm };
+    if (resolved.mode === 'session' && !adoptAccountRead(resolved.user, resolved.realm)) {
+      throw new Error('Unable to adopt the signed-in Host account');
     }
     await ensureRuntime(owner);
     startDeviceLink();

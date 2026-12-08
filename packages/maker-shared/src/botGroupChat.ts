@@ -1296,6 +1296,17 @@ export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatL
   return match ? (match[1] as ChatLaneGuestPolicy) : null;
 }
 
+export function effectiveBotLanePermissionMode<T extends string | undefined>(
+  baseMode: T,
+  role: string,
+  routeKey: string | null | undefined,
+): T | 'ask' | 'auto' {
+  const policy = role === 'group' ? groupLaneGuestPolicy(routeKey) : null;
+  if (policy === 'ro') return 'ask';
+  if (policy === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+  return baseMode;
+}
+
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
 }
