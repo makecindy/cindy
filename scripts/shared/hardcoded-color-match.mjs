@@ -164,6 +164,10 @@ function markdownLinksInText(source, start, end) {
   return ranges;
 }
 
+function appendRanges(target, ranges) {
+  for (const range of ranges) target.push(range);
+}
+
 /** Skip a JavaScript RegExp literal, including escaped slashes and character classes. */
 function skipRegexLiteral(source, start) {
   let inCharacterClass = false;
@@ -215,9 +219,10 @@ function markdownLinkLabels(source) {
   // the lexical loop below and JSX text by the markup branch.
   const rawText = !/[;={}]/.test(source)
     && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source);
-  if (rawText) ranges.push(...markdownLinksInText(source, 0, source.length));
+  if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
+  let noMoreOpeningTagEnds = false;
 
   const setToken = (kind, text) => {
     previousToken = { kind, text };
@@ -239,18 +244,33 @@ function markdownLinkLabels(source) {
         setToken('value');
         continue;
       }
-      const openingTagEnd = skipJsxOpeningTag(source, i);
+      const openingTagEnd = noMoreOpeningTagEnds ? -1 : skipJsxOpeningTag(source, i);
       if (openingTagEnd >= 0) {
+        // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
+        // the parenthesized call immediately after `>` proves it is a type
+        // argument list. Keep scanning as JavaScript so strings stay isolated.
+        const looksLikeGenericCall = previousToken?.kind === 'value'
+          && /^\s*\(/.test(source.slice(openingTagEnd));
+        if (looksLikeGenericCall) {
+          i++;
+          setToken('operator');
+          continue;
+        }
         const selfClosing = source[openingTagEnd - 2] === '/';
         i = openingTagEnd;
         if (!selfClosing) {
           let textEnd = source.indexOf('<', i);
           if (textEnd < 0) textEnd = source.length;
-          ranges.push(...markdownLinksInText(source, i, textEnd));
+          appendRanges(ranges, markdownLinksInText(source, i, textEnd));
           i = textEnd;
         }
         setToken('value');
         continue;
+      }
+      // A failed opening-tag probe has scanned the suffix through EOF without
+      // finding a valid terminator, so no later candidate can complete either.
+      if (!noMoreOpeningTagEnds && /[A-Za-z_$]/.test(source[i + 1] ?? '')) {
+        noMoreOpeningTagEnds = true;
       }
     }
 
@@ -290,7 +310,7 @@ function markdownLinkLabels(source) {
       // literal as a Markdown label could exempt style code such as "{ color:
       // '#fff' }". Fail closed for label exemptions in that template.
       const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
-      if (!interpolatedTemplate) ranges.push(...markdownLinksInText(source, contentStart, contentEnd));
+      if (!interpolatedTemplate) appendRanges(ranges, markdownLinksInText(source, contentStart, contentEnd));
 
       // A template's interpolation code is deliberately not scanned as a link
       // label, but the entire literal is one expression token for slash parsing.

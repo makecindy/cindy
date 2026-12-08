@@ -156,6 +156,20 @@ test('JSX text apostrophes do not let unrelated strings exempt a real HEX color'
 });
 
 // Test value
+// - Production entry: a TypeScript generic call must not make later source text look like JSX copy.
+// - Bug basis: `Array.of<string>(...)` was treated as an opening JSX element and joined separate strings.
+// - Existing gap: no generic call before independently bracketed strings and an executable color.
+// - Minimal input: generic call, then color literal, then Markdown suffix.
+// - Tier: unit; asserts matcher and added-line inspector.
+test('TypeScript generic calls do not let separate strings exempt a real HEX color', () => {
+  const source = `const values = Array.of<string>('['); const style = { color: '#fff' }; const suffix = '](help.md)';`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const findings = inspect(`${renderer}components/Example.tsx`, source).filter(f => f.rule === 'bare-color');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].disposition, 'block');
+});
+
+// Test value
 // - Production entry and observable result: a PR number in a valid Markdown label after prose stays excluded.
 // - Bug basis: PR #8543 review; the computed-call heuristic rejected the label because prose preceded "[".
 // - Existing coverage gap: Markdown labels were tested at the start of literals, not adjacent to ordinary copy.
@@ -256,6 +270,16 @@ test('large generated lines are scanned without quadratic prefix copies (#8369)'
   assert.deepEqual(findBareColors(brackets), []);
   const bracketElapsed = performance.now() - bracketStartedAt;
   assert.ok(bracketElapsed < 2_000, `unmatched brackets took ${Math.round(bracketElapsed)}ms`);
+});
+
+test('failed JSX tag probes and many Markdown links stay linear and do not overflow', () => {
+  const comparisons = 'a<b;'.repeat(10_000);
+  const comparisonStarted = performance.now();
+  assert.deepEqual(findBareColors(comparisons), []);
+  assert.ok(performance.now() - comparisonStarted < 2_000, 'failed tag probes rescanned the source suffix');
+
+  const linkedSource = `const label = "${'[x](u)'.repeat(150_000)}";`;
+  assert.doesNotThrow(() => assert.deepEqual(findBareColors(linkedSource), []));
 });
 
 test('nested fallback and mixed expressions report each literal at its real location', () => {
