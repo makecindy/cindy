@@ -3905,6 +3905,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 同机换项目时不传(store 保持原值):那些目录在这台机器上仍然有效。
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
       });
+      // 切项目即作废上一项目的插件引擎 / 模型组 / 插件模型 / 非钉选来源:
+      // 这些互斥选择属于旧目标上下文,留着会让 activePluginEngine / activeModelGroup /
+      // handleSend 继续走旧路径,遮住本次恢复或用户的新选择。无论是否有恢复值都清。
+      if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+      }
       if (engineRestore) {
         suppressRemoteFollowRef.current = true;
         // 来源与模型成对恢复:目录能证明历史来源不提供该模型时才归 null(跟随默认路由),
@@ -3919,21 +3925,24 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           dbToMakerAgentKind(engineRestore.vendor),
         );
         const sshCodexTarget = req.remoteHostId != null && engineRestore.vendor === 'codex';
-        if (localAlternate) {
-          // 临时替代模式:恢复只落本次 overlay,保持「不改保存默认」语义;
+        // localAlternate overlay 仅对本机目标生效(组件判定要求 !remoteHostId && !deviceLinkDeviceId)。
+        // 切到 SSH / device-link 时 overlay 会在下一次渲染被丢弃,恢复值必须走 savedDraft 路径,
+        // 同时清掉 overlay 避免 pill 仍显示旧替代模型。
+        const targetIsLocal = req.remoteHostId == null && req.deviceId == null;
+        if (localAlternate && targetIsLocal) {
+          // 临时替代模式 + 本机目标:恢复只落本次 overlay,保持「不改保存默认」语义;
           // 写 savedDraft/预设会让用户看不到的默认被项目历史永久改写,而 pill 仍用替代模型。
+          // 清掉旧 modelGroup 路由,否则 applyAlternateDraftModel 仍把旧路由投射为 draft.modelGroup,
+          // 发送时 chosenModelGroupAtSend 会覆盖本次恢复的引擎/模型。
           setAlternateModel({
             ...localAlternate,
             vendor: engineRestore.vendor,
             prefs: { model: engineRestore.model, providerId: restoredSource, effort: engineRestore.effort },
             fast: engineRestore.fastMode,
+            modelGroup: null,
           });
         } else {
-          // 内置恢复与普通模型选择同口径:清插件模型/模型组/插件引擎的互斥残留,
-          // 否则 activePluginEngine / handleSend 仍走旧项目的插件引擎,遮住这次恢复。
-          if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
-            patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
-          }
+          if (localAlternate) setAlternateModel(null);
           if (sshCodexTarget) {
             // SSH Codex 的显示/提交读 useSshCodexDraftSelection;ChatInput 也禁止 SSH Codex
             // 读写本机预设。这里只切引擎,模型/档位/Fast 留给主机专用 seeding,不污染控制端。

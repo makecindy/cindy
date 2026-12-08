@@ -366,6 +366,18 @@ describe('#14669 互斥清理 / SSH 不污染控制端 / 切换后 Agent 归属'
     expect(draft.vendor).toBe('pi');
   });
 
+  it('Codex P2: 五元组全同时仍清掉插件引擎残留（projectEngineRestorePatch 返回 null 的分支）', () => {
+    // 当前草稿使用插件引擎，但内置五元组恰好等于目标历史 → projectEngineRestorePatch 返回 null
+    patchDraft({ vendor: 'pi', pluginEngine: { providerId: 'acp-x', modelId: 'm' } });
+    patchVendorPrefs('pi', { model: 'gpt-6.1-sol', effort: 'high', providerId: null });
+    setEffortForModel('gpt-6.1-sol', 'high');
+    setFastModeForModel('gpt-6.1-sol', 'ultrafast');
+    run([historyRow()], TO_SSH);
+    const draft = getDraft();
+    // 即使没有恢复值（五元组全同），插件引擎残留也必须清掉
+    expect(draft.pluginEngine).toBeNull();
+  });
+
   it('SSH Codex 恢复只切引擎+播种主机状态,不写控制端模型预设与 lastByVendor 模型', () => {
     patchDraft({ vendor: 'codex' });
     patchVendorPrefs('codex', { model: 'local-codex-model', effort: 'low' });
@@ -413,6 +425,46 @@ describe('#14669 临时替代模型与手动改选不得被历史恢复覆盖', 
     expect(next.vendor).toBe('pi');
     expect(next.prefs.model).toBe('gpt-6.1-sol');
     expect(JSON.stringify(getDraft().lastByVendor)).toBe(savedBefore);
+  });
+
+  it('Codex P2: 切到 SSH 目标时 localAlternate 被清掉，恢复走 savedDraft 路径（overlay 对 SSH 无效）', () => {
+    const alternate = {
+      ownerGeneration: 1, pageKey: 'page', vendor: 'cc' as const,
+      prefs: { model: 'alt-model', providerId: null, effort: 'low' as const },
+      fast: false, favoriteUid: null,
+    };
+    const setAlternateModel = vi.fn();
+    run(
+      [historyRow()],
+      TO_SSH,
+      [], [], [],
+      { localAlternate: alternate, setAlternateModel },
+    );
+    // overlay 应被清掉（SSH 目标下 overlay 会在下次渲染被丢弃）
+    expect(setAlternateModel).toHaveBeenCalledWith(null);
+    // 恢复值必须进入 savedDraft，否则引擎/模型丢失
+    const draft = getDraft();
+    expect(draft.vendor).toBe('pi');
+    expect(draft.lastByVendor.pi.model).toBe('gpt-6.1-sol');
+  });
+
+  it('Codex P2: localAlternate overlay 恢复时清掉旧 modelGroup，不遮住本次恢复的引擎', () => {
+    const alternate = {
+      ownerGeneration: 1, pageKey: 'page', vendor: 'cc' as const,
+      prefs: { model: 'alt-model', providerId: null, effort: 'low' as const },
+      fast: false, favoriteUid: null,
+      modelGroup: { kind: 'merged' as const, groupId: 'old-group' } as unknown,
+    };
+    const setAlternateModel = vi.fn();
+    run(
+      [historyRow({ workingDir: '/Users/me/proj', remoteHostId: null, deviceLinkDeviceId: null, agentDeviceId: null })],
+      { deviceId: null, deviceName: null, workingDir: '/Users/me/proj' },
+      [], [], [],
+      { localAlternate: alternate, setAlternateModel },
+    );
+    expect(setAlternateModel).toHaveBeenCalledTimes(1);
+    const next = setAlternateModel.mock.calls[0][0] as { modelGroup: unknown };
+    expect(next.modelGroup).toBeNull();
   });
 
   it('手动改选 SSH 模型后，待播种的历史恢复失效（目录就绪不再回放旧组合）', () => {
