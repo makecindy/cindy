@@ -4,7 +4,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
-import { useLayoutEffect } from 'react';
+import { use, useLayoutEffect } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -45,10 +45,18 @@ import type {
 import { BOT_GROUP_MESSAGE_MAX_CHARS } from '../../../../shared/botGroupChat';
 
 vi.mock('@/components/chat/FileLightbox', () => ({
-  FileLightbox: ({ filePath }: { filePath: string }) => <div data-testid="group-pdf-preview" data-path={filePath} />,
+  FileLightbox: ({ filePath }: { filePath: string }) => (
+    <GroupPdfPreview filePath={filePath} ready={mocks.pendingPdfPreview} />
+  ),
 }));
 
+function GroupPdfPreview({ filePath, ready }: { filePath: string; ready: Promise<void> | null }) {
+  if (ready) use(ready);
+  return <div data-testid="group-pdf-preview" data-path={filePath} />;
+}
+
 const mocks = vi.hoisted(() => ({
+  pendingPdfPreview: null as Promise<void> | null,
   voiceBusy: false,
   stopVoice: vi.fn(async () => {}),
   t: (key: string, options?: Record<string, unknown>) =>
@@ -1575,6 +1583,42 @@ describe('BotGroupChatView', () => {
     within(panel).getByRole('textbox').focus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('lets a keyboard-opened PDF loading preview close before the group thread', async () => {
+    await import('@/components/chat/TextLightbox');
+    const pending = Promise.withResolvers<void>();
+    mocks.pendingPdfPreview = pending.promise;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({
+      attachments: [{
+        id: 'pdf', name: 'report.pdf', category: 'pdf', mimeType: 'application/pdf',
+        size: 10, url: null, path: '/tmp/report.pdf',
+      }],
+    })] }) });
+    const user = userEvent.setup();
+    try {
+      renderView();
+      await user.click(await screen.findByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+      const panel = screen.getByRole('complementary');
+      const chip = within(screen.getByRole('main')).getByRole('button', { name: 'report.pdf' });
+      act(() => chip.focus());
+      await user.keyboard('{Enter}');
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const preview = document.querySelector('[data-preview-scrim]');
+      expect(preview).not.toBeNull();
+      expect(screen.queryByTestId('group-pdf-preview')).toBeNull();
+      expect(document.activeElement).toBe(chip);
+
+      await user.keyboard('{Escape}');
+      expect(preview?.isConnected).toBe(false);
+      expect(screen.getByRole('complementary')).toBe(panel);
+
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('complementary')).toBeNull();
+    } finally {
+      mocks.pendingPdfPreview = null;
+      await act(async () => pending.resolve());
+    }
   });
 
   it('lets the actual Mermaid preview consume Escape before the thread and preserves its draft', async () => {
