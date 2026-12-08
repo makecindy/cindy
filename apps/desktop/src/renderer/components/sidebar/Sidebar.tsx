@@ -145,12 +145,12 @@ export function Sidebar({
         style={{ width: contentWidth, maxWidth }}
       >
         <div
-          className="flex h-[46px] w-full shrink-0 items-center"
+          className="flex w-full shrink-0 flex-wrap items-center"
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
           <div
             aria-hidden
-            className="h-full shrink-0"
+            className="h-[46px] shrink-0"
             style={
               {
                 width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
@@ -161,7 +161,7 @@ export function Sidebar({
           />
           {shouldMountFeatureContent && ownsTopNavScrollableRows && !isRail && (
             <div
-              className="ml-auto flex h-full shrink-0 items-center pr-2"
+              className="ml-auto flex min-h-8 shrink-0 items-center pr-2"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             >
               <TaskListModeToggle hasUnread={inboxUnread} />
