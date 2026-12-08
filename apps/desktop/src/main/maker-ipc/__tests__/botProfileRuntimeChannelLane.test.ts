@@ -35,20 +35,43 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it.each(['pi', 'codex'] as const)('scopes teammate group posting guidance to private chats on %s', async agentKind => {
+    for (const [role, routeKey, privateChat] of [
+      ['canonical', null, true],
+      ['thread', 'thread:t1', true],
+      ['group', 'group:g1:access:owner:1', false],
+      ['group', 'group:g1:access:chat:1', false],
+      ['routine', null, false],
+    ] as const) {
+      seed(role, routeKey);
+      const opts: MakerSessionCreateOpts = { id: 'lane', agentKind, workingDir: '/bots/bot/workspace', model: 'm' };
+      await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+      const text = prompt(opts);
+      expect(text).toContain('我是小满');
+      expect(text, role).not.toContain('cannot post to a Cindy group');
+      expect(text, role).not.toContain('text the user can paste');
+      for (const parameter of ['as_teammate=true', 'mention_actor_ids', 'group_id', 'reply_group_thread', 'target_message_id']) {
+        expect(text.includes(parameter), role).toBe(privateChat);
+      }
+    }
+  });
+
   it.each([
     ['canonical', null, true],
     ['thread', 'thread:t1', true],
-    ['group', 'group:g1', false],
+    ['group', 'group:g1:access:owner:1', false],
+    ['group', 'group:g1:access:chat:1', false],
     ['routine', null, false],
-  ] as const)('scopes group forwarding guidance for %s', async (role, routeKey, privateChat) => {
+  ] as const)('scopes the missing-helper fallback to private chats (%s, %s)', async (role, routeKey, privateChat) => {
     seed(role, routeKey);
-    const opts = { id: 'lane', agentKind: 'codex', workingDir: '/bots/bot/workspace', model: 'm' } as MakerSessionCreateOpts;
-    await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+    const opts: MakerSessionCreateOpts = {
+      id: 'lane', agentKind: 'codex', workingDir: '/workspace', model: 'm', remoteHostId: 'ssh',
+    };
+    await hydrateBotProfileRuntime(opts, { listToolsets: async () => [] }, { persistSnapshot: false });
     const text = prompt(opts);
-    expect(text).toContain('我是小满');
-    expect(text.includes('cannot post to a Cindy group or @mention')).toBe(privateChat);
+    expect(text).not.toContain('as_teammate=true');
     expect(text.includes('nothing was sent')).toBe(privateChat);
-    expect(text.includes('paste in the target group')).toBe(privateChat);
+    expect(text.includes('text the user can paste in the target group')).toBe(privateChat);
   });
 
   it.each([

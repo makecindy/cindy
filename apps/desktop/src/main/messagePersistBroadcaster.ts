@@ -21,6 +21,7 @@ import type {
   PendingSamplingSettlement,
 } from './assistantSamplingSettlement.js';
 
+import { readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import { desc, eq } from 'drizzle-orm';
 
 import type {
@@ -873,6 +874,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const knownToolUseIdsBySession = new Map<string, Set<string>>();
   const toolUseCreatedAtBySession = new Map<string, Map<string, number>>();
+  const settledAcpPlanKeysBySession = new Map<string, Set<string>>();
   const codexPlanRowByTurnToolUseId = new Map<
     string,
     Map<string, { persistId: string; input: unknown }>
@@ -1371,6 +1373,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const toolName = typeof data.toolName === 'string' ? data.toolName : '';
     const isSnapshot = data.runtimeActivity === 'snapshot';
+    const acpPlan = acpTool && isSnapshot && toolName === 'update_plan' && toolUseId.startsWith('plan:');
+    if (acpPlan && settledAcpPlanKeysBySession.get(sessionId)?.has(toolUseId)) return undefined;
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
     const content = {
@@ -1400,7 +1404,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return persistId;
     }
 
-    if (scope === 'turn' && getSessionDbAgentKind(sessionId) === 'codex') {
+    if (scope === 'turn' && (acpPlan || getSessionDbAgentKind(sessionId) === 'codex')) {
       const planUpdate = parseCodexPlanUpdate(data);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
       const turnStartedAt =
@@ -1468,9 +1472,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
     const existingPersistId =
-      !acpTool && isUpdatableToolUse(toolName) && toolUseId
-        ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
-        : undefined;
+      acpPlan
+        ? codexPlanRowByTurnToolUseId.get(sessionId)?.get(toolUseId)?.persistId
+        : !acpTool && isUpdatableToolUse(toolName) && toolUseId
+          ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
+          : undefined;
     if (existingPersistId) {
       const content = { toolUseId, toolName, input: persistedInput };
       enqueueWrite(`tool_use_update:${sessionId}:${existingPersistId}`, () =>
@@ -1500,7 +1506,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if ((acpTool || isUpdatableToolUse(toolName)) && toolUseId) {
       rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
     }
-    rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
+    if (!acpTool || acpPlan) rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
     notePersistedMessage(sessionId, 'tool_use', persistId);
     return persistId;
   }
@@ -1521,6 +1527,28 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const turnId = typeof data?.raw?.id === 'string' ? data.raw.id : null;
     if (!turnId) return false;
 
+    return persistPlanTerminalRow(sessionId, turnId, isSuccessfulCodexDoneEventData(data), data?.plan);
+  }
+
+  function persistAcpPlanTerminal(sessionId: string, event: Parameters<typeof readAcpPlanTerminal>[0]): boolean {
+    const terminal = readAcpPlanTerminal(event);
+    if (!terminal) return false;
+    const key = `plan:${terminal.turnId}`;
+    const rows = codexPlanRowByTurnToolUseId.get(sessionId);
+    if (!rows?.has(key)) return false;
+    const completed = terminal.status === 'completed';
+    enqueueWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
+      writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
+    );
+    const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
+    const settledKeys = settledAcpPlanKeysBySession.get(sessionId) ?? new Set<string>();
+    settledKeys.add(key);
+    settledAcpPlanKeysBySession.set(sessionId, settledKeys);
+    rows.delete(key);
+    return persisted;
+  }
+
+  function persistPlanTerminalRow(sessionId: string, turnId: string, isSuccessfulTerminal: boolean, snapshot?: unknown): boolean {
     const toolUseId = `plan:${turnId}`;
     const planRowMap = codexPlanRowByTurnToolUseId.get(sessionId);
     const planRow = planRowMap?.get(toolUseId);
@@ -1537,8 +1565,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         : null;
     if (!input || !Array.isArray(input.plan)) return false;
 
-    const isSuccessfulTerminal = isSuccessfulCodexDoneEventData(data);
-    const nextPlan = Array.isArray(data?.plan) ? data.plan : input.plan;
+    const nextPlan = Array.isArray(snapshot) ? snapshot : input.plan;
     const terminalPlanAtMs = Date.now();
     const nextInput = { ...input, plan: nextPlan };
     if (info) infoMap?.set(toolUseId, { ...info, input: nextInput });
@@ -3076,6 +3103,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function clearCodexPlanRowsForSession(sessionId: string): void {
+    settledAcpPlanKeysBySession.delete(sessionId);
     codexPlanRowByTurnToolUseId.delete(sessionId);
   }
 
@@ -3148,6 +3176,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onAgentTaskUpdateEvent,
     preserveTurnPersistStateForBackground,
     onToolUseEvent,
+    persistAcpPlanTerminal,
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
     prepareSyntheticToolEventForBroadcast,
