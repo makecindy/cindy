@@ -10,11 +10,14 @@ import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { WEB_SHIM_DEFINE } from '../src/web-client-build.mjs';
 import { chromium } from 'playwright-core';
+import { tsImport } from 'tsx/esm/api';
 import { clientMigrationContract } from '../src/client-migration-contract.mjs';
 import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -174,13 +177,13 @@ try {
   await fs.cp(path.join(desktop, 'resources', 'system-skills'), path.join(resources, 'system-skills'), { recursive: true, dereference: true });
   await stageHostBuiltinGhostSeeds(desktop, resources);
   await fs.mkdir(path.join(resources, 'config'));
-  for (const file of ['endpoint.json', 'endpoint.global.json']) {
-    const source = devEndpoints && file === 'endpoint.json' ? 'endpoint.dev.json' : file;
-    const manifest = path.join(repo, 'config', source);
-    if (source === 'endpoint.dev.json') {
+  for (const input of HOST_PACKAGE_ENDPOINTS) {
+    const file = path.posix.basename(input);
+    const useDevEndpoint = devEndpoints && file === 'endpoint.json';
+    const manifest = path.join(repo, useDevEndpoint ? 'config/endpoint.dev.json' : input);
+    if (useDevEndpoint) {
       const dev = await readJson(manifest);
-      const production = await Promise.all(['endpoint.json', 'endpoint.global.json']
-        .map(name => readJson(path.join(repo, 'config', name))));
+      const production = await Promise.all(HOST_PACKAGE_ENDPOINTS.map(name => readJson(path.join(repo, name))));
       validateDevelopmentEndpoints(dev, production);
     }
     await fs.copyFile(manifest, path.join(resources, 'config', file));
@@ -228,7 +231,7 @@ try {
       __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
     } };
-  await build({ ...common, entryPoints: ['apps/host/src/main.ts'], outfile: path.join(bin, 'host.mjs'), format: 'esm',
+  await build({ ...common, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
   const hostLocalesOut = path.join(bin, 'i18n-locales');
@@ -253,7 +256,7 @@ try {
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" } });
   await fs.mkdir(path.join(resources, 'agent-net'), { recursive: true });
   await fs.copyFile(path.join(repo, 'packages/agent-net-core/dist/core.wasm'), path.join(resources, 'agent-net', 'core.wasm'));
-  await build({ absWorkingDir: repo, entryPoints: ['apps/web/shim.js'], outfile: path.join(resources, 'web/shim.js'),
+  await build({ absWorkingDir: repo, entryPoints: [HOST_PACKAGE_SHIM], outfile: path.join(resources, 'web/shim.js'),
     bundle: true, platform: 'browser', format: 'iife', target: 'es2022', nodePaths: [path.join(host, 'node_modules')], define: WEB_SHIM_DEFINE });
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',

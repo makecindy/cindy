@@ -68,7 +68,7 @@ import type {
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 
 import { gitReviewApiFor, isReviewRemoteOversizeError } from '@/lib/gitReviewTransport';
-import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
@@ -1014,6 +1014,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         pushAfterSync: true,
       });
       const existing = getDraft(draftKey);
+      clearComposerVoiceDictation(draftKey);
       saveDraft(draftKey, {
         ...existing,
         text: plainTextToTiptapDoc(prompt),

@@ -34,6 +34,8 @@ function deferred<T>() {
 it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: async id => id === 'child'
+      ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
       model: 'saved', effort: 'high', permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
@@ -57,7 +59,7 @@ it('reads the current live ACP task and a persisted child through get_session_ru
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
       turn_generation: 3, generation: 4, fallback_enabled: true, baseline: { model: 'saved' },
       effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
-    expect(await query('child')).toMatchObject({ ok: true, phase: 'completed', source: 'persisted',
+    expect(await query('child')).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
       turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
@@ -65,9 +67,35 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
+it.each(['codex', 'acp'] as const)('reads the %s queue head after slow activity resolution', async kind => {
+  const { deps, service } = setup();
+  const waiting = deferred<void>();
+  const release = deferred<void>();
+  const activity = await deps.getSessionActivitySnapshot();
+  const readActivity = async () => { waiting.resolve(); await release.promise; return activity; };
+  let blocked = true;
+  const readQueueBlock = async () => blocked
+    ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } as const : undefined;
+  deps.getSessionActivitySnapshot.mockImplementation(readActivity);
+  Object.assign(deps, { readQueueBlock });
+  const read = createLocalSessionRuntimeReader({
+    readAcpTask: async () => kind === 'acp' ? { model: 'test', permissionMode: 'ask' } : null,
+    readActivity, readQueueBlock, live: () => undefined, readControl: async () => ({ runtimeGeneration: 0, fallbackEnabled: false }),
+    ownerGuard: () => () => true, readOther: service.getSessionRuntime,
+  });
+  const pending = read({ targetSessionId: 'target' });
+  await waiting.promise;
+  blocked = false;
+  release.resolve();
+  const result = await pending;
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.runtime.queueBlock).toBeUndefined();
+});
+
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
+    readQueueBlock: async () => undefined,
     readAcpTask: async (id) => (id === 'remote-acp' ? {
       model: 'gemini-4-neon',
       effort: 'high',
@@ -205,6 +233,7 @@ function setup(opts?: {
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: vi.fn(async () => ({
       ...activity,
       runtimeGeneration: 0,
@@ -649,6 +678,17 @@ describe('session control domain service', () => {
     expect(result).toMatchObject(generation === 0 ? { ok: true, permissionMode: 'bypassPermissions', generation: 0 } : { ok: false, errorCode: 'CONFLICT' });
     expect(deps.setSessionRuntime).not.toHaveBeenCalled();
     expect(deps.setSessionPermissionMode).toHaveBeenCalledTimes(generation === 0 ? 1 : 0);
+  });
+
+  it.each([false, true])('keeps the local app in control during a permission edit (mixed=%s)', async mixed => {
+    const { deps, service } = setup();
+    const owned = { ...await deps.getSessionRuntimeDetails(), localAppToolPolicy: 'native' as const };
+    deps.getSessionRuntimeDetails.mockResolvedValue(owned);
+    const patch = { permissionMode: 'auto' as const, ...(mixed && { model: 'next' }) };
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('rejects admitted self permission changes without partial writes (mixed=%s)', async mixed => {

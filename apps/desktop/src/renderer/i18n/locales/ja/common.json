@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
+    "permissionsManaged": "このタスクの権限はローカルアプリが管理しています。",
     "createVisibleSessions": "Cindy に表示するセッションを作成",
     "createVisibleSessionsHint": "今後このアプリが開くセッションに適用します。メッセージは Cindy に保存され、オフにしても既存のセッションは残ります。",
     "saveFailed": "設定を保存できませんでした。もう一度お試しください。",
@@ -7972,7 +7975,26 @@
         "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
         "refusedRejoin": "Agent-Net に再参加",
         "refusedRejoining": "再参加中…",
-        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。"
+        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。",
+        "unreadableCredentials": {
+          "bannerMessage": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。通常の共有プロバイダーは Device Link 経由で引き続き利用できますが、暗号化 Agent-Net 機能は一時停止しています。",
+          "bannerMessageOnlyEncrypted": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。暗号化専用モードが有効なため、ローカル認証情報をリセットするまで接続と共有は一時停止します。",
+          "bannerAction": "バックアップしてリセット",
+          "bannerDismiss": "通知を閉じる",
+          "cardHint": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません（Windows 認証情報の変更後などに発生します）。通常の Device Link 接続と共有プロバイダーは引き続き利用できます。Agent-Net を復旧するにはローカル認証情報をバックアップしてリセットしてください。",
+          "cardHintOnlyEncrypted": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません。暗号化専用モードが有効なため、ローカル認証情報をバックアップしてリセットするまで接続と共有は一時停止します。",
+          "cardAction": "ローカル認証情報をバックアップしてリセット",
+          "dialogTitle": "ローカル Agent-Net 認証情報をバックアップしてリセット",
+          "dialogIntro": "システムの安全なストレージがこのパソコンのローカル Agent-Net 暗号化ファイルを復号できません。",
+          "dialogStepBackup": "読み取れない暗号化ファイルは削除せず、このパソコン上に .bak バックアップとして名前変更して残します。",
+          "dialogStepRegenerate": "Cindy が新しいローカル Agent-Net 認証情報を作成し、このデバイスを自動で再接続します。",
+          "dialogStepReshare": "以前プライベート暗号化共有で参加した共有は再参加が必要になる場合があります。通常の共有プロバイダーは引き続き利用できます。",
+          "dialogOnlyEncryptedNote": "ローカル認証情報をリセットするまで、暗号化専用モードの制限は維持されます。",
+          "confirmAction": "認証情報をバックアップしてリセット",
+          "resetting": "リセット中…",
+          "resetDone": "読み取れない認証情報をバックアップし、再接続を開始しました",
+          "resetFailed": "ローカル Agent-Net 認証情報をリセットできませんでした"
+        }
       },
       "sshAccess": {
         "title": "自分の他のデバイスから SSH でこのコンピューターに接続することを許可",
@@ -8984,6 +9006,10 @@
         "globalOccupied": "他のアプリで使用中です。別の組み合わせを選んでください"
       },
       "items": {
+        "away-guard": {
+          "label": "プライバシースクリーンを開く",
+          "description": "3 秒後に画面を覆い、離席中も作業を続けます。この Mac で入力すると画面がロックされます。macOS 14 以降。"
+        },
         "region-screenshot": {
           "label": "スクリーンショット",
           "description": "どのアプリでもスクリーンショットを撮り、注釈を付けたり、画面に固定したり、{{appName}} に送ったりできます"
@@ -13317,7 +13343,8 @@
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "ファイルを開けませんでした"
+      "openFailed": "ファイルを開けませんでした",
+      "tabTitle": "近況"
     },
     "remoteSettings": {
       "empty": "まだ項目がありません。",
@@ -13966,7 +13993,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "ダウンロードの失敗と添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} さん、Cindy に代わりに作業してもらうには、あなたの Cindy を接続してください（現在オンラインの Cindy がありません）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}さん、このグループで使うコンピュータを選ぶと、この依頼を続行できます。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
         }
       },
       "settings": {
@@ -14524,6 +14552,9 @@
         "dissolve": "グループを解散",
         "dissolveNote": "この操作は取り消せません。全員がメッセージを送信できなくなり、進行中の作業は停止し、招待は無効になります。メンバーはこれまで閲覧できた履歴を引き続き確認できます。",
         "hide": "自分のリストから削除",
+        "hiddenGroups": "非表示のグループチャット",
+        "hiddenGroupsEmpty": "非表示のグループチャットはありません",
+        "unhide": "再表示",
         "hideNote": "すべての自分のデバイスでリストからこのチャットを削除します。メンバーの状態、履歴、進行中の作業、他のメンバーには影響しません。",
         "leave": "グループを退出",
         "leaveNote": "あなたとあなたの仲間がグループから退出します。新しいメッセージは届かなくなり、グループの履歴を閲覧できなくなります。",
@@ -14544,6 +14575,15 @@
           "release": "リリース",
           "repo": "リポジトリ"
         }
+      },
+      "failureHint": {
+        "title": "返信に失敗",
+        "one": "{{name}} の返信に失敗",
+        "oneAnonymous": "1 件の返信に失敗",
+        "many_one": "{{count}} 件の返信に失敗",
+        "many_other": "{{count}} 件の返信に失敗",
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+        "dismissAll": "すべてクリア"
       }
     },
     "joined": {
@@ -14599,6 +14639,7 @@
       "unavailableHint": "このコンピューターまたは実行環境では利用できません。先に接続やシステム権限を設定してください。",
       "notOnThisComputer": "このコンピューターでは利用できません",
       "empty_toolset": "この実行環境には利用できる内蔵ツールがありません。",
+      "mcpLoadFailed": "MCP サーバーの一覧を読み込めませんでした。",
       "empty_mcp": "カスタム MCP サーバーはまだ追加されていません。",
       "empty_skill": "選択できるスキルはありません。",
       "inputHandoff": {
@@ -15177,7 +15218,8 @@
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
         "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
-        "manageByok": "独自 API キー"
+        "manageByok": "独自 API キー",
+        "repeatAfterReconnect": "接続が復旧しました。先ほどの音声を補完できなかったため、もう一度お話しください。"
       },
       "openConversation": "会話を開く",
       "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
@@ -15371,6 +15413,48 @@
       "aria": "仲間の壁紙を選択",
       "followApp": "アプリに従う",
       "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "対応待ち",
+      "inProgress": "進行中",
+      "openInMain": "メイン画面で開く",
+      "prevTask": "前のタスク",
+      "nextTask": "次のタスク",
+      "summaryNeedsYou_other": "対応待ち {{count}} 件",
+      "summaryInProgress_other": "進行中 {{count}} 件",
+      "summaryTotal_other": "最近のタスク {{count}} 件",
+      "summaryIdle": "進行中のタスクはありません",
+      "emptyTitle": "関連タスクはまだありません",
+      "emptyHint": "チャットで任せたタスクはここにまとまり、会話を離れずに進捗確認や返信ができます。",
+      "showMoreCount_other": "他 {{count}} 件を表示",
+      "nestedCount_other": "タスク {{count}} 件",
+      "viewAllTasks_other": "全 {{count}} 件を見る",
+      "collapseNested": "タスクを折りたたむ",
+      "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
+      "addAutomation": "新規",
+      "noAutomations": "関連する自動化はありません",
+      "channelsSubtitle": "{{name}} に接続されたメッセージプラットフォーム",
+      "manage": "管理",
+      "channelsEmptyTitle": "メッセージプラットフォーム未接続",
+      "channelsEmptyHint": "Feishu、WeChat、Telegram、Discord を接続すると外部チャットから連携できます。",
+      "connectChannel": "接続する",
+      "memorySubtitle": "{{name}} が記憶している好みと文脈",
+      "memorySearchPlaceholder": "記憶を検索…",
+      "memoryEmptyTitle": "保存された記憶はまだありません",
+      "memoryEmptyHint": "会話から蓄積されたルールや好みがここに保存されます。",
+      "outputsEmptyTitle": "出力はまだありません",
+      "outputsEmptyHint": "関連する PR や生成されたファイルがここにまとまります。",
+      "viewAllShort": "すべて",
+      "prevShort": "前へ",
+      "nextShort": "次へ",
+      "homeChat": "メインチャット",
+      "homeChatWithPartner": "{{name}} メインチャット",
+      "done": "完了",
+      "planned": "未開始",
+      "summaryDone_other": "{{count}} 件完了",
+      "metaSource": "元",
+      "metaWorkspace": "ワークスペース",
+      "metaGoal": "目標"
     }
   },
   "common": {
@@ -17355,7 +17439,13 @@
       "saveEdit": "テキストを保存"
     },
     "sharedProviderCredential": {
-      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。"
+      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。",
+      "descriptionWithOwner": "このタスクは {{name}} から共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。",
+      "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
+      "trustHint": "{{name}} を信頼して毎回確認しない",
+      "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
+      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustAction": "信頼して許可"
     },
     "mediaDownload": {
       "title": "生成されたメディアをダウンロードしますか？",
@@ -18166,6 +18256,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
@@ -18266,6 +18357,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。しばらくしてからもう一度お試しください。",
+      "upstreamServerErrorWithProvider": "{{provider}} のサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
       "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
@@ -19257,6 +19349,10 @@
       "expandFields": "展開",
       "collapseFields": "折りたたむ",
       "formSyncFailed": "カードの変更を同期できませんでした。接続を確認して編集を続けてください。メッセージは未送信です。",
+      "actionSlow": "通信が遅くなっています。処理を続けています…",
+      "actionUnconfirmed": "前回のクリックを確認できませんでした。もう一度お試しください。",
+      "actionRejected": "この操作は実行されませんでした。もう一度お試しください。",
+      "actionNotSent": "この操作を送信できませんでした。接続を確認してもう一度お試しください。",
       "attachmentNotAdded": "添付ファイルを追加できませんでした。もう一度ファイルを選択してください。",
       "linkOpenFailed": "リンクを開けませんでした",
       "modelSelectFailed": "モデルを変更できませんでした。もう一度選択してください。",
@@ -19356,6 +19452,17 @@
         "needsAction": "確認待ち",
         "error": "エラー",
         "idle": "待機中"
+      },
+      "replyAccess": {
+        "offSent": "メッセージは送信されましたが、このコンピュータは同一アカウントのデバイスによる操作を許可していないため、返信が届きません。",
+        "offNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータで同一アカウントのデバイスによる操作を許可する必要があります。",
+        "revokedSent": "メッセージは送信されましたが、相手のコンピュータによるこのコンピュータの操作を取り消しているため、返信が届きません。",
+        "revokedNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータの操作権限を元に戻す必要があります。",
+        "allow": "操作を許可",
+        "restore": "操作権限を戻す",
+        "grantedSent": "許可しました。今後の返信はここに届きます。",
+        "grantedNotSent": "許可しました。このタスクにもう一度送信するよう依頼してください。",
+        "failed": "設定を変更できませんでした。しばらくしてからもう一度お試しください。"
       }
     },
     "botTaskLetter": {
@@ -19866,10 +19973,11 @@
         "expand": "このデバイスを展開"
       },
       "deviceView": {
-        "label": "リストの表示方法",
-        "list": "1 つのリスト",
         "devices": "デバイスごとに表示",
-        "moreDevices": "その他のデバイス"
+        "moreDevices": "その他のデバイス",
+        "deviceBar": "デバイスバー",
+        "barShown": "表示",
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -21003,6 +21111,9 @@
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
+      "githubReviewHint": "レビューの動きには PR の会話欄の通常コメントが含まれません。GitHub App のイベントがない場合は、既存のレビューのスレッドへの新しい返信も見逃す可能性があります。",
+      "githubHookTimedHint": "定期チェックでは PR の状態のみを確認します。前置チェックスクリプトは選択した変化があったときに実行されます。毎回実行するには「更新時」を選択します。",
+      "githubHookEventHint": "前置チェックスクリプトは選択した変化があったときのみ実行されます。「更新時」を選ぶとスクリプトで PR イベントを絞り込めます。定期実行には定期チェックも有効にします。",
       "fallback": "GitHub App の通知を受け取れない間も定期チェックは続きます。",
       "label": "PR / MR",
       "url": "PR または MR の URL",
@@ -21212,6 +21323,9 @@
       "manualTrigger": "手動トリガー",
       "deferredBanner": "{{reason}} · {{since}} から {{count}} 回延期",
       "recentRuns": "最近の実行 · {{count}}",
+      "runsBreakdown": "実行 {{executed}} 件 · スキップ {{skipped}} 件",
+      "totalTokensSummary": "合計トークン {{tokens}}",
+      "highRoundsNotice": "高頻度実行（{{count}} 回）",
       "noRunsHeading": "実行履歴はまだありません",
       "noRunsHint": "「今すぐ実行」をクリックするか、次のスケジュール実行をお待ちください。",
       "runsLoadFailed": "読み込みに失敗しました: {{error}}",
@@ -21244,6 +21358,7 @@
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のセッションが空いたら「{{action}}」で実行できます。",
+      "prHookStatusOnlyRecovery": "今回は PR の状態のみを確認し、前置チェックスクリプトは実行していません。選択した変化があったときに実行されます。毎回実行するには、トリガー条件を「更新時」に変更します。",
       "automationHost": {
         "notSelected": "このプラグインの自動化用コンピューターが選択されていません。",
         "mismatch": "実行を試みたコンピューターは、選択された自動化用コンピューターではありません。",
@@ -23393,6 +23508,10 @@
       "remoteCodexNoSourceDescription": "デバイス「{{device}}」には Codex で利用可能なモデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」で OpenAI にログインするか他のソースを接続してから再試行してください。",
       "remoteCcNoSourceTitle": "リモートデバイスに利用可能な Claude ソースがありません",
       "remoteCcNoSourceDescription": "デバイス「{{device}}」には利用可能な Claude モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
+      "remoteModelUnavailableTitle": "このモデルを使用できません",
+      "remoteModelUnavailableDescription": "現在、このモデルを読み込めません。しばらくしてから再試行するか、別のモデルを選んで続けてください。",
+      "remotePiNoSourceTitle": "リモートデバイスに利用可能な Pi ソースがありません",
+      "remotePiNoSourceDescription": "デバイス「{{device}}」には利用可能な Pi モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
       "gotIt": "OK"
     },
     "fileTypes": {
@@ -23493,10 +23612,10 @@
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
       },
       "memberLabel": "メンバー",
-      "temporaryWorker": "一時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "この仲間のモデル、メモリ、スキル、能力を引き継ぎます。",
       "enableBotCollabTitle": "{{name}} で共同作業を開始",
-      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または一時 Worker を選んで参加させます。",
+      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
@@ -25581,6 +25700,7 @@
     "pluginRevoked": "プラグインが無効化または変更されたため、このページは使用できません。",
     "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
+    "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
     "pendingApprovals": "{{count}} 件の確認待ち",
