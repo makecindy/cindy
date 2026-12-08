@@ -913,6 +913,28 @@ describe('buildHandoffText', () => {
     const text = buildHandoffText(messages, opts);
     expect(text.length).toBeLessThanOrEqual(16_000);
   });
+
+  it('换模型时 Worker 长回报只带通知与 report_id，短回报照旧带全文', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const row = (clientId: string, content: string, origin: Record<string, unknown>): HandoffSourceMessage => ({
+      clientId,
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: content, ...origin } }),
+    });
+    const rows = [
+      row('report-long', longReport, { reportSummary: '已修复两处回归', reportOutcome: 'failed' }),
+      row('report-short', 'Feature X done', {}),
+    ];
+    for (const handoffOpts of [opts, { ...opts, visibleProgressOnly: true }]) {
+      const text = buildHandoffText(rows, handoffOpts);
+      expect(text).toContain('[User · 来自 Orca Worker「Backend」(session_id: ws-1)]\n(Long report, 1257 chars, report_id "report-long".');
+      expect(text).toContain('Outcome: failed\nSummary: 已修复两处回归\nRead the full text with read_report(report_id: "report-long")');
+      expect(text).not.toContain('排查细节。排查细节。排查细节。');
+      expect(text).toContain('(session_id: ws-1)]\nFeature X done');
+    }
+  });
 });
 
 describe('buildForkOriginHandoff', () => {

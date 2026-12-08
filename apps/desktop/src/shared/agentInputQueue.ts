@@ -293,6 +293,8 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
+        reportSummary?: string;
+        reportOutcome?: 'done' | 'failed' | 'blocked';
       }
     | {
         kind: 'scheduler';

@@ -184,6 +184,7 @@ import { createTaskDigestReader } from './taskDigest.js';
 import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
 import { createDispatchedTasksReader } from './dispatchedTasksHost.js';
 import { createCanonicalSessionActivityBatchReader } from '../maker-ipc/sessionActivityProjection.js';
+import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
 import { createTaskToolCallAuthorizer } from '../maker-ipc/taskToolCallAuthorizer.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
 import { createHistoryToolCallbacks } from './historyToolCallbacks.js';
@@ -2563,6 +2564,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),
+      readReport: async ({ leadSessionId, reportId, offset }) => {
+        try {
+          const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+          return page
+            ? { ok: true as const, page: { ...page } }
+            : { ok: false as const, errorCode: 'REPORT_NOT_FOUND' as const, message: '本任务里没有这个编号的回报。' };
+        } catch (err) {
+          return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: err instanceof Error ? err.message : String(err) };
+        }
+      },
     } as OrcaMcpDeps,
   });
 

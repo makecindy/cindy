@@ -190,6 +190,7 @@ import {
 import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
+import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
 import { createHistoryRemoteDeps } from '../mcp-integrations/historyDevices.js';
 import { WorktreeManager, WorktreePool } from '../worktree/index.js';
 import { getReadyBinaryPath, getCachedBinaryStatus } from '../agent-binaries/index.js';
@@ -1226,6 +1227,10 @@ export function getMaker(): Maker {
           nextCursor: page.nextCursor,
           hasMore: page.hasMore,
         };
+      },
+      readLeadReport: async ({ leadSessionId, reportId, offset }) => {
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        return page ? { ...page } : null;
       },
       dispatchInterAgentMessage,
       captureLocalWorkerReport,

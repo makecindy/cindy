@@ -538,6 +538,47 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(readLeadHistory).toHaveBeenCalledTimes(2);
   });
 
+  it('reads one report of the owning Lead by report_id instead of transcript rows', async () => {
+    const workerLink: OrcaWorkerLink = {
+      workerId: 'worker-1',
+      workflowId: 'workflow-1',
+      workerSessionId: 'worker-session-1',
+      leadSessionId: 'lead-1',
+      leadSession: { sessionId: 'lead-1', agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-4-7' },
+    };
+    const base = makeProvider({ workerLink });
+    const readLeadHistory = vi.fn();
+    const readLeadReport = vi.fn(async ({ reportId }: { reportId: string }) => reportId === 'report-1'
+      ? { report_id: 'report-1', from: 'Backend', total_chars: 20_000, offset: 16_000, text: 'tail', next_offset: null }
+      : null);
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => base.maker as unknown as Maker,
+      logger: makeLogger(),
+      persistUserMessage: vi.fn(),
+      wireSession: vi.fn(),
+      readLeadHistory,
+      readLeadReport,
+      orcaTeamStore: { getWorkerLink: vi.fn(async () => workerLink), updateWorkerStatus: vi.fn() },
+    });
+    const server = getServer(provider, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    });
+    const tool = server._registeredTools.read_lead_history;
+
+    expect(parseToolJson(await tool.handler({ worker_id: 'worker-1', report_id: 'report-1', offset: 16_000 })))
+      .toMatchObject({ worker_id: 'worker-1', report_id: 'report-1', text: 'tail', next_offset: null });
+    expect(readLeadReport).toHaveBeenCalledWith({ leadSessionId: 'lead-1', reportId: 'report-1', offset: 16_000 });
+    expect(expectToolError(await tool.handler({ worker_id: 'worker-1', report_id: 'missing' })))
+      .toMatchObject({ error: 'report not found in your Lead', report_id: 'missing' });
+    expect(expectToolError(await tool.handler({ worker_id: 'forged-worker', report_id: 'report-1' })))
+      .toMatchObject({ error: 'worker identity mismatch' });
+    expect(readLeadReport).toHaveBeenCalledTimes(2);
+    expect(readLeadHistory).not.toHaveBeenCalled();
+  });
+
   function makeWorkerBridgeLeadHarness(
     lead: FakeSession,
     dispatchInterAgentMessage?: OrcaBridgeMcpDeps['dispatchInterAgentMessage'],
@@ -859,6 +900,12 @@ describe('orca_worker_bridge MCP helpers', () => {
       source: 'worker',
       delivery: 'steer',
     });
+    expect(dispatch.mock.calls[1]?.[0]).not.toHaveProperty('reportSummary');
+
+    await h.server._registeredTools.send_to_lead.handler({
+      worker_id: 'worker-1', message: 'long report', summary: '两处回归已修复', outcome: 'blocked',
+    });
+    expect(dispatch.mock.calls[2]?.[0]).toMatchObject({ reportSummary: '两处回归已修复', reportOutcome: 'blocked' });
   });
 
   it('reports a queued steer fallback reason and still settles the worker report', async () => {

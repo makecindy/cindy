@@ -10,6 +10,7 @@ import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
   describeMessageSourceSender,
   formatSourceRef,
@@ -340,6 +341,22 @@ function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
   return `[Attachment references: ${shown.join('; ')}]`;
 }
 
+function orcaReportNoticeForReplay(
+  msg: Pick<HandoffSourceMessage, 'clientId' | 'agentMeta'>,
+  content: Record<string, unknown> | undefined,
+): string | null {
+  if (!content || !isOrcaCommunicationRecord(content) || content.orcaSource !== 'worker' || !msg.clientId) return null;
+  const origin = asRecord(asRecord(parseJsonObjectString(msg.agentMeta))?.origin);
+  if (origin && origin.kind !== 'orca') return null;
+  const raw = typeof origin?.displayText === 'string' ? origin.displayText : content.content;
+  if (!shouldSendOrcaReportNotice(raw)) return null;
+  return formatOrcaReportNoticeBody({
+    rawContent: raw,
+    reportId: msg.clientId,
+    ...(typeof origin?.reportSummary === 'string' ? { summary: origin.reportSummary } : {}),
+    ...(normalizeOrcaReportOutcome(origin?.reportOutcome) ? { outcome: normalizeOrcaReportOutcome(origin?.reportOutcome) } : {}),
+  });
+}
 function isOrcaCommunicationRecord(
   value: Record<string, unknown>,
 ): value is { orcaSource: 'lead' | 'worker'; content: string } {
@@ -783,6 +800,14 @@ function replayRecord(
         }
       }
       const content = asRecord(body);
+      const notice = orcaReportNoticeForReplay(msg, content);
+      if (notice !== null) {
+        const source = describeHandoffUserSource(msg);
+        return {
+          label: source ? `[User · ${source}]` : '[User]',
+          text: notice,
+        };
+      }
       let raw = typeof body === 'string'
         ? body
         : typeof content?.text === 'string'
