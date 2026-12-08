@@ -13826,7 +13826,7 @@
         "hours": "Reply hours",
         "ownerOnly": "Only you can see and change these settings."
       },
-      "migrationPending": "Some earlier history is still uploading. It will retry automatically; this chat remains available.",
+      "migrationPending": "Some earlier messages are still syncing and will retry automatically.\nYou can keep chatting in this group.",
       "memberSeparator": ", ",
       "ownerOf": "With {{name}}",
       "elapsed": {
@@ -13997,20 +13997,20 @@
         "stepTimeout": "{{name}} took too long, so this step was stopped",
         "stepUnavailable": "{{name}} is unavailable and can’t do this step",
         "runtimeFailureReason": {
-          "unclaimed_timeout": "{{name}} did not start processing within the waiting period. This request has ended.\nAsk the buddy’s owner to check that Cindy is running and the network is connected on its computer."
+          "unclaimed_timeout": "{{name}} didn’t start processing in time, so this request ended.\nAsk the buddy’s owner to check that Cindy is running and online on its computer."
         },
         "runtimeFailure": {
-          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.\nAsk the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
-          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply: the remote computer has reached its total remote session limit.\nAsk that computer’s owner to release unused sessions or raise the limit in Remote & sharing.",
-          "IMAGE_INPUT_UNSUPPORTED": "{{name}} could not reply: the current model does not support images.\nChoose an image-capable model.",
-          "MODEL_UNAVAILABLE": "{{name}} could not reply: no model is available.\nChoose a connected, available model in the buddy settings, then send your message again.",
-          "AUTH_REQUIRED": "{{name}} could not reply: the model connection needs authentication.\nReconnect the model provider in Settings, then send your message again.",
-          "RATE_LIMITED": "{{name}} could not reply: too many model requests.\nSend your message again later, or choose another available model.",
-          "UPSTREAM_OVERLOADED": "{{name}} could not reply: the model service is temporarily overloaded.\nTry sending again later, or choose another available model.",
-          "QUOTA_EXCEEDED": "{{name}} could not reply: the model usage limit was reached.\nCheck the provider quota, or choose another available model.",
-          "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
-          "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
-          "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+          "REMOTE_DEVICE_LIMIT": "{{name}} can’t reply right now because its device reached the remote task limit.\nAsk the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
+          "REMOTE_TOTAL_LIMIT": "{{name}} can’t reply right now because the remote computer reached its total task limit.\nAsk that computer’s owner to free up unused tasks or raise the limit in Remote & sharing.",
+          "IMAGE_INPUT_UNSUPPORTED": "{{name}} can’t reply because the current model doesn’t support images.\nSwitch to an image-capable model and try again.",
+          "MODEL_UNAVAILABLE": "{{name}} can’t reply because no model is available.\nChoose a connected model in buddy settings, then try again.",
+          "AUTH_REQUIRED": "{{name}} can’t reply because the model connection needs re-authentication.\nReconnect the model provider in Settings, then try again.",
+          "RATE_LIMITED": "{{name}} can’t reply right now because of too many requests.\nTry again in a moment, or switch to another available model.",
+          "UPSTREAM_OVERLOADED": "{{name}} can’t reply right now because the model service is busy.\nTry again in a moment, or switch to another available model.",
+          "QUOTA_EXCEEDED": "{{name}} can’t reply because the model usage limit was reached.\nCheck the provider’s quota, or switch to another available model.",
+          "NETWORK_ERROR": "{{name}} can’t reply because the network connection failed.\nCheck your network or proxy settings, then try again.",
+          "RUNTIME_TIMEOUT": "{{name}} timed out before replying.\nTry sending again, or switch to another available model.",
+          "RUNTIME_ERROR": "{{name}} couldn’t reply this time.\nTry sending again. If it keeps failing, check the error details or send feedback."
         },
         "runtimeFailureDiagnostic": {
           "show": "View error details",
@@ -14019,15 +14019,15 @@
           "copied": "Copied"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Group authorization for {{name}} could not be verified, so this tool did not run. Try again after the connection recovers.",
-          "ATTACHMENTS_UNAVAILABLE": "Some attachments were not delivered to {{name}} because of a download failure or attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments were not delivered to {{name}} because of a download failure. Resend the attachments needed for this request.",
-          "ATTACHMENTS_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of the attachment limit. Resend the attachments needed for this request.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of a download failure and the attachment limit. Resend the attachments needed for this request.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connect your Cindy so Cindy can work for you (none of your computers has Cindy online right now).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Choose the computer that should handle this request for {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline."
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} couldn’t run this action because group authorization expired or isn’t allowed.\nHave the buddy’s owner start the request again in this group.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Couldn’t verify group authorization for {{name}}, so this action didn’t run.\nTry again once the connection recovers.",
+          "ATTACHMENTS_UNAVAILABLE": "Some attachments weren’t delivered to {{name}} due to a download failure or the attachment limit.\nSend the needed attachments again.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments failed to download and weren’t delivered to {{name}}.\nSend the needed attachments again.",
+          "ATTACHMENTS_LIMIT_REACHED": "This turn hit the attachment limit, so some attachments weren’t delivered to {{name}}.\nSend the remaining attachments in another message.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments failed to download and others exceeded the limit, so they weren’t delivered to {{name}}.\nSend the needed attachments again in smaller batches.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one."
         }
       },
       "settings": {

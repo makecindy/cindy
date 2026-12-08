@@ -15,7 +15,7 @@
   "memberCount_one": "{{count}} 位成員",
   "memberCount_other": "{{count}} 位成員",
   "organizer": "負責人",
-  "waitingConfirm": "{{name}}在等你確認",
+  "waitingConfirm": "{{name}} 正在等你確認",
   "assistantDevice": {
     "title": "群裡的 Cindy 在等你選電腦",
     "onlyYou": "只有你看得到",
@@ -101,7 +101,7 @@
     "nextStep": "下一步：",
     "continuePlan": "繼續",
     "continuePlanFailed": "沒能繼續下一步，請再試一次",
-    "stepFailed": "{{name}}沒做完",
+    "stepFailed": "{{name}} 沒做完",
     "retryStep": "重試",
     "retryFailed": "沒能重試這一步，請再試一次",
     "endPlan": "結束分工",
@@ -118,93 +118,93 @@
     "unavailable": "無法找到這則訊息。"
   },
   "notice": {
-    "memberJoined": "{{name}}加入了群聊",
-    "memberJoinedList": "{{names}}加入了群聊",
+    "memberJoined": "{{name}} 加入了群聊",
+    "memberJoinedList": "{{names}} 加入了群聊",
     "memberJoinedSummary": "{{names}} 及另外 {{others}} 人加入了群聊",
-    "memberFailed": "{{name}}這次沒能回覆",
-    "memberTimeout": "{{name}}太久沒有回覆，這次先跳過",
-    "memberUnavailable": "{{name}}現在無法使用，這次沒有發言",
-    "planFailed": "{{name}}沒排出分工，可以再試一次",
+    "memberFailed": "{{name}} 這次沒能回覆",
+    "memberTimeout": "{{name}} 太久沒回覆，這次先跳過",
+    "memberUnavailable": "{{name}} 暫時無法使用，這次沒有發言",
+    "planFailed": "{{name}} 沒排好分工，可以再試一次",
     "planStopped": "分工已停止",
-    "workdirUnavailable": "{{name}}找不到工作目錄",
-    "stepFailed": "{{name}}這一步出錯了，沒做完",
-    "stepTimeout": "{{name}}太久沒做完，這一步先停下",
-    "stepUnavailable": "{{name}}現在無法使用，這一步沒辦法做",
+    "workdirUnavailable": "{{name}} 找不到工作目錄",
+    "stepFailed": "{{name}} 這一步出錯了，沒做完",
+    "stepTimeout": "{{name}} 這一步逾時了，先停下",
+    "stepUnavailable": "{{name}} 暫時無法使用，這一步沒辦法做",
     "runtimeFailureReason": {
       "unclaimed_timeout": {
-        "summary": "{{name}}未能在等待期限內開始處理，本次請求已結束。",
-        "advice": "請該夥伴的所屬成員檢查對應電腦上的 Cindy 是否正常執行、網路是否連線。",
+        "summary": "{{name}} 未能在等待期限內開始處理，這次請求已結束。",
+        "advice": "請這位夥伴的所屬成員檢查電腦上的 Cindy 是否正常執行、網路是否連線。",
         "details": "確認 Cindy 和網路恢復正常後，請重新傳送訊息。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}}無法回覆：夥伴所在裝置保留的遠端任務數已達上限。",
-        "advice": "請該夥伴的所屬成員封存不用的任務。",
-        "details": "請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。"
+        "summary": "{{name}} 暫時無法回覆，夥伴所在裝置保留的遠端任務數已達上限。",
+        "advice": "請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」裡調高上限。",
+        "details": "請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」裡調高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}}無法回覆：遠端電腦保留的任務總數已達上限。",
-        "advice": "請遠端電腦的擁有者釋放不用的任務或提高上限。",
-        "details": "請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。"
+        "summary": "{{name}} 暫時無法回覆，遠端電腦保留的任務總數已達上限。",
+        "advice": "請那台電腦的擁有者清理暫時不用的任務，或在「遠端與分享」裡調高上限。",
+        "details": "請那台電腦的擁有者清理暫時不用的任務，或在「遠端與分享」裡調高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
-        "summary": "{{name}}無法回覆：目前模型不支援圖片。",
-        "advice": "請切換至支援圖片的模型。",
-        "details": "請切換至支援圖片的模型。"
+        "summary": "{{name}} 暫時無法回覆，目前模型不支援圖片。",
+        "advice": "請切換到支援圖片的模型後再試。",
+        "details": "請切換到支援圖片的模型後再試。"
       },
       "MODEL_UNAVAILABLE": {
-        "summary": "{{name}}無法回覆：目前沒有可用模型。",
-        "advice": "請在夥伴設定中選擇可用模型。",
-        "details": "請在夥伴設定中選擇已連線的可用模型後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，目前沒有可用模型。",
+        "advice": "請在夥伴設定裡選擇已連線的可用模型，再重新傳送。",
+        "details": "請在夥伴設定裡選擇已連線的可用模型，再重新傳送。"
       },
       "AUTH_REQUIRED": {
-        "summary": "{{name}}無法回覆：模型連線需要重新驗證。",
-        "advice": "請重新連線對應的模型供應商。",
-        "details": "請在設定中重新連線對應的模型供應商後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，模型連線需要重新驗證。",
+        "advice": "請在設定裡重新連線對應的模型來源，再重新傳送。",
+        "details": "請在設定裡重新連線對應的模型來源，再重新傳送。"
       },
       "RATE_LIMITED": {
-        "summary": "{{name}}無法回覆：模型請求過於頻繁。",
-        "advice": "請稍後重新傳送。",
-        "details": "請稍後重新傳送，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型請求太頻繁了。",
+        "advice": "稍後再試，或換一個其他可用模型。",
+        "details": "稍後再試，或換一個其他可用模型。"
       },
       "UPSTREAM_OVERLOADED": {
-        "summary": "{{name}}無法回覆：模型服務暫時繁忙。",
-        "advice": "請稍後重新傳送。",
-        "details": "請稍後重新傳送，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型服務暫時繁忙。",
+        "advice": "請稍後重新傳送，或換一個其他可用模型。",
+        "details": "請稍後重新傳送，或換一個其他可用模型。"
       },
       "QUOTA_EXCEEDED": {
-        "summary": "{{name}}無法回覆：模型用量已達上限。",
-        "advice": "請檢查配額或選擇其他模型。",
-        "details": "請檢查對應供應商的配額，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型用量已達上限。",
+        "advice": "請檢查對應來源的配額，或換一個其他可用模型。",
+        "details": "請檢查對應來源的配額，或換一個其他可用模型。"
       },
       "NETWORK_ERROR": {
-        "summary": "{{name}}無法回覆：網路連線失敗。",
-        "advice": "請檢查網路或 Proxy。",
-        "details": "請檢查網路或 Proxy 後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，網路連線失敗。",
+        "advice": "請檢查網路或 Proxy 設定後再重新傳送。",
+        "details": "請檢查網路或 Proxy 設定後再重新傳送。"
       },
       "RUNTIME_TIMEOUT": {
-        "summary": "{{name}}本次回覆逾時。",
-        "advice": "請重新傳送訊息。",
-        "details": "請重新傳送訊息，或選擇其他可用模型。"
+        "summary": "{{name}} 這次回覆逾時了。",
+        "advice": "請重新傳送訊息，或換一個其他可用模型。",
+        "details": "請重新傳送訊息，或換一個其他可用模型。"
       },
       "RUNTIME_ERROR": {
-        "summary": "{{name}}這次未能回覆。",
-        "advice": "請重新傳送訊息。",
-        "details": "請重新傳送訊息；若仍失敗，請查看記錄並回報問題。"
+        "summary": "{{name}} 這次沒能回覆。",
+        "advice": "請重新傳送試試；如果仍然失敗，可以展開錯誤詳情或回報問題。",
+        "details": "請重新傳送試試；如果仍然失敗，可以展開錯誤詳情或回報問題。"
       }
     },
     "runtimeFailureSetupHint": "如需調整模型或設定，請在夥伴所屬電腦上處理。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連接你的 Cindy 後才能讓 Cindy 替你工作（你的電腦上現在沒有在線的 Cindy）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請先選擇本群組的執行電腦，選好後會繼續這項請求。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。"
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 沒能執行這個操作，群內授權已失效或未開啟。\n請由該夥伴的所屬成員在群裡重新發起。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次操作沒有執行。\n請等連線恢復後再試。",
+      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}，可能是下載失敗或超過數量限制。\n請重新傳送這次需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。\n請重新傳送需要的附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。\n請分批傳送需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出數量上限，未能交給 {{name}}。\n請分批重新傳送需要的附件。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的電腦上現在沒有在線的 Cindy，暫時沒法替你工作。\n開啟並連線電腦上的 Cindy 後再試。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 還沒選定這個群的執行電腦。\n先選一台電腦，選好後會自動繼續處理。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為這個群選的執行電腦已離線。\n請先確認那台電腦上的 Cindy 已上線，或改選其他電腦。"
     }
   },
   "plan": {

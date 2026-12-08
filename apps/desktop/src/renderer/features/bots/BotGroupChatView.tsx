@@ -119,6 +119,8 @@ import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentati
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { useBotProfiles } from './botStore';
 import { BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
+import { splitBotGroupNoticeLines } from './BotGroupCapabilityNotice';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import {
   botGroupHandoffStepNumbers,
@@ -2182,7 +2184,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             getContentWidth={() => {
               const article = contentRef.current?.querySelector('article');
               return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 914;
-            }} /> : group.archived || group.dissolvedAt ? <p className="border-t border-[var(--border-default)] p-4 text-center text-13 text-[var(--text-tertiary)]">{t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}</p> : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            }} /> : group.archived || group.dissolvedAt ? (
+              <div className="px-4 pb-4 pt-2">
+                <ErrorNotice
+                  role="status"
+                  tone="neutral"
+                  className="mx-auto w-full max-w-[var(--cindy-input-width)]"
+                  message={t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}
+                />
+              </div>
+            ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             draftKey={attachmentScope}
@@ -2201,7 +2212,21 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           />}
         </div>
       </div>
-      {group.migrationPending && <p role="status" className="px-4 py-2 text-13 text-[var(--text-secondary)]">{t('bots.groupChat.migrationPending')}</p>}
+      {group.migrationPending && (() => {
+        const notice = splitBotGroupNoticeLines(t('bots.groupChat.migrationPending'));
+        return (
+          <div className="shrink-0 px-4 pb-3">
+            <ErrorNotice
+              role="status"
+              tone="neutral"
+              data-testid="bot-group-migration-pending"
+              className="mx-auto w-full max-w-[var(--cindy-input-width)]"
+              message={notice.message}
+              description={notice.description}
+            />
+          </div>
+        );
+      })()}
       {dragOver ? (
         <div
           aria-hidden

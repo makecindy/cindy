@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
 import { useGroupMask, useReadLocatedMention } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
 import { useAttachments } from '@/hooks/useAttachments';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
@@ -874,15 +875,37 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               }} />
           </div>
         ) : <>
-          {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
-            <span className="min-w-0 flex-1">{error}</span>
-            <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>
-          </div>}
-          {unposted.size > 0 && <div role="alert" className="mb-2 px-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--error-fg)]">
-            <span className="min-w-0">{t(key('thread.alsoSendFailed'), { count: unposted.size })}</span>
-            <Button variant="secondary" size="sm" compact disabled={readOnly} loading={[...unposted].some(id => posting.has(id))} onClick={() => void retryUnposted()}>
-              {t(key('thread.retryPost'))}</Button>
-          </div>}
+          {error && (
+            <ErrorNotice
+              role="alert"
+              className="mx-4 mt-3"
+              message={error}
+              actions={
+                <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>
+                  {t('commonUi.retry')}
+                </Button>
+              }
+            />
+          )}
+          {unposted.size > 0 && (
+            <ErrorNotice
+              role="alert"
+              className="mx-4 mt-3 mb-2"
+              message={t(key('thread.alsoSendFailed'), { count: unposted.size })}
+              actions={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  disabled={readOnly}
+                  loading={[...unposted].some(id => posting.has(id))}
+                  onClick={() => void retryUnposted()}
+                >
+                  {t(key('thread.retryPost'))}
+                </Button>
+              }
+            />
+          )}
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
               groupId={group.id}
