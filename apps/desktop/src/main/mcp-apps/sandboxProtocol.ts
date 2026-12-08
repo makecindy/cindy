@@ -205,9 +205,10 @@ export function registerMcpAppProtocol(): void {
         const entry = resourceEntry;
         const frame = details.frame;
         try {
+          const frameUrl = isAsset ? frame?.url.split('#', 1)[0] : frame?.url;
           if (!entry || !frame || entry.owner !== getCurrentDbClientSnapshot() ||
               entry.caller !== `renderer:${details.webContentsId}` ||
-              frame.url !== `cindy-mcp-app://${url.hostname}${entry.assets?.entryPath ?? '/resource'}` ||
+              frameUrl !== `cindy-mcp-app://${url.hostname}${entry.assets?.entryPath ?? '/resource'}` ||
               !['GET', 'HEAD'].includes(details.method)) { callback({ cancel: true }); return; }
         } catch (error) {
           if (!isDisposedFrameError(error)) throw error;

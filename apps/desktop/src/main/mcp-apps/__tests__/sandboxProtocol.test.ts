@@ -121,7 +121,16 @@ describe('MCP App local protocol isolation', () => {
       supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
       expect((await handler(new Request(url))).status).toBe(404);
       const callback = vi.fn();
-      state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + assets.entryPath }, requestHeaders: {} } as never, callback);
+      const entryUrl = origin + assets.entryPath;
+      const requestFrom = (frameUrl: string) => state.beforeHeaders!({
+        url, method: 'GET', webContentsId: 1, frame: { url: frameUrl }, requestHeaders: {},
+      } as never, callback);
+      for (const otherPage of [entryUrl + '?preview#settings', origin + '/another.html#settings']) {
+        requestFrom(otherPage);
+        expect(callback).toHaveBeenCalledWith({ cancel: true });
+        callback.mockClear();
+      }
+      requestFrom(entryUrl + '#/settings');
       const read = (file: string) => handler(new Request(origin + '/__cindy/assets/' + file, { headers: callback.mock.calls[0][0].requestHeaders }));
       for (const forbidden of ['link.json', 'main.js', 'ghost.json', '.cindy-trust.json', '%252e%252e/outside.json', '../outside.json']) {
         expect((await read(forbidden)).status).toBe(404);
