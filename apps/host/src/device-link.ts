@@ -134,6 +134,7 @@ import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/s
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import type { HostSessionAbort } from './agent/session-stop.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { captureReplyIdentity } from './assembly/reply-scope.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
@@ -267,6 +268,7 @@ export interface HostDeviceLinkPorts {
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
+  abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
@@ -1243,6 +1245,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await deps.closeRuntimeSession(sessionId, opts);
     assertCurrent();
   });
+  registry.register(MAKER_INVOKE.ABORT_SESSION, ([sessionId]) => deps.abortRuntimeSession(sessionId));
   registry.register(SESSION_DELETE_STATUS_CHANNEL, async args => {
     assertCurrent();
     const result = await readRemoteSessionDeletionStatus(args);

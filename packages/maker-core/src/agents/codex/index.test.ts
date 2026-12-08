@@ -17,6 +17,7 @@ import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
+import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
 import type { Effort } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
@@ -2771,6 +2772,54 @@ describe('CodexAgent permissions', () => {
       const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1];
       expect(turn).toMatchObject({ approvalPolicy: 'never', runtimeWorkspaceRoots: [workspace] });
       expect(turn).not.toHaveProperty('sandboxPolicy');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-media-workspace-'));
+    const mediaRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-media-blobs-'));
+    tempRoots.push(workspace, mediaRoot);
+    const hash = 'cd'.repeat(32);
+    const blob = path.join(mediaRoot, hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(mediaRoot, 'owner-private.txt');
+    await fs.mkdir(path.dirname(blob));
+    await fs.writeFile(
+      blob,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'),
+    );
+    await fs.writeFile(ownerFile, 'private');
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(
+      agent,
+      (method) => {
+        if (method === Method.ConfigRead) return { config: {} };
+        if (method === Method.McpServerStatusList) return { data: [], nextCursor: null };
+        if (method === Method.SkillsList) return { data: [] };
+        if (method === Method.TurnStart) return { turn: { id: 'turn-group-media' } };
+        return undefined;
+      },
+      { userAgent: 'mock-codex/0.156.0' },
+    );
+    const handle = await agent.startSession({
+      sessionId: 'group-readonly-media', model: 'gpt-5.5', workingDir: workspace,
+      extraDirs: [], readOnlyTools: true, permissionMode: 'ask',
+    });
+    try {
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'file', path: ownerFile },
+        ],
+      });
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1] as { input: Array<{ type: string; text?: string; path?: string }> };
+      expect(turn.input).toEqual(expect.arrayContaining([{ type: 'localImage', path: await fs.realpath(blob) }]));
+      const text = turn.input.filter((item) => item.type === 'text').map((item) => item.text).join('\n');
+      expect(text).toContain(readOnlyOmittedAttachmentsNotice(1));
+      expect(text).not.toContain(ownerFile);
     } finally {
       await handle.close();
     }
