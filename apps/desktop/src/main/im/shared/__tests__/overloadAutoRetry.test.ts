@@ -3,7 +3,7 @@ import { DeviceLinkError } from '@cindy/device-link';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { setMainLocale } from '../../../i18n.desktop';
-import { remoteAgentLinkError } from '../../../remote-agent/controller/runClient';
+import { remoteAgentInvoker, remoteAgentLinkError } from '../../../remote-agent/controller/runClient';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
   CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
@@ -636,6 +636,28 @@ describe('createChannelModelGroupOverloadFallback', () => {
       'bot-offline', 1, expect.any(Number), true, expect.any(Function),
       expect.objectContaining({ locationUnavailable: true, botOnly: true }), 'fallback', undefined,
     );
+  });
+
+  it.each([true, false])('classifies remote open disconnects with inFlight=%s before switching routes', async (inFlight) => {
+    const offline = new DeviceLinkError('DEVICE_OFFLINE', 'Agent-Net session closed');
+    offline.inFlight = inFlight;
+    const invoke = remoteAgentInvoker('peer-mac-mini', async () => { throw offline; });
+    const errorData = await invoke([{ op: 'open' }]).catch((error: unknown) => error);
+
+    expect(errorData).toMatchObject({ code: 'DEVICE_OFFLINE', cause: offline });
+    expect(isPreDispatchFallbackCandidateError(errorData)).toBe(!inFlight);
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toMatchObject(inFlight
+      ? { action: 'stop' }
+      : { action: 'switch-model-group', locationUnavailable: true });
   });
 
   it('allows only confirmed pre-dispatch remote offline errors with .code and blocks broad/unconfirmed/control codes', () => {
