@@ -19527,6 +19527,7 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
+      "mailSending": "A enviar…",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",

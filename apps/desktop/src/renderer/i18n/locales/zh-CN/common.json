@@ -19260,6 +19260,7 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（只读）",
       "mailLegacy": "历史草稿（只读）",
+      "mailSending": "发送中…",
       "taskAutoArchived": "已归档「{{title}}」",
       "taskAutoArchivedUndo": "撤销",
       "taskAutoArchivePending": "离开此任务后将自动归档",

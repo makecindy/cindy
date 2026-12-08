@@ -19251,6 +19251,7 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
+      "mailSending": "方遣…",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",

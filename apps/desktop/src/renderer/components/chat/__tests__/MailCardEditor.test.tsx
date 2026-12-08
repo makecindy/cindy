@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { GhostCardPreview, MailCardEditor } from '../GhostToolCard';
+import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
@@ -352,4 +352,79 @@ it('opens plugin card external web links directly without confirmation dialog', 
   await act(async () => {});
   expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+it('keeps immediate sending feedback across fire-and-forget ack for Send and Send Now without snapping back', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const dispatch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+    const mail: MailCardData = {
+      accountId: 'account', draftId: 'draft', key: '50000000-0000-0000-0000-000000000000',
+      from: 'sender@example.test',
+      fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Hello' : '' })),
+      attachments: [], state: 'draft', status: 'Synced to Gmail', sendLabel: 'Send', deleteLabel: 'Delete draft', fromLabel: 'From',
+    };
+    const props = { callId: 'smooth-send', ghostId: 'xd-sites', toolName: 'gmail', toolInput: {}, height: 96, running: false, sessionId: 'smooth-session' };
+    const view = render(<GhostToolCard {...props} html={renderMailCard(mail)} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+    fireEvent.load(frame);
+
+    const statusEl = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!;
+    const sendBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
+    const deleteBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:delete:${mail.key}"]`)!;
+
+    fireEvent.change(screen.getByLabelText('body'), { target: { value: 'Hello updated' } });
+    fireEvent.click(sendBtn());
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+    expect(sendBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(deleteBtn().getAttribute('aria-disabled')).toBe('true');
+    expect((screen.getByLabelText('body') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByTitle('chat.ghostCall.cardRunning')).toBeTruthy();
+
+    await act(async () => {});
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+    expect(sendBtn().getAttribute('aria-disabled')).toBe('true');
+    expect((screen.getByLabelText('body') as HTMLInputElement).disabled).toBe(true);
+    view.rerender(<GhostToolCard {...props} html={renderMailCard({ ...mail, state: 'syncing', status: 'Syncing…' })} />);
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+    expect(sendBtn().getAttribute('aria-disabled')).toBe('true');
+    const ownEditEcho: MailCardData = {
+      ...mail,
+      state: 'draft',
+      status: 'Waiting to sync',
+      fields: mail.fields.map(f => f.name === 'body' ? { ...f, value: 'Hello updated' } : f),
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(ownEditEcho)} />);
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+    expect(sendBtn().getAttribute('aria-disabled')).toBe('true');
+
+    const countdown: MailCardData = {
+      ...mail,
+      state: 'sending',
+      status: '10 秒后发送',
+      pendingSend: { deadline: Date.now() + 10000, label: '{seconds} 秒后发送', cancelLabel: '撤销', sendNowLabel: '立即发送' },
+    };
+    view.rerender(<GhostToolCard {...props} html={renderMailCard(countdown)} />);
+    const nowBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:now:${mail.key}"]`)!;
+    const cancelBtn = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:cancel:${mail.key}"]`)!;
+    expect(nowBtn().getAttribute('aria-disabled')).toBeNull();
+    expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
+
+    fireEvent.click(nowBtn());
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+    expect(nowBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(cancelBtn().getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(statusEl().textContent).toBe('chat.ghostCall.mailSending');
+
+    await act(async () => { vi.advanceTimersByTime(8000); });
+    expect(nowBtn().getAttribute('aria-disabled')).toBeNull();
+    expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
