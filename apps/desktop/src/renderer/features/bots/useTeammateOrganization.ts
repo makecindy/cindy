@@ -202,5 +202,9 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   }, [displayAliases, hasLiveIdentity, saved.verifiedAliases, unavailableOnDevice, linkedDevices, verifiedCloud.demotedBotIds, localOnlyKeys, rememberedAliases]);
   const buddyOrganizationKey = useCallback((bot: Parameters<typeof taskBotKey>[0]) =>
     resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
-  return { organization, update, buddyOrganizationKey, resolveBuddyKey };
+  const isVerifiedLocalOnlyBuddy = useCallback((botId: string) => {
+    const source = taskBotKey({ id: botId });
+    return verifiedCloud.enabled && localOnlyKeys.local.has(source) && rememberedAliases.has(source);
+  }, [verifiedCloud.enabled, localOnlyKeys, rememberedAliases]);
+  return { organization, update, buddyOrganizationKey, resolveBuddyKey, isVerifiedLocalOnlyBuddy };
 }

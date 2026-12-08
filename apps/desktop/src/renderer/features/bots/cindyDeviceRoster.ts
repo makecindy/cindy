@@ -41,15 +41,22 @@ function legacyRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: readonly Re
   return withoutCloudCompanions(remoteBots, cloud).filter(bot => !disabledHomes.has(cindyDeviceKey(bot)));
 }
 
+function legacyLocalBots(
+  cloud: CompanionCloudSnapshot, bots: readonly BotProfile[], isVerifiedLocalOnlyBuddy: (botId: string) => boolean,
+): BotProfile[] {
+  return withoutCloudCompanions(bots, cloud).filter(bot => !isVerifiedLocalOnlyBuddy(bot.id));
+}
+
 export function legacyCindyDeviceOptions(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],
+  isVerifiedLocalOnlyBuddy: (botId: string) => boolean,
   devices: Parameters<typeof cindyDeviceOptions>[2] = [],
   unreadByBotId: Readonly<Record<string, number>> = {},
   localLabel = '',
 ): CindyDeviceOption[] {
-  return cindyDeviceOptions(withoutCloudCompanions(bots, cloud), legacyRemoteBots(cloud, remoteBots),
+  return cindyDeviceOptions(legacyLocalBots(cloud, bots, isVerifiedLocalOnlyBuddy), legacyRemoteBots(cloud, remoteBots),
     devices, unreadByBotId, localLabel);
 }
 
@@ -57,8 +64,9 @@ export function hasMultipleLegacyCindyDevices(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],
+  isVerifiedLocalOnlyBuddy: (botId: string) => boolean,
 ): boolean {
-  const local = withoutCloudCompanions(bots, cloud).filter(bot =>
+  const local = legacyLocalBots(cloud, bots, isVerifiedLocalOnlyBuddy).filter(bot =>
     isCindyDeviceBot(bot) && bot.status !== 'archived' && bot.status !== 'deleting');
   const remote = legacyRemoteBots(cloud, remoteBots).filter(isCindyDeviceBot);
   return new Set([...local, ...remote].map(cindyDeviceKey)).size > 1;

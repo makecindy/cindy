@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TeammateSearchResults, useTeammateSearchMatches } from '../TeammateSearchResults';
+import { companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { writeHiddenRemoteBotKeys } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -73,6 +74,44 @@ describe('teammates in the sidebar-wide search', () => {
     } finally {
       localStorage.removeItem(key);
       writeHiddenRemoteBotKeys(owner, []);
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('finds the verified local-only Cindy and the legacy Cindy in their own folders', () => {
+    const owner = 'cindy-search-owner';
+    const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
+    setDataOwnerGeneration(owner);
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Projects', parentId: null, collapsed: true },
+        { id: 'docs', name: 'Documents', parentId: 'work', collapsed: true },
+        { id: 'home', name: 'Personal', parentId: null, collapsed: true }],
+      membership: { '["cloud","actor-cindy",null]': 'docs', '["peer","cindy-default"]': 'home' }, pins: [], legacyUnpinned: [],
+    }));
+    mocks.profiles = [bot('cloud-cindy', 'Local Cloud Cindy', { templateId: 'cindy' })];
+    mocks.remoteBots = [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Peer Legacy Cindy' }];
+    const actor = { id: 'actor-cindy', kind: 'bot', externalId: 'cloud-cindy', name: 'Local Cloud Cindy', homeDeviceId: 'desk' };
+    const input = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human' };
+    const enabled = companionSnapshot({ ...input, actors: [actor] });
+    mocks.cloud = enabled;
+    try {
+      const view = renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
+      const checkLocal = () => expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([
+        ['/bots/cloud-cindy', 'Projects / Documents'],
+      ]);
+      checkLocal();
+      mocks.cloud = companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
+      view.rerender({ query: 'Documents' });
+      checkLocal();
+      view.rerender({ query: 'Personal' });
+      expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([
+        ['/bots/remote/peer/cindy-default', 'Peer · Personal'],
+      ]);
+      mocks.cloud = enabled;
+      view.rerender({ query: 'Documents' });
+      checkLocal();
+    } finally {
+      localStorage.removeItem(key);
       setDataOwnerGeneration(null);
     }
   });
