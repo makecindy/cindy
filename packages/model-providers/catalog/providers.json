@@ -2093,11 +2093,140 @@
       }
     },
     {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "docsUrl": "https://opencode.ai/docs/zen/",
+      "regionHint": "global",
+      "models": [
+        {
+          "id": "amazon-ergo-1.0",
+          "name": "Amazon Ergo 1.0",
+          "defaultEnabled": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-ultra-fast",
+          "name": "DeepSeek V4.1 Flash Ultra Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "tinsel-alpha-free",
+          "name": "Tinsel Alpha Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 524288,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "codex": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        }
+      }
+    },
+    {
       "id": "opencode-go",
       "name": "OpenCode Go",
       "docsUrl": "https://opencode.ai/docs/go/",
       "regionHint": "global",
       "models": [
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 262144,
+          "supportsImageInput": true,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "beam-contributor",
+          "name": "Beam Contributor",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
         {
           "id": "minimax-m3",
           "name": "MiniMax M3",

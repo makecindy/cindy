@@ -520,6 +520,24 @@ describe('parseCatalog presets 容错', () => {
   });
 });
 
+describe('OpenCode bundled recommendations', () => {
+  it.each([
+    ['opencode', 'https://opencode.ai/inference/openai/v1', ['amazon-ergo-1.0'], 'tinsel-alpha-free'],
+    ['opencode-go', 'https://opencode.ai/inference/go/openai/v1', ['glm-5.4', 'minimax-m4'], 'subq-savant-1.4-free'],
+  ] as const)('routes the new recommended and optional models on %s', (id, baseUrl, recommended, preview) => {
+    const models = BUNDLED_CATALOG.presets?.find(preset => preset.id === id)?.runtimes.pi?.models ?? [];
+    expect(models.slice(0, recommended.length).map(model => model.id)).toEqual(recommended);
+    for (const modelId of recommended) {
+      expect(models.find(model => model.id === modelId)).toMatchObject({
+        defaultEnabled: true, route: { baseUrl, wireProtocol: 'openai-chat' },
+      });
+    }
+    expect(models.find(model => model.id === preview)).toMatchObject({
+      defaultEnabled: false, route: { baseUrl, wireProtocol: 'openai-responses' },
+    });
+  });
+});
+
 describe('mergeWithBundled presets 兜底', () => {
   it('远端 xAI 目录缺少 Pi 时不在 bundled 合并层复活静态成员', () => {
     const bundledXai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai')!;
