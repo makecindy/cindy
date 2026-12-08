@@ -96,6 +96,21 @@ describe('visible handoff decisions and inputs', () => {
     expect(text).toContain('historical decision only');
     expect(text).not.toMatch(/cancelled-plan|cancelled-feedback|expired-plan|expired-feedback|pending-plan|unknown-plan/);
   });
+  it('drops work done before a refusal from the work ledger', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const full = [...bash('b1', 'nmap -sV target.example', 1), msg('error', { reason: 'provider-safety-refusal' }, 3),
+      ...bash('b2', 'pnpm test --run', 4)];
+    for (const text of [buildHandoffText(full, opts),
+      buildHandoffText(full.slice(-2), { ...opts, mode: 'delta', workStateMessages: full, deltaWatermarkCreatedAt: 4 })]) {
+      const ledger = text.split('== Work ledger (auto-extracted) ==')[1]?.split(/== Conversation/)[0] ?? '';
+      expect(ledger).toContain('pnpm test --run');
+      expect(text).not.toContain('nmap');
+    }
+    expect(buildHandoffText(full.slice(0, 3), opts)).not.toContain('== Work ledger');
+  });
   it('does not resurrect an earlier decision via a late reply after a refusal', () => {
     const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
     const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });

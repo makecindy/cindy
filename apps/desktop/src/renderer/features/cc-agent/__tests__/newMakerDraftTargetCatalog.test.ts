@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import type { JSONContent } from '@tiptap/core';
+import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -185,10 +185,7 @@ function harness(options: {
     wtBranchSyncRef: { current: null }, wtBranchPreferenceErrorRef: { current: false },
     wtPreferenceWriteSeqRef: { current: 0 }, wtPreferenceSavingRef: { current: false },
     stripProjectRelativeMentions: callback<(deviceChanged?: boolean) => void>('stripProjectRelativeMentions', {
-      getComposerDraft: getDraft, saveComposerDraft: saveDraft, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
-      stripLocalMentionChips: compile<(node: JSONContent | null, deviceChanged?: boolean) => JSONContent | null>(
-        'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
-          && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
+      stripDraftProjectMentions, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
     }),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
@@ -212,6 +209,7 @@ function harness(options: {
       effectiveWorkingDir: bindings.draft.workingDir,
       getLastDeviceTaskWorkspace: () => null,
       resolveDeviceSwitchWorkspace: () => ({ workingDir: null, remoteHostId: null, explicitNoProject: true }),
+      visibleWorkingDir: (workingDir: string | null) => workingDir,
       getDefaultNewTaskWorkingDir: () => null,
     })('target-device', 'Target'),
     current: () => current,
@@ -314,6 +312,7 @@ describe('remote project draft catalog ownership', () => {
         getLastDeviceTaskWorkspace,
         rememberDeviceTaskWorkspace,
         resolveDeviceSwitchWorkspace,
+        visibleWorkingDir: (workingDir: string | null) => workingDir,
         getDefaultNewTaskWorkingDir: () => null,
         applyDraftTarget,
       };
