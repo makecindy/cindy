@@ -41,6 +41,15 @@ const UPDATE_REMINDER =
   ' Call TodoWrite again whenever an item finishes or the plan changes;'
   + ' keep exactly one in_progress.';
 
+const PLAN_PROMPT_MARKER = '# TodoWrite discipline';
+
+const PLAN_DISCIPLINE_PROMPT =
+  '\\n\\n' + PLAN_PROMPT_MARKER + '\\n'
+  + 'TodoWrite holds the task plan for this session. While the list has pending or in_progress items:\\n'
+  + '- Call TodoWrite again immediately after an item finishes or the plan changes, sending the complete updated list. Do not batch updates and do not wait for the task to finish.\\n'
+  + '- Keep exactly one item in_progress while working; do not reopen completed items.\\n'
+  + '- Build the list before starting multi-step work (about 3 or more steps); skip it for single-step tasks.';
+
 function summarize(todos) {
   if (todos.length === 0) return 'Todo list cleared.';
   const count = (status) => todos.filter((todo) => todo.status === status).length;
@@ -86,6 +95,11 @@ export default async function cindyPlan(pi) {
       const todos = normalizeTodos(params && params.todos);
       return { content: [{ type: 'text', text: summarize(todos) }] };
     },
+  });
+  pi.on('before_agent_start', (event) => {
+    const prompt = event && typeof event.systemPrompt === 'string' ? event.systemPrompt : '';
+    if (prompt.indexOf(PLAN_PROMPT_MARKER) !== -1) return undefined;
+    return { systemPrompt: prompt + PLAN_DISCIPLINE_PROMPT };
   });
 }
 `;

@@ -18,7 +18,12 @@ interface RegisteredTool {
   }>;
 }
 
-async function loadExtension(): Promise<RegisteredTool> {
+interface ExtensionApi {
+  registerTool: (tool: RegisteredTool) => void;
+  on: (eventName: string, handler: (event: unknown) => unknown) => void;
+}
+
+async function loadExtension(): Promise<{ tool: RegisteredTool; handlers: Map<string, (event: unknown) => unknown> }> {
   const compiled = ts.transpileModule(CINDY_PLAN_EXTENSION_SOURCE, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -42,13 +47,17 @@ async function loadExtension(): Promise<RegisteredTool> {
   );
 
   let registered: RegisteredTool | undefined;
+  const handlers = new Map<string, (event: unknown) => unknown>();
   await module.exports.default?.({
     registerTool: (tool: RegisteredTool) => {
       registered = tool;
     },
-  });
+    on: (eventName: string, handler: (event: unknown) => unknown) => {
+      handlers.set(eventName, handler);
+    },
+  } satisfies ExtensionApi);
   if (!registered) throw new Error('extension did not register a tool');
-  return registered;
+  return { tool: registered, handlers };
 }
 
 describe('cindy-plan extension source', () => {
@@ -61,15 +70,32 @@ describe('cindy-plan extension source', () => {
   });
 
   it('registers the tool name the shared renderer recognises', async () => {
-    const tool = await loadExtension();
+    const { tool } = await loadExtension();
     expect(CINDY_TODO_WRITE_TOOL_NAME).toBe('TodoWrite');
     expect(CINDY_PLAN_EXTENSION_FILENAME).toBe('cindy-plan.js');
     expect(tool.name).toBe(CINDY_TODO_WRITE_TOOL_NAME);
     expect(tool.label).toBe(CINDY_TODO_WRITE_TOOL_NAME);
   });
 
+  it('appends a resident discipline section to the system prompt exactly once', async () => {
+    const { handlers } = await loadExtension();
+    const handler = handlers.get('before_agent_start');
+    expect(handler).toBeTypeOf('function');
+
+    const first = handler!({ systemPrompt: 'Base prompt.' }) as { systemPrompt: string };
+    expect(first.systemPrompt.startsWith('Base prompt.')).toBe(true);
+    expect(first.systemPrompt).toContain('# TodoWrite discipline');
+    expect(first.systemPrompt).toContain('Do not batch updates');
+
+    const second = handler!(first) as unknown;
+    expect(second).toBeUndefined();
+
+    const bare = handler!({}) as { systemPrompt: string };
+    expect(bare.systemPrompt).toContain('# TodoWrite discipline');
+  });
+
   it('accepts the full list and returns only a compact summary to the model', async () => {
-    const tool = await loadExtension();
+    const { tool } = await loadExtension();
     const result = await tool.execute('call-1', {
       todos: [
         { content: '  inspect source  ', status: 'completed', activeForm: 'Inspecting source' },
@@ -90,13 +116,13 @@ describe('cindy-plan extension source', () => {
   });
 
   it('uses an empty list as the clear operation', async () => {
-    const tool = await loadExtension();
+    const { tool } = await loadExtension();
     const result = await tool.execute('call-2', { todos: [] });
     expect(result.content).toEqual([{ type: 'text', text: 'Todo list cleared.' }]);
   });
 
   it('reminds submissions with remaining work to keep the list current, but not clear or all-completed calls', async () => {
-    const tool = await loadExtension();
+    const { tool } = await loadExtension();
     const update = await tool.execute('call-3', {
       todos: [
         { content: 'implement tool', status: 'completed' },
@@ -117,7 +143,7 @@ describe('cindy-plan extension source', () => {
   });
 
   it('rejects malformed input instead of storing a partial list', async () => {
-    const tool = await loadExtension();
+    const { tool } = await loadExtension();
     const invalid: unknown[] = [
       undefined,
       {},
