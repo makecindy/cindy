@@ -1251,6 +1251,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const contains = (node: EventTarget | null) =>
       node instanceof Node && (layout.contains(node) || Boolean(header?.contains(node)));
     const isActive = () => !threadCloseAnimationRef.current
+      && !shareSelectionStore.isActive(shareScope)
+      && !(threadRootId && shareSelectionStore.isActive(`${shareScope}:thread:${threadRootId}`))
       && (document.activeElement === document.body || contains(document.activeElement));
     let unregister = registerComposerEscapeLayer(layout, isActive);
     const onFocusIn = (event: FocusEvent) => {
@@ -1266,7 +1268,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (event.target !== document.body && !contains(event.target)) return;
       if (!isForegroundComposerEscapeLayer(layout)) return;
       if (document.querySelector('[data-text-lightbox-overlay], [data-mermaid-lightbox-overlay]')) return;
-      if (shareSelectionStore.isActive(shareScope) || (threadRootId && shareSelectionStore.isActive(`${shareScope}:thread:${threadRootId}`))) return;
       event.preventDefault();
       event.stopPropagation();
       if (threadRootId && threadOpenedFromList) backToThreadList();

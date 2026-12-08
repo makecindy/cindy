@@ -1479,6 +1479,26 @@ describe('BotGroupChatView', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('exits image sharing before a thread list opened during sharing', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, threadsReady: true }) });
+    const user = userEvent.setup();
+    renderView();
+    const headerButton = await screen.findByTestId('bot-group-threads-button');
+    const main = screen.getByRole('main');
+    await user.click(within(main).getAllByRole('button', { name: 'chat.messageActionBar.moreActions' })[0]!);
+    await user.click(await screen.findByRole('menuitem', { name: 'chat.shareImage.entry' }));
+    expect(shareSelectionStore.getActiveSessionId()).not.toBeNull();
+
+    await user.click(headerButton);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await user.keyboard('{Escape}');
+    expect(shareSelectionStore.getActiveSessionId()).toBeNull();
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBe(panel);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+  });
+
   it('closes with Escape from the separate group header, yielding to consumed and IME events', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
     const user = userEvent.setup();
