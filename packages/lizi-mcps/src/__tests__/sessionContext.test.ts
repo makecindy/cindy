@@ -675,6 +675,27 @@ describe('dynamic lizi MCP session context', () => {
     );
   });
 
+  it('reports when idle_worker kept a cross-computer Worker runtime loaded', async () => {
+    const idleWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker-1', remoteRuntimeRetained: true as const }));
+    const deps = createOrcaDeps({ idleWorker });
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'lead-1',
+      vendorOptions: { orcaRole: 'lead' },
+    });
+
+    const remote = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(remote).toMatchObject({ ok: true, worker_id: 'worker-1', remote_runtime_released: false });
+    expect(remote.instruction).toContain('archive_worker');
+    expect(remote.instruction).not.toContain('内存已释放');
+
+    idleWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker-1' } as never);
+    const local = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(local).not.toHaveProperty('remote_runtime_released');
+    expect(local.instruction).toBe('Worker is now idle. SDK 进程已关闭, 内存已释放。');
+  });
+
   it('returns worker flow status and the complete visible queue', async () => {
     const deps = createOrcaDeps({
       listWorkerQueuedMessages: vi.fn(async () => ({
