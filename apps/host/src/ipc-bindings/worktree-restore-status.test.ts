@@ -102,6 +102,8 @@ async function fixture(context: TestContext, writable = false) {
   const db = new Database(path.join(profile, 'cindy-fixture.db'));
   t.after(() => db.close());
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
+  db.exec('CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, directory_identity TEXT)');
+  db.exec('CREATE TABLE relocated_task_workdirs (session_id TEXT PRIMARY KEY, working_dir TEXT, directory_identity TEXT, relocated INTEGER)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
   const add = (id: string, checkout: string, project = repo, remote: string | null = null, status = 'active') => db.prepare(
@@ -455,6 +457,7 @@ test('local client restores an archived task and its untracked bytes through the
   const id = 'archived';
   f.git('worktree', 'add', '-b', branch, checkout);
   f.add(id, checkout, f.repo, null, 'archived');
+  const originalDir = fs.lstatSync(checkout, { bigint: true });
   const bytes = Buffer.from('saved draft\r\nsecond line\n');
   fs.writeFileSync(path.join(checkout, 'draft16139.txt'), bytes);
   const record = await newRecycleRecord({ sessionId: id, name: 'archived', baseRepo: f.repo, branch,
@@ -483,6 +486,17 @@ test('local client restores an archived task and its untracked bytes through the
   await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.existsSync(checkout), false);
   assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  await f.client.exec('INSERT INTO relocated_task_workdirs (session_id, working_dir, directory_identity, relocated) VALUES (?, ?, ?, 1)',
+    [id, checkout, [originalDir.dev, originalDir.ino, originalDir.birthtimeNs].join(':')]);
+  await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.existsSync(checkout), false);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  fs.mkdirSync(checkout);
+  await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(fs.readdirSync(checkout), []);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
+  fs.rmdirSync(checkout);
+  await f.client.exec('DELETE FROM relocated_task_workdirs WHERE session_id = ?', [id]);
   assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
   assert.deepEqual(fs.readFileSync(path.join(checkout, 'draft16139.txt')), bytes);
   assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);

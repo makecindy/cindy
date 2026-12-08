@@ -1,5 +1,6 @@
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { storedTaskWorkdir, verifyRelocatedTaskWorkdir } from '../../../desktop/src/main/localDb/relocatedTaskWorkdir.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
@@ -92,6 +93,8 @@ export async function restoreHostWorktree(
       if (!('worktreePath' in plan.status) || plan.status.worktreePath !== checkout) {
         return { ok: false, reason: 'no-worktree' };
       }
+      await verifyRelocatedTaskWorkdir(sessionId, storedTaskWorkdir);
+      assertCurrent();
       await mkdir(path.join(profile, '.dev-instances'), { recursive: true });
       assertCurrent();
       return restoreWorktreeFromPlan(sessionId, plan, restoreRecord, ownerId, assertCurrent);

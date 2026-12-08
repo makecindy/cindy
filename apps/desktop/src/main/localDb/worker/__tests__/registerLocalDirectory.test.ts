@@ -142,6 +142,31 @@ it('blocks resume in a missing or replaced directory and preserves the original 
   await expect(verifyRelocatedTaskWorkdir('worktree', independent, client)).rejects.toThrow('已指向其他目录');
 });
 
+it('preserves ordinary fallback when a verified project is offline without a confirmed relocation', async () => {
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  expect(await verifyRelocatedTaskWorkdir('history', oldPath, client)).toBe(false);
+  renameSync(oldPath, newPath);
+  expect(await verifyRelocatedTaskWorkdir('history', oldPath, client)).toBe(false);
+  expect(await verifyRelocatedTaskWorkdir('history', join(root, 'fallback'), client)).toBe(false);
+});
+
+it.each([true, false])('stops at a reused root even when registration skips moving the task (prior use: %s)', async priorUse => {
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  if (priorUse) expect(await verifyRelocatedTaskWorkdir('history', oldPath, client)).toBe(false);
+  renameSync(oldPath, newPath);
+  mkdirSync(oldPath);
+  expect(register(newPath)).toBeNull();
+  expect(projectFor('history')).toBe(oldPath);
+  expect(aliasPath()).toBe('local:' + oldPath);
+  if (priorUse) {
+    // Re-registering the replacement clears the obsolete catalog identity.
+    register(oldPath);
+    expect(db.prepare('SELECT directory_identity FROM recent_workdirs WHERE path = ?').pluck().get(oldPath)).toBeNull();
+  }
+  await expect(verifyRelocatedTaskWorkdir('history', oldPath, client)).rejects.toThrow('已指向其他目录');
+  expect(db.prepare('SELECT content FROM messages WHERE session_id = ?').pluck().get('history')).toBe('original text');
+});
+
 it('leaves an independent directory unconfirmed when first seen after the rename', async () => {
   const independent = join(root, 'unconfirmed');
   mkdirSync(independent);
