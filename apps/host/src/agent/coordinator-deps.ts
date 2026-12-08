@@ -91,7 +91,7 @@ export interface HostCoordinatorContext {
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
   mayStartQueuedDispatch(id: string): boolean;
-  captureLearnRevisionCommit(id: string): () => void;
+  captureLearnRevisionCommit(id: string): (session?: object) => void;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
   persist: NonNullable<Deps['persistQueueSnapshot']>;
@@ -130,12 +130,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     },
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
-      const assertCommit = ctx.captureLearnRevisionCommit(id);
       try {
         await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
-        assertCommit();
+        sendOpts.assertInputCommit?.();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         let scheduledRemoteDeviceId: string | null = null;
         if (createOpts && typeof createOpts === 'object') {
@@ -154,10 +153,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
             ctx.markModelGroupInput?.(createOpts, mode);
           }
         }
-        const send = () => {
-          assertCommit();
-          return executor.send(id, message, createOpts, sendOpts);
-        };
+        const send = () => executor.send(id, message, createOpts, sendOpts);
         let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
         if (
           scheduledRemoteDeviceId

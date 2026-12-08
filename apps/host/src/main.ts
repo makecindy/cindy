@@ -2237,7 +2237,7 @@ const inputQueue = createInputQueue({
   persistMessage: insertSessionMessage,
   deliverCodexGeneratedImage: generatedImages.deliverCodexGeneratedImage,
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+  loadQueueSnapshot: (id: string, assertRepair?: () => void) => loadAgentInputQueueSnapshotState(id, { assertRepair }),
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
   markEnded: async (sessionId: string, endedAt: number, assertAdmission?: () => void) => {

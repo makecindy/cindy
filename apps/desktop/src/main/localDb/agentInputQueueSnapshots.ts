@@ -103,15 +103,22 @@ interface ExpiredInputReceipt {
   senderSessionId: string;
   expiresAtMs: number;
 }
-const pendingCancellations = new Map<string, Map<string, ExpiredInputReceipt | undefined>>();
+type CancellationIntent = { expiry?: ExpiredInputReceipt; assertWrite?: () => void };
+const pendingCancellations = new Map<string, Map<string, CancellationIntent>>();
 const cancelledDeliveryIds = new Map<string, Set<string>>();
 const queueKey = (owner: CurrentDbClientSnapshot, sid: string) => `${owner.clientEpoch}:${sid}`;
 async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: string) {
   const key = queueKey(owner, sessionId);
   const intents = pendingCancellations.get(key);
   if (!intents) return;
-  for (const [clientId, expiry] of intents) {
+  for (const [clientId, { expiry, assertWrite }] of intents) {
     assertQueueOwner(owner);
+    try { assertWrite?.(); }
+    catch {
+      intents.delete(clientId);
+      cancelledDeliveryIds.get(key)?.delete(clientId);
+      continue;
+    }
     const now = Date.now();
     await owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
@@ -124,14 +131,16 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
 export function hasInputDeliveryCancellation(sessionId: string, clientId: string): boolean {
   return cancelledDeliveryIds.get(queueKey(queueOwner(), sessionId))?.has(clientId) === true;
 }
-async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', op: (owner: CurrentDbClientSnapshot) => Promise<void>): Promise<void> {
+async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', op: (owner: CurrentDbClientSnapshot) => Promise<void>, assertWrite?: () => void): Promise<void> {
   const owner = queueOwner();
   const sid = sessionId;
   sessionId = queueKey(owner, sid);
   const prev = _writeChains.get(sessionId) ?? Promise.resolve();
   const opResult = prev.then(async () => {
     assertQueueOwner(owner);
+    assertWrite?.();
     if (pendingCancellations.has(queueKey(owner, sid))) await flushCancellations(owner, sid);
+    assertWrite?.();
     await op(owner);
     assertQueueOwner(owner);
   });
@@ -156,16 +165,18 @@ export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string)
   return _latestWriteResults.get(queueKey(queueOwner(), sessionId)) ?? Promise.resolve();
 }
 
-export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
+export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt, assertWrite?: () => void): Promise<boolean> {
+  assertWrite?.();
   const owner = queueOwner();
   const key = queueKey(owner, sessionId);
-  const intents = pendingCancellations.get(key) ?? new Map<string, ExpiredInputReceipt | undefined>();
-  if (!intents.has(clientId)) intents.set(clientId, expiry);
+  const intents = pendingCancellations.get(key) ?? new Map<string, CancellationIntent>();
+  if (!intents.has(clientId)) intents.set(clientId, { expiry, assertWrite });
   pendingCancellations.set(key, intents);
   const cancelled = cancelledDeliveryIds.get(key) ?? new Set<string>();
   cancelled.add(clientId);
   cancelledDeliveryIds.set(key, cancelled);
   await chainWrite(sessionId, 'cancellation', async () => undefined);
+  assertWrite?.();
   const rows = await owner.client.drizzle.select({ role: messages.role }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
   assertQueueOwner(owner);
@@ -264,6 +275,7 @@ export function saveAgentInputQueueSnapshot(
   items: AgentInputQueueSnapshotItem[],
   orcaReportsStopped = false,
   queuePausedByUser = false,
+  assertWrite?: () => void,
 ): Promise<void> {
   return chainWrite(sessionId, 'snapshot', async (owner) => {
     try {
@@ -327,7 +339,7 @@ export function saveAgentInputQueueSnapshot(
       });
       throw err;
     }
-  });
+  }, assertWrite);
 }
 
 export async function loadAllQueueSnapshotPayloads(): Promise<string[]> {
@@ -535,7 +547,7 @@ export async function loadAgentInputQueueSnapshot(
 
 export async function loadAgentInputQueueSnapshotState(
   sessionId: string,
-  { repair = true }: { repair?: boolean } = {},
+  { repair = true, assertRepair }: { repair?: boolean; assertRepair?: () => void } = {},
 ): Promise<AgentInputQueueSnapshotState> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -553,7 +565,7 @@ export async function loadAgentInputQueueSnapshotState(
   }
   if (!Array.isArray(parsed)) {
     log.warn('discarding corrupt queue snapshot', { sessionId, bytes: payload.length });
-    if (repair) void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, [], false, false, assertRepair).catch(() => undefined);
     return { items: [], orcaReportsStopped: false };
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
@@ -602,7 +614,7 @@ export async function loadAgentInputQueueSnapshotState(
       sessionId,
       items: items.length,
     });
-    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser, assertRepair).catch(() => undefined);
   }
   return queuePausedByUser
     ? { items, orcaReportsStopped, queuePausedByUser: true }

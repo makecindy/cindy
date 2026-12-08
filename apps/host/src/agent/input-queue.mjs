@@ -256,7 +256,10 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
+    const inputCommitScope = new AsyncLocalStorage();
     function captureLearnRevisionCommit(id) {
+      const scope = inputCommitScope.getStore();
+      if (scope?.id === id) return scope.assertCommit;
       return deps.captureLearnRevisionInput?.(id) ?? (() => {
         if (deps.isLearnRevisionIsolated?.(id)) {
           throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
@@ -323,15 +326,23 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false, assertItemsCurrent) {
       const state = stateFor(id);
       if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
+      const assertCommit = deps.captureLearnRevisionInput || deps.isLearnRevisionIsolated
+        ? captureLearnRevisionCommit(id) : undefined;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
       const writing = state.writing.catch(() => {}).then(() => {
         if (state.deleted) return;
         assertCurrent();
+        if (assertCommit || assertItemsCurrent) {
+          return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, queuePausedByUser, () => {
+            assertCommit?.();
+            assertItemsCurrent?.();
+          });
+        }
         return queuePausedByUser
           ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
           : orcaReportsStopped
@@ -339,7 +350,9 @@ export function createInputQueue(deps) {
             : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
-      void writing.catch(error => persistenceFailed(id, error));
+      void writing.catch(error => {
+        if (error?.code !== 'PRECONDITION_FAILED') persistenceFailed(id, error);
+      });
       return writing;
     }
     async function flushed(id) {
@@ -352,7 +365,8 @@ export function createInputQueue(deps) {
     }
     const legacyControllerInput = item => item.fromDeviceLinkClient === true && !item.origin && !item.durableDelivery;
     const loadQueueSnapshot = deps.loadQueueSnapshot && (async id => {
-      const snapshot = await deps.loadQueueSnapshot(id);
+      const snapshot = await (deps.captureLearnRevisionInput
+        ? deps.loadQueueSnapshot(id, captureLearnRevisionCommit(id)) : deps.loadQueueSnapshot(id));
       const items = Array.isArray(snapshot) ? snapshot : snapshot.items;
       if (!items.some(legacyControllerInput)) return snapshot;
       const stored = await deps.readSession(id, { allowInactive: true });
@@ -366,7 +380,9 @@ export function createInputQueue(deps) {
       assertCurrent();
       const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
       for (const clientId of clientIds) {
-        void saveCancelledInputDelivery(id, clientId).catch(error => persistenceFailed(id, error));
+        void saveCancelledInputDelivery(id, clientId, undefined, captureLearnRevisionCommit(id)).catch(error => {
+          if (error?.code !== 'PRECONDITION_FAILED') persistenceFailed(id, error);
+        });
       }
     }
     let rollover = null;
@@ -572,11 +588,11 @@ export function createInputQueue(deps) {
         }
       },
     });
-    async function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true, assertCommit = captureLearnRevisionCommit(id) } = {}) {
       assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
-      const result = state.commands.catch(() => {}).then(async () => {
+      const result = state.commands.catch(() => {}).then(() => inputCommitScope.run({ id, assertCommit }, async () => {
         if (closing && !ownerStopping) refuseWhileHeld();
         if (closing || state.closed) throw new Error('session is closed');
         assertCurrent();
@@ -586,7 +602,7 @@ export function createInputQueue(deps) {
         assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
-      });
+      }));
       state.commands = result;
       return result;
     }
@@ -613,11 +629,10 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn, boundary, assertCommit) {
+    async function mutate(id, fn, boundary) {
       return command(id, async state => {
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
-        assertCommit?.();
         const pausedBeforeWrite = pauseForWrite(id);
         try {
           const result = await fn();
@@ -893,11 +908,9 @@ export function createInputQueue(deps) {
         return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
-        const assertCommit = captureLearnRevisionCommit(id);
         return command(id, async () => {
           api.assertOrcaDispatchAllowed();
           assertAdmission();
-          assertCommit();
           await coordinator.enqueueDurably(id, item, () => {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
@@ -1351,11 +1364,10 @@ export function createInputQueue(deps) {
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
-          assertCommit();
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          return executor.send(id, message, createOpts, sendOpts, signal);
+          return executor.send(id, message, createOpts, sendOpts, signal, assertCommit);
         });
       },
       stop,
@@ -1393,8 +1405,7 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
-        const assertCommit = captureLearnRevisionCommit(id);
-        assertCommit();
+        captureLearnRevisionCommit(id)();
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           assertTaskAcceptsInput(id);
@@ -1409,9 +1420,7 @@ export function createInputQueue(deps) {
           let accepted = false;
           try {
             await control?.beforeMutation?.();
-            assertCommit();
             accepted = await coordinator.steer(id, prepared.item, {
-              assertInputCommit: assertCommit,
               ...(control?.expectedTurn && {
                 expectedTurnSession: control.expectedTurn.session,
                 expectedTurnGeneration: control.expectedTurn.turnGeneration,
@@ -1487,7 +1496,7 @@ export function createInputQueue(deps) {
           }
           const pausedForCancellation = pauseForWrite(id);
           try {
-            const cancellation = saveCancelledInputDelivery(id, clientId);
+            const cancellation = saveCancelledInputDelivery(id, clientId, undefined, captureLearnRevisionCommit(id));
             removeInput();
             const cancelled = await cancellation;
             await flushed(id);
@@ -1507,11 +1516,9 @@ export function createInputQueue(deps) {
           remote ? updated => {
             const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
             return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts),
-          captureLearnRevisionCommit(id));
+          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
-        const assertCommit = captureLearnRevisionCommit(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
@@ -1522,7 +1529,6 @@ export function createInputQueue(deps) {
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);
           try {
-            assertCommit();
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {

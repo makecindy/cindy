@@ -227,7 +227,12 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
   );
 }
 
+type InputCommitGuard = (session?: object) => void;
+const inputCommitGuard = Symbol('input-commit-guard');
+type RevisionBoundInput = AgentInputQueuedMessage & { [inputCommitGuard]?: InputCommitGuard };
+
 export interface AgentInputSendOpts {
+  assertInputCommit?: InputCommitGuard;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
@@ -322,7 +327,7 @@ export interface AgentInputCoordinatorDeps {
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
-  captureInputCommit?: (sessionId: string) => () => void;
+  captureInputCommit?: (sessionId: string) => InputCommitGuard;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
   awaitQueuePersistence?: (sessionId: string) => Promise<void>;
@@ -523,6 +528,7 @@ export interface AgentInputCoordinatorDeps {
     items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
     queuePausedByUser?: boolean,
+    assertItemsCurrent?: () => void,
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
@@ -1565,6 +1571,7 @@ export class AgentInputCoordinator {
   }
 
   private async restoreQueueSnapshot(sessionId: string): Promise<void> {
+    const assertCommit = this.deps.captureInputCommit?.(sessionId);
     const preState = this.getState(sessionId);
     const preGeneration = preState.generation;
     if (this.deps.loadClearBoundary) {
@@ -1694,6 +1701,7 @@ export class AgentInputCoordinator {
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
+      if (assertCommit) (entry as RevisionBoundInput)[inputCommitGuard] = assertCommit;
       const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
@@ -2028,7 +2036,8 @@ export class AgentInputCoordinator {
     },
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
-    this.deps.captureInputCommit?.(sessionId)();
+    const assertCommit = (item as RevisionBoundInput)[inputCommitGuard] ?? this.deps.captureInputCommit?.(sessionId);
+    assertCommit?.();
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
     stampHostWakeInput(sessionId, item);
@@ -2042,6 +2051,7 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
+    if (assertCommit) (item as RevisionBoundInput)[inputCommitGuard] = assertCommit;
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
     }
@@ -4174,6 +4184,8 @@ export class AgentInputCoordinator {
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
+    const assertCommit = (current as RevisionBoundInput)[inputCommitGuard];
+    if (assertCommit) (replacement as RevisionBoundInput)[inputCommitGuard] = assertCommit;
     const requiresPersistence = requiresOrcaReportPersistence(current);
     delete replacement.orcaReportDelivery;
     if (requiresPersistence) replacement.orcaReportDeliveryFence = true;
@@ -5176,7 +5188,11 @@ export class AgentInputCoordinator {
     const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = queuePausedByUser
+    const itemCommits = new Set(items.flatMap(item => (item as RevisionBoundInput)[inputCommitGuard] ?? []));
+    const result = itemCommits.size > 0
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser,
+        () => { for (const assertCommit of itemCommits) assertCommit(); })
+      : queuePausedByUser
       ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
       : orcaReportsStopped
         ? this.deps.persistQueueSnapshot(sessionId, items, true)
@@ -5893,6 +5909,13 @@ export class AgentInputCoordinator {
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
+    const captureCommit = this.deps.captureInputCommit?.(sessionId);
+    const inputCommits = items.map(item => (item as RevisionBoundInput)[inputCommitGuard] ?? captureCommit);
+    let inputCommitRejected = false;
+    const assertInputCommit = (session?: object) => {
+      try { for (const assertCommit of inputCommits) assertCommit?.(session); }
+      catch (error) { inputCommitRejected = true; throw error; }
+    };
     const replay = this.replayBatches.get(drainHead);
     const bypassQueuePause = this.pauseBypassInputs.has(drainHead);
     let head = drainHead;
@@ -6205,6 +6228,7 @@ export class AgentInputCoordinator {
         }
       };
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(captureCommit ? { assertInputCommit } : {}),
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
         ...(appMessageGuard || taskActionGuards.some(({ guard }) => guard) || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
@@ -6365,6 +6389,19 @@ export class AgentInputCoordinator {
         this.cancelRemoteStartupLease(caughtState, { clearProjection: true });
       }
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
+      if (inputCommitRejected) {
+        const latest = this.getState(sessionId);
+        latest.error = errorMessage(err);
+        clearErrorProjectionSignals(latest);
+        latest.recovery = null;
+        latest.activeTurn = null;
+        for (const item of items) {
+          this.notifyRejectedUserTurn(sessionId, item);
+          if (!active.persisted) this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        }
+        this.emit(sessionId);
+        return;
+      }
       const deliveryUncertain = queuedBatchDeliveryUncertain(batchAttempt, err);
       if (items.length > 1 && !deliveryUncertain && !appMessageGuardRejected) {
         if (!state.orcaReportsStopped && isSessionRunningError(err)) {

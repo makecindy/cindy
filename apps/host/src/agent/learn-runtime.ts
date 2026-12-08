@@ -281,14 +281,15 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     tools: { authorizeSkillLearning, skillLearning },
     isRevisionIsolated: (sessionId: string) => !!revisionRetirement(deps.readOwnerStamp(), sessionId),
     captureRevisionInput(sessionId: string) {
+      const isolated = revisionRetirement(deps.readOwnerStamp(), sessionId);
       const current = active;
       const session = current?.controller.revisionSession(sessionId);
-      return () => {
+      return (target?: object) => {
         const owner = deps.readOwnerStamp();
         const retirement = revisionRetirement(owner, sessionId);
         if (retirement) retryIsolated(owner, retirement);
-        if (session && (active !== current || !current?.scope.isCurrentWriter(owner)
-          || current.controller.revisionSession(sessionId) !== session)) {
+        if (isolated || (session && (active !== current || !current?.scope.isCurrentWriter(owner)
+          || current.controller.revisionSession(sessionId) !== session || (target !== undefined && target !== session)))) {
           throwIpcError('PRECONDITION_FAILED', 'The Learn revision session changed; retry shortly');
         }
       };
