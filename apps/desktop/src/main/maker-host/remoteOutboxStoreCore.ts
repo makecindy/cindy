@@ -407,6 +407,18 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     };
   }
 
+  function isScopeCurrent(expected: { scope: string; filePath: string }): boolean {
+    try {
+      if (deps.isBoundaryPending?.()) return false;
+      return (
+        deps.resolveOwnerScope() === expected.scope &&
+        deps.resolveFilePath() === expected.filePath
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function assertScopeCurrent(expected: { scope: string; filePath: string }): void {
     const active = currentScope();
     if (active.scope !== expected.scope || active.filePath !== expected.filePath) {
@@ -430,7 +442,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       cached.state.records = cached.state.records.filter(
         (rec) => nowMs - rec.updatedAt <= DESKTOP_REMOTE_OUTBOX_TTL_MS,
       );
-      if (cached.state.records.length !== beforeCount) {
+      if (cached.state.records.length !== beforeCount && isScopeCurrent(target)) {
         await atomicWriteJson(target.filePath, cached.state).catch(() => undefined);
       }
       return cached.state;
@@ -446,6 +458,9 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       }
     }
     const { state, dirty } = normalizeFile(parsedRaw, now());
+    if (!isScopeCurrent(target)) {
+      return state;
+    }
     cached = { scope: target.scope, filePath: target.filePath, state };
     if (dirty) {
       await atomicWriteJson(target.filePath, state).catch(() => undefined);
@@ -458,6 +473,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       return state.records.map((rec) => structuredClone(rec));
     });
   }
@@ -469,6 +485,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       const key = recordKey(parsed);
       const idx = state.records.findIndex((rec) => recordKey(rec) === key);
       const localSeq =
@@ -503,6 +520,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       const before = state.records.length;
       state.records = state.records.filter((rec) => {
         if (rec.sessionId !== sessionId || rec.clientId !== clientId) return true;
@@ -522,6 +540,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       const before = state.records.length;
       state.records = state.records.filter((rec) => rec.sessionId !== sessionId);
       const removed = before - state.records.length;

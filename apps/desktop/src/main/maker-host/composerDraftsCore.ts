@@ -300,10 +300,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   }
 
   async function reclaimUnreferencedAttachments(
+    target: { scope: string; filePath: string },
     state: PersistedDraftFile,
     candidates: readonly ComposerDraftAttachment[],
   ): Promise<void> {
-    if (candidates.length === 0 || !deps.cleanupMaterializedAttachment) return;
+    if (candidates.length === 0 || !deps.cleanupMaterializedAttachment || !isScopeCurrent(target)) {
+      return;
+    }
     const activeStagedPaths = new Set<string>();
     for (const draft of Object.values(state.drafts)) {
       for (const att of draft.attachments) {
@@ -312,6 +315,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     }
     const seen = new Set<string>();
     for (const att of candidates) {
+      if (!isScopeCurrent(target)) return;
       if (!att.stagedPath || activeStagedPaths.has(att.stagedPath) || seen.has(att.stagedPath)) {
         continue;
       }
@@ -330,6 +334,18 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     };
   }
 
+  function isScopeCurrent(expected: { scope: string; filePath: string }): boolean {
+    try {
+      if (deps.isBoundaryPending?.()) return false;
+      return (
+        deps.resolveOwnerScope() === expected.scope &&
+        deps.resolveFilePath() === expected.filePath
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function assertScopeCurrent(expected: { scope: string; filePath: string }): void {
     const active = currentScope();
     if (active.scope !== expected.scope || active.filePath !== expected.filePath) {
@@ -340,7 +356,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function loadLocked(target: { scope: string; filePath: string }): Promise<PersistedDraftFile> {
     if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
       const pruned = pruneInPlace(cached.state, now());
-      if (pruned.dirty) {
+      if (pruned.dirty && isScopeCurrent(target)) {
         let persisted = true;
         await atomicWriteJson(target.filePath, cached.state).catch((err) => {
           persisted = false;
@@ -349,7 +365,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           });
         });
         if (persisted) {
-          await reclaimUnreferencedAttachments(cached.state, pruned.evictedAttachments);
+          await reclaimUnreferencedAttachments(target, cached.state, pruned.evictedAttachments);
         }
       }
       return cached.state;
@@ -366,6 +382,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       }
     }
     const { state, dirty, evictedAttachments } = normalizePersistedFile(parsedRaw, now());
+    if (!isScopeCurrent(target)) {
+      return state;
+    }
     cached = { scope: target.scope, filePath: target.filePath, state };
     if (dirty) {
       let persisted = true;
@@ -376,7 +395,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         });
       });
       if (persisted) {
-        await reclaimUnreferencedAttachments(state, evictedAttachments);
+        await reclaimUnreferencedAttachments(target, state, evictedAttachments);
       }
     }
     return state;
@@ -399,6 +418,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       const draft = state.drafts[rawSessionKey] ?? null;
       const clearedAt = state.clearedAt[rawSessionKey];
       return {
@@ -415,6 +435,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return runSerial(async () => {
       assertScopeCurrent(target);
       const state = await loadLocked(target);
+      assertScopeCurrent(target);
       const drafts = Object.values(state.drafts)
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .map(cloneRecord);
@@ -547,13 +568,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
     let emittedEvent: ComposerDraftChangedEvent | null = null;
     const result = await runSerial(async (): Promise<ComposerDraftMutateResult> => {
+      let state: PersistedDraftFile;
       try {
+        assertScopeCurrent(target);
+        state = await loadLocked(target);
         assertScopeCurrent(target);
       } catch (err) {
         await cleanupSupersededMaterialized(preMaterialized);
         throw err;
       }
-      const state = await loadLocked(target);
       const currentNow = now();
 
       if (parsed.op === 'importLegacy') {
@@ -579,7 +602,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         if (changed) {
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
-          await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
+          await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         }
         return {
           applied: changed,
@@ -673,7 +696,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           }
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
-          await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
+          await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
           emittedEvent = {
             sessionKey,
             op: 'setText',
@@ -736,7 +759,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         }
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
-        await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
+        await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
         const snapshot = cloneRecord(nextRecord);
         emittedEvent = {
           sessionKey,
@@ -808,7 +831,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         delete state.clearedRevision[sessionKey];
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
-        await reclaimUnreferencedAttachments(state, [
+        await reclaimUnreferencedAttachments(target, state, [
           ...replacedAttachments,
           ...pruned.evictedAttachments,
         ]);
@@ -856,7 +879,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           delete state.clearedRevision[sessionKey];
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
-          await reclaimUnreferencedAttachments(state, [
+          await reclaimUnreferencedAttachments(target, state, [
             ...removedAttachments,
             ...pruned.evictedAttachments,
           ]);
@@ -890,7 +913,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = nextRecord;
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
-        await reclaimUnreferencedAttachments(state, [
+        await reclaimUnreferencedAttachments(target, state, [
           ...removedAttachments,
           ...pruned.evictedAttachments,
         ]);
@@ -935,7 +958,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       bumpClearEpoch(target.scope, sessionKey);
       const pruned = pruneInPlace(state, currentNow);
       await atomicWriteJson(target.filePath, state);
-      await reclaimUnreferencedAttachments(state, [
+      await reclaimUnreferencedAttachments(target, state, [
         ...removedAttachments,
         ...pruned.evictedAttachments,
       ]);
@@ -956,7 +979,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       };
     });
 
-    if (emittedEvent) {
+    if (emittedEvent && isScopeCurrent(target)) {
       deps.onChanged?.(emittedEvent, target.scope);
     }
     return result;

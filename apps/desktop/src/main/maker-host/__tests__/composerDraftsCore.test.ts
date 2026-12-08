@@ -795,4 +795,103 @@ describe('composerDraftsCore', () => {
     expect(ingestedOwners).toEqual([]);
     expect((await store.get('sess-owner-switch')).draft).toBeNull();
   });
+
+  it('does not broadcast persisted draft or reclaim attachments when owner switches during atomic write', async () => {
+    const cleaned: string[] = [];
+    const store = makeStore({
+      cleanupMaterializedAttachment: async (att) => {
+        if (att.stagedPath) cleaned.push(att.stagedPath);
+      },
+    });
+    const realRename = fs.rename.bind(fs);
+    let releaseRenameStarted!: () => void;
+    const renameStarted = new Promise<void>((resolve) => {
+      releaseRenameStarted = resolve;
+    });
+    let allowRenameFinish!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      allowRenameFinish = resolve;
+    });
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementationOnce(async (oldPath, newPath) => {
+      releaseRenameStarted();
+      await renameGate;
+      return realRename(oldPath, newPath);
+    });
+
+    try {
+      const mutatePromise = store.mutate(
+        {
+          op: 'setText',
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'owner-a secret draft',
+        },
+        { caller: 'local' },
+      );
+
+      await renameStarted;
+      owner = 'owner-b';
+      store.resetCache();
+      allowRenameFinish();
+
+      const res = await mutatePromise;
+      expect(res.applied).toBe(true);
+      expect(events).toEqual([]);
+      expect(cleaned).toEqual([]);
+      expect((await store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft).toBeNull();
+
+      owner = 'owner-a';
+      expect((await store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft?.text).toBe(
+        'owner-a secret draft',
+      );
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('aborts mutation without writing or broadcasting when owner switches during disk read', async () => {
+    const store = makeStore();
+    await store.mutate(
+      { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'owner-a initial' },
+      { caller: 'local' },
+    );
+    store.resetCache();
+    events = [];
+
+    const realReadFile = fs.readFile.bind(fs);
+    let releaseReadStarted!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      releaseReadStarted = resolve;
+    });
+    let allowReadFinish!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      allowReadFinish = resolve;
+    });
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
+      releaseReadStarted();
+      await readGate;
+      return realReadFile(...(args as Parameters<typeof fs.readFile>));
+    });
+
+    try {
+      const mutatePromise = store.mutate(
+        { op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'owner-a updated' },
+        { caller: 'local' },
+      );
+
+      await readStarted;
+      owner = 'owner-b';
+      allowReadFinish();
+
+      await expect(mutatePromise).rejects.toThrow('Account boundary changed');
+      expect(events).toEqual([]);
+      expect((await store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft).toBeNull();
+
+      owner = 'owner-a';
+      expect((await store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft?.text).toBe(
+        'owner-a initial',
+      );
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
 });

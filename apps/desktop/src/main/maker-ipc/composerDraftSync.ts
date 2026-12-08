@@ -19,6 +19,11 @@ import {
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
 import { getDbClient } from '../localDb/client/current.js';
 import {
+  captureDataOwnerBroadcastScope,
+  isDataOwnerBroadcastScopeCurrent,
+  type DataOwnerBroadcastScope,
+} from '../device-link/broadcast-tap.js';
+import {
   getDeviceLinkInvokeContext,
   readDeviceLinkInvokeSourceDevice,
 } from '../device-link/invoke-context.js';
@@ -41,7 +46,9 @@ export const DESKTOP_REMOTE_OUTBOX_REMOVE_SESSION_CHANNEL = 'desktop:remote-outb
 
 const log = createLogger('maker-ipc/composer-drafts');
 
-let broadcastChanged: ((event: ComposerDraftChangedEvent) => void) | null = null;
+let broadcastChanged:
+  | ((event: ComposerDraftChangedEvent, ownerScope: DataOwnerBroadcastScope) => void)
+  | null = null;
 
 function sanitizeFileSegment(name: string): string {
   const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -140,8 +147,16 @@ function getComposerDraftStore() {
           await fs.unlink(attachment.stagedPath).catch(() => undefined);
         }
       },
-      onChanged: (event) => {
-        broadcastChanged?.(event);
+      onChanged: (event, ownerScopeKey) => {
+        if (isAppSessionBoundaryPending()) return;
+        const broadcastScope = captureDataOwnerBroadcastScope();
+        if (
+          broadcastScope.ownerScopeKey !== ownerScopeKey ||
+          !isDataOwnerBroadcastScopeCurrent(broadcastScope)
+        ) {
+          return;
+        }
+        broadcastChanged?.(event, broadcastScope);
       },
       log,
     });
@@ -184,10 +199,15 @@ function assertDraftCallerAuthorized(event: Electron.IpcMainInvokeEvent | null) 
 }
 
 export function registerComposerDraftIpc(deps: {
-  broadcastToAllWindows: (channel: string, payload: unknown) => void;
+  broadcastToAllWindows: (
+    channel: string,
+    payload: unknown,
+    ownerScope?: DataOwnerBroadcastScope,
+  ) => void;
 }): void {
-  broadcastChanged = (event) => {
-    deps.broadcastToAllWindows(COMPOSER_DRAFT_CHANGED_CHANNEL, event);
+  broadcastChanged = (event, ownerScope) => {
+    if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
+    deps.broadcastToAllWindows(COMPOSER_DRAFT_CHANGED_CHANNEL, event, ownerScope);
   };
   setDesktopComposerDraftLifecycleClearer(clearDesktopComposerDraftForLifecycle);
 

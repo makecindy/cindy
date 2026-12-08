@@ -126,7 +126,13 @@ const store = createComposerDraftStore({
     }
   },
   log: createLogger('host-composer-drafts'),
-  onChanged: (event) => {
+  onChanged: (event, ownerScope) => {
+    if (isOwnerBoundaryPending()) return;
+    try {
+      if (activeOwnerScopeKey() !== ownerScope) return;
+    } catch {
+      return;
+    }
     for (const listener of [...listeners]) {
       try {
         listener(event);
