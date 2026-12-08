@@ -10,7 +10,6 @@ import { createChatOutboxDelivery, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
 
-/** Mounted with MobileOutboxBridge so leaving a group does not stop its saved sends. */
 export function useChatOutboxDelivery(accountId: string) {
   const api = useChatClient();
   useEffect(() => {
@@ -43,8 +42,6 @@ export function useChatOutboxDelivery(accountId: string) {
       clearRetry();
       const controller = new AbortController();
       const live = () => current() && !controller.signal.aborted;
-      // Asking about one message: it may still start inside its own background window
-      // (#11930's rule for a task message). A whole pass needs the foreground.
       const canRun = (row?: DurableOutboxRecord) =>
         foreground || (row !== undefined && live() && hasOutboxBackgroundSend(row));
       const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client: api.client,
@@ -63,9 +60,6 @@ export function useChatOutboxDelivery(accountId: string) {
     const snapshot = () => new Map(mobileDurableOutbox.getSnapshot()
       .filter(row => row.chat).map(row => [row.item, row] as const));
     let previous = snapshot();
-    // The window that lets one just-submitted chat message leave the app with the user: it
-    // starts here, at submit, and its own timer ends it. When it ends in the background the
-    // runner stops, so a suspended app never retries (see the AppState listener below).
     const openBackgroundSend = (row: DurableOutboxRecord) => beginOutboxBackgroundSend(row, () => {
       let released = false;
       return () => {
@@ -82,16 +76,10 @@ export function useChatOutboxDelivery(accountId: string) {
         if (before.has(item) || !row.chat || row.suspended) continue;
         if (row.state !== 'queued' && row.state !== 'confirming') continue;
         openBackgroundSend(row);
-        // Leaving the app already stopped the previous runner. This message has its own
-        // window, so it gets a fresh one instead of waiting for the foreground.
         if (!foreground) delivery = start();
       }
-      // A message that just entered its window may be sent from here even though the app is
-      // already leaving; everything else still waits for the foreground.
       if (!current()) return;
       if (!foreground && ![...previous.values()].some(row => hasOutboxBackgroundSend(row))) return;
-      // Updating the prepared body or recording a retryable error also emits.
-      // Neither creates new work. One trailing pass covers all actual changes.
       let send = false, confirm = false;
       for (const [item, row] of previous) {
         const old = before.get(item);
@@ -119,8 +107,6 @@ export function useChatOutboxDelivery(accountId: string) {
       foreground = state === 'active';
       if (!foreground) {
         clearRetry();
-        // A message still inside its window may finish that one send; the window stops the
-        // runner when it closes. Anything else ends here, exactly as before.
         if (!mobileDurableOutbox.getSnapshot().some(row => hasOutboxBackgroundSend(row)))
           delivery.controller.abort();
         return;

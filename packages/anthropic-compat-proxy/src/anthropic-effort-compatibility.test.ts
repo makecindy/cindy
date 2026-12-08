@@ -43,7 +43,6 @@ describe('Anthropic Messages effort compatibility (#5032)', () => {
       model: 'Qwen3.8-Flash-Next',
       messages: [{ role: 'user', content: 'hello' }],
     })).toBeNull();
-    // Responses 形态由 vLLM 规则处理,这里不能碰。
     expect(omitUnsupportedAnthropicEffort({
       model: 'qwen3.8-27b-fp8',
       reasoning: { effort: 'high' },
@@ -59,7 +58,6 @@ describe('Anthropic Messages effort compatibility (#5032)', () => {
     expect(rule.matches('{"error":{"message":"Unexpected message role."}}')).toBe(false);
     expect(rule.matches('{"error":{"message":"messages.0.output_config: Extra inputs are not permitted"}}')).toBe(false);
     expect(rule.applyOnUnmatchedRetry).toBe(false);
-    // 主匹配时不叠加其它清理规则,重试只省略 effort、不改写工具调用历史。
     expect(rule.allowExtraRules).toBe(false);
   });
 

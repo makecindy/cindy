@@ -1,8 +1,3 @@
-// 依据：scripts/run-ts7-typecheck.mjs 与 apps/desktop/scripts/typecheck-shard.mjs 的资源限额与并发锁契约。
-// 覆盖缺口：TS 7 原生 Go 编译器不认 NODE_OPTIONS=--max-old-space-size 且默认占满全核；
-//   多 worktree 并行时需要跨进程槽位锁、僵尸锁自愈及 CI 豁免。
-// 最小失败输入：CI 误开锁、覆盖用户显式 GOMAXPROCS/GOMEMLIMIT、僵尸 PID 死锁、误删他人槽位。
-// Tier：runner（node --test，无真实等待，单文件 < 0.2s）。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,7 +115,6 @@ describe('acquireConcurrencySlot', () => {
     assert.equal(fs.existsSync(first.slotPath), false);
     assert.equal(fs.existsSync(second.slotPath), true);
 
-    // Releasing first a second time after another holder re-acquires the same slot must be a no-op.
     const third = acquireConcurrencySlot({ maxSlots: 2, lockDir, pid: 103, isPidAlive: () => true });
     assert.equal(third.slotPath, first.slotPath);
     first.release();

@@ -1,8 +1,3 @@
-/**
- * PiAgent 压缩即记忆 —— compaction_end 带摘要正文时写 digest 记忆(mock pi 进程 + mock
- * makerMemory)。验证:开启时写 digest(字段正确)、关闭/无摘要时不写、写失败不阻断会话。
- */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -128,7 +123,6 @@ describe('PiAgent compaction → memory digest', () => {
 
   it('truncates a long CJK summary by UTF-8 bytes (≤ shard headroom), not chars', async () => {
     const handle = await start(true);
-    // 5000 汉字 ≈ 15000 字节:按字符截断(阈值 7000 字符)不会触发,但会超存储 8192 字节硬上限。
     const bigCjk = '摘'.repeat(5000);
     fireCompaction(bigCjk);
     await flush();
@@ -157,7 +151,6 @@ describe('PiAgent compaction → memory digest', () => {
   });
 
   it('an engine-level memory switch does not turn off a teammate whose own switch decided', async () => {
-    // A V2 teammate works in its project (no `bot:` scope); its memory follows its own setting.
     const agent = new PiAgent(buildDeps(true));
     await agent.setMemory(false);
     const ordinary = await agent.startSession({ sessionId: 'plain', workingDir: cwd, model: 'm' });

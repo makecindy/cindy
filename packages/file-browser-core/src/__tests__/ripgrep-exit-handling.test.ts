@@ -1,14 +1,3 @@
-/**
- * ripgrep 退出码处理回归测试。
- *
- * 覆盖:
- * - listAllFiles 在 rg 致命退出(非零 exit)时应 reject
- * - RipgrepSearcher 在 rg 退出码 2 时应 emit type:'error'
- * - 退出码 1(无匹配)在 RipgrepSearcher 中仍应正常 end
- *
- * 使用 vi.mock 模拟 child_process.spawn,避免跨平台可执行文件问题。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -25,7 +14,6 @@ function finishFakeChild(
   child.emit('close', exitCode, signal);
 }
 
-/** Models Node's killed flag: SIGTERM was delivered, but the process is still alive. */
 function createSigtermIgnoringChild(): ChildProcessWithoutNullStreams {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   (child as any).stdout = new PassThrough();
@@ -46,10 +34,6 @@ function createSigtermIgnoringChild(): ChildProcessWithoutNullStreams {
 afterEach(() => {
   vi.useRealTimers();
 });
-
-/* ------------------------------------------------------------------ */
-/* Mock child_process.spawn                                           */
-/* ------------------------------------------------------------------ */
 
 type SpawnHandler = (
   command: string,
@@ -73,7 +57,6 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildPro
   (child as any).killed = false;
   (child as any).exitCode = null;
 
-  // Simulate async process lifecycle: write lines, then close stdout, then emit close
   let ended = false;
   process.nextTick(() => {
     if (ended) return;
@@ -100,10 +83,6 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildPro
 
   return child;
 }
-
-/* ------------------------------------------------------------------ */
-/* listAllFiles tests                                                 */
-/* ------------------------------------------------------------------ */
 
 describe('listAllFiles error handling', () => {
   beforeEach(() => {
@@ -140,7 +119,6 @@ describe('listAllFiles error handling', () => {
   });
 
   it('resolves when truncated (rg killed by us, exit code non-zero is OK)', async () => {
-    // When we kill rg after cap, it exits non-zero — should still resolve
     spawnHandler = () => createFakeChild(1, ['a.ts', 'b.ts']);
 
     const { listAllFiles } = await import('../listAllFiles.js');
@@ -162,7 +140,6 @@ describe('listAllFiles error handling', () => {
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
 
     await vi.advanceTimersByTimeAsync(200);
-    // Let the old implementation settle too, so the regression assertion cannot hang.
     if (child.exitCode === null && child.signalCode === null) {
       finishFakeChild(child, null, 'SIGKILL');
     }
@@ -172,10 +149,6 @@ describe('listAllFiles error handling', () => {
     expect(child.kill).toHaveBeenNthCalledWith(2, 'SIGKILL');
   });
 });
-
-/* ------------------------------------------------------------------ */
-/* RipgrepSearcher tests                                              */
-/* ------------------------------------------------------------------ */
 
 describe('RipgrepSearcher fatal exit handling', () => {
   beforeEach(() => {
@@ -211,8 +184,6 @@ describe('RipgrepSearcher fatal exit handling', () => {
     });
   }
 
-  // #10143, unit: verify the actual rg invocation includes newly previewable
-  // .NET text sources, while package archives stay outside the search scope.
   it('includes .NET sources in the search glob protocol', async () => {
     let args: readonly string[] = [];
     spawnHandler = (_command, actualArgs) => {

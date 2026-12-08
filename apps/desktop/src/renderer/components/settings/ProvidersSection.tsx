@@ -17,26 +17,8 @@ import { providerSpeechSetup, providerRealtimeSetup } from '../../../shared/spee
 import { SubscriptionFastSetting } from '@/features/provider-share/SubscriptionFastSetting';
 import { CodexResetCredits } from '../status/CodexResetCredits';
 import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
-/**
- * ProvidersSection —— 设置 → 模型供应商页(2026-07 重构:双栏管理)。
- *
- * 布局:一张卡片内左右双栏 ——
- *   - 左栏:可拖动排序的扁平供应商列表;除 Cindy AI 外,供应商只在
- *     「已连接 / 已添加」后出现;底部「＋ 添加供应商」打开三步向导。未连接的内置
- *     渠道不再常驻占行 —— 入口在向导目录里,另有「检测建议」组:本机装了
- *     Claude Code / Codex CLI 时置一条建议行,点击直达该渠道的授权步。
- *   - 右栏:选中供应商的详情 = 鉴权头部(复用既有各 Row 的连接/断开/授权逻辑,
- *     **不发明新的连接 IPC**)+ 统一模型可见性列表(UnifiedModelList:并集 +
- *     单开关选推荐引擎，高级设置逐引擎调整,见该组件头注释)。
- *
- * 鉴权通道(与重构前一致):
- *   - Anthropic: maker.claudeOAuth*;OpenAI: useCodexAuth();xAI: maker.xaiOAuth*。
- *   - XD 网关: 凭据由 model-access 自动下发(useModelAccessStatus;无手填入口)。
- *   - 自定义供应商: CRUD IPC + safeStorage 密钥;「刷新模型」= 读回密钥后走
- *     fetchProviderModels,additions-only 合并进配置(与 OAuth 动态发现同语义)。
- */
 
-import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
@@ -188,16 +170,10 @@ import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
 
-// 「智能路由」那一页点开才加载(与它还是单独一个设置页时一样)：它带着关系图、路由编辑和选模型面板一大串代码，
-// 跟着模型供应商页一起加载的话，打开模型供应商页要先等这些代码，「加载中」会多停一两秒。
 const loadModelGroupsSection = () => import('./ModelGroupsSection');
 const ModelGroupsSection = lazy(() => loadModelGroupsSection().then(module => ({ default: module.ModelGroupsSection })));
-// 智能路由页下方的 Subagent、辅助模型、伙伴几块(ModelGroupsAutoRoutes 里按需加载的同一个模块)。
 const loadOtherModelSettings = () => import('./OtherModelSettings');
 
-// 点了按钮才出现的几块(添加供应商向导、连接弹窗、语音模型弹窗、分享管理页)用到时再加载：它们和各自依赖的代码加起来
-// 比页面本身还大，跟着页面一起加载时，第一次打开要先等它们(2026-11-25 实测占第一次打开耗时的大头)。
-// 页面画出来之后趁空闲把它们预先取回(preloadProviderDialogs)，所以点按钮时通常已经在了。
 const loadAddProviderWizard = () => import('./AddProviderWizard');
 const loadProviderConnectionDialog = () => import('./ProviderConnectionDialog');
 const loadAddSpeechModelsDialog = () => import('./AddSpeechModelsDialog');
@@ -207,22 +183,12 @@ const ProviderConnectionDialog = lazy(() => loadProviderConnectionDialog().then(
 const AddSpeechModelsDialog = lazy(() => loadAddSpeechModelsDialog().then(module => ({ default: module.AddSpeechModelsDialog })));
 const ProviderShareManagePage = lazy(() => loadProviderShareManagePage().then(module => ({ default: module.ProviderShareManagePage })));
 function preloadProviderDialogs(): void {
-  // 智能路由页也一起预取：第一次点开时右栏不再先闪一下「加载中」、下面几块不再一块块冒出来(2026-11-26 排查)。
   for (const load of [loadModelGroupsSection, loadOtherModelSettings, loadAddProviderWizard, loadProviderConnectionDialog, loadAddSpeechModelsDialog, loadProviderShareManagePage]) {
-    // 取不回来不要紧：真要用时 lazy 会再取一次并走它自己的错误处理。
     void load().catch(() => undefined);
   }
 }
 
-// ---------------------------------------------------------------------------
-// 工具
-// ---------------------------------------------------------------------------
-
 function providerHasModels(provider: ProviderView): boolean {
-  // 专属媒体清单(imageModels/videoModels/embeddingModels)也算「有模型」:XD 动态
-  // 对话目录不可用时内置的图像/视频/向量模型仍可用且可被停用管理,
-  // UnifiedModelList 的 buildUnionRows 会为它们合成能力行 —— 只看 models[agent]
-  // 会让整个列表不渲染(PR #744 review 第十五轮;向量补入见 PR #1707 review)。
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
     (provider.imageModels?.length ?? 0) > 0 ||
@@ -233,35 +199,18 @@ function providerHasModels(provider: ProviderView): boolean {
   );
 }
 
-/**
- * 写供应商级停用 override(model-disable-store)。成功后由 main 广播
- * PROVIDER_CHANGED 驱动快照刷新,这里不 refetch;失败走统一错误提示。
- */
 function writeProviderDisabled(pageApi: ProvidersPageSourceApi, providerId: string, disabled: boolean, errorText: string): void {
   void pageApi.maker
     .setModelDisable({ kind: 'provider', providerId, disabled })
     .catch(() => toast.error(errorText));
 }
 
-/**
- * 写供应商级「在模型选择器中隐藏」(model-disable-store 的 hiddenProviders)。只改陈列:
- * 已在用它的任务、辅助模型链和后台功能照常调用;刷新同样由 PROVIDER_CHANGED 驱动。
- */
 function writeProviderHidden(pageApi: ProvidersPageSourceApi, providerId: string, hidden: boolean, errorText: string): void {
   void pageApi.maker
     .setModelDisable({ kind: 'provider-hidden', providerId, hidden })
     .catch(() => toast.error(errorText));
 }
 
-/**
- * 「允许被远程调用」(供应商级远程 Agent 授权)与「远程与分享」入口合成的一行。默认关闭。能力逐级开启(产品规则
- * docs/product-rules/provider-sharing.md §3)：允许远程控制 → 允许被远程调用 → 分享。
- * 前两级任一未开启时整行仍显示，但开关不可用，并说明先开启哪一级。
- * 成功后 main 广播 PROVIDER_CHANGED 刷新快照。
- *
- * 供应商组不另占一行(2026-10-11 用户反馈详情太长)：组的状态写在开关左侧的入口按钮上，组设置在入口进去的
- * 「远程与分享」页。组状态取本机组设置快照，第一次读完之前整行不出现，免得先显示「没有组」再跳成组。
- */
 function RemoteProviderAccessRow({
   provider,
   remoteControlEnabled,
@@ -273,7 +222,6 @@ function RemoteProviderAccessRow({
   remoteControlEnabled: boolean;
   pendingShareRequests: number;
   onManageShare: () => void;
-  /** Set for a connection merged into an account pool: its switch follows that pool and is changed there. */
   poolName?: string;
 }) {
   const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
@@ -317,7 +265,6 @@ function RemoteProviderAccessRow({
           ) : gate === 'invocation-off' ? (
             t('providerShare.entry.descriptionOff')
           ) : group ? (
-            // 有组时 Agent 由组选一台运行，不再是「在这台电脑上运行」。
             t('settings.providers.detail.remoteAccess.descriptionGroup')
           ) : (
             t('settings.providers.detail.remoteAccess.description')
@@ -352,7 +299,6 @@ function RemoteProviderAccessRow({
   );
 }
 
-/** 供应商行图标(内置品牌 mark / 首字母 monogram)。 */
 function providerIcon(p: ProviderView, size: number): ReactNode {
   return (
     <CustomProviderIcon svg={p.customIcon} size={size}>
@@ -365,11 +311,6 @@ function providerIcon(p: ProviderView, size: number): ReactNode {
   );
 }
 
-// ---------------------------------------------------------------------------
-// 通用小件(与重构前一致)
-// ---------------------------------------------------------------------------
-
-/** OpenAI OAuth 仍可恢复但需要用户重新连接；使用中性 chip，避免表现成全局故障。 */
 function ReconnectRequiredPill() {
   const { t } = useTranslation();
   return (
@@ -402,11 +343,6 @@ function PillButton({
   );
 }
 
-/**
- * 黑 CTA pill（DESIGN §4 button/cta）—— 一屏最多一颗，用于「在 Cindy 内花钱」这类
- * 主动作。`lg` 是 brand-scale 表面（登录引导空态）用的尺码，`md` 与 PillButton 同高，
- * 用于卡片内与次级动作并排的场合。
- */
 function CtaPillButton({
   label,
   onClick,
@@ -433,31 +369,27 @@ function BetaTag({ label }: { label: string }) {
   return <Badge tone="outline" size="xs" className="bg-[var(--settings-badge-bg)]">{label}</Badge>;
 }
 
-// ---------------------------------------------------------------------------
-// 详情头部 —— avatar + 标题(+计数/订阅/自定义 tag)/副标题 + 右侧鉴权操作区。
-// (重构前的 ProviderCell 去掉展开逻辑;模型列表由详情容器统一渲染。)
-// ---------------------------------------------------------------------------
-
 const withdrawnLog = createLogger('ProvidersWithdrawnModels');
-/** A withdrawn-model review belongs to the account snapshot that produced it. */
 type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
   dataOwnerId: string | null;
   ownerGeneration: number | null;
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
+async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
+  const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+  return { dataOwnerId, ownerGeneration };
+}
 function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
   return (
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
-    // A provider created for subscription accounts is managed through its accounts (2026-11-13).
     !provider.subscriptionPool &&
     (['openai', 'anthropic', 'xai'].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
 }
-/** Reuse the image Host restart confirmation for settings mutations that remove its source. */
 function useProviderChangeConfirmation() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -488,13 +420,13 @@ function useProviderChangeConfirmation() {
 async function disconnectProvider(
   pageApi: ProvidersPageSourceApi,
   provider: ProviderView,
-  scope: ProviderOwnerScope,
+  { dataOwnerId, ownerGeneration }: ProviderOwnerScope,
   options?: CustomProviderUpdateOptions,
 ): Promise<CustomProviderUpdateResult | void> {
+  const scope = { dataOwnerId, ownerGeneration };
   if (provider.source === 'builtin') {
     if (!supportsBuiltinConnectionManagement(provider))
       throw new Error('Provider connection management is unavailable');
-    // Keep the entry available for reconnect, even when the original source was auto-detected.
     await pageApi.maker.setProviderPresentation({
       providerId: provider.id,
       action: 'restore',
@@ -586,7 +518,8 @@ function useProviderManagement(provider?: ProviderView) {
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
-      const scope = await pageApi.maker.listProviders();
+      const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+      const scope = { dataOwnerId, ownerGeneration };
       if (
         !(await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
@@ -601,16 +534,13 @@ function useProviderManagement(provider?: ProviderView) {
       setBusy(true);
       if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
-      // Deleting the whole provider also revokes its legacy image API connection.
-      // Keep this separate from disconnecting only the ChatGPT subscription.
       if (provider.id === 'openai') {
         await pageApi.builtinApiKeyRemove('openai-images', scope);
       }
       await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'remove',
-        dataOwnerId: scope.dataOwnerId,
-        ownerGeneration: scope.ownerGeneration,
+        ...scope,
       });
       toast.success(t('settings.providers.custom.toast.deleted'));
     } catch {
@@ -725,7 +655,6 @@ function DetailHeader({
   children?: ReactNode;
   icon: ReactNode;
   title: string;
-  /** 供应商身份附加标签（如免费套餐）。 */
   identityBadge?: ReactNode;
   subtitle: string;
   status?: { kind: 'connected' | 'reconnect-required' | 'neutral'; label?: string };
@@ -735,25 +664,17 @@ function DetailHeader({
   provider?: ProviderView;
   detail?: ReactNode;
   badge?: ReactNode;
-  /** 供应商专属的低频动作，置于共用「···」菜单顶部（不另开第二个溢出菜单）。 */
   menuItems?: ReactNode;
-  /** 菜单末尾的只读信息行（如脱敏 key），自带一条分隔线。 */
   menuFooter?: ReactNode;
-  /**
-   * 账户资产模块 —— 标题行下方的滚动内容槽位，用一条 1px 发丝线分隔（不做框中框，
-   * 见 DESIGN §2 layer rule）。判定见 providerAssetModule.ts。
-   */
   assetModule?: ReactNode;
 }) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
-  // A sign-in the page's device runs for this provider takes the place of the header's own detail.
   const loginPrompt = pageHooks.useProviderLoginPrompt(provider?.id);
   const shownDetail = loginPrompt ?? detail;
   const taskContext = useContext(ProviderTaskCatalogContext);
   const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
   const management = useProviderManagement(provider);
-  // Model execution can be remote while account management still belongs to this computer.
   const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
   const canRename = can('rename') && !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
   const resolvedDelete = !can('remove')
@@ -767,11 +688,9 @@ function DetailHeader({
         : undefined);
   const showEdit = Boolean(editAction) && can('setup') && !provider?.auth.native;
   const showDisable = can('disable') && provider?.geminiImageSettingsConnectionId === undefined;
-  // A source can withhold every menu action; an empty menu would still open as a blank popup.
   const hasMenuActions = canRename || showEdit || can('pickerHide') || showDisable
     || Boolean(menuItems) || Boolean(menuFooter) || Boolean(resolvedDelete);
   const subscription = pageHooks.useProviderSubscriptionCard(provider);
-  // A created subscription provider reads usage per account in its account list instead.
   const resetEnabled = can('codexLimits') && Boolean(provider && providerUsageReaderSource({ ...provider, suspended: false }) === 'codex');
   const { snapshot: resetSnapshot, refresh: refreshResets } = pageHooks.useCodexRateLimits(resetEnabled, provider?.id ?? 'openai');
   const manualReset = pageHooks.useCodexRateLimitReset(resetSnapshot, refreshResets, provider?.id ?? 'openai');
@@ -779,13 +698,11 @@ function DetailHeader({
   const hasDetail = Boolean(shownDetail);
   const detailWasOpen = useRef(false);
   useLayoutEffect(() => {
-    // Returning from sharing reconnects layout effects without opening new authentication content.
     if (hasDetail && !detailWasOpen.current && detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
     detailWasOpen.current = hasDetail;
   }, [hasDetail]);
   const subscriptionProduct =
     provider?.access?.kind === 'subscription' ? provider.access.product : null;
-  // 单 agent 供应商在头部统一说明(行级不再逐条标注,见 UnifiedModelList 头注释)。
   const singleAgentNote =
     provider && provider.agents.length === 1
       ? t('settings.providers.detail.singleAgentNote', {
@@ -798,13 +715,10 @@ function DetailHeader({
         })
       : null;
 
-  // Account pool kind behind this provider: the built-in one, or (2026-11-13) a provider whose
-  // accounts the host manages in that pool (created, or a legacy Codex connection with accounts).
   const subscriptionKind = !provider ? null
     : isSubscriptionProvider(provider.id) ? provider.id
       : provider.subscriptionAccountPool ?? provider.subscriptionPool ?? null;
   const subscriptionPool = subscriptionKind && provider ? provider.id : null;
-  // A source without the account list (another device's page) keeps the provider's own usage card.
   const accountList = Boolean(subscriptionPool && subscriptionKind && can('subscriptionAccounts'));
   const openAiGroupKind = can('accountGroups') && provider && !provider.subscriptionPoolAlias ? openAiAccountGroupKind(provider) : undefined;
   const openAiGroup = pageHooks.useOpenAiAccountGroup(openAiGroupKind ? provider?.id : undefined);
@@ -820,7 +734,6 @@ function DetailHeader({
             onOpen: () => void pageApi.openExternal('https://grok.com'),
           }
         : null;
-  // The usage page is the provider's, not the default account's: pooled accounts show it once in their header.
   const cardDashboard = accountList ? null : dashboard;
   const usageCard = subscription ? (
     <QuotaHoverCard
@@ -839,7 +752,6 @@ function DetailHeader({
       onOpenDashboard={cardDashboard?.onOpen}
     >
       {resetEnabled ? (
-        // The auto-use rule is saved on this computer; another device's page shows its credits only.
         <CodexResetCredits providerId={provider?.id} onChanged={target.kind === 'local' ? refreshResets : undefined} key={provider?.id} variant="embedded" snapshot={resetSnapshot} busy={manualReset.busy} canReset={manualReset.canReset} canRetry={manualReset.canRetry} onReset={(credit) => void manualReset.reset(credit)} />
       ) : null}
     </QuotaHoverCard>
@@ -900,8 +812,6 @@ function DetailHeader({
         </>}
         usageStatus={taskHeader.usageStatus}
         overflowMenu={(collapsed) => <>
-            {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
-              整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
             {provider && (hasMenuActions || taskHeader.menuItem(collapsed)) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -944,8 +854,6 @@ function DetailHeader({
                     </DropdownMenuItem>
                   )}
                   {menuItems}
-                  {/* 隐藏与停用是两件事,并排放才分得清:隐藏只让它不出现在模型选择器里,
-                    停用是不再让任何新任务和后台功能用它。 */}
                   {can('pickerHide') && <DropdownMenuItem
                     onClick={() =>
                       writeProviderHidden(
@@ -1001,7 +909,6 @@ function DetailHeader({
       >
         {shownDetail && <div className="px-5 pb-4">{shownDetail}</div>}
         {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} deviceId={target.kind === 'remote' ? target.deviceId : undefined} /></div>}
-        {/* Pooled subscription accounts show the provider card in the default account's row. */}
         {accountList && subscriptionPool && subscriptionKind && (
           <SubscriptionAccountsSection
             key={subscriptionPool}
@@ -1039,10 +946,6 @@ function DetailHeader({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Anthropic —— OAuth(Claude.ai 订阅),复用 maker.claudeOAuth*。
-// ---------------------------------------------------------------------------
-
 function NativeSubscriptionHeader({ provider, onChanged, children, providerId, onPoolConnectionChange }: {
   provider?: ProviderView; onChanged: () => void; children?: ReactNode; providerId: SubscriptionProvider;
   onPoolConnectionChange?: (connected: boolean | null) => void;
@@ -1056,7 +959,6 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const [busy, setBusy] = useState(false);
   const login = useRef<string | null>(null);
   const refreshRef = useRef<() => Promise<void>>(async () => {});
-  // Without the account list (another device's page) the catalog's connection stands as read.
   const readsAccounts = can('subscriptionAccounts');
   useEffect(() => {
     if (!readsAccounts) return;
@@ -1067,8 +969,6 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
         const view = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         if (request !== revision) return;
         const connected = view.accounts.some(account => account.status === 'ready' || account.status === 'limited');
-        // Accounts that could not be read are unknown, not signed out (2026-11-18): offering
-        // sign-in here made a network problem look like a lost login.
         const unknown = !connected && view.accounts.some(account => account.status === 'unavailable');
         setPool(view);
         setConnected(connected);
@@ -1089,14 +989,12 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     };
   }, [providerId, onPoolConnectionChange, readsAccounts]);
   const connected = readsAccounts ? readConnected : provider?.connected === true;
-  // The catalog already identifies saved pools. Match that layout while refreshing its accounts.
   const pooled = pool?.configured ?? (provider?.subscriptionAccountPool === providerId);
   if (!pooled) return providerId === 'anthropic'
     ? <AnthropicHeader provider={provider} onChanged={onChanged}>{children}</AnthropicHeader>
     : <OpenAiHeader provider={provider} onChanged={onChanged}>{children}</OpenAiHeader>;
   const poolUnknown = !connected && readUnknown;
   const accounts = pool?.accounts;
-  // Without a default or a single account to reconnect, the user chooses the account in its row.
   const account = accounts?.length === 1 ? accounts[0] : accounts?.find(account => account.id === 'default');
   const signIn = account ? { action: 'login' as const, accountId: account.id }
     : accounts?.length === 0 ? { action: 'add' as const } : undefined;
@@ -1106,7 +1004,6 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     : signIn && can('setup') ? 'subscriptionAccounts.login' : undefined;
   const act = async () => {
     if (poolUnknown && !login.current) {
-      // Re-read only; a recovered account announces itself to the account list as well.
       setBusy(true);
       try { await refreshRef.current(); } finally { setBusy(false); }
       return;
@@ -1115,12 +1012,19 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       await pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
       return;
     }
-    const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
-    if (connected && !(await confirm({ title: t(`settings.connections.${prefix}.logoutConfirm.title`), description: t(`settings.connections.${prefix}.logoutConfirm.description`), confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`) }))) return;
     setBusy(true);
     try {
-      if (connected && provider) await disconnectProvider(pageApi, provider, await pageApi.maker.listProviders());
-      else if (signIn) {
+      if (connected) {
+        if (!provider) return;
+        const scope = await pageApi.maker.listProviders();
+        const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
+        if (!(await confirm({
+          title: t(`settings.connections.${prefix}.logoutConfirm.title`),
+          description: t(`settings.connections.${prefix}.logoutConfirm.description`),
+          confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`),
+        }))) return;
+        await disconnectProvider(pageApi, provider, scope);
+      } else if (signIn) {
         login.current = crypto.randomUUID();
         await pageApi.subscriptionAccounts.command({ ...signIn, providerId, loginKey: login.current });
       }
@@ -1139,11 +1043,6 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     primaryAction={actionLabel ? { label: t(actionLabel), onClick: () => void act(), disabled: busy && !login.current } : undefined} />;
 }
 
-/**
- * A provider Cindy created for subscription accounts (2026-11-13). It mirrors its built-in
- * subscription's routes but is never that connection: signing in and out happens per account in
- * the account list, and deleting it only stops using its accounts (their CLI logins stay).
- */
 function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   provider: ProviderView; kind: SubscriptionProvider; onChanged: () => void; children?: ReactNode;
 }) {
@@ -1229,7 +1128,6 @@ function AnthropicHeader({
         toast.success(t('settings.connections.claude.toast.loggedIn'));
         onChanged();
       } else if (r.reason === 'login_cancelled') {
-        /* 用户取消,不弹错 */
       } else if (r.reason === 'local_unavailable') {
         toast.error(t('settings.providers.localAccount.unavailable'));
       } else if (r.reason === 'not_a_subscription') {
@@ -1311,10 +1209,6 @@ function AnthropicHeader({
     />
   );
 }
-
-// ---------------------------------------------------------------------------
-// OpenAI —— OAuth(ChatGPT 订阅 / Codex),复用 useCodexAuth()。
-// ---------------------------------------------------------------------------
 
 function LocalProviderNameInput({
   initialName,
@@ -1534,7 +1428,6 @@ function XaiHeader({
           toast.success(t('settings.connections.xai.toast.loggedIn'));
           onChanged();
         } else if (r.reason === 'login_cancelled') {
-          /* 用户取消,不弹错 */
         } else {
           toast.error(t('settings.connections.xai.toast.loginFailed'));
         }
@@ -1629,10 +1522,6 @@ function XaiHeader({
   );
 }
 
-// ---------------------------------------------------------------------------
-// 通用 OAuth —— 目录 auth.oauth 描述符驱动的供应商(非 bespoke 四家)。
-// ---------------------------------------------------------------------------
-
 function GenericOAuthHeader({
   children,
   provider,
@@ -1684,7 +1573,6 @@ function GenericOAuthHeader({
         toast.success(t('settings.providers.genericOAuth.toast.loggedIn', { name: provider.name }));
         onChanged();
       } else if (r.reason === 'login_cancelled') {
-        /* 用户取消,不弹错 */
       } else if (r.reason === 'claude_account_retired') {
         toast.info(t('settings.providers.claudeAccountRetired'), { duration: 8000 });
       } else if (r.reason === 'copilot_not_entitled') {
@@ -1828,14 +1716,6 @@ function GenericOAuthHeader({
   );
 }
 
-/**
- * 内置 API-key 供应商详情头(如 Gemini 图像来源,2026-07 图像多来源)。
- * 连接态 = key 已存(provider-service builtinApiKeyConnected);「更换」重写 key,
- * 「断开」删除 key(safeStorage),断开后左栏行按既有契约消失、重连入口回向导。
- * **已存 key 永不回显**:它是 MAIN_ONLY 键,renderer 只能查存在性/写/删，
- * 架构上拿不到明文。输入框的明文切换只显形用户本次输入的
- * 草稿(草稿本就在 renderer state 里),不构成凭证下放。
- */
 function BuiltinApiKeyHeader({
   children,
   provider,
@@ -1857,7 +1737,6 @@ function BuiltinApiKeyHeader({
     if (!key) return;
     setBusy(true);
     try {
-      // 失败经统一 IPC 错误协议抛出(throwIpcError),这里 catch 即失败。
       await pageApi.builtinApiKeyStore(provider.id, key);
       toast.success(t('settings.providers.builtinApiKey.toast.saved', { name: provider.name }));
       setEditing(false);
@@ -1964,19 +1843,6 @@ function BuiltinApiKeyHeader({
   );
 }
 
-// ---------------------------------------------------------------------------
-// XD 网关(Cindy AI)—— managed gateway key(useApiKey)。
-//
-// 版面口径(2026-08 计费引导 P0-1):xd 的 key 是登录后由服务端自动下发的**托管
-// 凭证**,个人用户从不手动管理它(2026-07-17「无手填入口」定案)。所以主位不给
-// 脱敏 key / 轮换 / 重新获取这三件用户几乎不碰的事,而给「我还剩多少钱、去哪充」:
-//   - 标题行右端只留一个「···」溢出菜单(与所有供应商共用 DetailHeader 那一个),
-//     凭证管理三项 + 只读脱敏 key 收在里面,各自保留原有的二次确认;
-//   - 标题行下方是账户资产模块(1px 发丝线分隔):可用余额 + 查看用量始终在;
-//     右侧一颗 Black Pill 按套餐状态切换购买 / 升级 / 充值（升满后才充值）;
-//   - 故障恢复(重试)只在凭据同步失败时浮现,正常态版面上没有重试按钮。
-// ---------------------------------------------------------------------------
-
 function maskKey(key: string): string {
   if (key && key.length >= 4) return `sk-••••••${key.slice(-4)}`;
   return 'sk-••••••••';
@@ -2001,16 +1867,11 @@ function XdGatewayHeader({
   const connected = provider?.connected ?? false;
   const [rotating, setRotating] = useState(false);
 
-  // 余额 / 充值 / 用量入口一律走同一判据:cloud + personal。org 账号是**不渲染**
-  // (不是灰置),与设置页「用量和计费」分区的可见性判定同源。
   const cindyCredit = can('cindyCredit');
   const billingAccessible = canAccessBillingSettings({
     mode,
     membershipKind: user?.membershipKind ?? null,
   });
-  // 余额取三池账本的 available —— 与计费页余额卡、状态栏用量 chip 同一口径同一币种
-  // (见 TodaySpendChip 的「同一笔钱、必须同口径」注释)。该 hook 的防闪烁缓存按
-  // accountId 绑定,切号当帧失效,不会把上一个账号的余额显示给新账号。
   const credit = pageHooks.useModelAccessCreditUsageResult(cindyCredit && billingAccessible);
   const quotaAccessible =
     (connected || hasSavedKey) &&
@@ -2028,7 +1889,6 @@ function XdGatewayHeader({
   const primaryAction = pageHooks.useXdAssetPrimaryAction(cindyCredit && assetState.kind === 'balance');
   const refreshAccount = billingAccessible ? credit.refresh : quota.refresh;
 
-  // 凭据一律由服务端自动下发(个人 / 已接入企业),**无手填入口**(2026-07-17 定案)。
   const serverManaged = can('cindyAccess') && syncStatus.state === 'ok' && syncStatus.source === 'server';
 
   const prevSyncStateRef = useRef(syncStatus.state);
@@ -2079,11 +1939,6 @@ function XdGatewayHeader({
 
   const maskedKey = useMemo(() => maskKey(hasSavedKey ? key : ''), [hasSavedKey, key]);
 
-  /**
-   * 只读脱敏 key 的「点击复制」复制的是**明文 key**：脱敏串本身复制出去没有用途。
-   * 这不构成新的凭证下放 —— gateway key 本来就在 renderer 侧可读（useApiKey，与
-   * 掩码展示同一份数据），这里只是把用户已经能看到的东西按他的明确点击交给剪贴板。
-   */
   const handleCopyKey = useCallback(() => {
     if (!hasSavedKey || !key) return;
     void navigator.clipboard
@@ -2099,8 +1954,6 @@ function XdGatewayHeader({
     [navigate],
   );
 
-  // 标题行右端只剩状态位:「已连接」pill,或未连接/同步中的一句状态说明。凭证动作
-  // 全部退进「···」菜单;故障态刻意**不显示**「已连接」—— 凭据没同步上,说已连接是假的。
   const status =
     syncStatus.state === 'unsupported'
       ? ({ kind: 'neutral', label: t('settings.providers.xd.sync.unsupported') } as const)
@@ -2119,7 +1972,6 @@ function XdGatewayHeader({
                 ),
               } as const);
 
-  // 凭证管理三项:各自保留原有的二次确认弹窗(重新获取凭据本身无确认,与改造前一致)。
   const disconnectable = connected && can('disconnect');
   const menuItems = serverManaged || disconnectable ? (
     <>
@@ -2146,8 +1998,6 @@ function XdGatewayHeader({
     </>
   ) : undefined;
 
-  // 菜单末行:只读脱敏 key(点击复制)。它从主位退到这里 —— 对个人用户是纯噪音,
-  // 但排障时仍需要能拿到。
   const menuFooter = hasSavedKey && can('cindyAccess') ? (
     <>
       <DropdownMenuSeparator />
@@ -2162,8 +2012,6 @@ function XdGatewayHeader({
     </>
   ) : null;
 
-  // Another device's page shows that device's Cindy AI quota; a credential that did not sync says so
-  // with the same recovery as here.
   const deviceAssetModule = !cindyCredit && DeviceCredit && can('deviceCredit')
     ? syncStatus.state === 'failed' ? (
       <div
@@ -2190,7 +2038,6 @@ function XdGatewayHeader({
       >
         {assetState.kind === 'fault' ? (
           <>
-            {/* 「本该有、这次拿不到」——讲清发生了什么 + 下一步,并就地给恢复入口。 */}
             <p
               className="max-w-[400px] text-13 leading-relaxed"
               style={{ color: 'var(--text-secondary)' }}
@@ -2268,7 +2115,6 @@ function XdGatewayHeader({
               <p className="text-12 leading-tight" style={{ color: 'var(--text-secondary)' }}>
                 {t('billing.balance.title')}
               </p>
-              {/* 与计费页余额卡完全同口径:20px / 500 / tabular-nums / tracking-tight。 */}
               <p
                 className="mt-1.5 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums"
                 style={{ color: 'var(--text-primary)' }}
@@ -2280,7 +2126,6 @@ function XdGatewayHeader({
                 )}
               </p>
             </div>
-            {/* 一屏一颗 Black Pill。查看用量始终是次动作；右侧按套餐状态切换。 */}
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
               <PillButton
                 label={t('settings.providers.xd.asset.refresh')}
@@ -2399,10 +2244,6 @@ function LocalRuntimeHeader({
   );
 }
 
-// ---------------------------------------------------------------------------
-// 自定义供应商详情头 —— 编辑 / 删除;OAuth 形态另有授权/登出。
-// ---------------------------------------------------------------------------
-
 function CustomProviderHeader({
   children,
   provider,
@@ -2423,7 +2264,7 @@ function CustomProviderHeader({
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -2498,16 +2339,6 @@ function CustomProviderHeader({
   );
 }
 
-// ---------------------------------------------------------------------------
-// 左栏列表
-// ---------------------------------------------------------------------------
-
-/**
- * Cindy AI 登录引导行:无账号会话(local/signed-out)的目录被
- * getDesktopSelectableCatalog 过滤掉 xd 供应商,设置页会完全丢失官方服务的
- * 发现/购买入口(2026-07-24 用户反馈)。此行在 xd 缺席时置顶出现,点击右栏
- * 展示登录引导;不触碰 main 的目录过滤(无账号确实不可路由 xd)。
- */
 const CINDY_SIGNIN_ID = 'xd-signin';
 
 function CindySigninRow({ selected, onSelect }: { selected: boolean; onSelect: () => void }) {
@@ -2540,7 +2371,6 @@ function CindySigninRow({ selected, onSelect }: { selected: boolean; onSelect: (
       >
         {t('settings.providers.xd.title')}
       </span>
-      {/* 徽标不大写不加字距:224px 窄栏里 en「RECOMMENDED」会把行名挤成「Cin…」。 */}
       <Badge size="xs" tone="outline">
         {t('settings.providers.xdSignin.badge')}
       </Badge>
@@ -2567,7 +2397,6 @@ function ListRow({
   total: number;
   onMove: (delta: -1 | 1) => void;
   sortable: boolean;
-  /** 「已隐藏 / 已停用」注记。行已经收在同名分组里时不再重复，改回显示模型数。 */
   stateNote?: boolean;
 }) {
   const { hooks: pageHooks } = useProvidersPageSource();
@@ -2576,7 +2405,6 @@ function ListRow({
   const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
   const borrowing = borrowed !== null;
   const localLive = useManagedLocalRuntimeLive(provider.id);
-  // 借用另一台电脑时数那台开放的模型；本机目录此时可能是空的(本机没登录)。
   const modelCount = useMemo(
     () => borrowedCatalog
       ? borrowedProviderModelCount(borrowedCatalog)
@@ -2586,7 +2414,6 @@ function ListRow({
   const title = providerDisplayName(provider, t);
   return (
     <div
-      // Listed-source identity shared with the model picker rail (`local:<providerId>`).
       data-listed-source={`local:${provider.id}`}
       className={cn(
         'relative flex w-full items-center rounded-lg text-left transition-colors',
@@ -2630,7 +2457,6 @@ function ListRow({
               {t('settings.providers.openai.reconnectRequired')}
             </span>
           ) : stateNote && provider.suspended ? (
-            // 已停用比模型数更要紧:窄栏(224px)只放得下一个注记,停用时以状态取代计数。
             <span
               className="shrink-0 select-none text-11"
               style={{ color: 'var(--text-tertiary)' }}
@@ -2638,7 +2464,6 @@ function ListRow({
               {t('settings.providers.pill.suspended')}
             </span>
           ) : stateNote && provider.hidden ? (
-            // 同理:已隐藏时窄栏以状态取代计数,回答「它为什么不在选择器里」。
             <span
               className="shrink-0 select-none text-11"
               style={{ color: 'var(--text-tertiary)' }}
@@ -2646,7 +2471,6 @@ function ListRow({
               {t('settings.providers.pill.hidden')}
             </span>
           ) : (
-            // Keep the account suffix visible in the narrow rail; the detail lists the count.
             provider.id !== 'xd' && modelCount !== null && (
               <span
                 className="shrink-0 text-11 tabular-nums"
@@ -2672,27 +2496,19 @@ function ListRow({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Section
-// ---------------------------------------------------------------------------
-
-/** 这次打开模型供应商页指名要看什么的地址参数：带着其中任何一个，就不先落在智能路由。 */
 const PROVIDER_PAGE_TARGET_PARAMS = [
   'connect', 'wizard', 'import', 'model', 'agent', 'section',
   PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route',
 ] as const;
 
 export function ProvidersSection({ routing = false, onRoutingChange }: {
-  /** 右栏显示「智能路由」（原模型组设置）而不是某个供应商；地址是 `?tab=model-groups`。 */
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
-  // 从推理强度浮层等处直达某条具体路由详情（?tab=model-groups&route=<id>）。
   const [routingRouteFocus, setRoutingRouteFocus] = useState<{ routeId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
@@ -2714,18 +2530,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const confirmProviderChange = useProviderChangeConfirmation();
   const { providers: currentProviders, providerOrder, ownerGeneration, loading, error: catalogError, refetch } = pageHooks.useProviders();
   const providers = useMemo(() => currentProviders.map(withSubscriptionDisplayModels), [currentProviders]);
-  // OpenAI 的 reconnect-required 是 useCodexAuth 独有状态(目录 connected 此时为 false):
-  // 该状态下 OpenAI 行必须留在左栏,否则「重新连接」入口不可达,用户被迫从向导重发现。
   const codexAuth = pageHooks.useCodexAuth();
   const [openaiPoolState, setOpenaiPoolState] = useState<{ dataOwnerId: string | null; connected: boolean } | null>(null);
   const onOpenaiPoolConnectionChange = useCallback((connected: boolean | null) => {
     setOpenaiPoolState(connected === null ? null : { dataOwnerId, connected });
   }, [dataOwnerId]);
-  // Memory only, while this page is open. A new owner starts empty, never seeing these accounts.
   const subscriptionPoolViews = useMemo(() => new Map<string, SubscriptionPoolView>(), [dataOwnerId]);
   const remoteControlEnabled = pageHooks.useRemoteControlEnabled();
-  // 供应商分享：入口提示点读待审批申请与待处理的转分享请求；管理页是本页的子页面(返回回到供应商详情)。
-  // 带 hostDeviceId 的申请在另一台电脑的分享里(那台的供应商 id 可能与本机重名)，只计入那台的组入口。
   const pendingShareRequests = pageHooks.useProviderSharePendingRequests();
   const pendingReshares = pageHooks.useProviderSharePendingReshares();
   const pendingShareCounts = useMemo(
@@ -2738,9 +2549,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [shareManageProviderId, setShareManageProviderId] = useState<string | null>(null);
   const [shareManageRemote, setShareManageRemote] = useState<OwnRemoteProvider | null>(null);
   const [shareManageRemoteEngine, setShareManageRemoteEngine] = useState<OwnRemotePluginEngine | null>(null);
+  const railId = useId();
+  const [railOpen, setRailOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   useEffect(() => {
     if (searchEntry?.tab === 'providers') {
+      setRailOpen(searchEntry.id === providersSettings.addProvider.id || searchEntry.id === providersSettings.localImport.id);
       setShareManageProviderId(null);
       setShareManageRemote(null);
       setShareManageRemoteEngine(null);
@@ -2749,8 +2563,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const openaiReconnectRequired = codexAuth.state.kind === 'reconnect-required';
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // 左栏里选中的另一台电脑上的供应商：「分享给我的」一条，或自己其他电脑上的一个(两者互斥)；
-  // 选中本机供应商或登录引导时清空。
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
   const [selectedRemoteKey, setSelectedRemoteKey] = useState<string | null>(null);
   const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
@@ -2766,8 +2578,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     devices: controllableDevices,
     catalogs: remoteTaskCatalogs, groups: taskGroups,
   } = pageHooks.useOwnRemoteProviderList();
-  // 自己其他电脑开放的插件引擎：与本机引擎共用选中态，键带前缀不会撞上；那台电脑离线或关掉开放后
-  // 从列表里消失，选中的那一行同样落回普通供应商。
   const offeredRemotePluginEngines = pageHooks.useOwnRemotePluginEngines(controllableDevices, can('otherDevices') && shareManageProviderId === null);
   const remoteDisable = pageHooks.useRemoteProviderDisable();
   const ownRemoteProviders = useMemo(() => offeredRemoteProviders.map(entry => remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
@@ -2775,9 +2585,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
     : null;
-  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准、且提供独立模型或账号的插件引擎，各占左栏一行。
-  // 纯宿主路由 Harness（如 Grok Harness，仅搭配 Cindy 既有模型供应商运行）不进入模型供应商列表，
-  // 只在「设置 → 插件」里管理。插件停用或卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
   const allPluginEngines = pageHooks.usePluginEngines(can('pluginEngines'));
   const pluginEngines = useMemo(
     () => allPluginEngines.filter((engine) => !isPureHostRoutedPluginEngine(engine)),
@@ -2799,27 +2606,29 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRemoteEngine = selectedEngineKey
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
     : null;
-  // 右栏正在显示的不是本机普通供应商：分享给我的、另一台电脑上的，或由插件提供的(互斥)。
   const otherDeviceSelected = selectedShare !== null || retryCatalogShareId !== null || selectedRemote !== null || selectedEngine !== null
     || selectedRemoteEngine !== null;
-  // 用户或深链、向导完成、导入完成等「打开某个供应商」时，右栏回到那个供应商(即使它就是当前选中项)。
   const selectProvider = useCallback((providerId: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedId(providerId);
   }, []);
   const selectShare = useCallback((shareId: string) => {
+    setRailOpen(false);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedShareId(shareId);
   }, []);
   const selectRemote = useCallback((key: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedEngineKey(null);
     setSelectedRemoteKey(key);
   }, []);
   const selectEngine = useCallback((key: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(key);
@@ -2837,10 +2646,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     dataOwnerId: string | null;
     ids: Set<string>;
   }>({ dataOwnerId, ids: new Set<string>() });
-  // 向导:null = 关;{ entry } = 打开(entry 指定直达的供应商,来自检测建议)。
   const [speechProvider, setSpeechProvider] = useState<{ provider: ProviderView; owner: string | null; generation: number | null; mode?: 'realtime' } | null>(null);
   const [wizard, setWizard] = useState<null | { entry?: WizardEntry; detected?: DetectedProviderDraft }>(null);
-  // 自定义供应商完整表单(编辑,或从向导「自定义端点」进入新建)。
   const [dialog, setDialog] = useState<
     | null
     | { mode: 'create'; draft?: DetectedProviderDraft }
@@ -2868,8 +2675,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const addProviderButtonRef = useRef<HTMLButtonElement>(null);
   const [rediscovering, setRediscovering] = useState(false);
   const [refreshingProviderId, setRefreshingProviderId] = useState<string | null>(null);
-  // React state 负责渲染反馈；ref 才是同一事件循环内立即生效的互斥锁，防止双击在
-  // disabled 状态提交到 DOM 前启动两条刷新。
   const refreshingProviderIdRef = useRef<string | null>(null);
   const beginProviderRefresh = useCallback((providerId: string): boolean => {
     if (refreshingProviderIdRef.current !== null) return false;
@@ -2882,14 +2687,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     refreshingProviderIdRef.current = null;
     setRefreshingProviderId(null);
   }, []);
-  // #11298: models a complete refresh no longer found upstream, awaiting the user's choice.
   const [withdrawnReview, setWithdrawnReview] = useState<WithdrawnModelsOwnedReview | null>(null);
   const [removingWithdrawn, setRemovingWithdrawn] = useState(false);
-  // A newer refresh supersedes the previous prompt; its list may already be stale.
   const withdrawnToastIdRef = useRef<string | null>(null);
 
-  // 进入「模型供应商」页时只上报一个静默刷新提示。是否真正访问上游由 Main
-  // 根据连接状态、30 分钟冷却和全局 in-flight 决定，失败不打扰用户。
   useEffect(() => {
     if (!can('refreshModels')) return;
     void pageApi.maker
@@ -2897,8 +2698,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       .catch(() => undefined);
   }, []);
 
-  // SortableJS drop 后先由 React 乐观铺左栏可见顺序，等 PROVIDER_CHANGED 回来的 main
-  // 快照与目标一致再清掉覆盖；隐藏项是否有持久化槽位只由 Main 判定，Renderer 不猜。
   const pendingProviderOrderIds =
     pendingProviderOrder && pendingProviderOrder.dataOwnerId === dataOwnerId
       ? pendingProviderOrder.ids
@@ -2912,10 +2711,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const geminiImages = byId.get('gemini');
   const geminiImageConnectionId = geminiImages?.geminiImageSettingsConnectionId;
 
-  // 共享 provider 快照保持目录原序，避免显示偏好影响模型来源推导；只有设置页左栏
-  // 应用 Main 并列下发的 owner-scoped 显示顺序。Cindy 登录引导是伪行，
-  // 不进入持久化顺序。
-  // 自己另一台电脑已登录并开放的内置供应商：本机没登录过也列出，按「运行于」那台显示为可用。
   const borrowableIds = useMemo(
     () => new Set(ownRemoteProviders.filter(entry => !entry.group).map(entry => entry.provider.id)),
     [ownRemoteProviders],
@@ -2923,18 +2718,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const visibleProviders = useMemo(() => {
     const rows: ProviderView[] = [];
     for (const p of providers) {
-      // Existing shares still need their original, selectively revocable management entry.
       if (p.removed || (p.subscriptionPoolAlias && !ownedShares.get(null)?.has(p.id))) continue;
       if (p.source === 'builtin') {
-        // reconnect-required 视同占行:凭证失效 ≠ 用户断开,重连入口必须保留。
-        // OpenAI 图像 key 与 ChatGPT OAuth 两套凭证解耦:imageModels 已声明时,
-        // 即使未做 OAuth 登录也需占行以便配置 / 管理图像 key。
         const openaiHasImageCap = p.id === 'openai' && (p.imageModels?.length ?? 0) > 0;
         if (
           p.id === 'xd' ||
           p.connected ||
-          // A provider created for subscription accounts stays listed while signed out, so its
-          // accounts can be signed in again or the provider deleted (2026-11-13).
           !!p.subscriptionPool ||
           p.removed === false ||
           (p.id === 'openai' && openaiReconnectRequired) ||
@@ -2956,7 +2745,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           p.id === MANAGED_LMSTUDIO_PROVIDER_ID ||
           p.id === geminiImageConnectionId ||
           providerHasModels(p) ||
-          // Suspension gates actions, not the empty connection's enable entry.
           !!providerSpeechSetup({ ...p, suspended: false }) ||
           (p.auth.method === 'oauth' && (!!p.auth.oauth || !!p.auth.native)))
       ) {
@@ -2982,11 +2770,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const sharedLocalProviders = listProviders.filter(provider => ownedShares.get(null)?.has(provider.id));
     const localBase = listProviders.filter(provider => !ownedShares.get(null)?.has(provider.id));
     const localExempt = (providerId: string) => !providerGroups.ready || !!providerGroups.groups[providerId];
-    // Which equal account connection a folded row opens (its account list lives on the root row).
     const localDuplicates = duplicateSubscriptionProviders(localBase.filter(provider => !localExempt(provider.id)));
     const sharedRemoteProviders = ownRemoteProviders.filter(entry => ownedShares.get(entry.deviceId)?.has(entry.provider.id));
     const unsharedRemoteProviders = ownRemoteProviders.filter(entry => !ownedShares.get(entry.deviceId)?.has(entry.provider.id));
-    // Same rule as both model pickers: an equal source is listed once; this computer's entry represents it.
     const listedFolds = listedSourceFolds({
       base: localBase,
       baseExempt: localExempt,
@@ -3010,8 +2796,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const sameCatalog =
       incomingIds.length === pendingProviderOrderIds.length &&
       incomingIds.every((id) => pendingProviderOrderIds.includes(id));
-    // 每次权威快照都会携带新的 providerOrder 数组引用。写结束后首个新快照无论顺序
-    // 是否仍等于本窗口目标，都要结束 pending：另一窗口可能已经成为最后写入者。
     const hasSnapshotAfterMutation =
       pendingProviderOrder?.providerOrderAtMutationEnd !== undefined &&
       providerOrder !== pendingProviderOrder.providerOrderAtMutationEnd;
@@ -3030,9 +2814,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     providerOrder,
   ]);
 
-  // Main 只持久化曾经真正进入过左栏的供应商。自动观察只逐个提交权威快照里缺失的
-  // 新项：singleton 写入只会追加，另一窗口刚保存的显式排序不会被旧快照重排。
-  // 已记录但暂时隐藏的项由 store 保留，因此断开重连不会丢失用户排位。
   useEffect(() => {
     if (observedProviderIdsRef.current.dataOwnerId !== dataOwnerId) {
       observedProviderIdsRef.current = { dataOwnerId, ids: new Set<string>() };
@@ -3044,7 +2825,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
     );
     visibleIds.forEach((id) => observedProviderIds.add(id));
-    // Only this computer records on sight: opening another device's page changes nothing there.
     if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
       unrecordedIds.map((id) =>
@@ -3092,7 +2872,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const moveProviderWithKeyboard = useCallback(
     (providerId: string, delta: -1 | 1, currentIds: readonly string[]): void => {
-      // 在**所在的那一段**里移动(常规 / 我分享的 / 已隐藏 / 已停用):相邻的是屏幕上相邻的那一行。
       const index = currentIds.indexOf(providerId);
       const nextIndex = index + delta;
       if (index < 0 || nextIndex < 0 || nextIndex >= currentIds.length) return;
@@ -3114,16 +2893,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [byId, listProviders, persistVisibleProviderOrder, t],
   );
 
-  /**
-   * 深链定位(?connect=<id> / ?wizard=1 / ?import=<opaque-id>):providers
-   * 就绪后一次性消费,消费即从 URL 摘除(replace,防返回/刷新重复触发)。
-   *   - connect 命中左栏占行的供应商(如 xd)→ 直接选中;
-   *   - connect 命中目录内置渠道 → 向导直达该渠道授权步;
-   *   - 其余 id 视为 preset id → 向导 preset 直达(presets 异步匹配,未命中回落目录页);
-   *   - wizard=1 → 打开向导目录第一步。
-   */
   const [searchParams, setSearchParams] = useSearchParams();
-  // 分享管理页深链(?shareProvider=<id>，来自审批通知)：一次性消费并从 URL 摘除。
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_MANAGE_PARAM);
     if (!target) return;
@@ -3134,7 +2904,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
-  // 智能路由详情深链(?tab=model-groups&route=<id>)：原子切到智能路由页并一次性摘除 route 参数（避免与 tab 切换竞态或残留空值）。
   useEffect(() => {
     if (!searchParams.has('route')) return;
     const routeId = searchParams.get('route')?.trim() ?? '';
@@ -3147,15 +2916,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, routing]);
-  // 分享来的供应商深链(?receivedShare=<shareId>，来自模型选择器底部「配置模型」)：等分享列表到了再消费
-  // 并从 URL 摘除；这条分享已不在列表里(刚被撤销或退出)时只停在供应商页。设备互联断开或换账号时 main
-  // 会先推一份空列表表示「暂时读不到」(providerShareStore 同一口径)，这时保留参数，等列表回来再选中；
-  // 等待期间用户自己改选了别的，就放弃这次跳转，不在列表回来时把右栏切走。
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
-  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
-  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
-  // 路由配置已读到时首帧即按智能路由渲染（并同步 URL），还没读到时右栏先不露出排名第一的供应商，等读到再定；
-  // 等待期间用户已经在页面上点过或按过键，就不再替他换。
   const smartRouting = can('smartRouting');
   const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
     && searchEntry?.tab !== 'providers'
@@ -3169,18 +2930,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
   const effectiveRouting = smartRouting && (routing || autoOpenRouting);
   const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
-  // 进过一次智能路由就一直留着那一格(见右栏)；没进过时不加载它。
   const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
   if (effectiveRouting && !routingVisited) setRoutingVisited(true);
-  // 准备默认落到智能路由时，趁读配置的空档先把智能路由模块预取回来，避免路由读完后再串行等分包。
   useEffect(() => {
     if (!smartRouting || (!openOnRouting && !routing)) return;
     void loadModelGroupsSection().catch(() => undefined);
     void loadOtherModelSettings().catch(() => undefined);
   }, [openOnRouting, routing]);
-  // 从智能路由点某个供应商进来(2026-11-28 用户裁决)：右栏换成它的详情，上方给一个「返回智能路由」，回到路由页原来的位置
-  // (那一格一直留着，打开的路由详情与滚动位置都在)。记下点进来时选中的是谁：之后用户自己在左栏换了别的，
-  // 就不再是「从智能路由进来的那一页」，返回入口随之消失。
   const routingReturn = useRoutingReturn(effectiveRouting, selectionKey);
   const openRoutingRequestedRef = useRef(false);
   useEffect(() => {
@@ -3207,7 +2963,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     endRoutingReturn();
     onRoutingChange?.(true);
   }, [endRoutingReturn, onRoutingChange]);
-  /** 智能路由里的一个来源在这一页有没有详情可看：有就返回打开它的函数。本机的供应商与插件引擎、自己其他电脑上的、别人分享来的各有各的详情。 */
   const providerOpener = useCallback((source: { providerId: string; agentDeviceId?: string }): (() => void) | null => {
     if (!onRoutingChange) return null;
     let open: (() => string) | null = null;
@@ -3264,11 +3019,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete(PROVIDER_SHARE_RECEIVED_PARAM);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
-  // 插件引擎深链(?pluginEngine=<引擎 key>，来自插件设置页的「在模型供应商里管理」)：等本次读到的引擎列表到了
-  // 再消费并从 URL 摘除；这个引擎不在列表里(插件刚停用)时只停在供应商页。列表仓在没人订阅时保留上次的列表，
-  // 所以进页面那一刻看到的可能是旧的(刚启用的引擎不在里面)，也可能本来就是空的——两种都不能凭长度判断，
-  // 以 usePluginEnginesSettled 为准。等待期间用户自己改选了别的，就放弃这次跳转。
-  // 来源不提供插件引擎时不订阅这台电脑的引擎列表，也没有要等的列表。
   const pluginEnginesSettled = pageHooks.usePluginEnginesSettled(can('pluginEngines')) || !can('pluginEngines');
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3305,12 +3055,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         : undefined;
     const importId = searchParams.get('import');
     if (!connect && !wizardFlag && !importId) return;
-    // 这些深链要显示供应商主页或弹窗：先离开分享管理页，不能被它挡住。
     setShareManageProviderId(null);
     setShareManageRemote(null);
     setShareManageRemoteEngine(null);
-    // 不用一次性 ref:消费后立即删参(下方 replace)即防重放;组件常驻期间
-    // 再次带参导航(如二次深链)仍应生效(review 反馈)。
     if (importId) {
       setProviderImportId(importId);
     } else if (connect) {
@@ -3321,7 +3068,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           model ? { providerId: connect, modelId: model, ...(agent ? { agent } : {}) } : null,
         );
       } else if (connect === 'xd') {
-        // 无账号会话目录不含 xd → 落到登录引导行(不能当 preset 交给向导)。
         selectProvider(CINDY_SIGNIN_ID);
       } else if (connect === MANAGED_OLLAMA_PROVIDER_ID) {
         setWizard({});
@@ -3342,25 +3088,18 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setSearchParams(next, { replace: true });
   }, [loading, searchParams, setSearchParams, byId, listProviders, selectProvider]);
 
-  // Cindy AI 登录引导:无账号会话目录不含 xd(见 CindySigninRow 头注释),置顶
-  // 引导行;列表为空时默认选中它(右栏直接展示登录引导,不留「点击添加」空态)。
   const showCindySignin = !byId.has('xd');
   const cindySigninActive =
     showCindySignin &&
     (selectedId === CINDY_SIGNIN_ID || (selectedId == null && listProviders.length === 0));
 
-  // 选中项:默认第一行;所选供应商被删除/消失时回退第一行(不留空详情)。
   const defaultSelectedIdRef = useRef<string | null>(null);
   const effectiveSelected = useMemo(() => {
-    // 默认落在还在用的供应商上:已隐藏 / 已停用的收在折叠分组里,默认选中它们会一打开就把分组撑开。
-    // 但正在看的那一个被隐藏 / 停用时不能跳走(详情里的说明条和恢复入口就在它身上),
-    // 所以默认选中是粘住的:先认上一次显示的那一个。
     const selected = listProviders.find((p) => p.id === selectedId)
       ?? listProviders.find((p) => p.id === defaultSelectedIdRef.current)
       ?? listProviders.find((p) => !p.suspended && !p.hidden)
       ?? listProviders[0] ?? null;
     defaultSelectedIdRef.current = selected?.id ?? null;
-    // Pool connection state covers all its accounts; native auth only describes the legacy default login.
     return selected?.id === 'openai'
       ? {
           ...selected,
@@ -3380,7 +3119,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedAccountRoot = effectiveSelected ? localDuplicates.get(effectiveSelected.id) ?? effectiveSelected.id : null;
   const selectedAccountConnections = listProviders.filter(provider => provider.id === selectedAccountRoot || localDuplicates.get(provider.id) === selectedAccountRoot);
   const selectedBorrow = pageHooks.useProviderBorrow(effectiveSelected);
-  // 借用时模型区整块换成「运行于」那台电脑的清单；本机目录、发现失败与刷新都不适用。
   const selectedBorrowedModels = selectedBorrow.borrowed && selectedBorrow.borrowedCatalog
     ? { device: selectedBorrow.borrowed, catalog: selectedBorrow.borrowedCatalog }
     : null;
@@ -3388,7 +3126,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await pageApi.maker.listProviders();
+        const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3403,12 +3141,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, t],
+    [confirm, confirmProviderChange, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3421,13 +3159,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, t]);
+  }, [confirm, pageApi, t]);
 
-  /**
-   * 自定义供应商「刷新模型」:读回各 runtime 密钥 → fetchProviderModels →
-   * additions-only 合并进配置;已确认的 API Key 连接缺少语音型号时补一个参考。
-   * 已有型号及其显式可见性不变;后台自动刷新不补参考型号。
-   */
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
       if (!beginProviderRefresh(p.id)) return;
@@ -3440,13 +3173,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        // Withdrawal is only judged for API key connections when every configured runtime
-        // returned a complete catalog; OAuth discovery stays additions-only.
         let catalogsComplete = p.auth.method === 'apiKey';
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
-        // Main accepts new listing markers only with a receipt still matching this connection.
         const listingReceipts: Partial<Record<AgentKind, string>> = {};
         const refreshBatch = crypto.randomUUID();
         const batch = await pageApi.customProviders.fetchModelsForRefresh(p, config);
@@ -3456,8 +3186,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           const authMethod =
             p.auth.method === 'none' ? 'none' : p.auth.method === 'oauth' ? 'oauth' : 'apiKey';
           const apiKey = !batch && authMethod === 'apiKey' ? await pageApi.customProviders.readKey(p.id, agent) : null;
-          // 鉴权请求头是 main-only 密文,renderer 不回读;交由 main 按 savedProviderId
-          // 注入已存请求头(否则仅靠请求头鉴权的端点刷新会因缺头 401,codex review)。
           const r = batch?.find(entry => entry.agent === agent)?.result ?? await pageApi.maker.fetchProviderModels({
             agent,
             baseUrl: rt.baseUrl,
@@ -3473,8 +3201,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             flashAccessRevoked = true;
           }
           if (!r.ok || !r.models) {
-            // Prefer actionable authentication recovery when every runtime fails.
-            // Partial success still follows the existing merge/save path below.
             if (!failureCode || failureCode === 'UNKNOWN' || r.code === 'AUTH_INVALID') failureCode = r.code;
             catalogsComplete = false;
             continue;
@@ -3512,9 +3238,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             }
           }
         }
-        // Absence receipts (#11298): Main removes only rows still carrying one. Write them
-        // only when every runtime returned a complete catalog; any failed or partial
-        // runtime voids all existing receipts, since a model may sit on an unread page.
         for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
           const runtime = config.runtimes[agent];
           if (!runtime) continue;
@@ -3535,8 +3258,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               : 'settings.providers.models.refreshFailed'));
           return;
         }
-        // Main owns the active Registry and classifies the complete discovery
-        // result in the same save, without freezing defaults into user overrides.
         let speechReferenceAdded = false;
         const saved = await confirmProviderChange(async (options) => {
           const result = await pageApi.customProviders.update(config, {}, {
@@ -3591,15 +3312,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [beginProviderRefresh, confirmProviderChange, dataOwnerId, finishProviderRefresh, ownerGeneration, refetch, t],
   );
 
-  /**
-   * Remove the user-confirmed withdrawn models from every runtime in one save, then
-   * clear their per-model visibility and disable choices so a model that returns
-   * later follows defaults instead of a stale hidden/disabled state.
-   */
   const removeWithdrawnModels = useCallback(
     async (modelIds: string[]) => {
       const review = withdrawnReview;
-      // A refresh in flight will save a newer model list; never race it with this snapshot.
       if (!review || removingWithdrawn || refreshingProviderIdRef.current === review.providerId) return;
       const provider = providers.find((candidate) => candidate.id === review.providerId);
       if (!provider || review.dataOwnerId !== dataOwnerId || review.ownerGeneration !== ownerGeneration) {
@@ -3608,15 +3323,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         return;
       }
       setRemovingWithdrawn(true);
-      // Preference cleanup must stay with the account that performed the removal.
       const owner = getDataOwnerGeneration();
       try {
         const chosen = new Set(modelIds);
         const targets = review.models.filter((model) => chosen.has(model.id))
           .flatMap((model) => model.agents.map((agent) => ({ agent, modelId: model.id })));
-        // Main applies the review to the latest saved connection (PR #11550 review): a
-        // page snapshot taken before this refresh's refetch, or edits from another window,
-        // must not be overwritten, and rows no longer marked are kept.
         let removed: { agent: AgentKind; modelId: string }[] = [];
         let goneIds: string[] = [];
         const saved = await confirmProviderChange(async (options) => {
@@ -3640,10 +3351,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           return;
         }
         const removedIds = [...new Set(removed.map(({ modelId }) => modelId))];
-        // Visibility is per runtime; the disable choice is provider-wide, so only clear
-        // it for models no runtime still offers. The disable IPC accepts 512 IDs per call.
         const disableBatches: string[][] = [];
-        // IDs longer than the disable IPC accepts (256) can never carry a disable choice.
         const disableIds = goneIds.filter((id) => id.length <= 256);
         for (let index = 0; index < disableIds.length; index += 512) disableBatches.push(disableIds.slice(index, index + 512));
         const cleanup = await Promise.allSettled([
@@ -3669,11 +3377,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [confirmProviderChange, dataOwnerId, ownerGeneration, providers, refetch, removingWithdrawn, t, withdrawnReview],
   );
 
-  /**
-   * Another device finds a custom provider's models itself, as its previous page did: keys and
-   * request headers stay there, so the additions-only merge above cannot run here. Its answer
-   * does not say whether a custom provider's list was fetched, so only a failure is reported.
-   */
   const handleRefreshRemoteModels = useCallback(
     async (p: ProviderView) => {
       if (!beginProviderRefresh(p.id)) return;
@@ -3690,7 +3393,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [beginProviderRefresh, finishProviderRefresh, refetch, t],
   );
 
-  /** 内置四家复用 main 已有的 provider-specific 真源刷新，不在 Renderer 复制网络逻辑。 */
   const handleRefreshBuiltinModels = useCallback(
     async (p: ProviderView) => {
       if (!isBuiltinRefreshableProviderId(p.id) || !beginProviderRefresh(p.id)) return;
@@ -3699,9 +3401,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.success(t('settings.providers.models.refreshDone'));
         refetch();
       } catch (err) {
-        // 目录拉取被禁用(XDT_DISABLE_MODELS_FETCH)时 main 根本没
-        // 发起请求——这是预期内的跳过,用 info 如实提示,不和真实网络失败
-        // 混为一谈地报「刷新失败,请稍后再试」。
         const ipcError = extractIpcError(err);
         if (ipcError?.code === 'MODEL_CATALOG_FETCH_DISABLED') {
           toast.info(t('settings.providers.models.refreshFetchDisabled'));
@@ -3715,26 +3414,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [beginProviderRefresh, finishProviderRefresh, refetch, t],
   );
 
-  /**
-   * 动态清单发现失败后的**用户主动**重试。
-   *
-   * host 只对暂时性失败(连不上 / 超时 / 上游 5xx)做有限次退避重试,地域拒绝、凭证被拒
-   * 这类确定性答复一次都不重试 —— 重试只会把真正的原因藏起来。所以自动退避停手之后,
-   * 这个按钮就是恢复入口:用户换好网络 / 代理出口后点一下即可,不必重启,并且会重开一轮
-   * 退避。成功与否都由 main 广播 PROVIDER_CHANGED 驱动列表刷新:成功时清单直接出现在
-   * 同一块区域,失败时理由就地更新 —— 两种结果都自解释,不再弹 toast 重复一遍(只有 IPC
-   * 本身异常才需要额外提示)。
-   */
   const handleRediscoverModels = useCallback(
     async (p: ProviderView) => {
       setRediscovering(true);
       try {
         await pageApi.maker.rediscoverModels(p.id);
-        // 正常路径不 refetch:main 的发现流程会广播 PROVIDER_CHANGED,App 层监听已经触发
-        // refreshLocalCatalogSnapshot。这里再拉一次等于每点一下重试就多做一整轮目录 +
-        // capabilities 刷新,也和上面「刷新由广播驱动」的说明自相矛盾(PR #548 review)。
       } catch {
-        // IPC 本身失败 = 没有广播可等,自己补一次拉取,免得 UI 停在旧快照。
         toast.error(t('settings.providers.models.refreshFailed'));
         refetch();
       } finally {
@@ -3744,7 +3429,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [refetch, t],
   );
 
-  // Another device's list shows routes for display; its form needs the provider's full settings.
   const editConnection = async (p: ProviderView) => {
     if (!pageApi.readProvider) {
       setDialog({ mode: 'edit', config: providerViewToCustomProviderConfig(p) });
@@ -3759,7 +3443,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
   };
 
-  // 详情头部按供应商类型分派(鉴权逻辑与重构前一致)。
   const renderDetailHeader = (p: ProviderView, children: ReactNode): ReactNode => {
     if (isOrganizationManagedProvider(p)) return <ManagedProviderHeader key={p.id} provider={p} children={children} />;
     if (p.id === 'xd')
@@ -3769,7 +3452,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     if (p.id === 'openai')
       return <NativeSubscriptionHeader key={p.id} children={children} provider={p} providerId="openai" onChanged={refetch} onPoolConnectionChange={onOpenaiPoolConnectionChange} />;
     if (p.id === 'xai') return <XaiHeader children={children} provider={p} onChanged={refetch} />;
-    // Created subscription providers copy their built-in's fields; never treat them as that connection.
     if (p.subscriptionPool)
       return <CreatedSubscriptionHeader key={p.id} children={children} provider={p} kind={p.subscriptionPool} onChanged={refetch} />;
     if (p.source === 'builtin' && p.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(p.id)) {
@@ -3809,14 +3491,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     );
   };
 
-  // 「分享 {供应商}」管理页：设置内的子页面，返回回到该供应商的详情。只替换主体内容，
-  // 下方的添加 / 编辑 / 导入弹窗层保持挂载，不会因打开管理页而丢失正在填写的内容。
   const shareManageIsPluginEngine = Boolean(shareManageProviderId && pluginEngineKeyFromProviderId(shareManageProviderId));
   const shareManagePluginEngine = shareManageIsPluginEngine && shareManageProviderId
     ? shareManageRemoteEngine?.engine ?? pluginEngines.find((engine) => engine.providerId === shareManageProviderId) ?? null
     : null;
   const shareManageProvider = shareManageRemote?.provider ?? (shareManageProviderId ? byId.get(shareManageProviderId) ?? null : null);
-  // On another device's page its own providers are that device's.
   const pageDevice = target.kind === 'remote' ? target : null;
   const shareManageDeviceId = shareManageRemoteEngine?.deviceId ?? shareManageRemote?.deviceId ?? pageDevice?.deviceId;
   const shareManageDeviceName = shareManageRemoteEngine?.deviceName ?? shareManageRemote?.deviceName ?? pageDevice?.deviceName;
@@ -3829,7 +3508,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setShareManageRemote(null);
     setShareManageRemoteEngine(null);
   };
-  // 分享管理页盖在详情上面，先退它；没有它时，从智能路由进来的详情页按 Esc 回到智能路由。
   useSettingsSubpageBack(shareManageProviderId ? backFromSharing : routingReturnShown ? backToRouting : null);
   const shareManagePage = shareManageProviderId ? (
     <Suspense fallback={<div role="status" className="px-4 py-6 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
@@ -3850,7 +3528,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       deviceName={shareManageDeviceName}
       initialGroup={shareManageRemote?.group}
       remoteProvider={shareManageRemote?.provider ?? (pageDevice ? shareManageProvider ?? undefined : undefined)}
-      // 供应商还没加载出来时不判「未开放」；生成链接时 main 会再校验。
       gate={providerShareGate({
         remoteControlEnabled: shareManageDeviceId ? true : remoteControlEnabled,
         invocationEnabled: shareManageIsPluginEngine
@@ -3864,8 +3541,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     </Suspense>
   ) : null;
 
-  // ── 左栏分组:已隐藏 / 已停用各自收进一个默认折叠的分组 ─────────────────────
-  // 常规列表只留还在模型选择器里出现的供应商;「我分享的供应商」保持原样(那是管理分享的入口)。
   const remoteHidden = (entry: OwnRemoteProvider) =>
     !entry.provider.suspended && remoteDisable.isHidden(entry.deviceId, entry.provider.id);
   const remoteEngineHidden = (entry: OwnRemotePluginEngine) =>
@@ -3876,13 +3551,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const activeRemoteProviders = ordinaryRemoteProviders.filter(entry => !entry.provider.suspended && !remoteHidden(entry));
   const hiddenRemoteProviders = ordinaryRemoteProviders.filter(remoteHidden);
   const suspendedRemoteProviders = ordinaryRemoteProviders.filter(entry => entry.provider.suspended);
-  // 插件供应商的分享与本机／远程普通供应商同一口径：已有人加入的放进「我分享的供应商」，不再留在常规列表或隐藏／停用分组。
   const sharedEngines = pluginEngines.filter(engine => ownedShares.get(null)?.has(engine.providerId));
   const ordinaryEngines = pluginEngines.filter(engine => !ownedShares.get(null)?.has(engine.providerId));
   const activeEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'active');
   const hiddenEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'hidden');
   const suspendedEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'suspended');
-  // 自己其他电脑上的插件供应商同一口径：那台电脑已有人加入分享的，也放进「我分享的供应商」。
   const remoteEngineShared = (entry: OwnRemotePluginEngine) =>
     ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true;
   const sharedRemoteEngines = remotePluginEngines.filter(remoteEngineShared);
@@ -3893,10 +3566,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
-  // 选中的供应商落进某个分组时(刚把它隐藏 / 停用,或从深链、搜索进来)把那一组打开一次;
-  // 之后用户可以再收起,不反复弹开。
-  // Use the exact lists and folds that are rendered, including the owned-share
-  // group which deliberately does not participate in equal-login folding.
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
@@ -3910,10 +3579,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
-      // The rail keeps the selected grouped share as its own row; count its tasks there too.
       if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
-      // Reuse a received share's existing directory when its task is shown
-      // under a provider group, without requesting or subscribing to a catalog.
       const cached = getCachedDeviceProviders(deviceId);
       if (cached) remote.set(deviceId, cached);
     }
@@ -3944,7 +3610,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         ? 'suspended'
         : null;
   const selectedRailKey = selectedRemote?.key ?? selectedEngine?.key ?? selectedRemoteEngine?.key ?? selectedLocalId;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: selectedRailKey 让「换了一个同组的供应商」也触发一次展开。
   useEffect(() => {
     if (!selectedRailGroup) return;
     setRailGroupOpen(open => (open[selectedRailGroup] ? open : { ...open, [selectedRailGroup]: true }));
@@ -4019,7 +3684,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     />
   );
 
-  /** 「已隐藏 / 已停用」折叠分组:标题即开关,带数量;没有成员时整组不出现。 */
   const renderRailStateGroup = (
     group: 'hidden' | 'suspended',
     locals: ProviderView[],
@@ -4058,38 +3722,42 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
+    <div className="flex h-full min-h-0 flex-col gap-6 [container-type:inline-size]" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
       onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
-      {/* Preserve both scroll panes and their filters while their subscriptions are paused. */}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
       <div className="shrink-0">
         <SettingsPageHeader
           title={t('settings.providers.title')}
           description={t('settings.providers.subtitle')}
-          // 收到别人的供应商分享链接时从这里输入(加入网页唤起 Cindy 失败时也指引到这里)。
           action={can('shareJoin') ? <ProviderSharePasteButton /> : undefined}
         />
       </div>
 
-      {/* 先取数据再渲染卡片(规则 7:首帧即终态高度,不出现连接态翻转的跳变帧)。
-          高度**吃掉父容器的剩余空间**,不按视口算:写死 560px 会在大窗口下截断列表,
-          而 calc(100vh-14rem) 是在猜「标题栏 + 设置页 chrome + section 标题」有多高 ——
-          猜多了下方空一条(叠上外层 pb-32 就是那 128px),猜少了则溢出。设置页右栏本身
-          已是 h-full min-h-0 的 flex 列(providers 与 import / ghosts 同属内部滚动一档),
-          所以这里 flex-1 就是真实可用高度。min-h-0 允许小窗口收缩,左右栏各自内部滚动。 */}
       {catalogError && <LocalModelCatalogNotice failure={catalogError} onRetry={refetch} />}
       {!loading && (
         <div
-          className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]"
+          className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] [@container(max-width:520px)]:flex-col"
         >
-          {/* 左栏 */}
+          <button
+            type="button"
+            data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
+            aria-controls={railId}
+            aria-expanded={railOpen}
+            onClick={() => setRailOpen(open => !open)}
+            className="hidden shrink-0 items-center gap-2 border-b border-[var(--settings-theme-card-border)] px-3 py-2 text-13 font-medium hover:bg-[var(--settings-menu-bg-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)] [@container(max-width:520px)]:flex"
+          >
+            <ChevronRight size={14} aria-hidden className={cn(railOpen && 'rotate-90')} />
+            {t('settings.tabs.providers')}
+          </button>
           <div
-            className="flex w-[224px] shrink-0 flex-col border-r"
+            id={railId}
+            className={cn(
+              'flex w-[224px] shrink-0 flex-col border-r [@container(max-width:520px)]:max-h-[60%] [@container(max-width:520px)]:w-full [@container(max-width:520px)]:overflow-y-auto [@container(max-width:520px)]:border-b [@container(max-width:520px)]:border-r-0',
+              !railOpen && '[@container(max-width:520px)]:hidden',
+            )}
             style={{ borderColor: 'var(--settings-theme-card-border)' }}
           >
-            {/* 智能路由是左栏的固定顶栏：与右栏头部同高（box-content 让下边线落在头部之下而不是之内），
-                两栏的分隔线连成一条，列表滚动时也不跟着走。 */}
             {smartRouting && <div
               data-testid="provider-routing-bar"
               className={cn('box-content flex shrink-0 items-center border-b px-2', PROVIDER_PANE_HEADER_HEIGHT)}
@@ -4099,9 +3767,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 data-provider-routing-entry
                 data-settings-search-action="Open smart routing inside the model providers page"
                 type="button"
-                // 只在选中时标 current：没选中时它不是「供应商列表里的一行」，不带这个属性。
                 aria-current={effectiveRouting ? 'true' : undefined}
                 onClick={() => {
+                  setRailOpen(false);
                   setOpenOnRouting(false);
                   onRoutingChange?.(true);
                 }}
@@ -4127,9 +3795,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             </div>}
             <div
               data-testid="provider-list-scroll"
-              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单
-              // 不算选中供应商，留在智能路由。
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2 [@container(max-width:520px)]:flex-none"
               onClickCapture={(event) => {
                 if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
                   '[aria-expanded],[aria-haspopup]',
@@ -4158,11 +3824,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <span className="sr-only" aria-live="polite" aria-atomic="true">
                 {orderAnnouncement}
               </span>
-              {/* 由插件提供的供应商：接在本机供应商后面，名字后带「插件」标识。 */}
               {renderEngineRows(activeEngines)}
-              {/* 自己其他电脑上能用的供应商：接在本机供应商后面，图标带远程角标。 */}
               {renderRemoteProviderRows(activeRemoteProviders)}
-              {/* 自己其他电脑开放的插件引擎：接在远程供应商后面，图标带远程角标、名字后带「插件」标识。 */}
               {renderRemoteEngineRows(activeRemoteEngines)}
               {(sharedLocalProviders.length > 0 || sharedEngines.length > 0 || sharedRemoteProviders.length > 0
                 || sharedRemoteEngines.length > 0) && (
@@ -4181,7 +3844,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   {renderRemoteEngineRows(sharedRemoteEngines)}
                 </div>
               )}
-              {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               {can('shareReceived') && <ProviderShareReceivedRailGroup
                 selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
@@ -4190,7 +3852,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   selectShare(shareId);
                 }}
               />}
-              {/* 不在模型选择器里出现的供应商收在列表末尾:先是只隐藏的,再是停用的。 */}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
             </div>
@@ -4219,15 +3880,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             </div>
           </div>
 
-          {/* 右栏身份固定；说明、资产和模型共用 DetailHeader 的滚动区。 */}
           <OpenSmartRoutingContext.Provider value={onRoutingChange && smartRouting ? openSmartRouting : null}>
-          {/* 智能路由与供应商详情各自一格，进过一次就留着(隐藏时不显示、效果暂停)：来回切换不重建，
-              路由页里打开的详情、草稿、试一下的结果、展开的「最近的选择」都还在(2026-11-26 用户反馈)。 */}
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  {/* 滚动的是这一格：进出某条路由的详情时，回到列表要落在原来的位置。 */}
                   <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus} providerOpener={providerOpener} />
                 </Suspense>
               </div>
@@ -4312,9 +3969,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 }
               />
             ) : cindySigninActive ? (
-              /* 登录引导是 brand-scale surface(DESIGN §3):48px 标识 → 24px 名字 →
-                 一行价值主张 → 赠送余额徽标 → 黑 CTA,间距走 8px 系统。底部留白比
-                 顶部多,视觉重心才落在上三分之一。 */
               <div className="flex flex-1 flex-col items-center justify-center px-10 pb-14 pt-8 text-center">
                 <div
                   className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl"
@@ -4338,8 +3992,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 >
                   {t('settings.providers.xdSignin.desc')}
                 </span>
-                {/* 赠送余额是一个安静的事实标签,不是促销文案:灰阶 chip、不写金额
-                    (CN / Global 金额不同且服务端可调,数字只在计费页出现)。 */}
                 <span
                   className="mt-4 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-12 font-medium"
                   style={{
@@ -4374,9 +4026,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         onValueChange={selectProvider} />
                     </div>
                   )}
-                  {/* 供应商已停用:条带讲清「发生了什么 + 下一步」并就地给恢复入口。整个
-                    模型区随之收起(2026-07-28 用户反馈:停用了就别再列模型)——停用是
-                    盖在上面的一层,凭证与逐模型配置不丢,启用即原样回来。 */}
                   {effectiveSelected.suspended && effectiveSelected.geminiImageSettingsConnectionId === undefined && (
                     <div
                       className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-13"
@@ -4386,8 +4035,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         {t('settings.providers.detail.suspendedBanner')}
                       </span>
                       <div className="flex shrink-0 items-center gap-2">
-                        {/* 很多人停用只是不想在选择器里看到它:就地给「改为隐藏」,一步换成
-                          想要的状态(显示关掉 + 恢复调用)。已经隐藏过的不再重复给。 */}
                         {can('pickerHide') && can('disable') && !effectiveSelected.hidden && (
                           <PillButton
                             label={t('settings.providers.button.hideInstead')}
@@ -4415,8 +4062,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                       </div>
                     </div>
                   )}
-                  {/* 已隐藏(未停用):说清它还在工作、去哪里还能选到,并就地给恢复入口。
-                    模型区照常显示 —— 隐藏不影响逐模型设置。 */}
                   {!effectiveSelected.suspended && effectiveSelected.hidden && (
                     <div
                       className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-13"
@@ -4438,11 +4083,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                       />}
                     </div>
                   )}
-                  {/* 发现失败与「有没有模型」是正交的:失败时刻意保留上次成功的清单(它是陈旧
-                    但可溯源的真数据),于是老用户清单照常显示 —— 若把提示只放进空态分支,他
-                    就完全看不到「这份清单已经不代表当前状态」,还以为供应商一切正常
-                    (DESIGN.md「Errors = what happened + what to do」)。有清单时以条带形式
-                    置于列表上方,无清单时走下面的空态居中版。 */}
                   {!effectiveSelected.suspended &&
                     !selectedBorrowedModels &&
                     effectiveSelected.modelDiscoveryFailure &&
@@ -4452,10 +4092,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         style={{ borderColor: 'var(--settings-theme-card-border)' }}
                       >
                         <span style={{ color: 'var(--text-tertiary)' }}>
-                          {/* 有清单时必须换一套措辞:空态那套说的是「拿不到模型列表」,而列表就
-                          显示在这条横幅下面 —— 照搬等于当着用户的面说一句他能一眼看穿的假话。
-                          这里讲的是「没能刷新,你看到的是上次的结果」,每个归因各自的处置建议
-                          照旧保留(DESIGN.md「Errors = what happened + what to do」)。 */}
                           {t(
                             `settings.providers.detail.discoveryFailedStale.${effectiveSelected.modelDiscoveryFailure.kind}`,
                           )}
@@ -4471,9 +4107,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         />}
                       </div>
                     )}
-                  {/* 允许被远程调用 + 「远程与分享」入口(含供应商组)：供应商已连接且能跑 Agent 时出现。
-                      本机未允许远程控制时整行仍显示，但开关不可用(provider-sharing.md §3)；入口始终可用，
-                      只给本机用时也可以建组(provider-groups.md §10)。 */}
                   {can('remoteAccess') && remoteControlEnabled !== null &&
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
@@ -4599,7 +4232,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           key={effectiveSelected.id + ':gemini-images'}
                           provider={{
                             ...geminiImages,
-                            // Visibility and disable preferences belong to the existing image route.
                             connected: effectiveSelected.connected,
                             availableMediaModelIds: effectiveSelected.connected ? geminiImages.availableMediaModelIds : [],
                             models: {},
@@ -4619,11 +4251,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     (Boolean(effectiveSelected.modelDiscoveryFailure) ||
                       !isBuiltinRefreshableProviderId(effectiveSelected.id)) && (
                       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-13">
-                        {/* 已连接却无模型(如 Codex 刚登录、models_cache 未生成;或网关清单拉取失败)
-                        不能沿用未连接的「授权后…」文案——那对已连接供应商自相矛盾。
-                        动态发现明确失败时更进一步:讲清**发生了什么 + 下一步**并给出重试入口
-                        (DESIGN.md「Errors = what happened + what to do」)——被地域拒绝或凭证
-                        被拒的用户不会等来任何自动恢复,继续说「正在发现」就是假话。 */}
                         <span style={{ color: 'var(--text-tertiary)' }}>
                           {effectiveSelected.modelDiscoveryFailure
                             ? t(
@@ -4714,9 +4341,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }}
           onClose={() => setWizard(null)}
           onDone={async (providerId) => {
-            // 退出已完成；先卸载本实例，让刷新期间的新入口挂载全新向导。
             setWizard(current => current === wizard ? null : current);
-            // 只清理本次搜索挂起的草稿；刷新期间用户可以打开另一个编辑框。
             setDialog(current => current?.mode === 'create' && current === dialog ? null : current);
             if (providerId) {
               const engineKey = pluginEngineKeyFromProviderId(providerId);

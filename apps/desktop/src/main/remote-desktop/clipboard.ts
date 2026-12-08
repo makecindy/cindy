@@ -33,7 +33,6 @@ function checkImageSize(width: number, height: number): void {
     throw new Error('CLIPBOARD_TOO_LONG');
 }
 
-/** Bound native encoding before PNG allocation, and Base64/hash copies afterwards. */
 function clipboardPng(image: Electron.NativeImage): Buffer {
   if (image.isEmpty()) return Buffer.alloc(0);
   const size = image.getSize(1);
@@ -58,7 +57,6 @@ function incomingPng(encoded: string): Buffer {
   return bytes;
 }
 
-/** Explicit selection/text transfer. No background sync, logging or persistence. */
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
@@ -79,9 +77,6 @@ export async function transferDesktopClipboard(
       else clipboard.writeText(selected);
       return selected;
     }
-    // Only a confirmed empty selection opts into the computer clipboard.
-    // Permission errors, unsupported selection APIs and oversized selections
-    // remain errors rather than silently returning unrelated clipboard text.
     const before = await readDesktopClipboardVersion();
     check();
     const existing = supportsLinuxClipboard()
@@ -94,7 +89,7 @@ export async function transferDesktopClipboard(
     if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     return existing;
   }
-  await readDesktopClipboardVersion(); // Refuse secure/locked desktop clipboard access.
+  await readDesktopClipboardVersion();
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
     throw new Error('DESKTOP_CLIPBOARD_INVALID');
@@ -116,7 +111,6 @@ export async function transferDesktopClipboard(
     if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     const delivered = input(clipboardPasteShortcut());
     if (ended) {
-      // The window reads the clipboard after the shortcut lands.
       await Promise.race([delivered, ended]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
@@ -136,25 +130,18 @@ export async function transferDesktopClipboard(
 const TRANSIENT_PASTE_SETTLE_MS = 600;
 let endTransientPaste: (() => void) | null = null;
 
-/** Call before the Agent resumes after a handoff: a paste still waiting for its
- * window leaves this computer's clipboard now rather than after the wait. */
 export function clearTransientPaste(): void {
   endTransientPaste?.();
 }
 
-/** A handoff paste is usually a password: it must not stay on this computer's
- * clipboard, where the Agent resumed after the handoff could read it. */
 function clearPastedText(text: string): void {
   try {
-    // Ending the helper or GNOME session that owns the selection clears only our value.
     if (supportsLinuxClipboard() && !isX11Clipboard()) stopLinuxClipboardWriter();
     else if (clipboard.readText() === text) clipboard.clear();
   } catch {
-    // Clearing is best effort; the paste result stands.
   }
 }
 
-/** Portable formats are written together so HTML/image alternatives survive. */
 export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
@@ -178,8 +165,6 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    // A file-backed image may also expose a portable bitmap. Never read the
-    // file flavor or dereference its path; a file alone remains unsupported.
     const fileBacked = formats.some((format) =>
       /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
     );
@@ -187,7 +172,6 @@ export async function transferDesktopClipboardContent(
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');
     const snapshot: RemoteClipboardContent = { ...linux?.content };
-    // File-manager text/HTML can be a local path rather than image content.
     const text = fileBacked ? '' : linux ? linux.content.text : clipboard.readText();
     const html = fileBacked ? '' : linux ? linux.content.html : clipboard.readHTML();
     const rtf = fileBacked ? '' : linux ? linux.content.rtf : clipboard.readRTF();
@@ -275,8 +259,6 @@ export async function transferDesktopClipboardContent(
   input(clipboardPasteShortcut());
 }
 
-/** Shift+Insert is the paste binding shared by Chrome/GTK and terminals on X11
- * and GNOME Wayland; Ctrl+V is literal input in a terminal. Sync never calls it. */
 function clipboardPasteShortcut(): DesktopInput[] {
   const shiftInsert = isX11Clipboard() || gnomeClipboardReady();
   const modifier = shiftInsert

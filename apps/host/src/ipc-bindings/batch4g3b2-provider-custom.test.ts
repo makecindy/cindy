@@ -1,28 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：createHostServer + createHostIpcRoute + createHostIpcBindings（生产绑定）+ 桌面
- *   createHostIpcProxy 的真实回环；真实 createHostProviderConfig、临时 SQLite 与临时密钥
- *   createCredentialStore；事务体是桌面共用的 providerMutationCore。
- * - 依据／缺口：4G-3b-2 把 maker:provider:custom:{create,update,delete,disconnect} 接到 Host。
- *   规则：密钥只进 owner 绑定的加密存储，响应、日志、错误体都不带；失败回滚完整；桌面接管
- *   （hold）、hold 换代或切号（含 A→B→A）后，落盘与回滚都不得再写；非法输入零写。
- * - 最小失败输入：SQLite 触发器在 UPDATE/DELETE 时注入失败（可选在同一步里切 hold 或切号）；
- *   availability 锁处挂起一次调用，期间切 hold／切号；带密钥的非法 keys。
- * - 变异：去掉 hold 复核、owner 代次、回滚、catalog 刷新，或让错误体带出参数，对应用例变红。
- * - 补充（A 类）：Host 尚不改动的连接（托管本地模型、claude/xai 原生订阅、带组的连接删除）一律
- *   UNSUPPORTED_CAPABILITY 且零写；客户端模式下桌面没有这些操作的本地路径。去掉任一拒绝，用例 9 变红。
- * - 首审修复：等文件锁的端口把调用的准入带进每次取锁与锁内写入（用例 15）；删除在组写锁内重读组，
- *   期间建组则不删（用例 14）。
- * - 二审修复：不再补写。hold 打断已写过的调用时立即停写，只允许「旧行或新行 + 缺凭据」，不允许旧行配
- *   新密钥；调用明确失败（PRECONDITION_FAILED `credentials-not-written`）并广播让窗口刷新；释放后
- *   不再写入任何内容（用例 7、10–13、15，逐个准入点注入 hold，含 Host 重启）。行删除提交后被 hold
- *   打断的删除仍算成功。释放与启动时有界清扫无行的凭据，有行的不动；同 id 新建先清残留的凭据、图标、
- *   显示名（用例 11–13）。
- * - 三审修复：被 hold 停下的调用仍刷新目录并广播一次，但刷新只读投影（migrate:false），即使 hold 已结束，
- *   也不迁移其他连接的旧 header（行内 H1、槽位 H2 逐项不变）；包装层拒绝、更新提交后停止、删除提交后停止、
- *   Gemini 锁处停止各一例（用例 16、17），更新提交后停止只广播一次（用例 13、16）。
- * - tier：进程内回环联调；临时资料、数据库与密钥，不启动 Electron、不碰钥匙串与真实资料。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -44,6 +19,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -65,6 +41,7 @@ import { customProviderHeaderStorageKey, customProviderSecretStorageKey } from '
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
 
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 
@@ -79,10 +56,8 @@ const KEY_3 = 'fixture-provider-key-desktop';
 const HEADER_1 = 'Bearer synthetic-header-one';
 const HEADER_2 = 'Bearer synthetic-header-two';
 const SECRETS = [KEY_1, KEY_2, KEY_3, HEADER_1, HEADER_2];
-/** The answer of a call a hold stopped after it wrote (the window shows: the key may be missing). */
 const NOT_WRITTEN = '[PRECONDITION_FAILED] credentials-not-written';
 
-// The main-process log the shared handlers write to (once per process), read back by assertNoSecretIn.
 const LOG_DIR = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g3b2-logs-')));
 initLogger({ logDir: LOG_DIR, level: 'debug', isPackaged: true, version: 'batch4g3b2-fixture' });
 after(() => fs.rmSync(LOG_DIR, { recursive: true, force: true }));
@@ -101,7 +76,6 @@ const connection = (overrides: object = {}) => ({
   runtimes: {
     codex: {
       baseUrl: 'https://provider.invalid/v1', wireProtocol: 'openai-responses',
-      // A Codex image route: changing it retires the local Codex Host.
       supportsImageGeneration: true,
       headers: { 'X-Fixture-Auth': HEADER_1 },
       models: [{ id: 'fixture-model', name: 'Fixture model', contextWindow: 8192, maxOutput: 1024 }],
@@ -156,7 +130,6 @@ async function createFixture(t: TestContext) {
   });
   t.after(async () => { await config.close().catch(() => undefined); });
 
-  // A failure (or a hold/owner change) injected inside the real SQL write.
   opened.db.function('batch4g3b2_hook', () => { state.onWrite?.(); return 0; });
   const failNext = (operation: string, hook: () => void = () => {}, { fail = true, id = null }: { fail?: boolean; id?: string | null } = {}) => {
     state.onWrite = hook;
@@ -167,9 +140,7 @@ async function createFixture(t: TestContext) {
   };
   const hold = () => { state.held = true; state.holdGeneration += 1; };
 
-  // Every admission check (route entry, each write, each lock attempt) passes here first.
   const assertWritable = () => { state.onAdmit?.(); if (state.held) throw holdError('desktop-handover'); };
-  // The desktop's own group store on the same profile; the Host reads the same file.
   const groups = createProviderGroupStore({ withAvailabilityPolicyMutation: (_providerId, run) => run() });
   const groupBindings = createProviderGroupBindings(groups);
   const deps = {
@@ -212,27 +183,37 @@ async function createFixture(t: TestContext) {
       fetch: () => async () => { throw new Error('Unused SkillHub route'); },
     },
   };
-  // A restart builds new bindings.
   const createRoute = () => {
     state.writable = [];
+    const assembly = testAssemblyContext({
+      profileDir, assertWritable, providerCustom: { ...deps, providerSettingsQueues: createProviderSettingsQueues() },
+    });
     return createHostIpcRoute({
       instanceId: INSTANCE,
       readOwnerStamp: getActiveDataOwnerPushStamp,
       isOwnerBoundaryPending: () => false,
       assertWritable,
-      // The family comes from the production assembly manifest, bound to the context main.ts builds.
-      bindings: createHostIpcBindings(deps as never, testAssemblyContext({
-        profileDir, assertWritable, providerCustom: { ...deps, providerSettingsQueues: createProviderSettingsQueues() },
-      })),
+      bindings: createHostIpcBindings(deps as never, assembly),
+      captureReplyScope: createHostReplyScopes(assembly),
       log: (event: { channel: string }) => state.routeLog.push(event),
     });
   };
   let route = createRoute();
+  let afterRoute: ((channel: string) => void) | null = null;
+  const requests: string[] = [];
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE,
     probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true,
-    ipcRoute: { manifest: () => route.manifest(), handle: (request: Parameters<typeof route.handle>[0]) => route.handle(request) },
+    ipcRoute: {
+      manifest: () => route.manifest(),
+      handle: async (request: Parameters<typeof route.handle>[0]) => {
+        requests.push(request.channel);
+        const answered = await route.handle(request);
+        afterRoute?.(request.channel);
+        return answered;
+      },
+    },
     getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -251,22 +232,21 @@ async function createFixture(t: TestContext) {
   const safeStorage = path.join(profileDir, 'safe-storage');
   const readSecret = (logical: string) => credentials.read(ownerKey(logical));
   return {
-    state, config, credentials, failNext, profileDir, groups, hold,
+    state, config, credentials, failNext, profileDir, groups, hold, requests,
+    setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
+    replaceDb: () => setCurrentDbClient(client, OWNER),
     invoke: (channel: string, ...args: unknown[]): Promise<any> => proxy.invoke(findHostIpcEntry(channel)!, args),
     restart: () => { route = createRoute(); },
-    /** The desktop leaves the profile: credentials left without a connection row are swept. */
     async release() {
       state.held = false;
       state.holdGeneration += 1;
       await Promise.all(state.writable.map(listener => listener()));
     },
-    /** Enter the hold right before the nth admission check; reports whether it was reached. */
     holdAtAdmission(n: number) {
       let count = 0;
       state.onAdmit = () => { if (++count === n) { state.onAdmit = null; hold(); } };
       return () => { const reached = state.onAdmit === null; state.onAdmit = null; return reached; };
     },
-    /** What the profile shows of one connection. */
     connection(id: string) {
       const row = opened.db.prepare('SELECT name FROM custom_providers WHERE id = ?').get(id) as { name: string } | undefined;
       const header = readSecret(customProviderHeaderStorageKey(id, 'codex'));
@@ -284,15 +264,10 @@ async function createFixture(t: TestContext) {
       const value = readSecret(customProviderHeaderStorageKey(id, agent));
       return value === null ? null : JSON.parse(value);
     },
-    /**
-     * An upgrade midway: the row still carries the plaintext header H1 of an older version while
-     * the encrypted slot already holds H2.
-     */
     legacyHeaders(id: string) {
       opened.db.prepare('UPDATE custom_providers SET runtimes = ? WHERE id = ?').run(JSON.stringify(connection().runtimes), id);
       config.mutationSecrets.writeHeaders(id, 'codex', { 'X-Fixture-Auth': HEADER_2 });
     },
-    /** Both representations of a connection's header: its row and its encrypted slot, as stored. */
     stored(id: string) {
       return {
         row: opened.db.prepare('SELECT runtimes, updated_at FROM custom_providers WHERE id = ?').get(id) as { runtimes: string; updated_at: string } | undefined,
@@ -302,11 +277,9 @@ async function createFixture(t: TestContext) {
       };
     },
     rows: () => JSON.stringify(opened.db.prepare('SELECT id, name, runtimes, auth, updated_at FROM custom_providers ORDER BY id').all()),
-    /** Every credential file and its bytes, to prove that nothing was written. */
     files: () => (fs.existsSync(safeStorage)
       ? fs.readdirSync(safeStorage).sort().map(name => [name, fs.readFileSync(path.join(safeStorage, name), 'utf8')])
       : []),
-    /** Suspend the next call at the availability lock; resolves when it is waiting there. */
     holdAtGate() {
       const gate = deferred();
       const reached = deferred();
@@ -314,7 +287,6 @@ async function createFixture(t: TestContext) {
       state.onGate = () => reached.resolve();
       return { reached: reached.promise, release: () => { state.gate = null; gate.resolve(); } };
     },
-    /** Request log, main-process log files and an error must never show a secret. */
     assertNoSecretIn(...values: unknown[]) {
       const logs = logText();
       assert.ok(logs.length > 0, 'the main-process log was written');
@@ -341,6 +313,26 @@ function captureOutput(t: TestContext) {
   }
   return output;
 }
+
+test('Host settings snapshots preserve catalog capacity and refresh the exact connection budget', async t => {
+  const f = await createFixture(t);
+  for (const id of ['fixture-a', 'fixture-b']) {
+    await f.invoke('maker:provider:custom:create', connection({ id }), { codex: KEY_1 });
+  }
+  const budgets = async () => (await f.config.publicViewsReadOnly())
+    .filter(provider => ['fixture-a', 'fixture-b'].includes(provider.id))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(provider => {
+      const model = provider.models.codex!.find(entry => entry.id === 'fixture-model')!;
+      return [model.contextWindow, model.contextWindowOverride];
+    });
+  const initial = await budgets();
+  assert.deepEqual(initial, [[8192, undefined], [8192, undefined]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', 525_000);
+  assert.deepEqual(await budgets(), [[8192, 525_000], initial[1]]);
+  writeModelContextLimit('codex', 'fixture-a', 'fixture-model', null);
+  assert.deepEqual(await budgets(), initial);
+});
 
 test('1. create stores keys and headers only encrypted, refreshes the catalog, and walks Codex prepare → finalize', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
@@ -431,7 +423,6 @@ test('5. a desktop hold refuses all four writes at entry, mid-call and across a 
   f.state.held = false;
   f.state.holdGeneration += 1;
 
-  // The desktop takes the profile while the call waits: the first write refuses.
   let pause = f.holdAtGate();
   let call = captureErrors(f.invoke('maker:provider:custom:update', connection({ name: 'Renamed' }), { codex: KEY_2 }));
   await pause.reached;
@@ -441,8 +432,6 @@ test('5. a desktop hold refuses all four writes at entry, mid-call and across a 
   assert.equal((await call).code, 'PRECONDITION_FAILED');
   unchanged();
 
-  // A whole hold cycle passed while the call waited: the profile is writable again, but the
-  // write was admitted before the desktop used it and must not land behind its back.
   f.state.held = false;
   f.state.holdGeneration += 1;
   pause = f.holdAtGate();
@@ -492,7 +481,6 @@ test('7. a hold during a failed delete stops its rollback for good, and the call
     const rowsBefore = f.rows();
     const broadcasts = f.state.broadcasts;
     let atChange: { files: string[][]; order: string[] } | null = null;
-    // Runs inside the failing DELETE statement, so it reads files only.
     const restore = f.failNext('DELETE', () => {
       change();
       atChange = { files: f.files(), order: readProviderOrder() };
@@ -502,11 +490,9 @@ test('7. a hold during a failed delete stops its rollback for good, and the call
     assert.deepEqual([error.code, error.message].slice(0, expected.length), expected, label);
     if (label === 'hold') assert.ok(f.state.broadcasts > broadcasts, 'the window refreshes the list');
     assert.equal(f.rows(), rowsBefore, label);
-    // Nothing was restored after the change: no key, header or order slot came back.
     assert.deepEqual({ files: f.files(), order: readProviderOrder() }, atChange, label);
     assert.equal(atChange!.order.includes('fixture-a'), false, label);
     assert.equal(f.key(), null, label);
-    // Released: nothing of the call is written later.
     await f.release();
     assert.deepEqual({ files: f.files(), order: readProviderOrder() }, atChange, label);
     assert.equal(f.rows(), rowsBefore, label);
@@ -539,7 +525,6 @@ test('8. invalid input answers INVALID_PARAMS without echoing it and writes noth
 test('9. connections the Host does not change yet answer UNSUPPORTED_CAPABILITY and write nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
   await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
-  // A native Claude subscription connection the desktop added; the Host only reads it.
   const subscription = {
     id: 'fixture-sub', name: 'Fixture subscription', auth: { method: 'oauth', native: 'claude' },
     runtimes: { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } },
@@ -582,7 +567,6 @@ const renamed = (id: string) => connection({
   id, name: 'New', runtimes: { codex: { ...connection().runtimes.codex, headers: { 'X-Fixture-Auth': HEADER_2 } } },
 });
 const credentialsOf = ({ row, key, header }: { row: unknown; key: unknown; header: unknown }) => ({ row, key, header });
-/** A row may lack a credential (a safe failure), never carry another version's. */
 function assertNoMismatch(state: { row: unknown; key: unknown; header: unknown }, label: string) {
   if (state.row === null) return;
   const version = state.row === 'Old' ? OLD : NEW;
@@ -590,7 +574,6 @@ function assertNoMismatch(state: { row: unknown; key: unknown; header: unknown }
   assert.ok(state.header === null || state.header === version.header, `${label}: header of another version`);
 }
 const settled = (result: any) => (result instanceof Error ? (result as Error & { code?: string }).code : 'ok');
-/** A hold before the call wrote is the plain refusal; after it wrote, the call says the key may be missing. */
 function assertStopped(result: any, during: unknown, untouched: unknown, label: string) {
   assert.equal(settled(result), 'PRECONDITION_FAILED', label);
   if (!isDeepStrictEqual(during, untouched)) assert.equal(result.message, NOT_WRITTEN, label);
@@ -598,7 +581,6 @@ function assertStopped(result: any, during: unknown, untouched: unknown, label: 
 
 test('10. a hold at any write of an update leaves the old or the new row without a mismatched credential, fails the call, and nothing follows', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
-  // A display-only edit writes no credential slot at all.
   await f.invoke('maker:provider:custom:create', connection({ id: 'fx-name', name: 'Old' }), { codex: KEY_1 });
   const files = f.files();
   assert.deepEqual(await f.invoke('maker:provider:custom:update', connection({ id: 'fx-name', name: 'New' })), { ok: true });
@@ -627,7 +609,6 @@ test('10. a hold at any write of an update leaves the old or the new row without
   for (const state of ['Old:key', 'Old:no key', 'New:no key']) assert.ok(seen.has(state), `a hold left ${state}`);
 });
 
-/** A connection with every piece a deletion clears. */
 async function seedForDelete(f: Fixture, id: string) {
   await f.invoke('maker:provider:custom:create', connection({ id, name: 'Old' }), { codex: KEY_1 });
   setProviderOrder([...readProviderOrder(), id]);
@@ -664,8 +645,6 @@ test('11. a hold at any write of a delete fails it before the row goes and lets 
       assert.deepEqual(after, during, `released after ${label}`);
       continue;
     }
-    // A deletion stopped after its row commit: no credential remains, and a new connection of the
-    // id clears the icon and name it left.
     assert.deepEqual({ ...after, name: null, icon: false }, GONE, label);
     if (after.name !== null || after.icon) leftovers += 1;
     await f.invoke('maker:provider:custom:create', connection({ id, name: 'Fresh', runtimes: {
@@ -679,7 +658,6 @@ test('11. a hold at any write of a delete fails it before the row goes and lets 
 
 test('12. after a Host restart only missing credentials or orphans remain, the sweeps clear orphans only, and a new connection inherits none', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
-  // A connection the sweeps must leave alone.
   await f.invoke('maker:provider:custom:create', connection({ id: 'fx-keep', name: 'Kept' }), { codex: KEY_1 });
   let orphans = 0;
   for (const kind of ['create', 'update', 'delete']) {
@@ -705,7 +683,6 @@ test('12. after a Host restart only missing credentials or orphans remain, the s
         assert.deepEqual(after, during, `${label}: nothing follows`);
         continue;
       }
-      // The sweep removed the credentials left without a row; a new connection of the id starts clean.
       assert.equal(f.files().some(([name]) => name.includes(`_${id}_`)), false, label);
       await f.invoke('maker:provider:custom:create', connection({ id, name: 'Fresh', runtimes: {
         codex: { ...connection().runtimes.codex, headers: undefined },
@@ -721,9 +698,6 @@ test('13. a call a hold stopped after it wrote is never completed later, and the
   const f = await createFixture(t);
   const holdAfterCommit = (operation: string) => f.failNext(operation, () => f.hold(), { fail: false });
 
-  // ① The update committed its row and the hold stopped the new key: the call fails and the window
-  // refreshes. The desktop deletes the connection and creates the id again without credentials;
-  // neither version's key or header comes back.
   await f.invoke('maker:provider:custom:create', connection({ id: 'fx-again', name: 'Old' }), { codex: KEY_1 });
   let broadcasts = f.state.broadcasts;
   let restore = holdAfterCommit('UPDATE');
@@ -737,8 +711,6 @@ test('13. a call a hold stopped after it wrote is never completed later, and the
   await f.release();
   assert.deepEqual(credentialsOf(f.connection('fx-again')), { row: 'New', key: null, header: null });
 
-  // ② A create stopped before its row (the insert failed and the hold refused the rollback): the
-  // call fails, and the release sweep clears the credentials it left.
   broadcasts = f.state.broadcasts;
   restore = f.failNext('INSERT', () => f.hold());
   error = await captureErrors(f.invoke('maker:provider:custom:create', connection({ id: 'fx-orphan' }), { codex: KEY_2 }));
@@ -750,8 +722,6 @@ test('13. a call a hold stopped after it wrote is never completed later, and the
   await f.release();
   assert.equal(f.files().some(([name]) => name.includes('_fx-orphan_')), false, 'the sweep cleared the orphan');
 
-  // ③ A deletion stopped after its row commit stands: ok, and the icon and name it left are cleared
-  // by the next connection of the id, never by a later write of the stopped call.
   await seedForDelete(f, 'fx-stands');
   restore = holdAfterCommit('DELETE');
   assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'fx-stands'), { ok: true });
@@ -798,8 +768,6 @@ test('15. a hold that lands while a settings write takes its file lock is refuse
     return found ? fs.readFileSync(path.join(f.profileDir, found), 'utf8') : null;
   };
 
-  // Gemini image binding of a new connection (A): the call fails and binds nothing. The desktop
-  // binds B meanwhile; A's request never overwrites it.
   const gemini = (id: string) => connection({ id, runtimes: { codex: {
     baseUrl: GEMINI_CHAT_ENDPOINT, wireProtocol: 'openai-responses',
     models: [{ id: 'gemini-model', name: 'Gemini', contextWindow: 8192, maxOutput: 1024 }],
@@ -818,7 +786,6 @@ test('15. a hold that lands while a settings write takes its file lock is refuse
   await f.release();
   assert.equal(geminiImageConnectionId(), 'fx-gemini-b');
 
-  // The display name cleared by a deletion (no icon, so the name clear takes the lock first).
   await f.invoke('maker:provider:custom:create', connection({ id: 'fx-named', name: 'Old' }), { codex: KEY_1 });
   await setProviderPresentation('fx-named', { name: 'Shown' });
   const namesBefore = bytes('local-codex-provider-prefs.json');
@@ -830,7 +797,6 @@ test('15. a hold that lands while a settings write takes its file lock is refuse
   assert.equal(bytes('local-codex-provider-prefs.json'), namesBefore, 'nothing follows on release');
 });
 
-/** B: an upgrade midway, its row with the plaintext H1 of an older version, its slot with H2. */
 async function seedLegacy(f: Fixture) {
   await createCustomProvider(connection({ id: 'fx-legacy', name: 'Legacy' }) as never);
   f.legacyHeaders('fx-legacy');
@@ -843,13 +809,9 @@ async function seedLegacy(f: Fixture) {
 test('16. a call a hold stopped refreshes the list as a pure read: another connection\'s legacy header stays as stored, even after the hold is over', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
   const legacy = () => seedLegacy(f);
-  /** A whole hold cycle inside A's SQL write; the old call resumes after the desktop left. */
   let cycle: Promise<void> | null = null;
   const holdCycle = () => { f.hold(); cycle = f.release(); };
 
-  // ① A's UPDATE fails and the hold refuses the rollback (the wrapper ends the call); ② A's UPDATE
-  // commits and the hold refuses the new key (the update ends the call); ③ A's DELETE commits and
-  // the hold stops its cleanup (the deletion stands).
   for (const [label, operation, fail, call, answer] of [
     ['rollback refused', 'UPDATE', true, () => f.invoke('maker:provider:custom:update', renamed('fx-a'), { codex: KEY_2 }), 'fail'],
     ['key after commit refused', 'UPDATE', false, () => f.invoke('maker:provider:custom:update', renamed('fx-a'), { codex: KEY_2 }), 'fail'],
@@ -860,7 +822,6 @@ test('16. a call a hold stopped refreshes the list as a pure read: another conne
   ] as Array<[string, string, boolean, () => Promise<any>, string]>) await t.test(label, async () => {
     await f.invoke('maker:provider:custom:create', connection({ id: 'fx-a', name: 'Old' }), { codex: KEY_1 });
     try {
-      // The deletion's cleanup has a write to stop: the icon.
       if (operation === 'DELETE') await setProviderConnectionIcon('fx-a', 'work');
       const before = await legacy();
       const broadcasts = f.state.broadcasts;
@@ -1014,3 +975,61 @@ test('17. a Gemini image binding paused at its lock across a whole hold cycle is
   const after = f.stored('fx-legacy');
   assert.deepEqual(after, before, 'gemini: B keeps its row header and its H2 slot');
 });
+
+const BOUNDARIES = {
+  'owner switch': { refused: true, change: (f: Fixture) => configureHostOwner({ userDataDir: f.profileDir, ownerId: OTHER_OWNER }) },
+  'owner generation (A→B→A)': {
+    refused: true,
+    change: (f: Fixture) => {
+      configureHostOwner({ userDataDir: f.profileDir, ownerId: OTHER_OWNER });
+      configureHostOwner({ userDataDir: f.profileDir, ownerId: OWNER });
+    },
+  },
+  'database swap, same owner': { refused: true, change: (f: Fixture) => f.replaceDb() },
+  'hold alone': { refused: false, change: (f: Fixture) => f.hold() },
+} as const;
+const REPLY_WRITES: Array<{ channel: string; seeded: boolean; args: () => unknown[]; committed: (f: Fixture) => unknown[]; expected: unknown[] }> = [
+  {
+    channel: 'maker:provider:custom:create', seeded: false, args: () => [connection(), { codex: KEY_1 }],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [connection().name, KEY_1],
+  },
+  {
+    channel: 'maker:provider:custom:update', seeded: true, args: () => [renamed('fixture-a'), { codex: KEY_2 }],
+    committed: f => [f.connection('fixture-a').row, f.key(), f.header()], expected: ['New', KEY_2, { 'X-Fixture-Auth': HEADER_2 }],
+  },
+  {
+    channel: 'maker:provider:custom:disconnect', seeded: true, args: () => ['fixture-a'],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [connection().name, null],
+  },
+  {
+    channel: 'maker:provider:custom:delete', seeded: true, args: () => ['fixture-a'],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [null, null],
+  },
+];
+for (const [boundary, { refused, change }] of Object.entries(BOUNDARIES)) {
+  test(`22. a ${boundary} after the answer, before the reply is written, ${refused ? 'refuses the receipt with 409' : 'still delivers it'}; the committed write stands, once`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    for (const { channel, seeded, args, committed, expected } of REPLY_WRITES) {
+      await t.test(channel, async st => {
+        const f = await createFixture(st);
+        if (seeded) await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+        const sent = f.requests.length;
+        let changed = 0;
+        f.setAfterRoute(answered => {
+          if (answered !== channel) return;
+          changed += 1;
+          change(f);
+        });
+        const outcome = await f.invoke(channel, ...args()).then(
+          () => 'delivered',
+          (error: { code?: string }) => error.code,
+        );
+        f.setAfterRoute(null);
+        assert.equal(changed, 1);
+        assert.equal(outcome, refused ? 'OWNER_CHANGED' : 'delivered');
+        assert.deepEqual(committed(f), expected, 'the committed write stands');
+        assert.deepEqual(f.requests.slice(sent), [channel], 'the call reached the Host once');
+        f.assertNoSecretIn();
+      });
+    }
+  });
+}

@@ -182,7 +182,6 @@ function removal(pluginId: string, ghostId: string) {
   };
 }
 
-/** 依序吐出各页响应（自动补 schemaVersion: 2）的 fetcher mock。 */
 function pagedFetcher(...pages: Array<Record<string, unknown>>) {
   const fetcher = vi.fn();
   for (const page of pages) {
@@ -193,7 +192,6 @@ function pagedFetcher(...pages: Array<Record<string, unknown>>) {
 
 describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
   it('⚠️ 默认 fetcher 走 serverApiFetch 时带 redactErrorDetails + logLabel（不外泄插件 ID）', async () => {
-    // 2026-08-06 review：plugin 的 path 带用户装的插件 ID,4xx/5xx 日志不得外泄它。
     serverApi.serverApiFetch.mockReset();
     serverApi.serverApiFetch.mockRejectedValueOnce(new Error('nope'));
     await expect(createDesktopPluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
@@ -209,12 +207,10 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
   });
 });
 
-/** serverApiFetch 抛出的错误形状：脱敏后只剩 HTTP 状态与通用码。 */
 function httpError(status: number) {
   return Object.assign(new Error(`请求失败 (${status})`), { code: status === 0 ? 'NETWORK_ERROR' : `HTTP_${status}`, statusCode: status });
 }
 
-/** 模拟尚未部署 v7.5 读取接口的旧 plugin-server。 */
 function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (path) => {
   throw httpError(path === '/api/plugins/resolve?usage=none' ? 404 : 400);
 }) {
@@ -227,7 +223,6 @@ function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (
 }
 
 describe('PluginMarketApi 旧服务端兼容', () => {
-  // unit：客户端 62588f5ff0 先于服务端 eb701e0d4 上线；旧服务端把 defaults 当插件 ID（400），没有 resolve（404）。
   it('reads the full catalog when defaults, resolve and catalog do not exist, and remembers it', async () => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha'), { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' }]);
     const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);
@@ -242,12 +237,10 @@ describe('PluginMarketApi 旧服务端兼容', () => {
     expect(page.plugins.map(plugin => plugin.id)).toEqual([PLUGIN_A]);
     expect(page.counts).toMatchObject({ all: 2, public: 2, official: 0, community: 1 });
     expect((await api.catalog({ limit: 1, cursor: page.nextCursor })).plugins.map(plugin => plugin.id)).toEqual([PLUGIN_B]);
-    // 记住旧服务端后不再逐个撞 404 / 400。
     expect(fetcher.mock.calls.map(call => String(call[0])).filter(path => !path.startsWith('/api/plugins?')))
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
   });
 
-  // Unit: a rollback during paging must signal a restart before using the local offset format.
   it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
     const api = new PluginMarketApi(fetcher);
@@ -307,8 +300,6 @@ describe('PluginMarketApi 旧服务端兼容', () => {
 });
 
 describe('PluginMarketApi', () => {
-  // Unit: one HTTP call for either server generation. Verify the existing version
-  // and simulator migration signals survive when the recommendation query opts in.
   it.each([false, true])('reads recommendations from servers with public opt-in support %s', async (supportsPublic) => {
     const official = { ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' };
     const community = { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' };
@@ -325,7 +316,6 @@ describe('PluginMarketApi', () => {
     ]);
   });
 
-  // unit：v7.5 市场必须按页读取；旧 listAll 用例不能证明首屏不会追完整目录。
   it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
     const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
       counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
@@ -337,7 +327,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
   });
 
-  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
   it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
     const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
       nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
@@ -348,7 +337,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Response capabilities must match the originating request, including ordinary market sorts.
   it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
     const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
       nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
@@ -357,8 +345,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: the HTTP catalog adapter must preserve the new optional wire value
-  // without treating legacy responses as sorted.
   it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {
     const sort = 'region_mix_2';
     const sorts = [
@@ -386,7 +372,6 @@ describe('PluginMarketApi', () => {
       .toEqual([['default', null], [sort, 'sorted-cursor']]);
   });
 
-  // Unit: malformed optional values are omitted before the catalog reaches IPC.
   it.each([
     [{ kind: 'count', label: '热度' }, -1, undefined],
     [{ kind: 'count', label: '热度' }, Number.MAX_SAFE_INTEGER + 1, undefined],
@@ -403,7 +388,6 @@ describe('PluginMarketApi', () => {
     expect(result.plugins.map(plugin => plugin.sortValue)).toEqual([expected]);
   });
 
-  // Unit: bad optional metadata hides sorting while preserving usable market rows.
   it.each([
     ['missing', undefined],
     ['empty', []],
@@ -479,7 +463,6 @@ describe('PluginMarketApi', () => {
     expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
   });
 
-  // Unit: update history is opt-in; invalid optional entries cannot break the detail.
   it('keeps validated top-level update history on detail requests that opt in', async () => {
     const latest = { version: '1.0.0', publishedAt: '2026-07-23T00:00:00.000Z', releaseNotes: '<b>Plain text</b>' };
     const response = {
@@ -518,7 +501,6 @@ describe('PluginMarketApi', () => {
       {
         plugins: [],
         removals: [
-          // 同 pluginId 但内容不同的后到通告必须被丢弃(保首见)。
           { ...removal(PLUGIN_A, 'alpha'), removedAt: '2026-08-04T00:00:00.000Z' },
           removal(PLUGIN_B, 'beta'),
         ],
@@ -598,9 +580,6 @@ describe('PluginMarketApi', () => {
     });
   });
 
-  // 服务端是否每页都重复下发 currentOrganization 没有写进契约。若它只在首页带,
-  // 逐页覆盖会让后续页的 null 抹掉身份事实,多页目录的组织就永远缓存不到前缀。
-  // 上面那条用例两页都带了值,所以在"每页重复"的假设下必过、抓不到这个问题。
   it('keeps the first non-null currentOrganization across later pages that omit it', async () => {
     const fetcher = pagedFetcher(
       {

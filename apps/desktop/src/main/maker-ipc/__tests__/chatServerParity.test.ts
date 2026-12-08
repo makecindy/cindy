@@ -5,8 +5,6 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => ({ projectDir: '/group/project', plans: {} }), save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-// These transport/lifecycle fixtures isolate native disk IO; actual snapshot and
-// journal persistence is exercised through chatPersistence.test.ts and chatServer.test.ts.
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
@@ -103,8 +101,6 @@ describe('server group feature parity', () => {
     } as unknown as BotGroupChatServiceDeps;
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
   });
-  // Unit regression: remote executions have no local lane but must keep their
-  // exact identity and waiting/stopping state; concurrent turns cannot be deduped.
   it('retains remote waiting and stopping executions in the group projection', async () => {
     fixture.handle.mockImplementation((route: string) => route.endsWith('/executions') ? { body: [
       { ...execution, status: 'needs_input' },
@@ -118,8 +114,6 @@ describe('server group feature parity', () => {
     ]);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); fixture.config = ''; vi.clearAllMocks(); });
-  // G1 review, integration: both production adapters read the same wire snapshot and roster.
-  // The old Host lost the notice code, thread share and media; it also let a paused home buddy join.
   it('keeps Host and Desktop group reads and create validation in sync', async () => {
     const rootId = '40000000-0000-4000-8000-000000000002';
     const replyId = '40000000-0000-4000-8000-000000000003';
@@ -164,7 +158,6 @@ describe('server group feature parity', () => {
       const context = { controllerDeviceId: 'phone' };
       const client = { protocolVersion: 1 as const, primitives: [BOT_GROUP_READ_ONLY_PRIMITIVE] };
       const ref = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group', id: roomId };
-      // Desktop's own media port hydrates in the background, then returns the existing local file.
       const desktopFirst = await service.getGroup(roomId);
       expect(desktopFirst.ok).toBe(true);
       const desktop = await service.getGroup(roomId);
@@ -235,7 +228,6 @@ describe('server group feature parity', () => {
     });
   }
   async function flush() { await vi.advanceTimersByTimeAsync(0); }
-  // Mention-only must suppress the auxiliary planning request as well as model replies.
   it.each([undefined, 'proposed', 'waiting'] as const)('keeps unaddressed mention-only messages idle with plan=%s', async status => {
     arrange(status ? { ...proposed, status } : undefined);
     const base = fixture.handle.getMockImplementation()!;
@@ -277,8 +269,6 @@ describe('server group feature parity', () => {
     expect(fixture.handle.mock.calls.find(([route, method]) => route === `/conversations/${roomId}/plans/${planId}` && method === 'POST')?.[2])
       .toMatchObject({ action: expectedAction, expectedRevision: 1 });
   });
-  // User decision / CI 41107776765: the old @all fixture conflated humans and bots.
-  // Unit tier at sendMessage: preserve ordinary/bot planning, but never plan a human broadcast.
   it.each([
     ['ordinary request', {}, true],
     ['@all teammates', { mentions: { all: false, allBots: true, botIds: [] } }, true],
@@ -422,8 +412,6 @@ describe('server group feature parity', () => {
     expect(input.message).toContain('file-0');
     expect(input.attachments![0].id).toBe(messages[0].content[0].mediaId);
   });
-  // Runtime regression: stopping a running group reply used to forget the lane
-  // without acknowledging cancel, leaving every device spinning until lease expiry.
   it.each(['local', 'remote', 'retry'] as const)('acknowledges %s stop without publishing a reply or losing the task during retry', async origin => {
     arrange();
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
@@ -487,9 +475,6 @@ describe('server group feature parity', () => {
     expect(fixture.handle.mock.calls.find(([route]) => route.endsWith('/cancel-planning'))?.[2].failed).toBe(true);
     expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/continue'))).toBe(false);
   });
-  // The send is answered once its message is stored; replacing the earlier arrangement continues
-  // afterwards. Formerly a failed cancel of that arrangement failed the whole (already stored) send
-  // and relied on the user retrying it with the same quote snapshot.
   it('answers a stored quote reply at once and retries a failed cancel of the replaced arrangement', async () => {
     const quotedId = '80000000-0000-4000-8000-000000000002';
     arrange();
@@ -502,22 +487,18 @@ describe('server group feature parity', () => {
         ? { body: { id: quotedId, seq: '7', authorId: secondBotId, author: { kind: 'bot', name: 'Peer' }, origin: 'bot', deleted: false,
           threadRootId: null, createdAt: '2026-10-03T00:00:00Z', content: [{ type: 'text', text: 'Hero, pricing, FAQ' }] } }
         : { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
-      // The server stores each operation once and answers a repeat with the same message.
       if (route.endsWith('/messages') && method === 'POST') return { body: { id: `stored:${data.operationId}` } };
       if (route.endsWith('/cancel-planning') && cancelFails) { cancelFails = false; return { status: 500, body: { error: { code: 'UPSTREAM_FAILED' } } }; }
       return base(route, method, data);
     });
     deps.decidePlan = vi.fn(() => new Promise(() => {})) as typeof deps.decidePlan;
-    // A: an ordinary request whose arrangement is still being decided.
     expect((await send({ clientId: 'parity:message:a' })).ok).toBe(true); await flush();
-    // B: stored by the server; the bookkeeping that replaces A's intent fails once, after the answer.
     const quoteReply = { clientId: 'parity:message:b', text: 'Do this one', quote: { messageId: quotedId } };
     expect(await send(quoteReply)).toEqual({ ok: true, messageId: 'stored:parity:message:b' });
     await flush();
     const cancels = fixture.handle.mock.calls.filter(([route]) => route === `/conversations/${roomId}/messages/stored:parity:message:a/cancel-planning`);
     expect(cancels).toHaveLength(2);
     expect(cancels[1]![2]).toEqual(cancels[0]![2]);
-    // A repeat of the answered send returns its receipt without posting or reading the quote again.
     originalVisible = false;
     expect(await send(quoteReply)).toEqual({ ok: true, messageId: 'stored:parity:message:b' });
     const posts = fixture.handle.mock.calls.filter(([route, method, data]) => route.endsWith('/messages') && method === 'POST' && data.operationId === 'parity:message:b');

@@ -64,7 +64,6 @@ export default {
     }
     await ui.capture('default');
 
-    // Expand 1-9 quick switch row and verify all 9 slots render.
     const quickSwitchBtn = page.getByRole('button', {
       name: new RegExp(await ui.t('settings.shortcuts.quickSwitchRange.label')),
     });
@@ -73,7 +72,17 @@ export default {
     assert.equal(await page.locator('#settings-shortcut-switch-session-9').count(), 1);
     await ui.capture('expanded-1-9');
 
-    // Expand unset task commands, then trigger inline conflict bar on rename-task by pressing ⌘E (used by archive-or-complete-task).
+    const shortcutSearch = page.getByLabel(await ui.t('settings.shortcuts.searchPlaceholder'));
+    await shortcutSearch.fill(await ui.t('settings.shortcuts.quickSwitchRange.label'));
+    const slots = page.locator('[id^="settings-shortcut-switch-session-"]');
+    if (ui.role !== 'before') assert.equal(await slots.count(), 9);
+    await quickSwitchBtn.click();
+    assert.equal(await slots.count(), 0);
+    await quickSwitchBtn.click();
+    if (ui.role !== 'before') assert.equal(await slots.count(), 9);
+    await ui.capture('quick-switch-search');
+    await shortcutSearch.fill('');
+
     await page.locator('#settings-shortcuts-group-task button[aria-expanded="false"]').click();
     const renameEdit = page.locator('#settings-shortcut-rename-task button[data-setting-id]').first();
     await renameEdit.click();

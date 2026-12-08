@@ -9,7 +9,6 @@ import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-contin
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import type { CindyMakeCompletionMeta } from '../../shared/cindyMakeSession.js';
 
-/** The slice of a live maker Session the tracker needs; kept narrow for tests. */
 export interface CindyMakeCompletionSession {
   onEvent(listener: (event: AgentEvent) => void): () => void;
   isTurnRunning(): boolean;
@@ -17,7 +16,6 @@ export interface CindyMakeCompletionSession {
 
 export interface CindyMakeCompletionTrackerDeps {
   getSession: (sessionId: string) => CindyMakeCompletionSession | undefined;
-  /** Commit completed task files locally and return verified facts; failures degrade to an empty object. */
   collectFacts: (sessionId: string) => Promise<Omit<CindyMakeCompletionMeta, 'reportedAt'>>;
   persist: (sessionId: string, meta: CindyMakeCompletionMeta) => Promise<void>;
   logger: { warn: (msg: string, meta?: Record<string, unknown>) => void };
@@ -25,13 +23,7 @@ export interface CindyMakeCompletionTrackerDeps {
 }
 
 export interface CindyMakeCompletionTracker {
-  /**
-   * Called from the `report_complete` tool. The completion card is persisted
-   * only after the current product turn ends, so it always lands below the
-   * model's final reply instead of at the tool-call position. Idempotent per turn.
-   */
   report: (sessionId: string) => Promise<void>;
-  /** Whether a completion is waiting for the current turn of this session to end. */
   isPending: (sessionId: string) => boolean;
 }
 
@@ -66,8 +58,6 @@ export function createCindyMakeCompletionTracker(
     report: async (sessionId) => {
       if (pending.has(sessionId)) return;
       const session = deps.getSession(sessionId);
-      // No live turn to wait for: the record cannot be ordered after a reply
-      // that will never come, so persist right away rather than never.
       if (!session || !session.isTurnRunning()) {
         await finish(sessionId);
         return;
@@ -91,7 +81,6 @@ export function createCindyMakeCompletionTracker(
   };
 }
 
-/** Finalize this managed task locally; personal/main branches are untouched. */
 export async function collectCindyMakeChanges(
   git: ContentGit,
   userData: string,
@@ -104,7 +93,6 @@ export async function collectCindyMakeChanges(
     process.platform === 'win32'
       ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
       : path.resolve(a) === path.resolve(b);
-  // The workspace is compared with `realpath`, so its managed path comes from the resolved profile.
   const root = await realpath(userData);
   if (
     !samePath(await realpath(worktree), makeTaskWorktreePath(root, runId)) ||

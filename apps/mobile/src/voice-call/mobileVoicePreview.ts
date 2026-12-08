@@ -16,11 +16,6 @@ function speakerSeparator(locale: string | undefined): string {
   return locale && /^(?:zh|ja)(?:[-_]|$)/i.test(locale) ? '：' : ': ';
 }
 
-/**
- * Resolve the single-line live subtitle displayed directly on the collapsed
- * mobile voice call card. Prefers in-flight user ASR text, then the latest
- * non-empty spoken turn (user or assistant) with a speaker prefix.
- */
 export function resolveMobileVoicePreviewLine(input: {
   transcript: string;
   callRecord: { turns?: readonly MobileVoicePreviewTurn[] } | null | undefined;

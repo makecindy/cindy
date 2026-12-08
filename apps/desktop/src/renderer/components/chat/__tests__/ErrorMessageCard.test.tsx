@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
@@ -20,8 +20,13 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
-  // #14989 · unit: persisted update interruptions must name the cause before expanding details.
-  // Same exit reason with ordinary exit text must keep the existing unclassified summary.
+  it('explains enterprise BYOK model revocation without offering retry', () => {
+    render(<ErrorMessageCard reason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
+      message={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.byokModelRelayRevoked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+  });
+
   it.each([
     { update: true, reason: 'acp-agent-exited', prefix: '' },
     { update: false, reason: 'acp-agent-exited', prefix: '' },
@@ -35,7 +40,6 @@ describe('ErrorMessageCard', () => {
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
-  // #10385, unit: recover a persisted no-model error via real settings navigation, only for the execution host.
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],
     ['settings.sections.auxiliaryModels', '/settings?tab=model-groups&section=personalization.auxiliaryModels'],
@@ -52,7 +56,6 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText('chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.tabs.providers' })).toBeNull();
   });
-  // #10187, unit: persisted failures need the same specific recovery as live errors.
   it.each([
     ['LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer', 'REMOTE_AGENT_RESUME_UNAVAILABLE'],
     ['[REMOTE_AGENT_INVALID] invalid request', 'REMOTE_AGENT_INVALID'],
@@ -63,14 +66,12 @@ describe('ErrorMessageCard', () => {
     expect(screen.queryByText('chat.errorBanner.retry')).toBeNull();
   });
 
-  // Unit: a persisted startup failure must retain the same cause as the live banner.
   it('shows the bound account limit with its reset time in history', () => {
     render(<ErrorMessageCard message={"LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=1900000000000"} />);
     expect(screen.getByText('chat.subscriptionAccountError.limitedUntil')).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
   });
 
-  // Historical execution failures must offer the same diagnosis as live failures.
   it('offers diagnosis only after expanding a persisted execution error', () => {
     const onDiagnose = vi.fn();
     render(<ErrorMessageCard message="provider failed api_key=private-test-value" onDiagnose={onDiagnose} />);
@@ -112,14 +113,12 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText(STREAM_RAW)).toBeTruthy();
   });
 
-  // Unit: after the user closes the banner, the dismissed tail failure keeps its retry entry
-  // (user report 2026-11-29: an overloaded provider left a history card with no way to retry).
-  // Before the fix the card ignored onRetry and always showed the NoRetry copy.
   it.each([
     ['overload', 'The plugin engine service is temporarily busy.', 'acp-overloaded', 'chat.errorBanner.overloadBusy'],
     ['stream interrupt', STREAM_RAW, UPSTREAM_STREAM_INTERRUPTED_REASON, 'chat.errorBanner.streamInterrupted'],
     ['network', 'fetch failed: ECONNRESET', undefined, 'chat.errorBanner.networkUnreachable'],
     ['certificate', 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'pi-gateway-drop', 'providerError.CERT_ERROR'],
+    ['upstream SSE server error', 'The upstream model service returned a server error.', 'upstream-server-error', 'chat.errorBanner.upstreamServerError'],
     ['upstream 5xx', '550 status code (no body)', undefined, 'chat.errorBanner.upstreamStatusError'],
   ])('offers retry on a dismissed %s tail failure', async (_kind, message, reason, copy) => {
     let finish!: () => void;
@@ -175,7 +174,6 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText(raw)).toBeTruthy();
   });
 
-  // History rows of a subscription usage limit showed the same generic summary as the banner did.
   it('names an account usage limit in history and still offers the original', () => {
     const raw = "You've hit your session limit · resets 1:20am (Asia/Shanghai)";
     render(createElement(ErrorMessageCard, { message: raw }));
@@ -185,7 +183,6 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText(raw)).toBeTruthy();
   });
 
-  // Persisted plugin-engine account errors must stay localized instead of falling back to replyFailed.
   it.each([
     [
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
@@ -207,13 +204,11 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.loginRequired',
     ],
-    // Antigravity's Google account check is not a sign-in: "sign in again" sent users the wrong way.
     [
       'Google account verification is required.',
       'acp-auth-required',
       'chat.subscriptionAccountError.verificationRequired',
     ],
-    // Google #3501: the account lacks a license; a bare "sign in again" hid the admin / account choice.
     [
       'The Google account has no valid license for this product.',
       'acp-auth-required',
@@ -266,11 +261,6 @@ describe('output-limit guidance', () => {
   });
 });
 
-// Unit: the reason mapping is also what keeps a bridge closure from being
-// re-attributed to another cause. The upstream-status heuristic only applies
-// when no reason copy exists, so removing the mapping flips this case to the
-// upstream-status copy. Smallest failing input: a persisted row that carries
-// the bridge reason together with a message the status heuristic recognises.
 describe('bridge closure reason is not re-attributed', () => {
   it('keeps the reason copy instead of the upstream-status copy', () => {
     const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend. 550 status code (no body)';

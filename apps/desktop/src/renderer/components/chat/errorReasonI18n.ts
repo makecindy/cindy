@@ -2,6 +2,8 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
+  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
@@ -18,13 +20,6 @@ import {
 import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
-/**
- * Stable maker-core error reason -> renderer i18n key.
- *
- * Both the live ErrorBanner and persisted ErrorMessageCard consume this
- * side-effect-free map so the same terminal reason cannot drift between the
- * active and historical views.
- */
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
@@ -43,23 +38,11 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   bridge_upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   codex_reconnect_stalled: 'logic.errors.codexReconnectStalled',
   codex_history_oversized: 'logic.errors.codexHistoryOversized',
-  // Persisted error rows and the live reason both lack a reliable retirement
-  // cause, so use copy that does not claim a location or authentication cause.
   'app-server-force-retired': 'chat.errorBanner.codexAppServerRetired',
-  // The bridge can close for reasons unrelated to the provider; avoid attributing a cause.
   bridge_stream_closed: 'chat.errorBanner.replyFailed',
-  // 压缩风暴分两条:有切模型证据的才点名切模型。共用一条会让没切过模型(或已切回)
-  // 的用户看到「请切回原模型」这种无从执行的指令 —— 这里的文案会覆盖 maker-core
-  // 合成的 message,所以 reason 选错等于用户唯一看到的那句话就是错的。
   codex_compaction_not_converging: 'logic.errors.codexCompactionNotConverging',
   codex_compaction_not_converging_model_switch:
     'logic.errors.codexCompactionNotConvergingModelSwitch',
-  // 这两个终态码说的都是「这一轮没拿到完成确认」，不是模型报错:
-  // - session_event_loop_crashed:事件循环意外结束。共用 turnFailed 会把未知原因
-  //   说成「模型未返回错误详情」,并默认劝重试 —— 断流与归档都不是模型能重试的问题。
-  // - session_closed_mid_turn:会话在轮次中途被关闭(归档、切换、退出等)。
-  //   此前没有任何映射,界面直接露出 maker-core 的英文原文。
-  // 文案只讲发生了什么,不猜原因、不默认劝重试;原始报错仍由错误详情保留。
   session_event_loop_crashed: 'logic.errors.sessionInterrupted',
   session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
@@ -72,6 +55,8 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'acp-usage-limit': 'chat.errorBanner.usageLimitReached',
   'acp-overloaded': 'chat.errorBanner.overloadBusyNoRetry',
   'acp-auth-required': 'chat.subscriptionAccountError.loginRequired',
+  [ACP_BYOK_MODEL_RELAY_REVOKED_REASON]: 'chat.errorBanner.byokModelRelayRevoked',
+  [UPSTREAM_SERVER_ERROR_REASON]: 'chat.errorBanner.upstreamServerError',
   [UPSTREAM_STREAM_INTERRUPTED_REASON]: 'chat.errorBanner.streamInterruptedNoRetry',
   [CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON]: 'chat.errorBanner.claudeGatewayOpusPlanMismatch',
   [CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON]:
@@ -87,7 +72,6 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
   return summary;
 }
 
-/** Also correct persisted failures from hosts that used the old overflow reason or lacked the safety reason. */
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {

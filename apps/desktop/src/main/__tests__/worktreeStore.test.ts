@@ -12,7 +12,6 @@ vi.mock('../localDb/ipc/sessions', () => ({
   setWorktreePathInDb: (...args: unknown[]) => setWorktreePathInDbMock(...args),
 }));
 
-// Queue read/modify/write locking is covered separately; these tests focus on persistence semantics.
 vi.mock('../device-link/crossProcessLock', () => ({
   withCrossProcessLock: (
     _lockPath: string,
@@ -135,6 +134,25 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
+  it.each(['set', 'del'] as const)('retains the registry when write admission is revoked while %s waits', async operation => {
+    const store = await import('../worktree/worktreeStore');
+    const meta: WorktreeMeta = {
+      sessionId: 'lock-wait', name: 'old', path: '/repo/.cindy-worktrees/old',
+      baseRepo: '/repo', branch: 'cindy/old', sourceBranch: 'main', createdAt: '2026-12-08T00:00:00Z',
+    };
+    await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+    const before = store.get(meta.sessionId);
+    let writable = true;
+    const guard = () => { if (!writable) throw new Error('profile held'); };
+    lockGate.beforeAcquire = async () => { writable = false; };
+    const write = operation === 'set'
+      ? store.set(meta.sessionId, { ...meta, name: 'new' }, guard)
+      : store.del(meta.sessionId, undefined, guard);
+    await expect(write).rejects.toThrow('profile held');
+    expect(store.get(meta.sessionId)).toEqual(before);
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
     const { commitVolatileAppSession } = await import('../appSessionState');
@@ -176,9 +194,6 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
-  // #15530: cleanup captures an alias before Git removes its directory. Compare
-  // that captured identity under the registry lock, not before waiting for it.
-  // Unit tier: production conditional del + profile JSON, controlled lock admission.
   it.each(['path', 'generation', 'unchanged'] as const)('rechecks %s after waiting for the deletion lock', async (change) => {
     const store = await import('../worktree/worktreeStore');
     const previous: WorktreeMeta = {

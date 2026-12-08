@@ -3,7 +3,6 @@ interface ManagedProfile {
   running: { proc: { pid?: number; exitCode: number | null; signalCode: string | null } } | null;
 }
 
-/** A loopback URL alone may be a tunnel. Require our live managed process too. */
 export function isManagedLocalCdpConnection(
   configuredEndpoint: string,
   connectedEndpoint: string,
@@ -23,6 +22,6 @@ export function isManagedLocalCdpConnection(
       if (profile.cdpIsLoopback && address(profile.cdpUrl) === expected
         && proc?.pid && proc.exitCode === null && proc.signalCode === null) return true;
     }
-  } catch { /* An unknown endpoint never gets shared-filesystem privileges. */ }
+  } catch { }
   return false;
 }

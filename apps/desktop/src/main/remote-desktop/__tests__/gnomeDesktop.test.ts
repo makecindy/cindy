@@ -1,20 +1,3 @@
-/**
- * Production entry: resolveGnomeDisplayScript, parseGnomeModeEntries,
- * readGnomeDisplayModes, setGnomeDisplayMode, and waitForGnomeDisplay in
- * main/remote-desktop/gnomeDesktop.ts.
- *
- * Basis: GNOME Wayland remote desktop parity — exposes Mutter DisplayConfig
- * modes with deterministic numeric IDs, guards mode writes against forged IDs
- * and expired leases, and waits for geometry settle after resolution switches.
- *
- * Gap: GNOME Wayland previously only listed monitors via gnome.c and had no
- * display mode enumeration, switching, or post-switch settle polling.
- *
- * Minimal failing input: readGnomeDisplayModes('gnome:eDP-1') and
- * setGnomeDisplayMode('gnome:eDP-1', modeId, beforeChange).
- *
- * Tier: unit (< 100ms, mocked execFile, zero D-Bus/Mutter spawn).
- */
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -63,7 +46,6 @@ describe('GNOME Wayland DisplayConfig modes', () => {
       { width: 1280, height: 800, current: true, native: true },
       { width: 1920, height: 1200, current: false, native: false },
     ]);
-    // Order-independent deterministic IDs for the same connector + Mutter modeId.
     const reversed = parseGnomeModeEntries(
       'eDP-1',
       JSON.stringify(JSON.parse(sampleModesJson).reverse()),
@@ -145,13 +127,6 @@ describe('GNOME Wayland DisplayConfig modes', () => {
     }
   });
 
-  // Production entry: setGnomeDisplayMode temporary switch + restore round-trip.
-  // Basis: switching from a 2x scaled mode (2560x1600@2x) to a 1x-only mode (1920x1200@1x)
-  // and restoring back to 2560x1600 must pass the saved original scale & monitor positions
-  // so Mutter restores 2x scaling and original staggered coordinates instead of staying at 1x.
-  // Gap: setGnomeDisplayMode previously discarded original scale and monitor positions.
-  // Minimal failing input: temporary switch 2560x1600@2x -> 1920x1200@1x, then restore 2560x1600.
-  // Tier: unit (< 100ms, mocked execFile, zero D-Bus/Mutter spawn).
   it('saves original scale and layout on first temporary switch and passes --restore-layout on restore', async () => {
     const initialModes = JSON.stringify([
       {
@@ -190,13 +165,10 @@ describe('GNOME Wayland DisplayConfig modes', () => {
     const parsed = parseGnomeModeEntries('eDP-1', initialModes);
     const [orig, mid, third] = parsed;
 
-    // 1st temporary switch: orig -> mid (captures orig's scale=2 and layout)
     h.exec.mockResolvedValueOnce({ stdout: initialModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
     await setGnomeDisplayMode('gnome:eDP-1', mid.id, () => {}, { temporary: true });
-    // 2nd temporary switch: mid -> third (must NOT overwrite orig's saved layout)
     h.exec.mockResolvedValueOnce({ stdout: afterFirstSwitchModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
     await setGnomeDisplayMode('gnome:eDP-1', third.id, () => {}, { temporary: true });
-    // Restore: third -> orig (must pass --restore-layout with orig's scale=2 & positions)
     h.exec.mockResolvedValueOnce({ stdout: afterFirstSwitchModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
     await setGnomeDisplayMode('gnome:eDP-1', orig.id, () => {}, { restoringOriginal: true });
 

@@ -40,10 +40,6 @@ function systemOrderError(status = 400, message = 'System message must be at the
   return new Response(JSON.stringify({ error: { message, type: 'BadRequestError' } }), { status });
 }
 
-/**
- * Google 的 OpenAI 兼容层经由 AI SDK 抛出的形状:外层套一层 Responses/Anthropic 风格的
- * error,真正的 AI SDK 错误被二次编码进 message 字符串里的一层 JSON。
- */
 function googleSystemOrderError(): Response {
   const functionality = "'system messages are only supported at the beginning of the conversation' functionality not supported.";
   return new Response(JSON.stringify({
@@ -56,8 +52,6 @@ function googleSystemOrderError(): Response {
   }), { status: 400 });
 }
 
-// Reduced shape of the real Codex capture: instructions + developer, user, user.
-// Exact captured text is replayed separately against the official Qwen template.
 function leadingSystemRequest(): ResponsesRequest {
   return {
     model: 'qwen3.8-27b-fp8',
@@ -257,10 +251,6 @@ describe('createResponsesChatHandler', () => {
     expect(res.listenerCount('close')).toBe(0);
   });
 
-  // Claude Code 的 mid-conversation-system(#3583 的 Google 版本):顶层 instructions 与
-  // agent 列表先进 system,随后 user 轮次之后还会再来一条 system。Google 的 OpenAI 兼容层
-  // 是会话级限制,只并前缀救不了它——必须把中段 system 一并提到开头,否则整轮 400 且下一轮
-  // 复现,会话卡死。
   it('hoists a mid-conversation system message when the upstream only accepts a leading one', async () => {
     const bodies: ChatCompletionsRequest[] = [];
     const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -289,7 +279,6 @@ describe('createResponsesChatHandler', () => {
       res: res as never,
     });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-    // 中段 system 与开头 instructions 合成唯一首条 system,user 顺序保持。
     expect(bodies[1].messages).toEqual([
       {
         role: 'system',
@@ -303,8 +292,6 @@ describe('createResponsesChatHandler', () => {
   });
 
   it('does not widen the Qwen prefix retry into a mid-conversation hoist', async () => {
-    // `System message must be at the beginning.` 来自模板运行器,只约束开头连续段;
-    // 中段 system 不该被这条措辞牵着走(既有保守策略)。
     const fetchImpl = vi.fn(async () => systemOrderError());
     const handler = createResponsesChatHandler({
       upstreamBase: 'https://vllm.example/v1', buildHeaders: async () => ({}),
@@ -415,7 +402,6 @@ describe('createResponsesChatHandler', () => {
     expect(fetchImpl.mock.calls[1][1]?.headers).toEqual(fetchImpl.mock.calls[0][1]?.headers);
     expect(fetchImpl.mock.calls[1][1]?.signal).toBe(fetchImpl.mock.calls[0][1]?.signal);
 
-    // A later request must not inherit a policy learned from this request's upstream error.
     const next = new FakeResponse();
     await handler.handle({ parsedBody: source, res: next as never });
     expect(bodies[2]).toEqual(bodies[0]);
@@ -663,7 +649,6 @@ describe('createResponsesChatHandler', () => {
   it('answers an unsupported-feature error from another module copy with a terminal 400 (#9344)', async () => {
     const translate = await import('../translate-request.js');
     const spy = vi.spyOn(translate, 'translateResponsesRequestWithContext').mockImplementation(() => {
-      // 另一份 @cindy/model-compat 实例抛出的同名错误:instanceof 不成立,name 成立。
       throw Object.assign(
         new Error('Responses feature is not supported by the Chat Completions bridge: input[1].content'),
         { name: 'UnsupportedResponsesFeatureError' },
@@ -1028,17 +1013,13 @@ describe('createResponsesChatHandler', () => {
   });
 
   it('cancels the upstream reader after a terminal provider error on a held-open stream (#2839)', async () => {
-    // provider 发出流内终态错误后保持连接不关:桥必须停止读取、取消上游
-    // reader 并及时结束下游响应,而不是继续等 EOF。
     const cancelled = vi.fn();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode(
           'data: {"error":{"message":"provider failed","status":502}}\n\n'
-          // 同一 chunk 里错误帧之后的剩余帧不再解析。
           + 'data: {"id":"chat_after","choices":[{"delta":{"content":"stale"}}]}\n\n',
         ));
-        // 故意不 close。
       },
       cancel: cancelled,
     });
@@ -1061,17 +1042,13 @@ describe('createResponsesChatHandler', () => {
   });
 
   it('finishes the downstream response even when upstream cancellation never settles (#2839)', async () => {
-    // 注入的 fetchImpl 可能给出取消长期 pending 的流:挂起的 reader.cancel()
-    // 不能阻塞下游收口。
     const cancelled = vi.fn(() => new Promise<never>(() => {
-      // 故意永不 settle。
     }));
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode(
           'data: {"error":{"message":"provider failed","status":502}}\n\n',
         ));
-        // 故意不 close。
       },
       cancel: cancelled,
     });

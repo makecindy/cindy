@@ -141,7 +141,6 @@ describe('Main-owned Cindy Make test lifecycle', () => {
       expect(h.controller.isUsingSession('session')).toBe(true);
       expect(h.meta().continuedAt).toBeUndefined();
       expect(h.build).not.toHaveBeenCalled();
-      // A retry may succeed once the test window really exits; no false exit receipt.
       const continued = h.controller.act('session', 'completion', 'continue');
       h.closed.resolve();
       await continued;

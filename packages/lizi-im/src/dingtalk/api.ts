@@ -29,6 +29,22 @@ export interface DingTalkOutboundTarget {
   sessionWebhookExpiresAt: number | null;
 }
 
+function markdownTitle(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) continue;
+    const preview = trimmed
+      .replace(/^(?:#{1,6}|>|[-+*]|\d+\.)\s+/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/^(\*\*|__|`)(.+)\1$/, "$2")
+      .trim();
+    if (!preview || /^[-*_#\s]+$/.test(preview)) continue;
+    const chars = Array.from(preview);
+    return chars.length > 64 ? chars.slice(0, 63).join("") + "…" : preview;
+  }
+  return "Cindy";
+}
+
 export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
@@ -68,7 +84,7 @@ export class DingTalkApiClient {
   }
 
   async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
-    const markdown = { title: "Cindy", text };
+    const markdown = { title: markdownTitle(text), text };
     await this.sendReply(
       target,
       { msgtype: "markdown", markdown },
@@ -88,7 +104,6 @@ export class DingTalkApiClient {
         await this.postJson(target.sessionWebhook, webhookBody);
         return;
       } catch {
-        // The proactive API is the durable fallback after a session webhook expires.
       }
     }
 
@@ -178,8 +193,6 @@ export class DingTalkApiClient {
           MAX_DINGTALK_IMAGE_BYTES,
         );
       } catch {
-        // Signed media URLs may contain temporary credentials in their query.
-        // Do not propagate host errors that could echo the full URL into logs.
         throw new Error("dingtalk guarded media download failed");
       }
       return validateDownloadedImage(downloaded.buffer);
@@ -297,8 +310,6 @@ export class DingTalkApiClient {
     url.searchParams.set("access_token", token);
     url.searchParams.set("type", "image");
     const form = new FormData();
-    // Buffer.slice() keeps sharing its pooled backing store. Copy the visible
-    // view so multipart uploads cannot include bytes outside byteOffset/length.
     const arrayBuffer = new Uint8Array(bytes).buffer;
     form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
     const res = await this.fetchWithTimeout(url, {

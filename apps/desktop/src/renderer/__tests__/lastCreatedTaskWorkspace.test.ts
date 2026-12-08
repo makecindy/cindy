@@ -9,13 +9,6 @@ import {
   resetPendingCreatedTaskWorkspacesForTests,
 } from '@/state/lastCreatedTaskWorkspace';
 
-// 测试价值（engineering-conventions §3.2）：
-// - 生产入口与可观察结果：乐观发送跳转前登记的在途工作区应立即被 getLastCreatedTaskWorkspace /
-//   getLastDeviceTaskWorkspace 读到（供通用新建 / 切换设备立即回填），发送失败退出 finally 时自动回滚，
-//   既避免新开任务闪回旧设备/旧项目，也不把未落库的失败目标污染进 localStorage。
-// - 最小失败输入（unit）：先持久记住旧项目 A，再乐观发起新项目 B（未持久化），验证读到 B；
-//   然后模拟失败结束 pending，验证自动回退回 A，并验证并发栈与多账号隔离。
-
 describe('pending optimistic created task workspace memory', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -52,10 +45,8 @@ describe('pending optimistic created task workspace memory', () => {
       remoteHostId: null,
       workingDir: '/remote/new-repo',
     });
-    // Another account never sees owner-a's in-flight optimistic target.
     expect(getLastCreatedTaskWorkspace('owner-b')).toBeNull();
 
-    // Creation failed before rememberCreatedTaskWorkspace persisted anything: rollback restores old persisted target.
     endPendingCreatedTaskWorkspace(token);
     expect(getLastCreatedTaskWorkspace('owner-a')).toEqual({
       deviceId: null,

@@ -12,7 +12,6 @@ import {
   withLocalProjectContext,
 } from './createProject.js';
 
-/** The caller supplies the same live running-state projection used by the sidebar. */
 export function createMoveSession(
   isSessionRunning: (sessionId: string) => boolean,
 ): NonNullable<XdtHelperMcpDeps['moveSession']> {
@@ -35,9 +34,6 @@ export function createMoveSession(
   };
 }
 
-/** Trusted UI entry: identity/remote-control authority is checked by the host route.
- * Unlike a running agent, the UI may move its selected task itself.
- */
 export function moveSessionProjectFromHost(
   isSessionRunning: (sessionId: string) => boolean,
   sessionId: string,
@@ -48,7 +44,6 @@ export function moveSessionProjectFromHost(
   return moveSessionProject(isSessionRunning, sessionId, sessionId, workingDir, assertAuthority);
 }
 
-/** Every move entry runs the same eligibility checks before mutating anything. */
 export async function assertSessionMovable(
   client: DbClient,
   sessionId: string,
@@ -65,17 +60,13 @@ export async function assertSessionMovable(
   if (!target) throwIpcError('NOT_FOUND', 'Task does not exist in this account.');
   if (target.remoteHostId)
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote tasks cannot be moved.');
-  // A task whose agent runs on another computer may move: that computer keys the agent's
-  // workspace (and its conversation record) by task id, not by this computer's project path.
   if (target.status !== 'active')
     throwIpcError('PRECONDITION_FAILED', 'Only active tasks can be moved.');
-  // Review immutability is also enforced by updateSessionInDb for all callers.
   if (target.source === 'review')
     throwIpcError(
       'UNSUPPORTED_CAPABILITY',
       'Review task settings are fixed to the source task.',
     );
-  // Bot runtime resolves its workspace from the ownership link, including legacy tasks.
   const [botLink] = await client.drizzle
     .select({ botId: botSessionLinks.botId })
     .from(botSessionLinks)
@@ -84,8 +75,6 @@ export async function assertSessionMovable(
   assertCurrent();
   if (target.source === 'bot' || botLink)
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Bot tasks use their own managed workspace.');
-  // Re-read active team membership at each checkpoint, including after
-  // transcript copying/runtime close. Do not retain the pre-move snapshot.
   const workers = await client.drizzle
     .select({ sessionId: orcaWorkers.sessionId })
     .from(orcaWorkers)

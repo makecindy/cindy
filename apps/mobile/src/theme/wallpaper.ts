@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from 'react';
-import type { ThemeMode } from './tokens';
+import type { ThemeColors, ThemeMode } from './tokens';
 import type { ImagePickerAsset } from 'expo-image-picker';
 
 export function supportsAppWallpaper(platform: string) {
@@ -10,8 +10,6 @@ export function supportsCompanionWallpaper(platform: string) {
   return platform === 'ios';
 }
 
-// The focal point keeps the subject in view as a full-width landscape scene
-// is cropped for a portrait phone viewport.
 export const wallpaperSources = {
   'cindy-whisper': {
     focus: 0.67,
@@ -62,11 +60,6 @@ export function wallpaperVisibility(visibility: number | null, mode: ThemeMode) 
 }
 
 export type WallpaperChoice = { appearance?: WallpaperAppearance; selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
-/**
- * Per-buddy wallpaper entry persisted locally on this phone.
- * `selected === null` means the buddy follows the app wallpaper (while still
- * optionally retaining an imported custom photo/video until explicitly removed).
- */
 export type CompanionWallpaperEntry = {
   selected: WallpaperId | null;
   dynamic: boolean;
@@ -82,12 +75,6 @@ export function isValidCompanionWallpaperKey(key: unknown): key is string {
   return typeof key === 'string' && COMPANION_KEY_PATTERN.test(key) && !FORBIDDEN_KEYS.has(key);
 }
 
-/**
- * Stable device-local wallpaper key for a buddy (matches Desktop's key semantics):
- * - Cloud buddies use `botId` so moving the buddy to another computer keeps its wallpaper.
- * - Non-cloud buddies on a desktop host use `remote:<deviceId>:<botId>` so built-in
- *   `cindy-default` on different computers never collide.
- */
 export function companionWallpaperKey(
   botId: string,
   deviceId?: string | null,
@@ -147,9 +134,7 @@ const defaultContextValue: WallpaperContextValue = {
   removeCustom: noopAsync,
 };
 
-/** Effective wallpaper for the active window/screen (buddy override when inside a buddy, otherwise app wallpaper). */
 export const WallpaperContext = createContext<WallpaperContextValue>(defaultContextValue);
-/** App-wide global wallpaper (used by App Settings and the standalone Home screen). */
 export const AppWallpaperContext = createContext<WallpaperContextValue>(defaultContextValue);
 
 export interface CompanionWallpaperStateValue {
@@ -189,7 +174,6 @@ export const useWallpaper = (scope: WallpaperScope = 'effective') =>
   useContext(scope === 'app' ? AppWallpaperContext : WallpaperContext);
 export const useAppWallpaper = () => useContext(AppWallpaperContext);
 
-/** Summary for Buddy Settings home row (safe to call outside WallpaperProvider). */
 export function useCompanionWallpaperSummary(companionKey: string | null): {
   customized: boolean;
   selected: WallpaperId | null;
@@ -200,7 +184,6 @@ export function useCompanionWallpaperSummary(companionKey: string | null): {
   return { customized, selected: customized ? entry!.selected : null };
 }
 
-/** Controller for editing a specific buddy's independent wallpaper. */
 export function useCompanionWallpaper(companionKey: string | null) {
   const { appChoice, companions } = useContext(CompanionWallpaperStateContext);
   const actions = useContext(CompanionWallpaperActionsContext);
@@ -245,7 +228,6 @@ export function useCompanionWallpaper(companionKey: string | null) {
   );
 }
 
-/** Bind a buddy's wallpaper while the calling component is mounted (non-router contexts / tests). */
 export function useBindCompanionWallpaper(companionKey: string | null): void {
   const { pushActiveCompanion, removeActiveCompanion } = useContext(CompanionWallpaperActionsContext);
   const tokenRef = useRef<symbol | null>(null);
@@ -270,11 +252,13 @@ export function useClearCompanionWallpaper(): (companionKey: string | null) => P
   );
 }
 
-// Bound the artwork contribution behind text without dimming the open canvas.
-// Chip surfaces have less contrast headroom than the main reading surface.
 function textSurfaceFill(surface: string, visible: number, maxArtwork: number, minimumAlpha: number) {
   const alpha = Math.max(minimumAlpha, visible > maxArtwork ? Math.ceil(255 * (1 - maxArtwork / visible)) : 0);
   return surface + alpha.toString(16).padStart(2, '0').toUpperCase();
+}
+
+export function isWallpaperActive(selected: WallpaperId, appearance?: WallpaperAppearance) {
+  return selected !== 'none' && appearance?.visibility !== 0;
 }
 
 export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
@@ -282,10 +266,28 @@ export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearanc
 }
 
 export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return selected === 'none' || appearance?.visibility === 0
+  return !isWallpaperActive(selected, appearance)
     ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };
 }
 
 export function wallpaperRaisedFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 1, mode === 'dark' ? 0xA3 : 0xB8);
+}
+
+export interface WallpaperTableSurface {
+  bodyFill: string;
+  headerFill: string;
+}
+
+export function wallpaperTableSurface(
+  selected: WallpaperId,
+  colors: Pick<ThemeColors, 'surface' | 'surfaceElevated'>,
+  mode: ThemeMode,
+  appearance?: WallpaperAppearance,
+): WallpaperTableSurface | undefined {
+  if (!isWallpaperActive(selected, appearance)) return undefined;
+  return {
+    bodyFill: wallpaperRaisedFill(colors.surface, mode, appearance),
+    headerFill: wallpaperRaisedFill(colors.surfaceElevated, mode, appearance),
+  };
 }

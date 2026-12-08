@@ -8,8 +8,6 @@ import { addImports } from '../overlay-imports.mjs';
 const virtualId = 'virtual:cindy-cloud-maintenance';
 const bootstrap = 'apps/desktop/src/main/bootstrap-electron.ts';
 const entries = {
-  // Owner credential handoff is a remote control operation. Count the whole
-  // commit so maintenance cannot seal halfway through canonical persistence.
   'apps/desktop/src/main/authManager.ts': { recoverManagedInstanceLogin: ['remote-input', false] },
   'apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts': {
     enqueue: ['agent-input', false], reserveNextInput: ['agent-input', false], compact: ['agent-input', false],
@@ -35,8 +33,6 @@ export function transformMaintenanceSource(code, relative) {
   if (!targets.includes(relative)) return null;
   assert.ok(!code.includes('/* cloud-maintenance-v1 */'), 'Maintenance overlay applied twice');
   if (relative === bootstrap) {
-    // Startup connects the gate to the explicit hooks: changes the instance accepts from its
-    // controllers, the quit chain's outcome, and activity sampling.
     const marker = '    const stopStatus = startInstanceStatus(';
     assert.equal(code.split(marker).length, 2, 'Maintenance activity integration changed');
     return '/* cloud-maintenance-v1 */\n' + addImports(code.replace(marker, `    connectCloudMaintenance(cloudMaintenance);\n    observeCloudQuitSteps(cloudMaintenanceQuit);\n`
@@ -48,7 +44,6 @@ export function transformMaintenanceSource(code, relative) {
     ]);
   }
   if (relative === 'packages/maker-scheduler/src/engine/scheduler.ts') {
-    // An unfinished Once claim computes no wake; the gate keeps an undefined wake unchanged.
     const anchor = '        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);';
     assert.equal(code.split(anchor).length, 2, 'Maintenance schedule recovery integration changed');
     code = code.replace(anchor, `${anchor}\n        next = cloudMaintenance.restoreScheduleWake(current, next, now);`);

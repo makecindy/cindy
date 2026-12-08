@@ -43,7 +43,6 @@ describe('providerShareFormat', () => {
     expect(providerShareGate({ remoteControlEnabled: false, invocationEnabled: false })).toBe('remote-off');
     expect(providerShareGate({ remoteControlEnabled: true, invocationEnabled: false })).toBe('invocation-off');
     expect(providerShareGate({ remoteControlEnabled: true, invocationEnabled: true })).toBe('on');
-    // 远程控制状态还没读到时不提示「未开启」。
     expect(providerShareGate({ remoteControlEnabled: null, invocationEnabled: true })).toBe('on');
     expect(providerShareGate({ remoteControlEnabled: null, invocationEnabled: false })).toBe('invocation-off');
   });
@@ -144,7 +143,6 @@ describe('providerShareFormat', () => {
       quietRequestIds: ['quiet'],
       watchedRequests: [
         { request: request('watched', '2026-10-07T10:01:00Z'), share: { shareId: 'g1', providerId: 'xd', providerLabel: 'Cindy AI' }, hostDeviceId: 'group-host' },
-        // 没有来源电脑的条目不是另一台电脑上的分享，不收。
         { request: request('stray', '2026-10-07T10:02:00Z'), share: { shareId: 'g1', providerId: 'xd', providerLabel: 'Cindy AI' } },
       ],
     });

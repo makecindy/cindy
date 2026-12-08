@@ -1,9 +1,4 @@
 import { remotePrStatuses, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
-/**
- * get_task_digest 的 Desktop 数据源:把 `taskDigest.ts` 的纯组装接到本机数据库、会话控制、
- * 观察层与跨电脑只读通路上。跨电脑只走已有、已在被控端白名单里的读通道
- * (local-db:sessions:get / maker:list-active / 历史消息 / PR 引用与状态),不新增 wire 协议。
- */
 import { and, eq, isNull } from 'drizzle-orm';
 import { DL_HISTORY_MESSAGES_CHANNEL } from '@cindy/device-link';
 import type { InvokeResultPayload } from '@cindy/device-link';
@@ -38,7 +33,9 @@ import {
 type Invoke = (deviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
 
 interface RuntimeLike {
+  queueBlock?: TaskDigestActivity['queueBlock'];
   phase?: unknown;
+  currentTurnActive?: unknown;
   source?: unknown;
   interactionKind?: unknown;
   startedAtMs?: unknown;
@@ -64,26 +61,19 @@ interface RuntimeLike {
 export interface DesktopTaskDigestHost {
   invokeRemote: Invoke;
   listDevices?: () => Promise<HistoryDevice[]>;
-  /** Privacy-safe display name for a local/own-device provider location; strictly null for share:. */
   describeAgentDevice?: (deviceId: string | null) => string | null;
-  /** Fallback persisted route-change reader (used when runtime details are unavailable, e.g. ACP tasks). */
   readPersistedRouteChange?: (sessionId: string) => Promise<unknown>;
   getSessionRuntime(sessionId: string): Promise<{ ok: true; runtime: RuntimeLike } | { ok: false }>;
   listSessionQueuedCounts(sessionIds: string[]): Promise<{ ok: true; counts: Record<string, number> } | { ok: false }>;
+  readRemoteQueueBlock?: NonNullable<TaskDigestDeps['remote']>['readQueueBlock'];
   readLocalQueuePaused?(sessionId: string): boolean | undefined;
-  /** Optional reader for local asynchronous worktree provisioning snapshots. */
   readWorktreeProvisioning?(sessionId: string): {
     status: 'provisioning' | 'failed';
     stage?: 'queued' | 'creating';
     startedAt: number;
     error?: string;
   } | null;
-  /** 本机任务的 PR 状态(git-context 同一服务与缓存)。 */
   readSessionPrStatuses(sessionId: string): Promise<Parameters<typeof formatPrStatuses>[0]>;
-  /**
-   * 运行时对这件任务的读数:当前 runtime 的上下文用量(没有在跑为 null)、上一段 runtime 关闭那一刻
-   * 固化的用量(没有为 null),与本轮终态错误的结构化字段(摘要投影里没有 sdkError / errorStatus / codexErrorInfo)。
-   */
   readRuntimeFacts?(sessionId: string): Promise<{
     live: { contextTokens: number; contextWindow: number } | null;
     closed: { contextTokens: number; contextWindow: number } | null;
@@ -167,7 +157,6 @@ const toBotHarness = (harness: TaskDigestRoute['harness']): BuiltinBotHarness =>
 const toDigestHarness = (harness: BuiltinBotHarness): TaskDigestRoute['harness'] => (harness === 'claude' ? 'claude-code' : harness);
 const toAgentKind = (harness: BuiltinBotHarness): AgentKind => (harness === 'claude' ? 'claude-code' : harness);
 
-/** 目录里核实过的窗口(与主机切换闸门同一口径);查不到返回 null。 */
 function verifiedRouteWindow(harness: BotHarness, model: string, providerId: string | null): number | null {
   if (harness === 'acp') return null;
   const catalog = getActiveCatalog();
@@ -179,7 +168,6 @@ function verifiedRouteWindow(harness: BotHarness, model: string, providerId: str
   );
 }
 
-/** 调用方伙伴(主任务)的有效候选链。非伙伴调用方返回 null。 */
 async function readCallerBotChain(callerSessionId: string) {
   const [row] = await getDbClient()
     .drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
@@ -248,7 +236,6 @@ async function readRemoteMessageItems(invoke: Invoke, deviceId: string, sessionI
 export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDigestDeps {
   return {
     now: () => Date.now(),
-    // The V1 follow-up watch is gone: the digest derives the phase from live activity.
     watched: () => null,
     local: {
       readSession: async (sessionId) => {
@@ -317,7 +304,9 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           : runtime.lastRouteChange;
         const lastRouteChange = visibleLocalRouteChange(sessionId, candidateRouteChange);
         return {
+          queueBlock: runtime.queueBlock,
           phase: typeof runtime.phase === 'string' ? runtime.phase : 'idle',
+          ...(runtime.currentTurnActive === true ? { currentTurnActive: true } : {}),
           source: typeof runtime.source === 'string' ? runtime.source : undefined,
           interactionKind: typeof runtime.interactionKind === 'string' ? runtime.interactionKind : null,
           startedAtMs: num(runtime.startedAtMs),
@@ -341,17 +330,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
             terminal.sdkError,
             terminal.codexErrorInfo,
           ].filter(Boolean).join(':\n');
-          // Preserve line boundaries until the reader's final redaction/bounding pass.
           if (detail.trim()) return detail;
         }
-        // This reader already enforces the tail, rewind and /clear boundaries.
         const stored = await readLatestWorkerTurnError(sessionId);
         if (!stored) return null;
         const startedAt = Math.max(facts.startedAtMs ?? 0, activity.startedAtMs ?? 0);
         if (stored.createdAt < startedAt) {
-          // An immediate failure can be ordered after the input but dated before the
-          // turn marker. Only the confirmed persisted terminal of a settled turn can
-          // supply a safety reason here. Never return its provider text on this path.
           const matchesSettledTerminal =
             activity.source === 'persisted'
             && activity.lastActivityAtMs === stored.createdAt
@@ -424,7 +408,6 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const list = parseActiveSessionList(await unwrap(host.invokeRemote, deviceId, 'maker:list-active', [
           { summary: true, snapshotVersion: 2 },
         ]));
-        // 认不出的格式按读取失败：摘要退回保守推断，不报成「空闲」。
         if (!list) throw Object.assign(new Error('Unexpected active session list'), { code: 'REMOTE_SHAPE' });
         const row = (list as Array<{
           sessionId?: unknown;
@@ -465,13 +448,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
           ...(startedAtMs !== null ? { startedAtMs } : {}),
           ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+          ...(row.isTurnRunning === true ? { currentTurnActive: true } : {}),
         };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
         if (activity?.provisioningError) return activity.provisioningError;
         if (activity?.phase !== 'error' && activity?.phase !== 'idle') return null;
-        // One bounded read, using the same authorized history channel as the UI.
-        // The terminal marker must refer to this exact error row, not a newer turn.
         const page = await unwrap(host.invokeRemote, deviceId, DL_HISTORY_MESSAGES_CHANNEL, [{
           sessionId, workdir: null,
           fromMs: Math.max((facts.clearedAt ?? 0) + 1, facts.startedAtMs ?? 0),
@@ -498,12 +480,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const result = await readRemoteMessageItems(host.invokeRemote, deviceId, sessionId, 20);
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
       },
+      readQueueBlock: host.readRemoteQueueBlock,
       readQueueState: async (deviceId, sessionId) => {
         const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId, { summary: true }]);
         if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
           return { queuedCount: null };
         }
-        // Older hosts (and Node Host) ignore summary and return the full projection.
         const record = projection as {
           queuedCount?: unknown;
           pendingQueue?: unknown;

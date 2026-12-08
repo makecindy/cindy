@@ -1,5 +1,3 @@
-// IM 共用项目回归：一个已登记的本机伙伴有别名，但微信拿到的清单漏掉了它。
-// projectWorkspaces 的用例从现成列表开始，覆盖不到读取源。unit，只替换宿主存储。
 import { expect, it, vi } from 'vitest';
 import { companionHomes } from '../../companion-cloud/homes.js';
 import { loadImProjectCatalog } from '../projectCatalog.js';

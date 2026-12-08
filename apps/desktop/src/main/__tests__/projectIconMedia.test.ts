@@ -1,4 +1,3 @@
-// Real image decoder; injected media persistence verifies the owner guard and thumbnail contract.
 import sharp from 'sharp';
 import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
@@ -105,9 +104,6 @@ it('removes only superseded references and bounds the image read response', asyn
   await expect(readProjectIconBytes(uri)).rejects.toThrow('INVALID_PARAMS');
 });
 
-// #14452 P1, unit: import and pruning reach distinct ledger writes. Existing
-// decoder/owner tests stop before enqueue. One queued write must preserve
-// the current image reference and publish no replacement after revocation.
 it.each(['import', 'prune'] as const)('keeps image references after a queued plugin %s is revoked', async (action) => {
   const project = 'local:/repo';
   const icon = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -141,8 +137,6 @@ it.each(['import', 'prune'] as const)('keeps image references after a queued plu
   expect(publish).not.toHaveBeenCalled();
 });
 
-// Review #10636: Windows case aliases must own the same media reference on import and reset.
-// Existing coverage only used POSIX paths. Unit tier; two spellings are the minimal regression.
 it('uses the same Windows media owner for import, replacement and automatic images', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
   try {
@@ -163,10 +157,7 @@ it('uses the same Windows media owner for import, replacement and automatic imag
   }
 });
 
-// Unit: opt-in compact WebP delivery for remote project icons (mobile 18-32pt icons).
-// Exercises real sharp encoding, LRU cache reuse, size clamping, and sharp-failure fallback.
 it('transcodes project icons to compact WebP on opt-in, caches by blob hash/size/format, clamps sizes, and falls back to PNG on sharp failure', async () => {
-  // Build a textured 256x256 PNG so WebP downscale produces a realistic size reduction.
   const raw = Buffer.alloc(256 * 256 * 4);
   for (let y = 0; y < 256; y++) {
     for (let x = 0; x < 256; x++) {
@@ -181,12 +172,10 @@ it('transcodes project icons to compact WebP on opt-in, caches by blob hash/size
   const uri = `cindy-media://blobs/${'a'.repeat(64)}.png`;
   h.read.mockResolvedValue({ buffer: png256, mimeType: 'image/png' });
 
-  // Default (no options) returns original 256x256 PNG unchanged.
   const defaultPng = await readProjectIconBytes(uri);
   expect(defaultPng).toBe(`data:image/png;base64,${png256.toString('base64')}`);
   expect(h.read).toHaveBeenCalledTimes(1);
 
-  // Opt-in compact WebP at 96px shrinks payload and populates the in-memory variant cache.
   const webp96 = await readProjectIconBytes(uri, { format: 'webp', maxSize: 96 });
   expect(webp96.startsWith('data:image/webp;base64,')).toBe(true);
   const webp96Bytes = Buffer.from(webp96.slice('data:image/webp;base64,'.length), 'base64');
@@ -194,11 +183,9 @@ it('transcodes project icons to compact WebP on opt-in, caches by blob hash/size
   expect(webp96Bytes.length).toBeLessThan(png256.length);
   expect(h.read).toHaveBeenCalledTimes(2);
 
-  // Second request for the same blob/format/size hits the LRU cache without re-reading disk.
   expect(await readProjectIconBytes(uri, { format: 'webp', maxSize: 96 })).toBe(webp96);
   expect(h.read).toHaveBeenCalledTimes(2);
 
-  // Out-of-range maxSize values clamp to [32, 256].
   const webpMin = await readProjectIconBytes(uri, { format: 'webp', maxSize: 8 });
   expect(await sharp(Buffer.from(webpMin.split(',')[1]!, 'base64')).metadata()).toMatchObject({
     format: 'webp',
@@ -212,7 +199,6 @@ it('transcodes project icons to compact WebP on opt-in, caches by blob hash/size
     height: 256,
   });
 
-  // When sharp throws, readProjectIconBytes falls back to original PNG without poisoning the cache.
   clearProjectIconVariantCache();
   setSharpForTest((() => {
     throw new Error('sharp missing');

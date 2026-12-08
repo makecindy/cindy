@@ -70,9 +70,6 @@ import { completePrecreatedWorktreeRecovery } from '../session/completePrecreate
 import { __testing as composerKeys } from '../session/composerDraftStore';
 import { appendNewSessionEditComposer, findNewSessionEditDraft, recoverSavedCreationComposer, withNewSessionCreationRemoval } from '../session/newSessionCreation';
 
-// Unit: call the production submission boundary with real durable storage and file retention.
-// Creation-recovery rules require bytes to survive reservation failures, lost replies,
-// deletion and resubmission; source fragments previously hid parser and type mismatches.
 function worktreeCreatedResult(request: WorktreeCreateRequest): MobileWorktreeCreateResult {
   return { ok: true, meta: { ...request, path: '/repo/.cindy-worktrees/new', branch: 'cindy/new',
     createdAt: '2026-10-23T00:00:00.000Z' } };
@@ -138,8 +135,6 @@ function harness(previous: DurableOutboxRecord | null = null) {
   return { bindings, run };
 }
 
-// Unit: only a submitted plain dialogue may create its missing host task after
-// restart. Earlier tests persist worktree drafts before submission.
 it('persists the validated dialogue and its original IDs before the live creation starts', async () => {
   const { bindings } = harness();
   const releases: Array<() => void> = [];
@@ -190,8 +185,6 @@ it.each([true, false])('reserves deferred route input as a draft (custom route: 
   }
 });
 
-// Unit: switching target device during dialogue persistence must retract
-// the unhanded-off needsHostCreation record so MobileOutboxBridge never launches it.
 it('retracts a persisted needsHostCreation record when the target device changes before handoff', async () => {
   const { bindings } = harness();
   let deviceChecks = 0;
@@ -212,9 +205,6 @@ it('retracts a persisted needsHostCreation record when the target device changes
   }
 });
 
-// Unit regression (PR #13654 Greptile P1): when physical removal fails during retraction,
-// fall back to durably settling the record as cancelled so neither live delivery nor
-// cold-restart recovery can create or send the cancelled dialogue.
 it('durably settles a retracted needsHostCreation record as cancelled when removeItem fails', async () => {
   const { bindings } = harness();
   let deviceChecks = 0;
@@ -246,7 +236,6 @@ it('durably settles a retracted needsHostCreation record as cancelled when remov
   }
   expect(isDurableOutboxCreationHeld(sessionId)).toBe(false);
 
-  // Survives cold reload and only runs cleanup/removal once removeItem recovers.
   await mobileDurableOutbox.activate('');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
   expect(getCurrentMobileOutboxRecords()).toEqual([]);
@@ -285,10 +274,6 @@ it('durably settles a retracted needsHostCreation record as cancelled when remov
   expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
 });
 
-// Unit regression (PR #13654 Greptile P1): when both removeItem and setItem fail during
-// retraction (in prepareNewSessionCreation or new.tsx finally), keep the creation hold
-// active even after the caller releases its lease, blocking MobileOutboxBridge delivery
-// and lease hydration, and retry until storage recovers.
 it.each(['prepare', 'finally'] as const)(
   'keeps creation held and retries retraction when storage fails completely (%s)',
   async (stage) => {
@@ -309,7 +294,6 @@ it.each(['prepare', 'finally'] as const)(
       const sessionId = prepared!.sessionId;
 
       if (stage === 'prepare') {
-        // Persist succeeds first, then storage fails before the post-save retraction runs.
         const origSetItem = disk.data.set.bind(disk.data);
         const setSpy = vi.spyOn(disk.data, 'set').mockImplementation((k, v) => {
           const out = origSetItem(k, v);
@@ -334,7 +318,6 @@ it.each(['prepare', 'finally'] as const)(
         })).toBe(false);
       }
 
-      // Caller releases its own creation lease in finally; hold must stay active.
       for (const release of releases) release();
       expect(isDurableOutboxCreationHeld(sessionId)).toBe(true);
       const pending = getCurrentMobileOutboxRecords()[0]!;
@@ -369,7 +352,6 @@ it.each(['prepare', 'finally'] as const)(
       expect(remoteSessionStore.getSessions()).toEqual([]);
       leaseManager.dispose();
 
-      // Once storage recovers, the scheduled retry removes the record and releases the hold.
       disk.fail = false;
       disk.failRemove = false;
       await vi.advanceTimersByTimeAsync(500);
@@ -383,8 +365,6 @@ it.each(['prepare', 'finally'] as const)(
   },
 );
 
-// Unit regression: if logout races submission/retraction, keep the hold across account
-// switch and retract the aborted record as soon as the original account reactivates.
 it('holds and retracts an aborted dialogue after the original account logs back in', async () => {
   const { bindings } = harness();
   const releases: Array<() => void> = [];
@@ -398,7 +378,6 @@ it('holds and retracts an aborted dialogue after the original account logs back 
   const aliceKey = getMobileAuthOwner().accountKey;
   expect(await prepared!.persistSubmittedDialogue!(prepared!.effectiveDraft)).toBe(true);
 
-  // Switch away before retraction can touch Alice's ledger.
   setMobileAuthOwner('bob', 'global');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
   expect(await retractSubmittedDialogueCreation({
@@ -410,7 +389,6 @@ it('holds and retracts an aborted dialogue after the original account logs back 
   for (const release of releases) release();
   expect(isDurableOutboxCreationHeld(sessionId)).toBe(true);
 
-  // Switching back to Alice triggers automatic retraction once her ledger finishes loading.
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate(aliceKey);
   await vi.waitFor(() => expect(isDurableOutboxCreationHeld(sessionId)).toBe(false));
@@ -444,7 +422,6 @@ it.each(['reservation-fails', 'create-rejected', 'reply-lost', 'leaves-during-cr
     }
     await h.run();
     if (scenario !== 'leaves-during-create') {
-      // The claim follows record replacement, so an open editor keeps exclusivity.
       expect(getNewSessionCreationTask('replacement-session')).toBeNull();
       expect(remoteSessionStore.getSessions()).toEqual([]);
       leaveForm();
@@ -467,7 +444,6 @@ it.each(['reservation-fails', 'create-rejected', 'reply-lost', 'leaves-during-cr
       expect(await listPendingPrecreatedWorktrees(getMobileAuthOwner().accountId)).toEqual([]);
     }
 
-    // Only the replacement is persisted; a cold process can still restore its latest text and attachments.
     await mobileDurableOutbox.activate('');
     await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
     const saved = getCurrentMobileOutboxRecords()[0];
@@ -533,7 +509,6 @@ it.each(['switch-during-cleanup', 'suspend-fails'] as const)('persists the send 
   expect(disk.data).toEqual(diskBeforeReply);
   expect(await listPendingPrecreatedWorktrees(owner.accountId)).toEqual([ledger]);
 
-  // A cold reload after switching back must not make the old path sendable.
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate('');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
@@ -714,8 +689,6 @@ it('preserves a directory explicitly selected by the user while cancellation com
   expect(getCurrentMobileOutboxRecords()[0].creation?.originalWorkingDir).toBe('/other-repo');
 });
 
-// Regression: deleting only the mirror let the durable bridge recreate an
-// undeletable task. Exercise the production removal with real persisted bytes.
 async function saveDraftFixture() {
   const draft = { agentKind: 'codex' as const, workspaceKind: 'project' as const,
     workingDir: '/repo', model: 'model', providerId: null, effort: 'high',
@@ -733,7 +706,6 @@ async function saveDraftFixture() {
   }))!;
 }
 
-// Unit regression: a pre-upgrade unsent failure had no editor entry without opening its synthetic task.
 it('reopens an unconfirmed creation from the blank editor with its original message and attachment', async () => {
   const saved = await saveDraftFixture();
   await mobileDurableOutbox.update(saved, { state: 'failed', creation: { ...saved.creation!, originalWorkingDir: undefined } });
@@ -744,8 +716,6 @@ it('reopens an unconfirmed creation from the blank editor with its original mess
   expect(draft).toMatchObject({ suspended: true, creation: { editReady: true }, item: saved.item, uploads: saved.uploads });
 });
 
-// Unit: a lost create reply may still name an archived task. Resubmitting
-// its editor copy must leave the original durable input suspended.
 it.each(['active', 'archived'] as const)('resumes the restored draft only when the original host task is active: %s', async status => {
   const first = await saveDraftFixture();
   const saved = await mobileDurableOutbox.update(first, { state: 'failed', suspended: true,
@@ -795,7 +765,6 @@ it('resubmits or removes a deleted-session draft without leaving stale worktree 
   expect(resubmitted?.storageSessionId).toBe(retired.item.sessionId);
   expect(resubmitted?.uploads).toHaveLength(1);
 
-  // Removing a retired deleted-session draft must also succeed without worktreeCleanupPending.
   const second = await mobileDurableOutbox.update(resubmitted!, deletedSessionCreationDraft(resubmitted!));
   const remove = vi.fn(async () => undefined);
   await withNewSessionCreationRemoval(second.item.sessionId, 'pc', 'deleted', remove);
@@ -803,8 +772,6 @@ it('resubmits or removes a deleted-session draft without leaving stale worktree 
   expect(getCurrentMobileOutboxRecords()).toHaveLength(0);
 });
 
-// Unit: archiving before the runner starts must retire automatic delivery,
-// while keeping the input attached to the real task for manual recovery.
 it('stops a queued first message after archive without discarding it', async () => {
   const saved = await saveDraftFixture();
   await mobileDurableOutbox.update(saved, { creation: { ...saved.creation!, hostCreated: true } });
@@ -819,8 +786,6 @@ it('stops a queued first message after archive without discarding it', async () 
   expect(getCurrentMobileOutboxRecords()[1]).toMatchObject({ item: followUp.item, state: 'queued' });
 });
 
-// Unit: the hidden preview can have text that was never added to the outbox.
-// Use the real persisted draft and receipt and reopen twice.
 it('moves saved composer text into the recovered draft once before its old task is retired', async () => {
   const first = await saveDraftFixture();
   await mobileDurableOutbox.update(first, cancelledCreationDraft(first));
@@ -834,10 +799,6 @@ it('moves saved composer text into the recovered draft once before its old task 
   expect(disk.data.get(key)).toBe('');
 });
 
-// Unit regression for manual edits after recovery (2026-10-17): the old form
-// changed only React state, so reopening restored deleted text and attachments.
-// Real store + production edit entry cover persistence and ordered writes here;
-// the React hook suite covers the form handoff, which prior removal tests miss.
 it('persists rapid partial deletion and attachment removal before resubmit and cold recovery', async () => {
   const original = await saveDraftFixture();
   const saved = await mobileDurableOutbox.update(original, cancelledCreationDraft(original));
@@ -952,8 +913,6 @@ it.each(['deleted', 'archived'])('retires saved recovery on %s, including editor
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
-// Unit regression: a restart before the create reply leaves a queued first
-// input. The failed-state cases below missed its resurrection after archive.
 it('retires a cold queued creation after its host confirms archive', async () => {
   const original = await saveDraftFixture();
   await mobileDurableOutbox.update(original, { creation: { ...original.creation!, originalWorkingDir: undefined } });
@@ -986,7 +945,7 @@ it.each([false, true])('preserves the current composer in the durable recovery b
   if (fails) {
     await expect(transfer).rejects.toThrow('disk unavailable');
     expect(getCurrentMobileOutboxRecords()[0]).toEqual(saved);
-    expect(files.retained.size).toBe(1); // Only the pre-existing first attachment survives rollback.
+    expect(files.retained.size).toBe(1);
     disk.fail = false;
     return;
   }
@@ -1003,7 +962,7 @@ it.each([false, true])('preserves the current composer in the durable recovery b
   const resubmitted = await persistNewSessionCreationDraft({
     record: { ...restored, item: { ...restored.item, sessionId: 'resubmitted' }, storageSessionId: restored.item.sessionId },
     recovering: restored, isCurrent: () => true,
-    getUploadedSource: () => undefined, // Old chat has unmounted; only durable bytes remain.
+    getUploadedSource: () => undefined,
   });
   expect(getCurrentMobileOutboxRecords()).toEqual([resubmitted]);
   expect(resubmitted?.uploads).toHaveLength(2);
@@ -1013,8 +972,6 @@ it.each([false, true])('preserves the current composer in the durable recovery b
   }));
 });
 
-// Regression: incomplete/late attachment transfers must not replace recovery or
-// leak newly retained copies. The original draft and its bytes stay intact.
 it.each(['copy-fails', 'missing-source', 'deleted', 'account-change'] as const)(
   'rolls back only new attachment copies when composer transfer cannot finish: %s', async outcome => {
     const original = await saveDraftFixture();
@@ -1079,8 +1036,6 @@ it.each(['success', 'not-found', 'hidden', 'network-error', 'superseded', 'accou
 
 it('persists the real creation error through return to edit and cold recovery', async () => {
   const record = await saveDraftFixture();
-  // P1 #6281: a second send used a separate ledger row which recovery ignored.
-  // Unit: actual return-to-edit must preserve that message before navigation.
   await mobileDurableOutbox.add({ ...record, creation: undefined, uploads: [], createdAt: 2,
     item: { ...record.item, clientId: 'follow-up', text: 'second message', attachmentSlots: [], slotMeta: [] } });
   startNewSessionCreation({
@@ -1105,9 +1060,6 @@ it('persists the real creation error through return to edit and cold recovery', 
   expect(findNewSessionEditDraft('pc')?.error).toBe('Provider setup required');
 });
 
-// P1 #6281: previous tests covered only unsent composer input, not independently
-// queued messages. Unit production consolidation checks order, byte ownership,
-// interrupted writes and deletion/account races with the real durable store.
 async function saveFollowUpFixture(first: DurableOutboxRecord, pendingUpload = false) {
   const record: DurableOutboxRecord = { ...first, createdAt: 2, creation: undefined,
     item: { ...first.item, clientId: 'follow-up', text: 'second message',
@@ -1117,9 +1069,6 @@ async function saveFollowUpFixture(first: DurableOutboxRecord, pendingUpload = f
   return record;
 }
 
-// #6281 unit: retry-opened background failures lack editReady/cancelled.
-// Existing recovery cases start with cancelledCreationDraft and miss this input.
-// Exercise the shared production recovery + editing + cold reload, not a route copy.
 it.each([false, true])('persists edits to a retry-opened creation (follow-up: %s)', async followUp => {
   const original = await saveDraftFixture();
   const first = await mobileDurableOutbox.update(original, { state: 'failed', suspended: true });
@@ -1180,8 +1129,6 @@ it.each([false, true])('recovers sent follow-ups before composer input, retainin
     item: { ...restored.item, sessionId: 'replacement' } }, recovering: restored, isCurrent: () => true,
     getUploadedSource: () => undefined });
   expect(resent?.uploads).toHaveLength(2);
-  // Exercise delivery, not just the copied files: local-only recovered slots
-  // must be uploaded before the new task receives its message.
   await mobileDurableOutbox.update(resent!, { state: 'queued', suspended: false, error: undefined,
     creation: { ...resent!.creation!, cancelled: undefined, editReady: undefined } });
   const projection = { sessionId: 'replacement', pendingQueue: [] } as unknown as InputProjection;
@@ -1290,8 +1237,6 @@ it.each(['copy-fails', 'save-fails', 'source-edited', 'deleted', 'account-change
   },
 );
 
-// P1-3 (unit). Two local images, interrupted second PUT. Exercise the real draft
-// reservation, slot replacement and editor writes before any host worktree exists.
 it('restores both images for editing and retries only the missing slot', async () => {
   const { completeCreationAttachments, creationEditorAttachments } = await import('../session/newSessionAttachmentUploads');
   const { bindings } = harness();
@@ -1338,8 +1283,6 @@ it('restores both images for editing and retries only the missing slot', async (
   }
 });
 
-// P1-3 / unit. A completed PUT can still lose its slot write. Reclaim both the superseded
-// reference and the uncommitted result, leaving the retained bytes available to retry.
 it('discards remote images whose replacement slot cannot be saved', async () => {
   const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
   const saved = await saveDraftFixture();
@@ -1359,15 +1302,6 @@ it('discards remote images whose replacement slot cannot be saved', async () => 
   expect(files.retained.has(durableOutboxUploadUri(retained, retained.uploads[0]!))).toBe(true);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：经 reserveNewSessionCreation + completeCreationAttachments 验证多附件
-//   建会话上传受限于最大 3 并发、并发落盘推进 record 引用后同批其它 slot 的 isCurrent 仍为 true、
-//   并发部分失败时不抹掉 failedUploadSlot 且重试仅补传未落盘 slot、取消/切主时丢弃迟到上传产物。
-// - Bug／规则依据：原实现串行上传在多图发新任务时倍增等待；并发化若直接复用旧 record 引用做
-//   isCurrent 或不串行写盘会误中断同批上传或丢槽位。
-// - 现有覆盖缺口：原有单测仅测 2 附件串行失败，未验证并发上限、record 推进期间 isCurrent 与部分失败保留。
-// - 最小失败输入：5 附件同时进入 completeCreationAttachments；3 附件里 slot 1 先于 slot 0 失败；2 附件上传途中被删。
-// - tier：unit（确定性门控 Promise，毫秒级）。
 it('uploads creation attachments with bounded concurrency of 3 while keeping sibling isCurrent valid', async () => {
   const { completeCreationAttachments } = await import('../session/newSessionAttachmentUploads');
   const { bindings } = harness();
@@ -1409,7 +1343,6 @@ it('uploads creation attachments with bounded concurrency of 3 while keeping sib
     expect(startedSlots).toEqual([0, 1, 2]);
     expect(maxInFlight).toBe(3);
 
-    // Finish slot 1 first (out of order) so outbox record advances while slots 0 and 2 are still in flight.
     gates.get(1)!();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(startedSlots).toEqual([0, 1, 2, 3]);
@@ -1470,7 +1403,6 @@ it('preserves failedUploadSlot when a concurrent sibling commits and retries onl
       },
     };
     const firstAttempt = completeCreationAttachments(first(), deps);
-    // Let slot 1 fail and persist failedUploadSlot = 1 before slots 0 and 2 finish.
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(first().failedUploadSlot).toBe(1);
     releaseSlot0();
@@ -1553,8 +1485,6 @@ it('keeps sibling isCurrent true across the durableOutbox record-swap microtask 
     let releaseSlot1!: () => void;
     let checkSlot1Current!: () => boolean;
     const midSwapChecks: boolean[] = [];
-    // Observe the exact moment durableOutbox replaces R0 -> R1 and emits, before
-    // the outer async update wrapper resolves back into completeCreationAttachments.
     const unsub = mobileDurableOutbox.subscribe(() => {
       if (checkSlot1Current) midSwapChecks.push(checkSlot1Current());
     });
@@ -1628,8 +1558,6 @@ it('propagates upload owner-change errors as OUTBOX_OWNER_CHANGED without persis
   }
 });
 
-// P1-3 / unit. Every first-message upload occupies a slot before there is a remote reference.
-// Returning from chat with one extra image must keep the original selection within the editor limit.
 it('counts pending first-message images when carrying a follow-up back to the editor', async () => {
   const { bindings } = harness();
   const releases: Array<() => void> = [];
@@ -1650,8 +1578,6 @@ it('counts pending first-message images when carrying a follow-up back to the ed
   } finally { for (const release of releases) release(); }
 });
 
-// P1-3 / unit. The creation pipeline's account/route guards alone cannot prove that a picker
-// source blocked in native preparation is released, or that a late URI is reclaimed.
 it.each(['account', 'leave'] as const)('releases a retained picker source on %s before the native reply', async outcome => {
   const { handoffNewSessionAttachments } = await import('../session/newSessionAttachmentUploads');
   const { createMobileLocalAttachmentUploadController } = await import('../session/mobileLocalAttachmentUpload');

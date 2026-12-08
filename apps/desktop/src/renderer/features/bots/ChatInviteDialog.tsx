@@ -19,11 +19,6 @@ import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
 
-/**
- * Without `groupId` this joins a group: either from a clicked invitation
- * (`initialLink`, previewed immediately, no paste field) or from a pasted link.
- * `malformedLink` reports a clicked link whose token could not be read.
- */
 export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = false, created = false, members = [], onClose, onJoined }: {
   groupId?: string; initialLink?: string; malformedLink?: boolean; created?: boolean; onClose: () => void; onJoined?: (id: string, configureMask?: boolean) => void;
   members?: readonly BotGroupMemberView[];
@@ -35,7 +30,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const [link, setLink] = useState(initialLink);
   const [expiresAt, setExpiresAt] = useState<string | null | undefined>();
   const [reusable, setReusable] = useState<boolean | undefined>();
-  // The group's own public address: the same link for every member, managed by Cindy rather than revoked here.
   const [publicAddress, setPublicAddress] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const [revokeConfirm, setRevokeConfirm] = useState(false);
@@ -43,7 +37,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const [now, setNow] = useState(Date.now());
   const [preview, setPreview] = useState<ChatInvitePreview | null>(null);
   const [error, setError] = useState(() => malformedLink ? t(key('malformedInvite')) : '');
-  // The server said this invitation cannot be used; asking it again will not help.
   const [unusable, setUnusable] = useState(malformedLink);
   const [busy, setBusy] = useState(!!groupId || (fromLink && !malformedLink));
   const [copied, setCopied] = useState(false);
@@ -57,7 +50,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   useEffect(() => {
     if (groupId && link && document.activeElement === contentRef.current) copyButtonRef.current?.focus();
   }, [groupId, link]);
-  // Generate outgoing links on open; received invitations still require acceptance.
   useEffect(() => { if ((fromLink && !malformedLink) || groupId) void run(); }, []);
   const expiry = groupId ? expiresAt : preview?.expiresAt;
   const expired = typeof expiry === 'string' && Date.parse(expiry) <= now;
@@ -84,7 +76,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
     busyRef.current = true; setBusy(true); setError('');
     const owner = getDataOwnerGeneration();
     const current = () => mounted.current && isDataOwnerGenerationCurrent(owner);
-    // Only read-only previews may retry after an owner-generation update.
     const reading = action === 'main' && !groupId && !preview;
     try {
       if (action === 'copy') {
@@ -119,7 +110,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
           setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));
           setError(t(chatErrorKey(result.errorCode))); return;
         }
-        // Already a member: the invitation's only remaining purpose is to open the group.
         if (result.joined) { onJoined?.(result.groupId); onClose(); return; }
         const status = BOT_GROUP_PERSONAL_REPLIES_ENABLED ? await api().status().catch(() => undefined) : undefined;
         if (!current()) return;
@@ -142,7 +132,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
     }
     finally {
       busyRef.current = false;
-      // Clear transient UI even when the request's owner generation changed.
       if (mounted.current) {
         setBusy(false);
         if (action === 'revoke') setRevokeConfirm(false);
@@ -152,7 +141,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   }
   const title = t(key(groupId ? created ? 'groupCreated' : 'invite' : 'join'));
   const creator = members.find(member => member.isSelf);
-  // Allow dismissal during link generation, but not acceptance or revocation.
   const locked = () => busyRef.current && (revokeConfirm || (!groupId && !(fromLink && !preview)));
   return <Dialog.Root open onOpenChange={open => !open && !locked() && onClose()}>
     <Dialog.Portal><Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
@@ -167,7 +155,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
             {creator && <span className="flex rounded-full border-2 border-[var(--confirm-bg)]">
               <BotAvatar bot={creator} size="md" />
             </span>}
-            {/* Opaque backing beneath the theme's translucent chip fill. */}
             <span className={cn('relative flex h-11 w-11 rounded-full border-2 border-[var(--confirm-bg)] bg-[var(--confirm-bg)] text-[var(--text-secondary)]', creator && '-ml-3')}>
               <span className="flex h-full w-full items-center justify-center rounded-full border border-dashed border-[var(--text-tertiary)] bg-[var(--surface-chip)]">
                 <Plus size={20} strokeWidth={1.6} />
@@ -187,7 +174,6 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
           size={groupId ? 'md' : 'lg'} inputClassName={groupId ? 'text-12 text-[var(--text-secondary)]' : undefined}
           placeholder={t(key('pasteLink'))} onChange={value => { setLink(value); setPreview(null); setError(''); operation.current = crypto.randomUUID(); }} />}
         {!groupId && preview && maskSupported && <label className="flex min-h-10 cursor-pointer items-center gap-2 text-13">
-          {/* Applied only when the user clicks Join: Checkbox, not Switch (DESIGN.md §4). */}
           <Checkbox checked={configureMask} disabled={busy} onChange={event => setConfigureMask(event.currentTarget.checked)} />
           <span>{t('bots.groupChat.mask.joinSetup')}</span>
         </label>}
