@@ -1,0 +1,850 @@
+import {
+  PROVIDER_METADATA_TRUST_MS,
+  isProviderAccessDeniedError,
+  providerShareHostPeer,
+  type ProviderShareLinkPreview,
+  type ProviderShareListing,
+  type ProviderShareReceived,
+  type ProviderShareRequestState,
+} from '@cindy/device-link';
+
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare.js';
+import { createLogger } from '../logger.js';
+import { ProviderShareListContinuity, ProviderShareListUnavailableError, type onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+
+const log = createLogger('provider-share:guest');
+
+const RECEIVED_POLL_MS = 60_000;
+const RECEIVED_IDLE_POLL_MS = 5 * 60_000;
+const ACCESS_FAILURE_REFRESH_MS = 10_000;
+const CATALOG_RETRY_INTERVAL_MS = 10_000;
+const GROUP_LOCAL_REFRESH_INTERVAL_MS = 30_000;
+const SHARE_DEVICE_PREFIX = 'share:';
+const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+type Region = 'cn' | 'global';
+
+export interface ProviderShareGuestEvents {
+  catalogChanged?(agentDeviceId: string): void;
+  changed(received: readonly ProviderShareReceived[], changed: boolean): void;
+  settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+}
+
+export interface ProviderSharePeerRestartEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
+export interface ProviderShareGuestPendingRequest {
+  state: ProviderShareRequestState;
+  preview: ProviderShareLinkPreview | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  cross: { region: Region; requestToken: string } | null;
+}
+
+export interface ProviderShareGuestCrossRegion {
+  received(): ProviderShareReceived[];
+  isShareListUnavailable(shareId: string): boolean;
+  hasUnconfirmedReceivedList(): boolean;
+  membershipConfirmedRegions(): Region[];
+  unavailableShareIds(): string[];
+  confirmedRegionBudgets(): Partial<Record<Region, ProviderShareRegionBudget>>;
+  confirmedRegions(): Region[];
+  isReceivedComplete(): boolean;
+  isReceivedReady(): boolean;
+  ensureReceivedForFavorites(regions: readonly Region[]): void;
+  retryReceivedForShare(shareId: string): Promise<void> | undefined;
+  restoreReceivedForRemoteGroup(shareIds: readonly string[]): Promise<void>;
+  waitForReceived(): Promise<boolean>;
+  start(events: {
+    changed(): Promise<void> | void;
+    catalogChanged(agentDeviceId: string): void;
+    peerRestart(event: ProviderSharePeerRestartEvent): void;
+  }, options: { userDataDir: string }): void;
+  stop(): void;
+}
+
+export interface ProviderShareGuestPorts {
+  isAuthenticated(): boolean;
+  authRealm(): Region;
+  isBoundaryPending(): boolean;
+  ownerScopeKey(): string;
+  ownerLifetime(): number;
+  ownerPushStamp(): DataOwnerPushStamp;
+  shareOwnerKey(): string;
+  hiddenByEncryptedOnly(shareId: string): boolean;
+  listReceived(): Promise<ProviderShareListing<ProviderShareReceived>>;
+  onAuthorityObservation: typeof onProviderShareAuthorityObservation;
+  crossRegion: ProviderShareGuestCrossRegion;
+  prefs: {
+    captureRemoval(shareId: string): () => Promise<void>;
+    isCredentialConsentSkipped(shareId: string): boolean;
+    prune(present: ReadonlySet<string>, confirmedRegions: readonly Region[]): Promise<void> | void;
+  };
+  invalidateMetadata(target: string, options?: { keepDenialNotifications: true }): void;
+  resetStandbyBackoff(options: { shareId: string }): void;
+  hasGuestRoute(shareId: string, memberId: string, hostDeviceId: string): boolean;
+}
+
+export interface ProviderShareGuestSession {
+  readonly pending: Map<string, ProviderShareGuestPendingRequest>;
+  current(): boolean;
+  active(): boolean;
+  settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+  shareOfMember(memberId: string): string | null;
+  noteLeft(shareId: string | null, memberId: string): void;
+  dropMember(memberId: string): Promise<void> | void;
+}
+
+interface Runtime {
+  ownerLifetime: number;
+  continuity: ProviderShareListContinuity;
+  stopAuthority?: () => void;
+  shareAuthorities: Map<string, string>;
+  retained: ReadonlySet<string>;
+  blockedShareIds: Set<string>;
+  retryAfterMs?: number;
+  events: ProviderShareGuestEvents;
+  scope: string | null;
+  received: ProviderShareReceived[];
+  unavailable: ReadonlySet<string>;
+  authorityIncomplete: boolean;
+  listConfirmed: boolean;
+  listUnavailable: boolean;
+  leftShareIds: Set<string>;
+  knownMembers: Map<string, string>;
+  departureScope: string;
+  fetchedAt: number;
+  viewAnchor: ViewAnchor | null;
+  confirmedShareViews: ReadonlyMap<string, ViewAnchor>;
+  timer: ReturnType<typeof setTimeout> | null;
+  refreshing: Promise<void> | null;
+  pending: Map<string, ProviderShareGuestPendingRequest>;
+  groupRecoveries: Set<Promise<void>>;
+  nextGroupLocalRefreshAt: number;
+  nextCatalogRetryAt: number;
+  stopped: boolean;
+}
+
+interface ViewAnchor {
+  id: string;
+  order: number;
+  region: Region;
+  wall: number;
+  mono: number;
+  expired?: true;
+}
+
+export const PROVIDER_SHARE_UNAVAILABLE_MESSAGE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+
+export function isProviderShareRefusal(code: string, message: string): boolean {
+  return code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED'
+    || (code === 'IPC_ERROR' && message.startsWith('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED]'));
+}
+
+export function providerShareAgentDeviceId(shareId: string): string {
+  if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
+  return `${SHARE_DEVICE_PREFIX}${shareId}`;
+}
+
+export function parseProviderShareAgentDeviceId(value: string | null | undefined): string | null {
+  if (!value || !value.startsWith(SHARE_DEVICE_PREFIX)) return null;
+  const shareId = value.slice(SHARE_DEVICE_PREFIX.length);
+  return SHARE_ID.test(shareId) ? shareId : null;
+}
+
+function isAuthoritativeShareListDenial(error: unknown): boolean {
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; message?: unknown; status?: unknown; statusCode?: unknown } : {};
+  if (row.code === 'PROVIDER_SHARE_CROSS_REGION_DISABLED'
+    || (typeof row.message === 'string' && row.message.startsWith('[PROVIDER_SHARE_CROSS_REGION_DISABLED]'))) {
+    return false;
+  }
+  const status = row.statusCode ?? row.status;
+  return isProviderAccessDeniedError(error) || status === 401 || status === 403;
+}
+
+const shareViewKey = (share: ProviderShareReceived) => JSON.stringify([share.shareId, share.memberId, share.hostDeviceId]);
+
+export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
+  const cross = ports.crossRegion;
+  let runtime: Runtime | null = null;
+  let receivedRevision = 0;
+  let receivedFingerprint = '';
+  let notifiedFingerprint = '';
+  let receivedChangeSequence = 0;
+  let viewAnchorSequence = 0;
+  let leftMemberSequence = 0;
+  type DepartureReceipts = { ids: Set<string>; revision: number };
+  const pendingDepartures = new Map<string, DepartureReceipts>();
+
+  function makeViewAnchor(region: Region, wall: number, mono: number): ViewAnchor {
+    const order = ++viewAnchorSequence;
+    return { id: 'local:' + region + ':' + wall + ':' + mono + ':' + order, order, region, wall, mono };
+  }
+
+  function viewAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
+    const generatedAt = Date.now();
+    if (anchor.expired) return { id: anchor.id, order: anchor.order, remainingMs: 0, generatedAt };
+    const remainingMs = Math.max(0, Math.min(
+      PROVIDER_METADATA_TRUST_MS - Math.max(0, generatedAt - anchor.wall),
+      PROVIDER_METADATA_TRUST_MS - Math.max(0, performance.now() - anchor.mono),
+    ));
+    if (remainingMs === 0) anchor.expired = true;
+    return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+  }
+
+  function current(rt: Runtime): boolean {
+    return runtime === rt && !rt.stopped && ports.isAuthenticated() && !ports.isBoundaryPending()
+      && ports.shareOwnerKey() === rt.scope && ports.ownerLifetime() === rt.ownerLifetime;
+  }
+
+  function requireRuntime(): Runtime {
+    const rt = runtime;
+    if (!rt || !current(rt)) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
+    return rt;
+  }
+
+  function allReceived(rt: Runtime | null): ProviderShareReceived[] {
+    return rt ? [...rt.received, ...cross.received()] : [];
+  }
+
+  const receivedListeners = new Set<(changed: boolean) => void>();
+  const catalogChangedListeners = new Set<(agentDeviceId: string) => void>();
+
+  function confirmedRegions(rt: Runtime): Region[] {
+    return [...(rt.fetchedAt > 0 && !rt.authorityIncomplete ? [ports.authRealm()] : []), ...cross.confirmedRegions()];
+  }
+
+  function membershipConfirmedRegions(rt: Runtime): Region[] {
+    return [...(rt.listConfirmed ? [ports.authRealm()] : []),
+      ...cross.membershipConfirmedRegions()];
+  }
+
+  function trustCleanupConfirmedRegions(rt: Runtime): Region[] {
+    return rt.listConfirmed ? membershipConfirmedRegions(rt) : [];
+  }
+
+  function isShareLocallyUnavailable(rt: Runtime, shareId: string): boolean {
+    return rt.unavailable.has(shareId) || rt.continuity.isUnavailable(shareId);
+  }
+
+  function unavailableShareIds(rt: Runtime): Set<string> {
+    return new Set([...rt.unavailable, ...rt.continuity.unavailable(), ...cross.unavailableShareIds(),
+      ...(rt.listUnavailable ? rt.received.map(share => share.shareId) : [])]);
+  }
+
+  let metadataPermissionFingerprint = '';
+  let metadataPermissionShares: ProviderShareReceived[] = [];
+  const accessEpochs = new Map<string, { fingerprint: string | null; epoch: number }>();
+  let accessSequence = 0;
+  function providerShareAccessEpoch(shareId: string): number { return accessEpochs.get(shareId)?.epoch ?? 0; }
+  function invalidateShareMetadataTarget(share: ProviderShareReceived, keepDenialNotifications = false): void {
+    ports.invalidateMetadata(providerShareHostPeer(share.shareId, share.hostDeviceId),
+      keepDenialNotifications ? { keepDenialNotifications: true } : undefined);
+  }
+  function emitChanged(rt: Runtime): Promise<void> | void {
+    if (!current(rt)) return;
+    const received = allReceived(rt);
+    for (const share of received) rt.leftShareIds.delete(share.shareId);
+    const permissionFingerprint = JSON.stringify(received.map(share => [share.shareId, share.memberId,
+      share.providerId, share.hostDeviceId, share.status]));
+    if (permissionFingerprint !== metadataPermissionFingerprint) {
+      metadataPermissionFingerprint = permissionFingerprint;
+      const previousShares = new Map(metadataPermissionShares.map(share => [share.shareId, share]));
+      const receivedById = new Map(received.map(share => [share.shareId, share]));
+      const current = new Map(received.map(share => [share.shareId,
+        JSON.stringify([share.memberId, share.providerId, share.hostDeviceId, share.status])]));
+      const targets = new Set<string>();
+      for (const id of new Set([...accessEpochs.keys(), ...current.keys()])) {
+        const fingerprint = current.get(id) ?? null, previous = accessEpochs.get(id);
+        if (fingerprint !== null && previous?.fingerprint === fingerprint) continue;
+        const before = previousShares.get(id), after = receivedById.get(id);
+        if (before) targets.add(providerShareHostPeer(before.shareId, before.hostDeviceId));
+        if (after) targets.add(providerShareHostPeer(after.shareId, after.hostDeviceId));
+        if (fingerprint === null) accessEpochs.delete(id);
+        else accessEpochs.set(id, { fingerprint, epoch: ++accessSequence });
+      }
+      for (const target of targets) ports.invalidateMetadata(target);
+    }
+    metadataPermissionShares = received;
+    const fingerprint = JSON.stringify(received);
+    if (fingerprint !== receivedFingerprint) { receivedFingerprint = fingerprint; receivedRevision++; }
+    const unavailable = unavailableShareIds(rt);
+    for (const share of received) {
+      if (unavailable.has(share.shareId)) continue;
+      const previous = rt.knownMembers.get(share.shareId);
+      if (previous && previous !== share.memberId) {
+        void ports.prefs.captureRemoval(share.shareId)().catch(() => undefined);
+      }
+      rt.knownMembers.set(share.shareId, share.memberId);
+    }
+    const notified = JSON.stringify([fingerprint, confirmedRegions(rt), cross.isReceivedComplete(), [...unavailable]]);
+    const pruning = ports.prefs.prune(new Set(received.map(share => share.shareId)), trustCleanupConfirmedRegions(rt));
+    const notify = () => {
+      if (!current(rt)) return;
+      const changed = notified !== notifiedFingerprint;
+      notifiedFingerprint = notified;
+      receivedChangeSequence++;
+      rt.events.changed(received.filter(share => !unavailable.has(share.shareId)), changed);
+      for (const listener of receivedListeners) {
+        try {
+          listener(changed);
+        } catch (error) {
+          log.warn('received shares listener failed', { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    };
+    notify();
+    return pruning;
+  }
+
+  const peerRestartListeners = new Set<(event: ProviderSharePeerRestartEvent) => void>();
+
+  function notifyProviderSharePeerRestart(event: ProviderSharePeerRestartEvent): void {
+    for (const listener of peerRestartListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        log.warn('provider share peer restart listener failed', { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+
+  function findReceivedShare(
+    shareId: string,
+    options?: { existingLease?: true; retainUnavailable?: true },
+  ): ProviderShareReceived | null {
+    if (!runtime || !current(runtime)) return null;
+    if (!options?.retainUnavailable) {
+      if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
+      if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
+      if (!options?.existingLease && cross.isShareListUnavailable(shareId)) return null;
+    }
+    return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
+  }
+
+  function resolveRemoteAgentTarget(agentDeviceId: string): string {
+    const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+    if (!shareId) return agentDeviceId;
+    const share = findReceivedShare(shareId);
+    if (!share) {
+      const removed = () => new Error('[REMOTE_AGENT_SHARE_REMOVED] this shared provider is no longer available');
+      if (runtime?.leftShareIds.has(shareId)) throw removed();
+      let hidden = false;
+      try { hidden = ports.hiddenByEncryptedOnly(shareId); } catch { }
+      if (hidden) throw new Error('[REMOTE_AGENT_SHARE_LEGACY_DISABLED] encrypted-only connections block this older share');
+      if (!runtime || !current(runtime) || !runtime.listConfirmed || isShareLocallyUnavailable(runtime, shareId)
+        || cross.hasUnconfirmedReceivedList()) {
+        throw new Error(PROVIDER_SHARE_UNAVAILABLE_MESSAGE);
+      }
+      throw removed();
+    }
+    if (share.status !== 'active') throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+    return providerShareHostPeer(share.shareId, share.hostDeviceId);
+  }
+
+  function schedule(rt: Runtime): void {
+    if (rt.timer) clearTimeout(rt.timer);
+    rt.timer = null;
+    if (runtime !== rt || rt.stopped) return;
+    const delay = rt.retryAfterMs ?? (rt.received.length > 0 ? RECEIVED_POLL_MS : RECEIVED_IDLE_POLL_MS);
+    rt.timer = setTimeout(() => { void refreshReceivedShares('poll'); }, delay);
+    (rt.timer as { unref?: () => void }).unref?.();
+  }
+
+  function stopProviderShareGuest(): void {
+    receivedRevision++; receivedFingerprint = ''; notifiedFingerprint = '';
+    cross.stop();
+    const rt = runtime;
+    if (!rt) return;
+    rt.stopped = true;
+    if (rt.timer) clearTimeout(rt.timer);
+    rt.continuity.stop();
+    rt.stopAuthority?.();
+    for (const pending of rt.pending.values()) if (pending.timer) clearTimeout(pending.timer);
+    runtime = null;
+  }
+
+  function refreshReceivedShares(reason: string): Promise<void> {
+    const rt = runtime;
+    if (!rt) return Promise.resolve();
+    if (rt.refreshing) return rt.refreshing;
+    const run = (async () => {
+      try {
+        while (current(rt)) {
+          let before = rt.received;
+          const requestedAt = Date.now();
+          const requestedMono = performance.now();
+          const requestedRegion = ports.authRealm();
+          const requestedGeneration = ports.ownerScopeKey();
+          try {
+            const received = await ports.listReceived();
+            if (!current(rt) || ports.authRealm() !== requestedRegion) return;
+            if (ports.ownerScopeKey() !== requestedGeneration) continue;
+            if (rt.received !== before || received.authorityCurrent?.() === false) continue;
+            rt.authorityIncomplete = received.authorityIncomplete === true;
+            rt.continuity.update(received, requestedAt, requestedMono);
+            rt.retryAfterMs = received.retryAfterMs;
+            const receivedIds = received.map(share => share.shareId);
+            const unavailable = new Set(received.unavailableShareIds);
+            for (const share of received) {
+              const source = received.authoritySource?.(share.shareId), previous = rt.shareAuthorities.get(share.shareId);
+              if (source && previous && source !== previous) {
+                rt.authorityIncomplete = true;
+                unavailable.add(share.shareId); rt.blockedShareIds.add(share.shareId);
+              }
+              else if (source) rt.shareAuthorities.set(share.shareId, source);
+            }
+            if (rt.authorityIncomplete) {
+              const present = new Set(receivedIds);
+              for (const id of [...rt.unavailable, ...before.map(share => share.shareId)]) {
+                if (!present.has(id)) unavailable.add(id);
+              }
+            }
+            rt.received = received;
+            if (!rt.authorityIncomplete) {
+              const present = new Set(receivedIds);
+              for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
+            }
+            rt.unavailable = unavailable;
+            rt.listConfirmed = !rt.authorityIncomplete;
+            rt.listUnavailable = false;
+            rt.fetchedAt = Date.now();
+            const requestAnchor = makeViewAnchor(requestedRegion, requestedAt, requestedMono);
+            if (!rt.authorityIncomplete) rt.viewAnchor = requestAnchor;
+            const confirmed = new Map<string, ViewAnchor>();
+            const retained = new Set(received.retainedShareIds);
+            rt.retained = retained;
+            for (const id of rt.blockedShareIds) {
+              if (!rt.authorityIncomplete && !isShareLocallyUnavailable(rt, id)
+                || received.some(share => share.shareId === id && !retained.has(id) && !isShareLocallyUnavailable(rt, id))) {
+                rt.blockedShareIds.delete(id);
+              }
+            }
+            for (const share of received) {
+              const key = shareViewKey(share);
+              const anchor = isShareLocallyUnavailable(rt, share.shareId) || retained.has(share.shareId)
+                ? rt.confirmedShareViews.get(key)
+                : requestAnchor;
+              if (anchor) confirmed.set(key, anchor);
+            }
+            rt.confirmedShareViews = confirmed;
+            before = received;
+            const changed = emitChanged(rt);
+            if (changed) await changed;
+          } catch (error) {
+            if (ports.ownerScopeKey() !== requestedGeneration) continue;
+            if (current(rt) && rt.received !== before) continue;
+            if (current(rt)) {
+              const wasConfirmed = rt.listConfirmed;
+              rt.listConfirmed = false;
+              rt.retryAfterMs = Math.min(60_000, (rt.retryAfterMs ?? 2_500) * 2);
+              const failure = error as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
+              if ((failure?.statusCode ?? failure?.status) === 429 || failure?.code === 'RATE_LIMITED') {
+                const retryAt = failure?.retryAt;
+                const delay = typeof retryAt === 'number' && Number.isFinite(retryAt)
+                  ? Math.max(0, retryAt - Date.now()) : RECEIVED_POLL_MS;
+                rt.nextCatalogRetryAt = Math.max(rt.nextCatalogRetryAt, performance.now() + delay);
+              }
+              log.warn('received shares refresh failed', { reason, error: error instanceof Error ? error.message : String(error) });
+              if (error instanceof ProviderShareListUnavailableError) {
+                rt.authorityIncomplete = true;
+                rt.unavailable = new Set([...rt.unavailable, ...error.unavailableShareIds]);
+                for (const id of error.unavailableShareIds) rt.blockedShareIds.add(id);
+                rt.listUnavailable = false;
+                rt.retained = new Set(rt.received.map(share => share.shareId));
+                void emitChanged(rt);
+              } else if (isAuthoritativeShareListDenial(error)) {
+                rt.received = [];
+                rt.listUnavailable = false;
+                rt.unavailable = new Set();
+                rt.authorityIncomplete = false;
+                rt.confirmedShareViews = new Map();
+                if (rt.fetchedAt === 0) rt.fetchedAt = Date.now();
+                void emitChanged(rt);
+              } else {
+                const wasUnavailable = rt.listUnavailable;
+                rt.listUnavailable = true;
+                if (wasConfirmed || (!wasUnavailable && rt.received.length > 0)) void emitChanged(rt);
+              }
+            }
+          }
+          return;
+        }
+      } finally {
+        rt.refreshing = null;
+        schedule(rt);
+      }
+    })();
+    rt.refreshing = run;
+    return run;
+  }
+
+  let lastAccessFailureRefreshAt = 0;
+
+  function localRegionBudget(rt: Runtime, unavailable: ReadonlySet<string>): Partial<Record<Region, ProviderShareRegionBudget>> {
+    if (rt.fetchedAt <= 0) return {};
+    const activeRegion = ports.authRealm();
+    const usable = rt.received.filter(share => !unavailable.has(share.shareId));
+    if (usable.length > 0) {
+      const anchors: ViewAnchor[] = [];
+      for (const share of usable) {
+        const anchor = rt.confirmedShareViews.get(shareViewKey(share));
+        if (!anchor || anchor.region !== activeRegion) return {};
+        anchors.push(anchor);
+      }
+      const oldest = anchors.reduce((a, b) => (a.order <= b.order ? a : b));
+      const budget = viewAnchorBudget(oldest);
+      const remainingMs = Math.min(...anchors.map(anchor => viewAnchorBudget(anchor).remainingMs));
+      return { [activeRegion]: { ...budget, remainingMs } };
+    }
+    if (rt.viewAnchor && rt.viewAnchor.region === activeRegion) {
+      return { [activeRegion]: viewAnchorBudget(rt.viewAnchor) };
+    }
+    return {};
+  }
+
+  function session(rt: Runtime): ProviderShareGuestSession {
+    return {
+      pending: rt.pending,
+      current: () => current(rt),
+      active: () => runtime === rt && !rt.stopped,
+      settled: (state, preview) => rt.events.settled(state, preview),
+      shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
+      noteLeft(shareId, memberId) {
+        if (shareId) rt.leftShareIds.add(shareId);
+        const ids = pendingDepartures.get(rt.departureScope)?.ids ?? new Set<string>();
+        ids.add(memberId);
+        pendingDepartures.set(rt.departureScope, { ids, revision: ++leftMemberSequence });
+      },
+      dropMember(memberId) {
+        rt.received = rt.received.filter((share) => share.memberId !== memberId);
+        return emitChanged(rt);
+      },
+    };
+  }
+
+  return {
+    requireSession: () => session(requireRuntime()),
+    providerShareReceivedChangeSequence: (): number => receivedChangeSequence,
+    providerShareReceivedRevision: (): number => receivedRevision,
+    providerShareAccessEpoch,
+    findReceivedShare,
+    resolveRemoteAgentTarget,
+    stopProviderShareGuest,
+    refreshReceivedShares,
+
+    onProviderShareReceivedChanged(listener: (changed: boolean) => void): () => void {
+      receivedListeners.add(listener);
+      return () => {
+        receivedListeners.delete(listener);
+      };
+    },
+
+    notifyReceivedShareCatalogChanged(agentDeviceId: string): void {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (shareId) ports.resetStandbyBackoff({ shareId });
+      for (const listener of catalogChangedListeners) {
+        try {
+          listener(agentDeviceId);
+        } catch (error) {
+          log.warn('received share catalog listener failed', { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    },
+
+    onReceivedShareCatalogChanged(listener: (agentDeviceId: string) => void): () => void {
+      catalogChangedListeners.add(listener);
+      return () => {
+        catalogChangedListeners.delete(listener);
+      };
+    },
+
+    onProviderSharePeerRestart(listener: (event: ProviderSharePeerRestartEvent) => void): () => void {
+      peerRestartListeners.add(listener);
+      return () => {
+        peerRestartListeners.delete(listener);
+      };
+    },
+
+    getConfirmedReceivedShareIds(): ReadonlySet<string> | null {
+      const rt = runtime;
+      if (!rt || !current(rt) || membershipConfirmedRegions(rt).length !== 2) return null;
+      return new Set(allReceived(rt).map(share => share.shareId));
+    },
+
+    isReceivedShareExplicitlyLeft(shareId: string): boolean {
+      const rt = runtime;
+      return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
+    },
+
+    skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
+      const rt = runtime;
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!rt || !current(rt) || shareId === null) return false;
+      if (rt.retained.has(shareId)) return false;
+      const share = findReceivedShare(shareId);
+      return share?.status === 'active' && rt.knownMembers.get(shareId) === share.memberId
+        && ports.prefs.isCredentialConsentSkipped(shareId);
+    },
+
+    receivedShareCredentialTrustInfo(agentDeviceId: string): { ownerName: string; providerLabel?: string } | null {
+      const rt = runtime;
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!rt || !current(rt) || shareId === null) return null;
+      if (rt.retained.has(shareId)) return null;
+      const share = findReceivedShare(shareId);
+      if (!share || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
+      const ownerName = share.owner.displayName?.trim();
+      if (!ownerName) return null;
+      const providerLabel = share.providerLabel?.trim() || undefined;
+      return providerLabel ? { ownerName, providerLabel } : { ownerName };
+    },
+
+    findReceivedShareForExecution(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
+      const rt = runtime;
+      if (!rt || !current(rt)) return null;
+      if (rt.blockedShareIds.has(shareId)) return null;
+      const share = findReceivedShare(shareId, options);
+      if (share) return share;
+      if (!options?.existingLease && rt.listUnavailable) return null;
+      if (!isShareLocallyUnavailable(rt, shareId)) return null;
+      const retained = allReceived(rt).find(row => row.shareId === shareId && row.status === 'active');
+      if (!retained) return null;
+      const anchor = rt.confirmedShareViews.get(shareViewKey(retained));
+      return anchor && viewAnchorBudget(anchor).remainingMs > 0
+        && ports.hasGuestRoute(shareId, retained.memberId, retained.hostDeviceId) ? retained : null;
+    },
+
+    async resolveRemoteAgentTargetWhenReady(
+      agentDeviceId: string,
+      options?: { retryDirectory: true },
+    ): Promise<string> {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!shareId) return agentDeviceId;
+      const rt = runtime;
+      if (!rt || !current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing is not ready');
+      const localUnavailable = () => isShareLocallyUnavailable(rt, shareId)
+        || (rt.listUnavailable && rt.received.some(share => share.shareId === shareId));
+      if (options?.retryDirectory) {
+        if (rt.leftShareIds.has(shareId) || (!localUnavailable() && !cross.isShareListUnavailable(shareId))) {
+          return resolveRemoteAgentTarget(agentDeviceId);
+        }
+        if (localUnavailable()) {
+          if (rt.refreshing) {
+            await rt.refreshing;
+          } else if (performance.now() >= rt.nextCatalogRetryAt) {
+            rt.nextCatalogRetryAt = performance.now() + CATALOG_RETRY_INTERVAL_MS;
+            await refreshReceivedShares('catalog-retry');
+          }
+        } else if (cross.isShareListUnavailable(shareId)) {
+          await cross.retryReceivedForShare(shareId);
+        }
+        if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+        if (!localUnavailable() && !cross.isShareListUnavailable(shareId)) {
+          return resolveRemoteAgentTarget(agentDeviceId);
+        }
+      }
+      if (localUnavailable() || cross.isShareListUnavailable(shareId)) {
+        throw new Error('[DEVICE_LINK_NOT_CONNECTED] shared provider service is unavailable');
+      }
+      if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+      if (rt.fetchedAt === 0) await refreshReceivedShares('resolve');
+      if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+      if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+      await Promise.all(rt.groupRecoveries);
+      if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+      if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+      const crossReady = await cross.waitForReceived();
+      if (!current(rt)) throw new Error('[DEVICE_LINK_NOT_CONNECTED] provider sharing account changed');
+      if (findReceivedShare(shareId)) return resolveRemoteAgentTarget(agentDeviceId);
+      if (rt.fetchedAt === 0 || !crossReady) throw new Error('[DEVICE_LINK_NOT_CONNECTED] shared providers are not loaded yet');
+      return resolveRemoteAgentTarget(agentDeviceId);
+    },
+
+    captureProviderShareGroupRecovery(): (agentDeviceIds: readonly string[]) => Promise<void> {
+      const rt = runtime;
+      const needsDiscovery = (id: string) => rt !== null && (isShareLocallyUnavailable(rt, id) || !allReceived(rt).some(share => share.shareId === id));
+      return (agentDeviceIds) => {
+        if (!rt || !current(rt)) return Promise.resolve();
+        const missing = agentDeviceIds.map(parseProviderShareAgentDeviceId)
+          .filter((id): id is string => !!id && needsDiscovery(id));
+        if (missing.length === 0) return Promise.resolve();
+        const recovery = (async () => {
+          if (Date.now() >= rt.nextGroupLocalRefreshAt) {
+            rt.nextGroupLocalRefreshAt = Date.now() + GROUP_LOCAL_REFRESH_INTERVAL_MS;
+            await refreshReceivedShares('remote-group');
+          } else {
+            await rt.refreshing;
+          }
+          if (!current(rt)) return;
+          await cross.restoreReceivedForRemoteGroup(missing.filter(needsDiscovery));
+        })();
+        rt.groupRecoveries.add(recovery);
+        return recovery.finally(() => { rt.groupRecoveries.delete(recovery); });
+      };
+    },
+
+    startProviderShareGuest(events: ProviderShareGuestEvents, options: { userDataDir?: string } = {}): void {
+      stopProviderShareGuest();
+      const scope = ports.shareOwnerKey();
+      const rt: Runtime = {
+        ownerLifetime: ports.ownerLifetime(),
+        continuity: new ProviderShareListContinuity(() => { if (current(rt)) void emitChanged(rt); }),
+        retained: new Set(),
+        blockedShareIds: new Set(),
+        shareAuthorities: new Map(),
+        events,
+        scope,
+        received: [],
+        fetchedAt: 0,
+        viewAnchor: null,
+        confirmedShareViews: new Map(),
+        unavailable: new Set(), authorityIncomplete: false,
+        listConfirmed: false,
+        listUnavailable: false,
+        leftShareIds: new Set(),
+        knownMembers: new Map(),
+        departureScope: JSON.stringify([ports.authRealm(), scope]),
+        timer: null,
+        refreshing: null,
+        pending: new Map(),
+        groupRecoveries: new Set(),
+        nextGroupLocalRefreshAt: 0,
+        nextCatalogRetryAt: 0,
+        stopped: false,
+      };
+      runtime = rt;
+      rt.stopAuthority = ports.onAuthorityObservation(event => {
+        if (event.received && current(rt) && event.isCurrent()) {
+          const unavailable = new Set([...event.shareIds, ...(event.unavailableAll ? rt.received.map(share => share.shareId) : []), ...[...rt.shareAuthorities]
+            .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
+          let availabilityChanged = false;
+          let renewed: string[] = [];
+          if (event.receivedList) {
+            const snapshot = event.receivedList, next = new Map(snapshot.shares.map(share => [share.shareId, share]));
+            renewed = rt.received.filter(share => {
+              const after = next.get(share.shareId);
+              return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'
+                && after.memberId === share.memberId && after.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+            }).map(share => share.shareId);
+            for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
+              || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
+              const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
+              if (source && source !== snapshot.sourceKey || !after || after.status !== 'active'
+                || after.memberId !== share.memberId || after.providerId !== share.providerId || after.hostDeviceId !== share.hostDeviceId) {
+                unavailable.add(share.shareId);
+              }
+            }
+          }
+          if (event.retainedShareIds?.size) rt.retained = new Set([...rt.retained, ...event.retainedShareIds]);
+          if (event.incomplete || unavailable.size) {
+            const changed = !rt.authorityIncomplete || [...unavailable].some(id => !rt.unavailable.has(id));
+            rt.authorityIncomplete = true;
+            rt.listConfirmed = false;
+            rt.unavailable = new Set([...rt.unavailable, ...unavailable]);
+            for (const id of unavailable) rt.blockedShareIds.add(id);
+            availabilityChanged = changed || availabilityChanged;
+          }
+          if (event.receivedList?.confirmedAt) {
+            rt.continuity.confirm(renewed, event.receivedList.confirmedAt);
+            const recovered = new Set(renewed.filter(id => !unavailable.has(id) && !rt.continuity.isUnavailable(id)));
+            for (const id of recovered) {
+              availabilityChanged = rt.unavailable.has(id) || rt.blockedShareIds.has(id) || availabilityChanged;
+              rt.blockedShareIds.delete(id);
+            }
+            rt.unavailable = new Set([...rt.unavailable].filter(id => !recovered.has(id)));
+          }
+          if (availabilityChanged) void emitChanged(rt);
+        }
+      });
+      void refreshReceivedShares('start');
+      if (options.userDataDir) cross.start({ changed: () => emitChanged(rt),
+        catalogChanged: device => { if (current(rt)) rt.events.catalogChanged?.(device); },
+        peerRestart: event => { if (current(rt)) notifyProviderSharePeerRestart(event); },
+      }, { userDataDir: options.userDataDir });
+    },
+
+    noteProviderShareAccessFailure(refusedShareId?: string): void {
+      if (refusedShareId) {
+        const previous = accessEpochs.get(refusedShareId);
+        accessEpochs.set(refusedShareId, { fingerprint: previous?.fingerprint ?? null, epoch: ++accessSequence });
+        const share = findReceivedShare(refusedShareId);
+        if (share) invalidateShareMetadataTarget(share, true);
+        for (const listener of receivedListeners) {
+          try { listener(true); } catch (error) { log.warn('received share denial listener failed', { error: String(error) }); }
+        }
+      }
+      const now = Date.now();
+      if (!runtime || now - lastAccessFailureRefreshAt < ACCESS_FAILURE_REFRESH_MS) return;
+      lastAccessFailureRefreshAt = now;
+      void refreshReceivedShares('access-failure');
+    },
+
+    getReceivedShares(options?: { retainUnavailable: true }): readonly ProviderShareReceived[] {
+      const rt = runtime;
+      if (!rt || !current(rt)) return [];
+      const received = allReceived(rt);
+      if (options?.retainUnavailable) return received;
+      const unavailable = unavailableShareIds(rt);
+      return received.filter(share => !unavailable.has(share.shareId));
+    },
+
+    isReceivedSharesReady(): boolean {
+      const rt = runtime;
+      return !!rt && current(rt) && rt.fetchedAt > 0 && cross.isReceivedReady();
+    },
+
+    providerShareDirectoryRegion(share: ProviderShareReceived): Region {
+      const rt = runtime;
+      if (rt && current(rt) && rt.received.some(item => item.shareId === share.shareId)) {
+        return ports.authRealm();
+      }
+      return share.owner.region;
+    },
+
+    getReceivedSharesSnapshot(recovery?: ProviderShareFavoriteRecovery): ProviderShareReceivedSnapshot {
+      const rt = runtime;
+      const valid = !!rt && current(rt);
+      const ownerStamp = ports.ownerPushStamp();
+      let departure = valid ? pendingDepartures.get(rt.departureScope) : undefined;
+      if (valid && recovery && recovery.ownerStamp.dataOwnerId === ownerStamp.dataOwnerId &&
+          recovery.ownerStamp.ownerGeneration === ownerStamp.ownerGeneration) {
+        if (departure && recovery.cleanedLeftMemberRevision === departure.revision) {
+          pendingDepartures.delete(rt.departureScope);
+          departure = undefined;
+        }
+        cross.ensureReceivedForFavorites(recovery.regions);
+      }
+      const loadedRegions = valid ? confirmedRegions(rt) : [];
+      const unavailableSet = valid ? unavailableShareIds(rt) : new Set<string>();
+      const localBudget = valid ? localRegionBudget(rt, unavailableSet) : {};
+      const regionBudget = valid ? { ...localBudget, ...cross.confirmedRegionBudgets() } : {};
+      const shareBudgetRegions: Record<string, Region> = {};
+      if (valid) {
+        const activeRegion = ports.authRealm();
+        for (const share of rt.received) {
+          if (share.owner.region !== activeRegion) shareBudgetRegions[share.shareId] = activeRegion;
+        }
+      }
+      const received = valid ? allReceived(rt) : [];
+      const unavailable = [...unavailableSet];
+      return {
+        ownerStamp,
+        receivedChangeSequence,
+        confirmedRegions: loadedRegions,
+        received,
+        ...(departure ? { leftMemberIds: [...departure.ids], leftMemberRevision: departure.revision } : {}),
+        ...(unavailable.length ? { unavailableShareIds: unavailable } : {}),
+        active: valid,
+        ...(Object.keys(regionBudget).length > 0 ? { regionBudget } : {}),
+        ...(Object.keys(shareBudgetRegions).length > 0 ? { shareBudgetRegions } : {}),
+      };
+    },
+  };
+}
+
+export type ProviderShareGuestCore = ReturnType<typeof createProviderShareGuestCore>;

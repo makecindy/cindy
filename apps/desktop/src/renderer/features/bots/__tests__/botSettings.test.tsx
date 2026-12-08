@@ -1213,6 +1213,28 @@ describe('same-Bot capability updates while editing settings', () => {
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
   });
 
+  it('keeps learned skills visible when the MCP catalog fails and retries the catalog', async () => {
+    mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
+    vi.mocked(window.electronAPI.localDb.bots.listSkills).mockResolvedValue([
+      { slug: 'learned-review', name: 'Learned review', description: '', updatedAt: '2026-12-08T00:00:00Z', enabled: true },
+    ]);
+    mocks.listCustomMcpServers.mockRejectedValueOnce(new Error('Invalid MCP catalog context'))
+      .mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    renderSettings({ capabilities: capabilities({ projectMode: true }) });
+    await openCapabilities();
+
+    expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Learned review' }).getAttribute('aria-checked')).toBe('true');
+    expect(mocks.listAgentSkills).not.toHaveBeenCalled();
+    expect(mocks.listToolsets).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.retry' })); });
+    expect(mocks.listCustomMcpServers).toHaveBeenCalledTimes(2);
+    expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.anything());
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Learned review' })).toBeTruthy();
+  });
+
   it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
     mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
     mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });

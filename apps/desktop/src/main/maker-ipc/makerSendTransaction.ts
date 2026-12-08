@@ -1,4 +1,6 @@
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
+import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -9,6 +11,8 @@ import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent } from '@cindy/maker-core';
 import {
+  AcpConnectionClosedError,
+  AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -49,6 +53,7 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
+  HOST_STARTUP_ERROR_REASON,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
@@ -59,8 +64,9 @@ import type { SharedReconnectSendEvidence } from '../remote-agent/controller/pro
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
+  attachHandoffToUserMessage,
   extractPlainText,
-  prependHandoffToUserMessage,
+  isPureControlSlashCommand,
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
@@ -95,7 +101,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
+import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -156,6 +162,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -620,6 +627,16 @@ export function containsManagedAttachment(value: unknown): boolean {
   );
 }
 
+function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
+  if (!(error instanceof AgentStartupStoppedError) && !(error instanceof AgentStartupCleanupPendingError)) return;
+  const cause = error.cause;
+  if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'byok-model-relay-revoked') {
+    const outcome = createHostSendFailure(code, cause.message);
+    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+    return toCompatibleMakerSendResult(outcome);
+  }
+}
+
 function stoppedSubscriptionAdmission(error: unknown) {
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
@@ -848,6 +865,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return { kind: 'session', session };
     } catch (startupError) {
+      const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
+      if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
@@ -972,6 +991,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return { kind: 'session', session: lazySess };
     } catch (startupError) {
       assertStartupCurrent?.();
+      const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
+      if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
@@ -1367,6 +1388,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
+      if (projectQueuedMessage) {
+        const projected = projectQueuedMessage({
+          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
+        });
+        outgoingMessage = projected.message;
+        outgoingSendOpts = {
+          ...requestedSendOpts,
+          ...(requestedSendOpts.persistUserMessage ? { persistUserMessage: {
+            ...requestedSendOpts.persistUserMessage, agentFacingWireContent: projected.agentFacingWireContent,
+          } } : {}),
+        };
+      }
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
@@ -1436,15 +1471,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
-      const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
         ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
         : fullPendingHandoff;
-      const withHandoff = pendingHandoff
-        ? prependHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff)
-        : withRecoveryNote;
+      const attachedHandoff = pendingHandoff
+        ? attachHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff, sess.agentKind)
+        : { wire: withRecoveryNote as HandoffWireMessage, attached: false };
+      const withHandoff = attachedHandoff.wire;
       const soForReconcile = (outgoingSendOpts ?? {}) as MakerSendOptions;
       const reconcilePersistContent = soForReconcile.persistUserMessage?.content;
       const reconcilePersistText =
@@ -1562,7 +1598,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         'cindy-make': cindyMakeNote,
       };
       const wireNotePlan = allowsEnvironmentNotes
-        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null }) ?? null)
+        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
       const withMobileNote = plannedNotes['client-environment']
@@ -1887,7 +1923,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onVendorTurnReserved),
+          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }
@@ -2087,7 +2123,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             });
           }
         }
-        if (fullPendingHandoff && sendResult.accepted) {
+        if (attachedHandoff.attached && sendResult.accepted) {
           deps.consumePendingHandoff?.(sessionId);
         }
         if (sendResult.accepted) wireNotePlan?.commit();

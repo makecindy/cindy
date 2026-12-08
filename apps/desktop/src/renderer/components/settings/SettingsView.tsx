@@ -414,7 +414,7 @@ function SettingsViewContent() {
       role="main"
       aria-label={t('settings.title')}
     >
-      <div className="flex h-full min-h-0 w-full justify-start pb-5">
+      <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
         <SettingsSidebar title={t('settings.title')} width={menuWidth} onBack={exitSettings}>
           <SettingsSidebarNav
             requestedQuery={searchParams.get('query') ?? ''}

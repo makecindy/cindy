@@ -41,3 +41,4 @@
 "taskFailed" = "任務未成功";
 "taskTitle" = "背景任務";
 "sendFailed" = "未傳送";
+"requiresNewerIOS" = "需要 iOS 26.4 或更新版本";

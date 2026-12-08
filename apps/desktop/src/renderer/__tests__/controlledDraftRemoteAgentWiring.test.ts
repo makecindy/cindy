@@ -18,12 +18,37 @@ describe('草稿页:建到被控电脑的任务也能选第三台电脑', () => 
     expect(block).toContain('controlledComputerSupportsRemoteAgent(deviceLinkHostProviders)');
     expect(block).toContain('(draft.agentDeviceId != null && deviceLinkHostProviders.length === 0)');
     expect(draftRouteSource).toContain(
-      'const { providers: deviceLinkHostProviders } = useDeviceProviders(effectiveDeviceLinkDeviceId);',
+      'const { providers: deviceLinkHostProviders, loading: deviceLinkHostProvidersLoading } = useDeviceProviders(effectiveDeviceLinkDeviceId);',
     );
     const agentStart = draftRouteSource.indexOf('const effectiveAgentDeviceId =');
     const agentBlock = draftRouteSource.slice(agentStart, draftRouteSource.indexOf(';\n', agentStart));
     expect(agentBlock).toContain('!effectiveRemoteHostId');
     expect(agentBlock).toContain('(!effectiveDeviceLinkDeviceId || deviceLinkRemoteAgentSupported)');
+  });
+
+  it('被控电脑默认模型在另一台电脑上时草稿跟随过去;共享任务访客不跟随', () => {
+    const start = draftRouteSource.indexOf('useControlledLeadAgentMirror({');
+    expect(start).toBeGreaterThan(0);
+    const call = draftRouteSource.slice(start, draftRouteSource.indexOf('});', start));
+    expect(call).toContain('enabled: isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId),');
+    expect(call).toContain('remoteDraft: remoteDraftState.value,');
+    expect(call).toContain('manualTakeover: controlledLeadAgentManualTakeover,');
+    expect(call).toContain('onLeadChange: applyControlledLeadAgent,');
+    expect(draftRouteSource).toContain('const controlledLeadAgentPending = controlledLeadAgent.pending;');
+    expect(draftRouteSource).toContain('controlledLeadAgentPending,\n    controlledPluginEnginePending,');
+    expect(remoteDraftHooksSource).toContain('if (controlledLeadAgentPending) return;');
+    const defaultsMemo = draftRouteSource.indexOf('const deviceDraftDefaults = useMemo<RemoteDraftDefaults | null>(');
+    expect(defaultsMemo).toBeGreaterThan(0);
+    const controlledDefaultPos = draftRouteSource.indexOf(
+      'controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value)',
+      defaultsMemo,
+    );
+    const recallPos = draftRouteSource.indexOf(
+      'recallAgentDeviceSelection(effectiveAgentDeviceId, capabilityAgentKind)',
+      defaultsMemo,
+    );
+    expect(controlledDefaultPos).toBeGreaterThan(defaultsMemo);
+    expect(recallPos).toBeGreaterThan(controlledDefaultPos);
   });
 
   it('候选电脑去掉被控电脑本身,并入同账号可用分享;不支持时不传', () => {
@@ -44,16 +69,19 @@ describe('草稿页:建到被控电脑的任务也能选第三台电脑', () => 
     );
   });
 
-  it('不把另一台电脑的模型写进被控电脑的新建草稿记忆,也不跟被控电脑的档位推送', () => {
+  it('另一台电脑的模型也写回被控电脑的新建草稿，且只在被控电脑支持时写；选回被控电脑自己的模型时不带那台电脑', () => {
     const push = draftRouteSource.indexOf('const pushActiveDraftPref = useCallback(');
     expect(push).toBeGreaterThan(0);
-    const guard = draftRouteSource.indexOf(
-      'if (effectiveAgentDeviceId && !options?.taskComputerSelection) return;',
-      push,
-    );
+    const guard = draftRouteSource.indexOf('if (agentDevice && !taskComputerAcceptsAgentDevicePref) return;', push);
     const invoke = draftRouteSource.indexOf("'maker:apply-new-maker-draft-pref'", push);
     expect(guard).toBeGreaterThan(push);
     expect(invoke).toBeGreaterThan(guard);
+    const body = draftRouteSource.slice(push, draftRouteSource.indexOf('.catch(() => {});', invoke));
+    expect(body).toContain('options?.taskComputerSelection ? null');
+    expect(body).toContain('agentDeviceId: agentDevice.deviceId');
+    expect(draftRouteSource).toContain(
+      'taskComputerCapabilities.capabilities?.supportsNewMakerAgentDevicePref === true;',
+    );
     expect(remoteDraftHooksSource).toContain('if (capabilities && !effectiveAgentDeviceId) {');
   });
 

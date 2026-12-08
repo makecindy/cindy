@@ -862,7 +862,7 @@ describe('Desktop owner input task actions', () => {
           expect(h.confirm).not.toHaveBeenCalled();
           hostFacts.getDb.mockReturnValue(db);
           h.activeInput.key = 'new-owner-request';
-          sendToWorker.mockResolvedValue({ ok: true, agentKind: 'codex', wakeKind: 'queued',
+          sendToWorker.mockResolvedValue({ ok: true, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'codex', wakeKind: 'queued',
             targetTitle: null, targetLastUserSendAt: null });
           const recovered = await client.callTool({ name: 'send_to_worker', arguments: { target_session_id: 'worker', message: 'hello' } });
           expect(recovered.isError).not.toBe(true);
