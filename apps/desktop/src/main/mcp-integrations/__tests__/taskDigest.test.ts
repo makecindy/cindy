@@ -107,8 +107,6 @@ describe('task digest assembly', () => {
     expect(await setup({ 'local-1': noFact as WatchedSession }).read({ sessionId: 'local-1' })).not.toHaveProperty('digest.tool_in_flight');
   });
 
-  // 依据:#13394。上一轮的失败是历史信息:任务重新跑起来、当前这一轮在跑时,摘要的 phase 必须是
-  // running,否则伙伴会把仍在执行的任务当成已停止(还会顺手建议换模型)。
   it('reports a running turn instead of a stale terminal error while the turn is active', async () => {
     const { read, deps } = setup({}, {
       local: { phase: 'error', currentTurnActive: true, startedAtMs: NOW - 3 * 60_000, lastActivityAtMs: NOW - 60_000, route },

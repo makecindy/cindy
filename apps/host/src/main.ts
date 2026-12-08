@@ -4823,7 +4823,6 @@ function startDeviceLink(): void {
     void hostWorktreeProvisioning.reconcileForCurrentOwner().catch(error =>
       hostLog.warn('worktree provisioning reconcile failed', { error }));
   }
-  // 会话活动阅读器的「这一轮真的在跑」：与 maker:list-active 同一来源，不依赖 worktree 服务是否装配。
   setSessionActivityTurnRunningLookup(inputQueue.isTurnRunning);
   if (!inputQueue.profileHoldReason()) {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
