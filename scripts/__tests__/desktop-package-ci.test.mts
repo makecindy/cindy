@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { packagedDesktopLayout, parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import {
-  archiveDesktopPackage, expectedPayloads, sha256, verifyDesktopPackage,
+  artifactRelDir, assertCiArtifactEnvironment, fillArtifactDir, packagedDesktopLayout, parsePackageArgs, resetArtifactDir,
+} from '../../apps/desktop/scripts/ci/package-lib.mjs';
+import {
+  archiveDesktopPackage, DESKTOP_PACKAGE_INDEX, desktopPackageName, expectedPayloads, sha256, verifyDesktopPackage,
 } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 
 const commit = 'a'.repeat(40);
@@ -51,6 +53,19 @@ async function fixture(platform: string, change: Change = {}): Promise<Fixture> 
   };
 }
 
+const run = (cmd: string, args: string[], cwd: string) => assert.equal(spawnSync(cmd, args, { cwd }).status, 0, `${cmd} ${args.join(' ')}`);
+
+async function rewriteIndex(f: Fixture, edit: (index: any) => unknown) {
+  const file = path.join(f.output, DESKTOP_PACKAGE_INDEX);
+  const index = JSON.parse(await readFile(file, 'utf8'));
+  await edit(index);
+  await writeFile(file, JSON.stringify(index));
+  const listed = [[index.archive.sha256, index.archive.file], [index.buildInfo.sha256, index.buildInfo.file],
+    ...index.payloads.map((p: any) => [p.sha256, p.name])];
+  await writeFile(path.join(f.output, 'SHA256SUMS'), listed.map(([digest, name]) => `${digest}  ${name}\n`).join(''));
+  return index;
+}
+
 async function withFixture(platform: string, change: Change, body: (f: Fixture) => Promise<void>) {
   const f = await fixture(platform, change);
   try {
@@ -80,7 +95,11 @@ test('archiving refuses build-info or layouts that are not this unsigned CI buil
   const cases: [string, Change, RegExp][] = [
     ['linux', { info: info => { info.commitSha = 'b'.repeat(40); } }, /build-info commit/],
     ['linux', { info: info => { delete info.purpose; } }, /--ci-artifact build/],
-    ['win32', { info: info => { info.files = info.files.filter((file: any) => file.role !== 'hotfix'); } }, /build-info payloads/],
+    ['win32', { info: info => { info.files = info.files.filter((file: any) => file.role !== 'hotfix'); } }, /Payload count/],
+    ['linux', { info: info => { info.files.push({ ...info.files[0] }); } }, /Payload count/],
+    ['linux', { info: info => { info.files[0].name = 'cindy-1.2.3-x86_64.deb'; } }, /Payload installer/],
+    ['win32', { executableMode: null, info: info => { info.files = info.files.map((file: any) => ({ ...file, role: 'installer' })); } },
+      /Payload roles must be unique/],
     ['darwin', { info: info => { info.signing = { mode: 'developer-id+notarized' }; } }, /unsigned functional mode/],
     ['linux', { info: info => { info.files[0].sha256 = '0'.repeat(64); } }, /Payload digest: cindy-1\.2\.3-amd64\.deb/],
     ['darwin', { executableMode: null }, /ENOENT.*Cindy\.app[\\/]Contents[\\/]MacOS[\\/]Cindy/],
@@ -95,6 +114,17 @@ test('verification rejects tampered, mislabelled or non-runnable Desktop package
     ['linux', {}, f => appendFile(path.join(f.output, 'cindy-1.2.3-amd64.deb'), 'x'), /Digest: cindy-1\.2\.3-amd64\.deb/],
     ['win32', {}, f => appendFile(path.join(f.output, 'SHA256SUMS'), 'extra\n'), /SHA256SUMS does not match/],
     ['darwin', { sourceCommit: 'c'.repeat(40) }, async () => undefined, /cindy-source\.json commit/],
+    ['win32', {}, f => rewriteIndex(f, index => { index.payloads = index.payloads.map((p: any) => ({ ...p, role: 'hotfix' })); }),
+      /Payload roles must be unique/],
+    ['linux', {}, async f => {
+      const index = await rewriteIndex(f, () => undefined);
+      const extracted = path.join(f.work, 'extra root');
+      await mkdir(extracted);
+      run('tar', ['-xzf', path.join(f.output, index.archive.file)], extracted);
+      await writeFile(path.join(extracted, 'second-root.txt'), 'extra');
+      run('tar', ['-czf', path.join(f.output, index.archive.file), index.entry.root, 'second-root.txt'], extracted);
+      await rewriteIndex(f, async next => { next.archive.sha256 = await sha256(path.join(f.output, next.archive.file)); });
+    }, /Archive must contain only cindy-desktop-1\.2\.3-linux-x64-global\//],
   ];
   if (process.platform !== 'win32') tamper.push(['linux', { executableMode: 0o644 }, async () => undefined, /lost its execute bit/]);
   for (const [platform, change, mutate, expected] of tamper) {
@@ -117,8 +147,63 @@ test('CI artifact packaging requires an explicit release identity and the unsign
   const without = (flag: string, values = 0) => ci.filter((_, i) => i < ci.indexOf(flag) || i > ci.indexOf(flag) + values);
   const swap = (flag: string, value: string) => ci.map((arg, i) => (ci[i - 1] === flag ? value : arg));
   for (const argv of [without('--no-sign'), without('--skip-smoke'), without('--arch', 1), swap('--version', '0.0.0'),
+    swap('--version', '00.0.0'), swap('--version', '01.2.3'), swap('--version', '1.02.3'),
     swap('--version', 'patch'), swap('--region', 'dev'), swap('--vendors', 'latest')]) {
     assert.throws(() => parsePackageArgs(argv, host), /--ci-artifact 需要/, argv.join(' '));
+  }
+  assert.equal(parsePackageArgs(swap('--version', '0.0.1'), host).versionSpec, '0.0.1');
+  for (const zero of ['0.0.0', '00.0.0', '0.00.0']) {
+    assert.throws(() => desktopPackageName({ version: zero, platform: 'linux', arch: 'x64', region: 'global' }), /explicit nonzero version/);
+  }
+});
+
+test('CI packaging stages into its own directory and leaves release artifacts in place when it succeeds or fails', async () => {
+  const release = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop release '));
+  try {
+    const identity = { region: 'global', version, versionless: false, platformKey: 'linux-x64' };
+    assert.equal(artifactRelDir(identity), 'artifacts/global/1.2.3/linux-x64');
+    const formal = path.join(release, ...artifactRelDir(identity).split('/'), 'cindy-1.2.3-amd64.deb');
+    await mkdir(path.dirname(formal), { recursive: true });
+    await writeFile(formal, 'release payload');
+    for (const fails of [false, true]) {
+      const staging = resetArtifactDir(release, { ...identity, ciArtifact: true });
+      assert.equal(staging, path.join(release, 'ci-artifacts', 'global', '1.2.3', 'linux-x64'));
+      const finish = fillArtifactDir(staging, async () => {
+        await writeFile(path.join(staging, 'cindy-1.2.3-amd64.deb'), 'functional payload');
+        if (fails) throw new Error('forge failed');
+        return 'finished';
+      });
+      if (fails) await assert.rejects(finish, /forge failed/);
+      else assert.equal(await finish, 'finished');
+      assert.equal(await readFile(formal, 'utf8'), 'release payload');
+      assert.equal(await readFile(path.join(staging, 'cindy-1.2.3-amd64.deb'), 'utf8').catch(() => null), fails ? null : 'functional payload');
+    }
+  } finally {
+    await rm(release, { recursive: true, force: true });
+  }
+});
+
+test('CI packaging refuses to start outside Actions or with env files Vite would read', async () => {
+  const desktop = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop env '));
+  try {
+    await writeFile(path.join(desktop, '.env.example'), 'SENTINEL=template');
+    assert.doesNotThrow(() => assertCiArtifactEnvironment({ GITHUB_ACTIONS: 'true' }, desktop));
+    assert.throws(() => assertCiArtifactEnvironment({}, desktop), /只能在 GitHub Actions 中使用/);
+    for (const name of ['.env', '.env.production.local']) {
+      await writeFile(path.join(desktop, name), 'SENTINEL=1');
+      assert.throws(() => assertCiArtifactEnvironment({ GITHUB_ACTIONS: 'true' }, desktop), new RegExp(`拒绝构建.*\\${name}`));
+      await rm(path.join(desktop, name));
+    }
+  } finally {
+    await rm(desktop, { recursive: true, force: true });
+  }
+});
+
+test('packaged app names are any single safe path component', () => {
+  assert.equal(packagedDesktopLayout('darwin', 'Cindy Preview').executable, 'Cindy Preview.app/Contents/MacOS/Cindy Preview');
+  assert.equal(packagedDesktopLayout('win32', 'Cindy-Dev').executable, 'Cindy-Dev.exe');
+  for (const name of ['', '.', '..', 'a/b', 'a\\b', 'a\u0007b']) {
+    assert.throws(() => packagedDesktopLayout('linux', name), /非法 app 名/, JSON.stringify(name));
   }
 });
 
@@ -126,9 +211,11 @@ test('packaged smoke resolves the same executable entry and fails before launchi
   const empty = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop smoke '));
   try {
     const smoke = fileURLToPath(new URL('../../apps/desktop/scripts/smoke-packaged.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [smoke, '--platform=darwin', '--arch=arm64', `--out-dir=${empty}`, '--app-name=Cindy'], { encoding: 'utf8' });
-    assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes(`packaged Desktop executable not found: ${path.join(empty, 'Cindy.app', 'Contents', 'MacOS', 'Cindy')}`), result.stderr);
+    for (const name of ['Cindy', 'Cindy Preview']) {
+      const result = spawnSync(process.execPath, [smoke, '--platform=darwin', '--arch=arm64', `--out-dir=${empty}`, `--app-name=${name}`], { encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.ok(result.stderr.includes(`packaged Desktop executable not found: ${path.join(empty, `${name}.app`, 'Contents', 'MacOS', name)}`), result.stderr);
+    }
   } finally {
     await rm(empty, { recursive: true, force: true });
   }

@@ -35,7 +35,9 @@ import {
 import {
   parsePackageArgs,
   resolvePackageVersion,
-  artifactRelDir,
+  resetArtifactDir,
+  fillArtifactDir,
+  assertCiArtifactEnvironment,
   artifactBaseName,
   buildBuildInfo,
   packagedDesktopLayout,
@@ -368,7 +370,7 @@ async function main() {
   }
   const { platform, archs, region, versionSpec, skipSmoke, allowUnsigned, noSign, ciArtifact } = args;
   if (ciArtifact) {
-    if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('--ci-artifact 只能在 GitHub Actions 中使用');
+    assertCiArtifactEnvironment(process.env, DESKTOP_ROOT);
   } else {
     loadDotenv(undefined, { refreshReleaseConfig: false });
   }
@@ -472,11 +474,7 @@ async function main() {
   for (const arch of archs) {
     const platformKey = `${platform}-${arch}`;
 
-    const artifactDir = path.join(
-      RELEASE_DIR,
-      ...artifactRelDir({ region, version, versionless, platformKey }).split('/'),
-    );
-    fs.rmSync(artifactDir, { recursive: true, force: true });
+    const artifactDir = resetArtifactDir(RELEASE_DIR, { region, version, versionless, platformKey, ciArtifact });
 
     cleanOutDir();
     runForgeMake({
@@ -516,11 +514,8 @@ async function main() {
       runSmokeTest(platform, arch, region);
     }
 
-    fs.mkdirSync(artifactDir, { recursive: true });
-
-    let files, signing, buildInfoPath;
-    try {
-      ({ files, signing } = await (buildStage ? finishDarwinBuildStage : finishers[platform])({
+    const { files, buildInfoPath } = await fillArtifactDir(artifactDir, async () => {
+      const { files, signing } = await (buildStage ? finishDarwinBuildStage : finishers[platform])({
         artifactDir,
         baseName,
         appName,
@@ -532,7 +527,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
-      }));
+      });
 
       const buildInfo = buildBuildInfo({
         version,
@@ -550,12 +545,10 @@ async function main() {
         vendors,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';
-      buildInfoPath = path.join(artifactDir, 'build-info.json');
+      const buildInfoPath = path.join(artifactDir, 'build-info.json');
       fs.writeFileSync(buildInfoPath, JSON.stringify(buildInfo, null, 2) + '\n');
-    } catch (err) {
-      fs.rmSync(artifactDir, { recursive: true, force: true });
-      throw err;
-    }
+      return { files, buildInfoPath };
+    });
 
     results.push({ platformKey, artifactDir, files, buildInfoPath });
   }

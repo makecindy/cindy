@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, realpathSync } from 'node:fs';
 import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  artifactBaseName, artifactRelDir, debianArch, isExplicitVersion, packagedDesktopLayout, VERSIONLESS_VERSION,
+  artifactBaseName, artifactRelDir, debianArch, isCiArtifactVersion, packagedDesktopLayout,
 } from './ci/package-lib.mjs';
 
 export const DESKTOP_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64'] as const;
@@ -47,14 +47,14 @@ export async function sha256(file: string) {
 }
 
 export function desktopPackageName({ version, platform, arch, region }: Omit<DesktopPackageBuild, 'commit'>) {
-  assert.ok(isExplicitVersion(version) && version !== VERSIONLESS_VERSION, `Desktop package needs an explicit nonzero version: ${version}`);
+  assert.ok(isCiArtifactVersion(version), `Desktop package needs an explicit nonzero version: ${version}`);
   assert.ok(REGIONS.includes(region), `Desktop package region must be cn or global: ${region}`);
   const target = `${platform}-${arch}`;
   assert.ok((DESKTOP_PACKAGE_TARGETS as readonly string[]).includes(target), `Unsupported Desktop package target: ${target}`);
   return `cindy-desktop-${version}-${target}-${region}`;
 }
 
-export function expectedPayloads({ platform, arch, version }: Pick<DesktopPackageBuild, 'platform' | 'arch' | 'version'>) {
+export function expectedPayloads({ platform, arch, version }: Pick<DesktopPackageBuild, 'platform' | 'arch' | 'version'>): Record<string, string> {
   const base = artifactBaseName({ version, versionless: false });
   if (platform === 'darwin') return { installer: `${base}-${arch}.zip` };
   if (platform === 'linux') return { installer: `${base}-${debianArch(arch)}.deb` };
@@ -73,13 +73,19 @@ export function checkCiBuildInfo(info: CiBuildInfo, build: DesktopPackageBuild) 
   assert.equal(info.platformKey, `${platform}-${arch}`, 'build-info platformKey');
   assert.equal(info.commitSha, commit, 'build-info commit');
   assert.deepEqual(info.signing, SIGNING[platform], 'build-info signing must be the unsigned functional mode');
-  const files = byRole(info.files ?? []);
-  assert.deepEqual(Object.fromEntries(files.map(f => [f.role, f.name])), expectedPayloads(build), 'build-info payloads');
-  for (const file of files) {
-    assert.match(file.sha256, /^[0-9a-f]{64}$/, `build-info sha256 of ${file.name}`);
-    assert.ok(Number.isSafeInteger(file.size) && file.size > 0, `build-info size of ${file.name}`);
+  return checkPayloads(info.files ?? [], build);
+}
+
+export function checkPayloads(payloads: Payload[], build: Pick<DesktopPackageBuild, 'platform' | 'arch' | 'version'>) {
+  const expected = expectedPayloads(build);
+  assert.equal(payloads.length, Object.keys(expected).length, 'Payload count');
+  assert.equal(new Set(payloads.map(p => p.role)).size, payloads.length, 'Payload roles must be unique');
+  for (const payload of payloads) {
+    assert.equal(payload.name, expected[payload.role], `Payload ${payload.role}`);
+    assert.match(payload.sha256, /^[0-9a-f]{64}$/, `Payload sha256 of ${payload.name}`);
+    assert.ok(Number.isSafeInteger(payload.size) && payload.size > 0, `Payload size of ${payload.name}`);
   }
-  return files;
+  return byRole(payloads);
 }
 
 function formatChecksums(index: DesktopPackageIndex) {
@@ -130,6 +136,7 @@ export async function verifyDesktopPackage(output: string, temporary: string, ex
   assert.equal(index.target, expected.target, 'Desktop package target');
   assert.equal(index.target, `${index.platform}-${index.arch}`, 'Desktop package target matches platform and arch');
   const name = desktopPackageName(index);
+  checkPayloads(index.payloads, index);
   assert.equal(await readFile(path.join(output, 'SHA256SUMS'), 'utf8'), formatChecksums(index), 'SHA256SUMS does not match the package index');
   for (const [file, digest] of [[index.archive.file, index.archive.sha256], [index.buildInfo.file, index.buildInfo.sha256],
     ...index.payloads.map(p => [p.name, p.sha256])]) {
@@ -166,7 +173,9 @@ async function buildDesktopPackage(output: string, spec: DesktopPackageBuild) {
   const { RELEASE_DIR, packagedAppName } = await import('./ci/lib.mjs');
   const target = `${spec.platform}-${spec.arch}`;
   const appName = packagedAppName(spec.region);
-  const artifactDir = within(RELEASE_DIR, artifactRelDir({ region: spec.region, version: spec.version, versionless: false, platformKey: target }));
+  const artifactDir = within(RELEASE_DIR, artifactRelDir({
+    region: spec.region, version: spec.version, versionless: false, platformKey: target, ciArtifact: true,
+  }));
   const index = await archiveDesktopPackage({
     ...spec, appName, output, buildInfoPath: path.join(artifactDir, 'build-info.json'),
     packagedDir: path.join(desktopRoot, 'out', `${appName}-${target}`),
@@ -178,7 +187,7 @@ async function buildDesktopPackage(output: string, spec: DesktopPackageBuild) {
   ].join('\n'));
 }
 
-if (import.meta.main) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const mode = process.argv[2];
   assert.ok(mode === 'build' || mode === 'verify', 'Expected build or verify');
   const target = `${process.platform}-${process.arch}`;

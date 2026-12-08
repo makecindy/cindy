@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const VERSIONLESS_VERSION = '0.0.0';
 
@@ -38,6 +40,11 @@ export function debianArch(nodeArch) {
 
 export function isExplicitVersion(value) {
   return /^\d+\.\d+\.\d+$/.test(value);
+}
+
+export function isCiArtifactVersion(value) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(value ?? '');
+  return Boolean(match) && match.slice(1).some((part) => Number(part) > 0);
 }
 
 /**
@@ -140,8 +147,7 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (out.noSign) throw new Error('--stage build 与 --no-sign 不能同时使用');
   }
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
-  if (out.ciArtifact && (!out.versionSpec || !isExplicitVersion(out.versionSpec) || out.versionSpec === VERSIONLESS_VERSION ||
-      out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {
+  if (out.ciArtifact && (!isCiArtifactVersion(out.versionSpec) || out.region === 'dev' || archFlag === null || !out.skipSmoke || !out.noSign || out.vendors !== 'pinned')) {
     throw new Error('--ci-artifact 需要显式非零版本、cn 或 global、显式 --arch、--skip-smoke、--no-sign 和 --vendors pinned');
   }
   return out;
@@ -187,9 +193,35 @@ export async function resolvePackageVersion(versionSpec, fetchBaseline) {
   return { version: bumpVersion(baseline, versionSpec), versionless: false };
 }
 
-export function artifactRelDir({ region, version, versionless, platformKey }) {
+export function artifactRelDir({ region, version, versionless, platformKey, ciArtifact = false }) {
   const versionSeg = versionless ? 'unversioned' : version;
-  return ['artifacts', region, versionSeg, platformKey].join('/');
+  return [ciArtifact ? 'ci-artifacts' : 'artifacts', region, versionSeg, platformKey].join('/');
+}
+
+export function resetArtifactDir(releaseDir, options) {
+  const artifactDir = path.join(releaseDir, ...artifactRelDir(options).split('/'));
+  fs.rmSync(artifactDir, { recursive: true, force: true });
+  return artifactDir;
+}
+
+export async function fillArtifactDir(artifactDir, finish) {
+  fs.mkdirSync(artifactDir, { recursive: true });
+  try {
+    return await finish();
+  } catch (err) {
+    fs.rmSync(artifactDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+export function assertCiArtifactEnvironment(env, desktopRoot) {
+  if (env.GITHUB_ACTIONS !== 'true') throw new Error('--ci-artifact 只能在 GitHub Actions 中使用');
+  const envFiles = fs.readdirSync(desktopRoot)
+    .filter((name) => (name === '.env' || name.startsWith('.env.')) && name !== '.env.example')
+    .sort();
+  if (envFiles.length) {
+    throw new Error(`--ci-artifact 拒绝构建:Vite 会读取 ${envFiles.join('、')},其中的变量会进入功能包`);
+  }
 }
 
 export function artifactBaseName({ version, versionless }) {
@@ -198,7 +230,9 @@ export function artifactBaseName({ version, versionless }) {
 
 export function packagedDesktopLayout(platform, appName) {
   if (!SUPPORTED_PLATFORMS.includes(platform)) throw new Error(`不支持的 platform: ${platform}`);
-  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(appName)) throw new Error(`非法 app 名: ${appName}`);
+  if (typeof appName !== 'string' || !appName || appName === '.' || appName === '..' || /[\\/\x00-\x1f\x7f]/.test(appName)) {
+    throw new Error(`非法 app 名: ${JSON.stringify(appName)}`);
+  }
   if (platform !== 'darwin') {
     return { app: '.', executable: platform === 'win32' ? `${appName}.exe` : appName, resources: 'resources' };
   }
