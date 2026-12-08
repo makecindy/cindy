@@ -910,10 +910,6 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
       fs.rmSync(inputBuild, { recursive: true, force: true });
     }
     fs.chmodSync(dest, 0o755);
-    // The owner's Touch ID control only gets the sensor inside an .app bundle. The bundle
-    // sits directly under Contents/ so the helper's own caller check (which walks five
-    // levels up to find the enclosing app) still lands on Cindy.app; its executable is a
-    // byte-identical copy of the sealed helper (2026-11-24 real-device test).
     const ownerPromptBundle = path.join(destDir, '..', '..', '..', 'CindyOwnerPrompt.app');
     const ownerPromptMacOS = path.join(ownerPromptBundle, 'Contents', 'MacOS');
     fs.mkdirSync(ownerPromptMacOS, { recursive: true });

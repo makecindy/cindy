@@ -1,7 +1,5 @@
-/** Which biometry this Mac offers, as Apple names it (`LAContext.biometryType`). */
 export type DesktopBiometry = 'touchid' | 'faceid' | 'opticid' | 'none';
 
-/** Apple's user-facing names; the system prompt uses the same words. */
 export function biometryLabel(type: DesktopBiometry): string {
   switch (type) {
     case 'faceid':
@@ -9,7 +7,6 @@ export function biometryLabel(type: DesktopBiometry): string {
     case 'opticid':
       return 'Optic ID';
     default:
-      // No biometry never shows the prompt, and an unreadable answer keeps today's copy.
       return 'Touch ID';
   }
 }

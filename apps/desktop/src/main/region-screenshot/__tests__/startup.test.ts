@@ -144,8 +144,6 @@ describe('screenshot startup cleanup', () => {
     expect(mocks.start).toHaveBeenCalledWith(false);
     expect(mocks.dispose).toHaveBeenCalledTimes(1);
   });
-  // Codex P1: the cover's close hook only runs on the rise, so a selection started after
-  // it would still draw the frozen desktop one level above the mask.
   it('refuses a new selection while a privacy cover is up', async () => {
     setRegionScreenshotPrivacyGuard(() => true);
     try {
@@ -157,14 +155,11 @@ describe('screenshot startup cleanup', () => {
     } finally {
       setRegionScreenshotPrivacyGuard(() => false);
     }
-    // The guard is read per start: once the cover is gone the shortcut works again.
     mocks.shortcut!();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.start).toHaveBeenCalledTimes(1);
   });
 
-  // Codex P1: the privacy cover rises while frames are still arriving. The late start must
-  // not draw its frozen overlay above the masks once the capture resolves.
   it('drops a capture that was invalidated while it waited for frames', async () => {
     let resolveCapture!: (value: unknown[]) => void;
     mocks.capture.mockReturnValueOnce(

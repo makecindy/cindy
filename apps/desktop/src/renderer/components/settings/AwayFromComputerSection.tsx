@@ -22,7 +22,6 @@ export function AwayFromComputerSection() {
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
-  // Copy names the owner's biometry the way Apple does (Touch ID / Face ID / Optic ID).
   const biometry = biometryLabel(awayGuard.state?.biometry ?? 'none');
 
   const idle = awayGuard.preview === 'idle';

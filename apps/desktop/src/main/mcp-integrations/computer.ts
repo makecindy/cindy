@@ -242,11 +242,6 @@ const resolveDesktopOutboundProxy = ports.resolveOutboundProxy;
 
 
 const logger = createLogger('mcp/cindy_computer');
-/**
- * Something else on this desktop is still clearing its own overlay (the away cover's system
- * Touch ID panel). Computer Use screenshots the whole display, so it waits that out before
- * the first native read; the remote viewer's exclusion list does not cover this path.
- */
 let captureBarrier: (() => Promise<void>) | null = null;
 const DRIVER_COMMAND = 'cua-driver';
 const STATUS_TIMEOUT_MS = 3_000;
@@ -584,17 +579,12 @@ const cuaDriverSessionGenerations = new Map<string, number>();
 const cuaDriverSessionNames = new Map<string, string>();
 let cuaDriverNamedRunSequence = 0;
 const cuaMcpSessionCloseVersions = new Map<string, number>();
-// The away cover keeps its Touch ID prompt off while the Agent drives this desktop:
-// Computer Use screenshots cover the whole display and desktop clicks are global.
 const computerUseListeners = new Set<() => void>();
 function onComputerUseSessionsChange(listener: () => void): () => void {
   computerUseListeners.add(listener);
   return () => void computerUseListeners.delete(listener);
 }
 function openComputerUseSessions(): number {
-  // Teardown counts as use: a session being cleaned up keeps native input alive until its
-  // client has closed (see the teardown invariant in cleanupComputerDriverSessionEntry),
-  // and a late capture or global click must still not meet a freshly armed system sheet.
   return cuaMcpSessions.size + cuaMcpSessionCleanups.size;
 }
 function notifyComputerUseSessions(): void {
@@ -4078,9 +4068,6 @@ async function callComputerDriverToolImpl(
   let entry: CuaMcpSessionEntry;
   try {
     entry = await getCuaMcpSession(sessionId, signal);
-    // The session is registered and announced now, so whatever overlay was holding this
-    // display has already been told to go (the away cover's Touch ID panel): wait for that
-    // helper to close before the first native read, and re-check ownership afterwards.
     if (captureBarrier) {
       await captureBarrier();
       assertActive();
@@ -4178,9 +4165,6 @@ async function callComputerDriverToolImpl(
         let freshEntry: CuaMcpSessionEntry;
         try {
           freshEntry = await getCuaMcpSession(sessionId, signal);
-          // The failed generation closed with a zero-session notification, so the away cover can
-          // be re-arming its panel right now: wait it out again before this generation's first
-          // native I/O, exactly like the first dispatch above.
           if (captureBarrier) await captureBarrier();
         } catch (freshErr) {
           cleanupManagedWindowScreenshot();
@@ -4279,13 +4263,9 @@ function cleanupComputerDriverSessionInternal(
     .finally(() => {
       if (cuaMcpSessionCleanups.get(sessionId) === cleanup) {
         cuaMcpSessionCleanups.delete(sessionId);
-        // Only now is the native side done with this desktop: let the cover re-arm.
         notifyComputerUseSessions();
       }
     });
-  // Register the teardown before publishing the change: a listener that reads
-  // `openComputerUseSessions() === 0` re-arms the Touch ID panel, and the native side is
-  // still driving this desktop until `cleanup` settles.
   cuaMcpSessionCleanups.set(sessionId, cleanup);
   notifyComputerUseSessions();
   return cleanup;

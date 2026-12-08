@@ -5614,18 +5614,9 @@ const registerIpcHandlers = () => {
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
       screenLocked: isDesktopScreenLocked,
-      // The Agent driving this desktop must not find a system prompt in its screenshots
-      // or under its desktop clicks (2026-11-18 user decision).
       computerInUse: () => openComputerUseSessions() > 0,
       onComputerInUseChange: onComputerUseSessionsChange,
-      // A remote viewer receives this same screen: the system sheet must not sit in its
-      // video or under its injected clicks (docs/product-rules/privacy-screen.md).
-      // A viewer that just disconnected may still have injected input landing: the native
-      // helper keeps ownership until it closes (inputHost waits up to 1.5 s for that).
       remoteInUse: () => remoteDesktop.hasActiveLease || remoteDesktop.leaseJustEnded(),
-      // The frozen selection overlay is one level above the masks: end it with the cover so
-      // a captured desktop is not left on screen while the owner is away. The in-session
-      // remote mask raises the same overlay, so it gets the same hook.
       closeTransientOverlays: closeActiveRegionScreenshot,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
@@ -10711,8 +10702,6 @@ app.on('ready', async () => {
   registerProviderGroupReshare();
   registerFilePeerIpc();
   registerLocalNetworkIpc();
-  // A remote viewer's privacy mask covers the whole screen; the frozen region-selection
-  // overlay would stay above it and be captured, so end it with the mask.
   setRemoteDesktopTransientOverlayCloser(closeActiveRegionScreenshot);
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,

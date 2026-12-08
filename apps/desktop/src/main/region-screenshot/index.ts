@@ -55,7 +55,6 @@ let initialized = false;
 let registeredAccelerator: string | null = null;
 let recording = false;
 let starting = false;
-/** 启动代次：遮罩升起时作废还在等帧的那一次启动，晚到的结果不能再画浮层。 */
 let startGeneration = 0;
 let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
@@ -108,18 +107,7 @@ export function initRegionScreenshot(): void {
   syncShortcut();
 }
 
-/**
- * End an in-progress selection without touching the shortcut or the window pool.
- *
- * The frozen screenshot overlay sits one level above the privacy-screen masks, so a
- * selection left open while the cover rises stays visible on top of it. The cover wins:
- * Main ends the selection instead of exposing a captured desktop
- * (docs/product-rules/privacy-screen.md).
- */
 export function closeActiveRegionScreenshot(): void {
-  // A capture that is still waiting for frames has no session yet (`active` is assigned
-  // only after the awaits), so invalidate that start too: its late frozen overlay would
-  // otherwise appear above the lowered masks.
   startGeneration++;
   active?.close();
 }
@@ -222,11 +210,6 @@ function registerIpc(): void {
 }
 
 let privacyCoverUp: () => boolean = () => false;
-/**
- * A privacy cover draws above everything; a fresh selection's frozen desktop would sit on
- * top of it. Main wires "is a cover up right now"; while it returns true no selection may
- * start. A cover rising under an in-flight start is handled by generation invalidation.
- */
 export function setRegionScreenshotPrivacyGuard(guard: () => boolean): void {
   privacyCoverUp = guard;
 }
@@ -239,7 +222,6 @@ function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
 }
 
 async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
-  // The privacy cover wins over a selection: its frozen overlay would draw above the masks.
   if (privacyCoverUp()) return;
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
@@ -287,8 +269,6 @@ async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarg
     ]);
     const { captures, backend, fallbackReason } = capture;
     helper = await helperReady;
-    // The cover may have risen while this start was waiting for frames: its overlays draw
-    // above the masks, so nothing may be shown from a superseded start.
     if (
       isAppSessionBoundaryPending() ||
       ownerScope !== activeOwnerScopeKey() ||

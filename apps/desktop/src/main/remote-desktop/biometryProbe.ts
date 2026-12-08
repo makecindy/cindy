@@ -8,15 +8,6 @@ function asWord(line: string): DesktopBiometry | undefined {
   return WORDS.includes(word) ? (word as DesktopBiometry) : undefined;
 }
 
-/**
- * Which biometry this Mac offers, from `--biometry`'s single word.
- *
- * A Personal source runtime can keep reusing a shipped helper from before this flag
- * existed. Such a helper matches no branch, falls through to its event-stream reader,
- * greets with `ready` and then waits on stdin — so a buffered `exec` would block for its
- * whole timeout on every settings load, and again on the next one. Read the first line
- * instead and stop the child as soon as it is not one of the words this probe knows.
- */
 export function probeBiometry(
   binary: string,
   runtime: {
@@ -38,8 +29,6 @@ export function probeBiometry(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // An unexpected greeting means a helper in a mode of its own: it holds nothing worth
-      // asking for, and SIGKILL cannot turn into a lock.
       child.kill('SIGKILL');
       resolve(value);
     };

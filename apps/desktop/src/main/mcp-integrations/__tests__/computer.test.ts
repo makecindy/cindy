@@ -1646,8 +1646,6 @@ describe('computer mcp integration', () => {
     const counts: number[] = [];
     const off = onComputerUseSessionsChange(() => counts.push(openComputerUseSessions()));
     const cleanup = cleanupComputerDriverSession('teardown-order');
-    // The away cover reads this in the change notification: the native side still drives the
-    // desktop until the teardown settles, so the count must not drop to zero on the delete.
     expect(counts).toEqual([1]);
     await cleanup;
     expect(counts).toEqual([1, 0]);

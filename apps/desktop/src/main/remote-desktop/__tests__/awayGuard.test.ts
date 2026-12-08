@@ -260,10 +260,6 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  // Codex P2 on #11076: 生物识别解除远程退出的遮罩后，persistent 还留在 true，
-  // 之后 Settings 的「试一次」会命中 `if (this.persistent) return true`，不设
-  // previewUntil，遮罩就一直不自动撤下。最小失败输入：覆盖 → 触摸验证 → 预览 →
-  // 等到 AWAY_GUARD_PREVIEW_MS。
   it('lets a later preview expire after a biometric return', async () => {
     const { state, guard } = setup();
     state.enabled = false;

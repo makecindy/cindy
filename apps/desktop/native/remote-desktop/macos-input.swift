@@ -1135,23 +1135,12 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-own
   RunLoop.main.run()
   exit(2)
 }
-// `--owner-prompt <reason>`: while the privacy screen itself keeps the display awake,
-// the owner's Touch ID check stays armed so a finger on the sensor uncovers the screen
-// instead of pressing a key, which locks (docs/product-rules/privacy-screen.md).
-// The system draws its own authentication panel: an app-drawn `LAAuthenticationView`
-// never receives the sensor's events from a background helper (2026-11-24 real-device
-// test: no `finger-on` at all, at any opacity), so the cover is uncovered only by the
-// request macOS itself puts on screen.
-// Main takes the prompt down with `stop` on stdin; a closed stdin means Main is gone.
-// Fixed words on stdout: `ready owner-prompt`, verified, denied, unavailable, locked, stopped.
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prompt" {
   guard inputCaller.code() != nil, ownedConsoleSession() != nil else { print("unavailable"); exit(2) }
   if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false {
     print("locked"); exit(0)
   }
   let context = LAContext()
-  // Biometrics only: physical keys stay consumed by the input guard, so a password
-  // fallback here could not be typed. No enrolled Touch ID means no prompt at all.
   context.localizedFallbackTitle = ""
   var problem: NSError?
   guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &problem) else {
@@ -1164,9 +1153,6 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prom
     answered = true
     print(success ? "verified" : "denied"); fflush(stdout); exit(0)
   }
-  // Versioned greeting: an older helper that predates this mode falls through to the
-  // generic input loop and would also print a bare `ready`, so Main must not read that as
-  // "the system sheet is up". Only this exact token arms the prompt.
   print("ready owner-prompt"); fflush(stdout)
   DispatchQueue.global().async {
     while let command = readLine() {
@@ -1182,19 +1168,6 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prom
   RunLoop.main.run()
   exit(0)
 }
-// `--owner-prompt-app <reason>`: the owner check, hosted in a window of our own, so macOS
-// never draws its authentication sheet (docs/product-rules/privacy-screen.md).
-//
-// `LAAuthenticationView` pauses the sensor through its own `isVisibleToUser` gate when the
-// view is hidden, unfocused or covered. That gate lives in this process, and the cover is
-// supposed to hide the control, so it is answered here: the control reports itself visible
-// while the privacy mask covers it. The system still runs the whole check — only the UI
-// lives here (2026-11-24 real-device test: covered control, armed for the whole run, no
-// `is being paused`, fingerprint verified).
-//
-// This mode only works from an .app bundle: a bare executable fails the same handshake.
-// Fixed words on stdout: `panel <id>`, `ready owner-prompt`, `verified`, `denied`,
-// `unavailable`, `locked`, `fallback` (Main retries with the system sheet), `stopped`.
 final class OwnerPromptPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
@@ -1209,7 +1182,6 @@ func makeOwnerControlVisible() {
   method_setImplementation(method, unsafeBitCast(alwaysVisible, to: IMP.self))
 }
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prompt-app" {
-  // The embedded control needs macOS 12; the packaged helper's deployment target is older.
   guard #available(macOS 12.0, *) else { print("unavailable"); exit(0) }
   guard inputCaller.code() != nil, ownedConsoleSession() != nil else { print("unavailable"); exit(2) }
   if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false {
@@ -1232,7 +1204,6 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prom
   panel.alphaValue = 1
   panel.level = .floating
   panel.hasShadow = false
-  // Never part of a capture: the owner sees the privacy cover, nothing else.
   panel.sharingType = .none
   panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
   let host = NSView(frame: NSRect(x: 0, y: 0, width: side, height: side))
@@ -1254,7 +1225,6 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prom
       answered = true
       let code = (error as NSError?)?.code
       let instant = DispatchTime.now().uptimeNanoseconds &- started.uptimeNanoseconds < 2_500_000_000
-      // This macOS will not accept an embedded control: let Main retry with its sheet.
       if !success, instant, code == LAError.notInteractive.rawValue || code == LAError.systemCancel.rawValue {
         print("fallback"); fflush(stdout); exit(0)
       }
@@ -1277,8 +1247,6 @@ if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--owner-prom
   NSApp.run()
   exit(0)
 }
-// `--biometry`: which biometry this Mac offers, so the copy names it the way Apple does
-// (Touch ID / Face ID / Optic ID; `LAContext.biometryType`). Fixed words only.
 if CommandLine.arguments == [CommandLine.arguments[0], "--biometry"] {
   guard inputCaller.code() != nil else { print("unavailable"); exit(2) }
   let context = LAContext()

@@ -694,10 +694,6 @@ export function adhocSignMacApp(appPath, helperEntitlementsPath, mainEntitlement
     exec(`find "${resourceToolsDir}" -type f | while IFS= read -r f; do if file "$f" | grep -qE "Mach-O"; then ${signBase} "$f"; fi; done`);
     exec(`find "${resourceToolsDir}" -depth -type d -name "*.app" -exec ${signBase} "{}" \\;`);
   }
-  // The owner's Touch ID control ships as its own bundle directly under Contents/ (so the
-  // helper's caller check still resolves the enclosing app). Sign the bundle, then keep a
-  // byte-identical copy of its executable at the resource path that check validates: signing
-  // the two separately changes the bytes, and the sealed-resource check is byte-exact.
   const ownerPromptBundle = path.join(appPath, 'Contents', 'CindyOwnerPrompt.app');
   if (fs.existsSync(ownerPromptBundle)) {
     exec(`${signBase} "${ownerPromptBundle}"`);

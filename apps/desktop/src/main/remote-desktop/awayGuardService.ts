@@ -49,24 +49,13 @@ const DEFAULT_AWAY_MS = 10 * 60_000;
 const DISPLAY_SLEEP_REFRESH_MS = 60_000;
 const LOCK_SCREEN_SETTLE_MS = 1500;
 
-/**
- * Panels that may still be on screen. The system prompt's panel can outlive its helper
- * (a killed helper leaves the request up for about ten seconds), and the exclusion list
- * only reaches the remote viewer's capture: Computer Use reads the same display through
- * its own MCP session, so it waits on this barrier before it touches the desktop.
- */
 const pendingOwnerPromptHelpers = new Set<Promise<void>>();
 
-/** Resolves once no Touch ID helper can still be drawing a panel on this display. */
 export function ownerPromptTeardownSettled(): Promise<void> {
   if (pendingOwnerPromptHelpers.size === 0) return Promise.resolve();
   return Promise.allSettled([...pendingOwnerPromptHelpers]).then(() => undefined);
 }
 
-/**
- * Copy names the owner's biometry the way Apple does (Touch ID / Face ID / Optic ID).
- * Read once per run; until then the wording stays on today's Touch ID.
- */
 let biometryName = 'Touch ID';
 let biometryAsked = false;
 const loadBiometryName = () => {
@@ -76,7 +65,6 @@ const loadBiometryName = () => {
     biometryName = biometryLabel(type);
   });
 };
-/** Main's i18n only fills `{{appName}}`, so the hardware name is filled here. */
 const withBiometry = (text: string) => text.replace('{{biometry}}', biometryName);
 
 export interface AwayGuardServiceDeps {
@@ -177,7 +165,6 @@ export async function coverDesktopLockFailure(): Promise<void> {
 
 export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   if (controller || hostPolicy) return;
-  // Name the owner's biometry the way Apple does, once, off the startup path.
   loadBiometryName();
   if (process.platform === 'linux') {
     hostPolicy = {
@@ -272,30 +259,16 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
 
   let heldUntilLocked = false;
   let verifying = false;
-  // While the cover itself keeps the display awake, the system's own Touch ID check stays
-  // armed: resting a finger on the sensor uncovers without locking (user decision
-  // 2026-11-17, docs/product-rules/privacy-screen.md). Keys and clicks still lock.
   let ownerPrompt: OwnerPrompt | null = null;
   let ownerPromptBusy = false;
-  // One answer per cover: a failed or cancelled check is not turned into a prompt loop.
   let ownerPromptAnswered = false;
   let ownerPromptGeneration = 0;
-  // A start still waiting for the helper's `ready`; the display can be released first.
   let ownerPromptStart: AbortController | null = null;
-  // Older helpers drew their own Touch ID panel and reported its window id; the sheet is
-  // the system's now (hidden under the cover), so no id arrives. The publishing path stays:
-  // modern ScreenCaptureKit only excludes ids it is handed, and a viewer that starts its
-  // lease between two ticks must not catch anything still on screen.
   let coverWindowIds: number[] = [];
-  // Panel window id per live helper process. A re-armed prompt can overlap a helper that is
-  // still closing (2 s kill fallback), so the ids are tracked per helper: publishing only the
-  // newest one would let an older visible panel into a viewer's frames.
   const ownerPromptPanelIds = new Map<Promise<void>, number>();
-  // Helper processes that have not closed yet; each can still be drawing its panel.
   const ownerPromptHelpers = pendingOwnerPromptHelpers;
   const publishExcludedWindows = () =>
     deps.excludedWindows([...coverWindowIds, ...ownerPromptPanelIds.values()]);
-  /** The last display request the controller made, so a session change can re-evaluate. */
   let displayRequested = false;
   const disarmOwnerPrompt = () => {
     ownerPromptGeneration++;
@@ -303,11 +276,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     const start = ownerPromptStart;
     ownerPrompt = null;
     ownerPromptStart = null;
-    // A start still in flight may yet put the system prompt on screen: cancel the helper
-    // now rather than waiting for its `ready`.
     start?.abort();
-    // A helper still starting or already closing keeps its own panel id published until its
-    // `close` (see the helper-tracking callback); a repeated tick changes nothing here.
     if (!prompt) return;
     void prompt.stop().catch(() => undefined);
   };
@@ -321,28 +290,16 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       verifying
     )
       return;
-    // Only while the cover itself guards physical input; never during its startup.
     if (controller?.inputShielded !== true || deps.screenLocked()) return;
     ownerPromptBusy = true;
     const generation = ++ownerPromptGeneration;
-    // The masks stay at the screen-saver level above everything. The bundled helper hosts
-    // the control itself, so no dialog is drawn at all; the system's own sheet stays the
-    // fallback for a macOS that refuses an embedded control.
     const start = new AbortController();
     ownerPromptStart = start;
-    // The helper this start spawned, by its `close`; its panel id is tracked against it.
     let closedHelper: Promise<void> | null = null;
-    // Each attempt gets its own ticket: a retry after `fallback` must be able to replace the
-    // state the first attempt left behind, and the first attempt's handlers must not clear
-    // the retry's.
     let spawnTicket = 0;
     const spawn = (embedded: boolean) => {
       let abandoned = false;
       const ticket = ++spawnTicket;
-      // A retry is a new in-flight start. The first attempt's `.then` already cleared both
-      // flags once its helper reached `ready`, so without this the caller can no longer
-      // cancel the sheet while it resolves its helper, and `ownerPromptTeardownSettled()`
-      // hands Computer Use an empty snapshot before the sheet is on screen.
       ownerPromptStart = start;
       ownerPromptBusy = true;
       const watch = embedded ? watchEmbeddedOwnerPrompt : watchOwnerPrompt;
@@ -350,12 +307,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         (answer) => {
           if (generation !== ownerPromptGeneration) return;
           if (answer === 'fallback') {
-            // This macOS will not accept an embedded control: let it draw its sheet, which
-            // the mask covers, instead of leaving touch-to-return silently broken.
             abandoned = true;
             ownerPrompt = null;
-            // The retry keeps the same abort controller: releasing the display must still
-            // cancel the sheet this cover just started.
             log.info('away guard embedded prompt unavailable, using the system sheet');
             spawn(false);
             return;
@@ -363,7 +316,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
           ownerPrompt = null;
           ownerPromptStart = null;
           ownerPromptGeneration++;
-          // One answer per cover: a failed or cancelled check must not become a prompt loop.
           ownerPromptAnswered = answer !== 'verified';
           if (answer !== 'verified') return;
           log.info('away guard owner verified');
@@ -373,8 +325,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         undefined,
         start.signal,
         (windowId) => {
-          // A late id from a helper this cover already let go of is not published: the
-          // prompt has been stopped and its replacement may reuse the number.
           if (generation !== ownerPromptGeneration) return;
           if (!closedHelper || windowId === null) return;
           if (ownerPromptPanelIds.get(closedHelper) === windowId) return;
@@ -386,7 +336,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
           ownerPromptHelpers.add(closed);
           void closed.then(() => {
             ownerPromptHelpers.delete(closed);
-            // Window numbers get reused once this helper is gone: stop excluding its panel.
             ownerPromptPanelIds.delete(closed);
             publishExcludedWindows();
           });
@@ -402,23 +351,18 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
             ownerPrompt = prompt;
             return;
           }
-          // The cover let go while the helper was coming up: stop it like any other teardown
-          // so its panel id survives until `close`.
           ownerPrompt = prompt;
           disarmOwnerPrompt();
         })
         .catch(() => {
           if (ticket === spawnTicket) ownerPromptStart = null;
           if (generation !== ownerPromptGeneration) return;
-          // The bundled helper could not even start: the system's own sheet still works.
           if (embedded) {
             abandoned = true;
             log.info('away guard embedded prompt failed to start, using the system sheet');
             spawn(false);
             return;
           }
-          // A cancelled start is not an answer: once the cover holds the display again it
-          // may arm a fresh prompt (unlike a helper that cannot start at all).
           ownerPromptAnswered = true;
         })
         .finally(() => {
@@ -429,14 +373,9 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const syncOwnerPrompt = (awake: boolean) => {
     displayRequested = awake;
-    // Computer Use reads the whole display and clicks desktop coordinates, so the system
-    // prompt is never in its way (2026-11-18 user decision). A remote viewer gets the same
-    // screen in its video and its clicks land on desktop coordinates, so a live lease keeps
-    // the prompt off too (docs/product-rules/privacy-screen.md「远程控制」).
     if (awake && !deps.computerInUse() && !deps.remoteInUse()) armOwnerPrompt();
     else disarmOwnerPrompt();
   };
-  // A session that opens mid-cover takes the prompt down at once, not on the next tick.
   onQuit(
     'away-guard-owner-prompt',
     deps.onComputerInUseChange(() => syncOwnerPrompt(displayRequested)),
@@ -567,7 +506,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         powerSaveBlocker.stop(displayAwake);
         displayAwake = null;
       }
-      // The Touch ID prompt only lives as long as the cover holds the display awake.
       syncOwnerPrompt(awake);
     },
     showMasks: async () => {
@@ -575,9 +513,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         if (!deps.screenLocked()) throw new Error('DESKTOP_LOCK_PENDING');
         releaseHeld();
       }
-      // Nothing may sit above the masks: a region-screenshot selection draws the frozen
-      // desktop one level higher and would stay visible over the cover for as long as it
-      // is open. The cover wins; the owner can start a new selection after unlocking.
       deps.closeTransientOverlays?.();
       ownerPromptAnswered = false;
       const current = ++generation;
