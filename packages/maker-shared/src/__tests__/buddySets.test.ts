@@ -3,6 +3,7 @@ import {
   assignBuddyToSet,
   BUDDY_SET_LIMIT,
   BUDDY_SET_MEMBER_LIMIT,
+  buddySetMemberLabels,
   createBuddySet,
   deleteBuddySet,
   emptyBuddySets,
@@ -15,6 +16,24 @@ import {
   setBuddySetCollapsed,
   type BuddyRosterRow,
 } from '../buddySets';
+
+it('keeps same-device ordinals stable when the candidate order changes', () => {
+  const candidates = [
+    { id: 'mac:second', name: 'Ｍｉｍｉ', deviceId: 'mac', deviceName: 'Mac' },
+    { id: 'other:first', name: 'Mimi', deviceId: 'other', deviceName: 'Studio' },
+    { id: 'mac:first', name: 'Mimi', deviceId: 'mac', deviceName: 'Mac' },
+    { id: 'mac:unique', name: 'Nori', deviceId: 'mac', deviceName: 'Mac' },
+  ];
+  const labelDevice = ({ name }: { name: string }) => name;
+  const labels = buddySetMemberLabels(candidates, labelDevice);
+  expect(labels).toEqual(new Map([
+    ['mac:second', { name: 'Ｍｉｍｉ · 2', device: 'Mac' }],
+    ['other:first', { name: 'Mimi', device: 'Studio' }],
+    ['mac:first', { name: 'Mimi · 1', device: 'Mac' }],
+    ['mac:unique', { name: 'Nori' }],
+  ]));
+  expect(buddySetMemberLabels([...candidates].reverse(), labelDevice)).toEqual(labels);
+});
 
 interface Row extends BuddyRosterRow {
   label: string;

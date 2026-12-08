@@ -8,6 +8,7 @@ import {
   BUDDY_SET_LIMIT,
   BUDDY_SET_MEMBER_LIMIT,
   buddySetIdForBuddy,
+  buddySetMemberLabels,
   createBuddySet,
   deleteBuddySet,
   removeBuddyFromSet,
@@ -33,7 +34,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { botRosterLabel, normalizeBotName } from '../../../shared/botCreation';
+import { botRosterLabel } from '../../../shared/botCreation';
 import type { BotProfile } from './botStore';
 import { remoteBotKey } from './remoteBotRoster';
 
@@ -70,19 +71,17 @@ export function labelBuddySetCandidates<T extends BuddySetChatEntry>(
   localRoster: readonly Pick<BotProfile, 'id' | 'name' | 'createdAt'>[],
   deviceLabel: (device: { deviceId: string; name: string }) => string,
 ): BuddySetRosterItem<T>[] {
-  const counts = new Map<string, number>();
-  for (const item of items) {
-    if (item.kind !== 'buddy') continue;
-    const key = normalizeBotName(item.name);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
+  const labels = buddySetMemberLabels(items.flatMap((item) => {
+    const bot = item.entry.bot;
+    return item.kind === 'buddy' && bot
+      ? [{ id: item.id, name: item.name, deviceId: bot.deviceId, deviceName: bot.deviceName }]
+      : [];
+  }), deviceLabel);
   return items.map((item) => {
     const bot = item.entry.bot;
     if (item.kind !== 'buddy' || !bot) return item;
     if (!('deviceId' in bot)) return { ...item, name: botRosterLabel(bot, localRoster) };
-    if (!bot.deviceId || (counts.get(normalizeBotName(item.name)) ?? 0) < 2) return item;
-    const device = deviceLabel({ deviceId: bot.deviceId, name: bot.deviceName ?? '' });
-    return device ? { ...item, device } : item;
+    return { ...item, ...labels.get(item.id) };
   });
 }
 

@@ -49,18 +49,15 @@ vi.mock('lucide-react-native', () => ({
   Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
-vi.mock('@/device-link/deviceName', () => ({
-  MAX_DEVICE_NAME_LENGTH: 64,
-  deviceDisplayName: (deviceId: string, name: string | null | undefined,
-    devices: Array<{ deviceId: string; name?: string | null }> = []) => {
-    const label = name?.trim() || 'Unknown device';
-    const duplicates = devices.filter((device) => device.name === name);
-    return duplicates.length > 1
-      ? `${label} (${duplicates.findIndex((device) => device.deviceId === deviceId) + 1})`
-      : label;
-  },
-  knownMobileDeviceName: (_deviceId: string, name?: string | null) => name?.trim() || undefined,
-}));
+vi.mock('@/device-link/deviceName', async () => {
+  const { deviceDisplayName } = await import('@cindy/maker-shared/device-list');
+  return {
+    MAX_DEVICE_NAME_LENGTH: 64,
+    deviceDisplayName: (deviceId: string, name?: string | null, devices?: Parameters<typeof deviceDisplayName>[3]) =>
+      deviceDisplayName(deviceId, name, 'Unknown device', devices),
+    knownMobileDeviceName: (_deviceId: string, name?: string | null) => name?.trim() || undefined,
+  };
+});
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar }: any) => {
@@ -510,21 +507,23 @@ it('keeps buddy-set read and save retries visible when only the header is shown'
   expect(h.retrySaveBuddySets).toHaveBeenCalledOnce();
 });
 
-it('keeps computer identity for same-name buddy-set candidates', async () => {
+it('distinguishes same-name buddy-set candidates within and across computers', async () => {
   const original = roster.items;
-  const row = (key: string, deviceId: string, deviceName: string, name: string) => ({ ...item,
-    key, host: { ...item.host, deviceId, deviceName },
-    item: { ...item.item, ref: { ...item.item.ref, id: name.toLowerCase() }, display: { title: name } } });
+  const row = (id: string, deviceId: string, name: string) => ({ ...item,
+    key: `${deviceId}:${id}`, host: { ...item.host, deviceId },
+    item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: name } } });
   roster.items = [
-    row('mac:mimi', 'mac', 'Mac', 'Mimi'),
-    row('studio:mimi', 'studio', 'Mac', 'Mimi'),
-    row('studio:nori', 'studio', 'Studio', 'Nori'),
+    row('mimi-2', 'mac', 'Ｍｉｍｉ'),
+    row('mimi', 'studio', 'Mimi'),
+    row('mimi-1', 'mac', 'Mimi'),
+    row('nori', 'studio', 'Nori'),
   ];
   try {
     await render(0);
     expect(h.buddySetCandidates.map(({ id, name, device }) => ({ id, name, device }))).toEqual([
-      { id: 'bot:mac:mimi', name: 'Mimi', device: 'Mac (1)' },
+      { id: 'bot:mac:mimi-2', name: 'Ｍｉｍｉ · 2', device: 'Mac (1)' },
       { id: 'bot:studio:mimi', name: 'Mimi', device: 'Mac (2)' },
+      { id: 'bot:mac:mimi-1', name: 'Mimi · 1', device: 'Mac (1)' },
       { id: 'bot:studio:nori', name: 'Nori', device: undefined },
     ]);
   } finally { roster.items = original; }

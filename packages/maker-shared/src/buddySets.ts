@@ -204,6 +204,49 @@ export interface BuddyRosterRow {
   kind: BuddyRosterKind;
 }
 
+interface BuddySetMemberCandidate {
+  id: string;
+  name: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+interface BuddySetMemberLabel {
+  name: string;
+  device?: string;
+}
+
+export function buddySetMemberLabels(
+  candidates: readonly BuddySetMemberCandidate[],
+  labelDevice: (device: { deviceId: string; name: string }) => string,
+): ReadonlyMap<string, BuddySetMemberLabel> {
+  const names = new Map<string, Map<string | undefined, BuddySetMemberCandidate[]>>();
+  const labels = new Map<string, BuddySetMemberLabel>();
+  for (const candidate of candidates) {
+    labels.set(candidate.id, { name: candidate.name });
+    const name = candidate.name.normalize('NFKC').trim().toLowerCase();
+    const devices = names.get(name) ?? new Map<string | undefined, BuddySetMemberCandidate[]>();
+    const peers = devices.get(candidate.deviceId) ?? [];
+    peers.push(candidate);
+    devices.set(candidate.deviceId, peers);
+    names.set(name, devices);
+  }
+  for (const devices of names.values()) {
+    for (const [deviceId, peers] of devices) {
+      if (!deviceId || (devices.size === 1 && peers.length === 1)) continue;
+      peers.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+      peers.forEach((candidate, index) => {
+        const device = labelDevice({ deviceId, name: candidate.deviceName ?? '' });
+        labels.set(candidate.id, {
+          name: peers.length > 1 ? `${candidate.name} · ${index + 1}` : candidate.name,
+          ...(device ? { device } : {}),
+        });
+      });
+    }
+  }
+  return labels;
+}
+
 export interface BuddyRosterPartition<T> {
   groups: Array<{ set: BuddySet; rows: T[] }>;
   flat: T[];

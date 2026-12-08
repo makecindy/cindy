@@ -35,6 +35,7 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 }));
 
 import { BuddySetGroups, BuddySetNameDialog, labelBuddySetCandidates, toBuddySetRosterItem, type BuddySetChatEntry } from '../BuddySetGroups';
+import { parseRemoteBots } from '../remoteBotRoster';
 
 it('exposes buddy-set membership through controlled checkbox menu items', () => {
   let state: BuddySetsState = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
@@ -105,39 +106,49 @@ it('only allows removals until a full set has room for another buddy', () => {
   expect(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' }).disabled).toBe(false);
 });
 
-it('uses the sidebar ordinals and device names to distinguish member candidates', () => {
+it('distinguishes members on the same computer and preserves sidebar ordinals for local buddies', () => {
   const state = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');
   const older = { id: 'local-older', name: 'Ｍｉｍｉ', createdAt: 2 };
   const newer = { id: 'local-newer', name: 'Mimi', createdAt: 3 };
   const hidden = { id: 'local-hidden', name: 'Mimi', createdAt: 1 };
   const deviceLabel = vi.fn((device: { deviceId: string; name: string }) => device.name);
+  const remoteOnMac = parseRemoteBots({
+    collectionId: 'teammates',
+    items: ['buddy-z', 'buddy-a'].map((id) => ({
+      ref: { collectionId: 'teammates', kind: 'bot', id },
+      display: { title: 'Mimi' },
+    })),
+  }, 'mac-a', 'Mac');
   const entries: BuddySetChatEntry[] = [
     { kind: 'bot', bot: newer },
     { kind: 'bot', bot: older },
-    { kind: 'bot', bot: { id: 'buddy-a', name: 'Mimi', deviceId: 'mac-a', deviceName: 'Mac' } },
+    ...remoteOnMac.map((bot) => ({ kind: 'bot' as const, bot })),
     { kind: 'bot', bot: { id: 'buddy-b', name: 'Mimi', deviceId: 'mac-b', deviceName: 'Studio' } },
     { kind: 'bot', bot: { id: 'buddy-c', name: 'Nori', deviceId: 'mac-b', deviceName: 'Studio' } },
   ];
   const candidates = labelBuddySetCandidates(entries.map(toBuddySetRosterItem), [newer, hidden, older], deviceLabel);
+  const onChange = vi.fn<(change: (current: BuddySetsState) => BuddySetsState) => void>();
 
   render(<BuddySetGroups
     groups={[{ set: state.sets[0]!, rows: [] }]}
     candidates={candidates}
     buddySets={state}
     renderEntry={() => null}
-    onChange={() => {}}
+    onChange={onChange}
     onNewSet={() => {}}
     onRename={() => {}}
   />);
 
   const rows = screen.getAllByRole('menuitemcheckbox');
-  const labels = ['Mimi · 3', 'Ｍｉｍｉ · 2', 'Mimi · Mac', 'Mimi · Studio', 'Nori'];
+  const labels = ['Mimi · 3', 'Ｍｉｍｉ · 2', 'Mimi · 2 · Mac', 'Mimi · 1 · Mac', 'Mimi · Studio', 'Nori'];
   expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(labels);
   expect(rows.map((row) => row.getAttribute('data-text-value'))).toEqual(labels);
-  expect(rows.map((row) => row.textContent)).toEqual(['Mimi · 3', 'Ｍｉｍｉ · 2', 'MimiMac', 'MimiStudio', 'Nori']);
-  expect(deviceLabel).toHaveBeenCalledTimes(2);
+  expect(rows.map((row) => row.textContent)).toEqual(['Mimi · 3', 'Ｍｉｍｉ · 2', 'Mimi · 2Mac', 'Mimi · 1Mac', 'MimiStudio', 'Nori']);
+  expect(deviceLabel).toHaveBeenCalledTimes(3);
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-a', name: 'Mac' });
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-b', name: 'Studio' });
+  fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Mimi · 1 · Mac' }));
+  expect(onChange.mock.calls[0]?.[0](state).sets[0]?.buddyIds).toEqual(['mac-a:buddy-a']);
 });
 
 function NameDialogHarness({ initialName = '' }: { initialName?: string }) {
