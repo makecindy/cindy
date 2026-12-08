@@ -158,14 +158,6 @@ export function writeLayout(input, layout) {
   return coerced.layout;
 }
 
-export function writeSidebarSettings(input, value) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  if (!paths.sidebar) throw new Error('sidebar settings require an active account');
-  const normalized = normalizeSidebar(value);
-  writeJsonAtomic(paths.sidebar, normalized);
-  return normalized;
-}
-
 export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
   const paths = profileSettingPaths(input.dataDir, input.ownerId);
   writeJsonAtomic(paths.shortcuts, overrides ?? {});
