@@ -181,8 +181,6 @@ describe('BotAvatar rendering', () => {
     const glyph = mark.querySelector('span') as HTMLElement;
     expect(glyph.className).toContain('leading-none');
     expect(mark.textContent).toBe('j');
-    // jsdom 不认识 cqmin，font-size 内联值在真实引擎里生效，由
-    // avatar-initial-descenders 的 Electron 像素测量回归兜底。
   });
 
   it('falls back to the initial for a sentinel this build cannot (or no longer) resolve', () => {

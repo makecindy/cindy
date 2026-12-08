@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from './png-load.mjs';
@@ -8,25 +8,30 @@ const SIZES = ['xs', 'sm', 'md', 'row', 'strip', 'lg', 'xl'];
 const NAMES = ['june', 'gary', 'yara', 'peter', 'quinn', 'alice', 'mia', 'ivan'];
 const DESCENDERS = new Set(['june', 'gary', 'yara', 'peter', 'quinn']);
 const GLYPH_DESCENDERS = new Set(['j', 'g', 'y', 'p', 'q']);
-/** 真实群表面：聚拢头像最前一位是成员 join（名首字母 J / 字形 j）。 */
-const SURFACE_CELLS = ['cluster-glyph', 'cluster-compact', 'cluster-row', 'stack-header', 'thread-18', 'members-32', 'mention-24', 'header-sm'];
+const SURFACE_GLYPHS = {
+  'cluster-glyph': 'j',
+  'cluster-compact': 'J',
+  'cluster-row': 'J',
+  'stack-header': 'J',
+  'thread-18': 'J',
+  'members-32': 'J',
+  'mention-24': 'J',
+  'header-sm': 'J',
+};
 
 function parseRgb(text) {
   const match = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(text ?? '');
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-/** Glyph ink: opaque pixels whose color differs clearly from the circle fill; the
- *  anti-aliased border ring (blend of fill and page background) is excluded by staying
- *  inside the circle radius. */
-function glyphInkBounds(rgba, width, height, fill, inset) {
+function glyphInkBounds(rgba, width, height, fill, inset, minX = 0, maxX = width) {
   const cx = (width - 1) / 2;
   const cy = (height - 1) / 2;
   const radius = Math.min(width, height) / 2;
   const limit = radius - inset;
   let left = width, top = height, right = -1, bottom = -1;
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+    for (let x = minX; x < maxX; x++) {
       const i = (y * width + x) * 4;
       if (rgba[i + 3] < 48) continue;
       const dx = x - cx, dy = y - cy;
@@ -51,15 +56,6 @@ function glyphInkBounds(rgba, width, height, fill, inset) {
   };
 }
 
-async function measureElement(page, locator, circleRect) {
-  const buffer = await locator.screenshot();
-  const png = PNG.sync.read(buffer);
-  const fill = parseRgb(circleRect.fill) ?? [0, 0, 0];
-  const inset = Math.max(1.5, Math.round(png.width * 0.015));
-  const ink = glyphInkBounds(png.data, png.width, png.height, fill, inset);
-  return { png, ink };
-}
-
 export default {
   name: 'avatar-initial-descenders',
   entry: './avatar-initial-descenders-fixture.tsx',
@@ -76,35 +72,43 @@ export default {
     await page.locator('[data-testid^="cell-"]').first().waitFor();
     await ui.capture('grid');
     const cells = [
-      ...SIZES.flatMap((size) => NAMES.map((name) => ({ id: 'cell-' + size + '-' + name, size, kind: 'initial', descender: DESCENDERS.has(name), surface: false }))),
-      ...['j', 'g', 'y', 'p', 'q', 'a', 'm'].map((glyph) => ({ id: 'cell-glyph-' + glyph, size: 'sm', kind: 'glyph', descender: GLYPH_DESCENDERS.has(glyph), surface: false })),
-      ...SURFACE_CELLS.map((name) => ({ id: 'cell-' + name, size: name, kind: 'surface', descender: true, surface: true })),
+      ...SIZES.flatMap((size) => NAMES.map((name) => ({ id: 'cell-' + size + '-' + name, size, kind: 'initial', descender: DESCENDERS.has(name) }))),
+      ...['j', 'g', 'y', 'p', 'q', 'a', 'm'].map((glyph) => ({ id: 'cell-glyph-' + glyph, size: 'sm', kind: 'glyph', descender: GLYPH_DESCENDERS.has(glyph) })),
+      ...Object.entries(SURFACE_GLYPHS).map(([name, glyph]) => ({ id: 'cell-' + name, glyph })),
     ];
     const measurements = [];
     const failures = [];
     for (const cell of cells) {
       const cellLocator = page.getByTestId(cell.id);
-      if (cell.surface) {
-        // 聚拢/叠放头像：取最上层（最后绘制）的头像圆，即成员 join。
-        const info = await cellLocator.evaluate((el) => {
-          const spans = [...el.querySelectorAll('span')].filter((span) => {
-            const style = getComputedStyle(span);
-            const rect = span.getBoundingClientRect();
-            return rect.width > 8 && rect.width < 60 && style.borderRadius.split(' ')[0] === '9999px' && style.overflow === 'hidden';
-          });
-          const target = spans[spans.length - 1];
+      if (cell.glyph) {
+        const info = await cellLocator.evaluate((el, expectedGlyph) => {
+          const matches = [...el.querySelectorAll('span.overflow-hidden.rounded-full > span')]
+            .filter((span) => span.textContent === expectedGlyph);
+          if (matches.length !== 1) return null;
+          const [glyph] = matches;
+          const target = glyph.parentElement;
           const rect = target.getBoundingClientRect();
-          const inner = target.querySelector('span');
-          const innerRect = inner ? inner.getBoundingClientRect() : null;
+          const glyphRect = glyph.getBoundingClientRect();
+          const glyphStyle = getComputedStyle(glyph);
           return {
             width: rect.width, height: rect.height,
             left: rect.left, top: rect.top,
             fill: getComputedStyle(target).backgroundColor,
-            glyphBox: innerRect ? { top: innerRect.top - rect.top, height: innerRect.height } : null,
-            fontSize: inner ? getComputedStyle(inner).fontSize : null,
-            lineHeight: inner ? getComputedStyle(inner).lineHeight : null,
+            glyph: glyph.textContent,
+            glyphBox: {
+              left: glyphRect.left - rect.left,
+              top: glyphRect.top - rect.top,
+              width: glyphRect.width,
+              height: glyphRect.height,
+            },
+            fontSize: glyphStyle.fontSize,
+            lineHeight: glyphStyle.lineHeight,
           };
-        });
+        }, cell.glyph);
+        if (!info || info.glyphBox.width <= 0 || info.width <= 0 || info.height <= 0) {
+          failures.push(cell.id + ': expected one measurable avatar glyph ' + JSON.stringify(cell.glyph));
+          continue;
+        }
         const buffer = await page.screenshot({
           clip: { x: info.left, y: info.top, width: info.width, height: info.height },
           scale: 'device',
@@ -112,9 +116,16 @@ export default {
         const png = PNG.sync.read(buffer);
         const fill = parseRgb(info.fill) ?? [0, 0, 0];
         const inset = Math.max(1.5, Math.round(png.width * 0.015));
-        const ink = glyphInkBounds(png.data, png.width, png.height, fill, inset);
-        measurements.push({ id: cell.id, kind: 'surface', descender: true, dpr: png.width / info.width, info, ink });
-        if (ink && ink.bottomGap < 2) {
+        const dpr = png.width / info.width;
+        const glyphLeft = Math.max(0, Math.floor(info.glyphBox.left * dpr));
+        const glyphRight = Math.min(png.width, Math.ceil((info.glyphBox.left + info.glyphBox.width) * dpr));
+        const ink = glyphInkBounds(png.data, png.width, png.height, fill, inset, glyphLeft, glyphRight);
+        measurements.push({ id: cell.id, kind: 'surface', descender: true, dpr, info, ink });
+        if (!ink) {
+          failures.push(cell.id + ': no glyph ink found for ' + JSON.stringify(cell.glyph));
+          continue;
+        }
+        if (ink.bottomGap < 2) {
           failures.push(cell.id + ': descender clipped at circle bottom (bottomGap=' + ink.bottomGap + 'px, circle=' + info.width + 'px, font=' + info.fontSize + ', lh=' + info.lineHeight + ')');
         }
         continue;

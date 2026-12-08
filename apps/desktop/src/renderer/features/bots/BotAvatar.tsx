@@ -95,13 +95,6 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
         SIZE_CLASSES[size],
         className,
       )}
-      // container-type: size makes the frame a size query container, so the glyph
-      // font-size below is capped at 55% of the actual circle even when a caller
-      // overrides h/w (cluster avatars, thread previews). --text-N scales with the
-      // global UI font size while the circle stays fixed; without the cap an inflated
-      // font size grows the glyph beyond the circle and overflow-hidden clips the
-      // descender of j/g/y/p/q (成员「join」首字母 j 截断). 55% matches the xs
-      // text-11/20px ratio, so default sizes render unchanged.
       style={{ backgroundColor: botAvatarHueToken(bot.avatarColor), containerType: 'size',
         ...((size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : {}) }}
     >

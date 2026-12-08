@@ -1,11 +1,3 @@
-/**
- * 群成员首字母头像回归：所有 BotAvatar 尺寸 × 带下伸部的首字母（J/G/Y/P/Q）
- * 与无下伸部对照（A/M/W），以及成员把头像设成单个小写字母的字形路径；
- * 另外按真实群聊表面（侧栏聚拢、设置页 hero、话题预览、成员列表、点名菜单）
- * 渲染 5 人聚拢头像，覆盖默认字号与放大的界面字号（--text-N 随 uiSize 缩放而
- * 圆形容器固定，是「首字母 j 被截断」的触发条件）。check 对每个单元格做像素级
- * 测量，断言字形不被圆形容器的 overflow-hidden 裁掉下伸部。
- */
 import { useEffect } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { BotAvatar } from '../../../src/renderer/features/bots/BotAvatar';
@@ -13,12 +5,9 @@ import { BotGroupSidebarAvatar, BotGroupAvatarStack } from '../../../src/rendere
 import { applyFontSettings } from '../../../src/renderer/hooks/useFontSettings';
 
 const SIZES = ['xs', 'sm', 'md', 'row', 'strip', 'lg', 'xl'];
-/** 首字母带下伸部的成员名（首字母大写渲染）与对照名。 */
 const NAMES = ['June', 'Gary', 'Yara', 'Peter', 'Quinn', 'Alice', 'Mia', 'Ivan'];
-/** 头像字段直接是单个小写字形的路径。 */
 const GLYPHS = ['j', 'g', 'y', 'p', 'q', 'a', 'm'];
 
-/** 真实群「Cindy反馈交流」成员 join（小写名）：首字母带下伸部。 */
 const MEMBER_JOIN = { botId: 'join', name: 'join', avatar: null, avatarColor: 'teal' };
 const FIVE_MEMBERS = [
   MEMBER_JOIN,
@@ -27,7 +16,6 @@ const FIVE_MEMBERS = [
   { botId: 'c', name: 'Chris', avatar: null, avatarColor: 'amber' },
   { botId: 'd', name: '林青', avatar: null, avatarColor: 'green' },
 ];
-/** join 的头像字段就是单个小写字母 j 的字形路径（与首字母回退同框对照）。 */
 const FIVE_GLYPH_MEMBERS = [
   { ...MEMBER_JOIN, avatar: 'j' },
   ...FIVE_MEMBERS.slice(1),
@@ -47,8 +35,6 @@ function Grid() {
   const uiSize = data?.uiSize;
   useEffect(() => {
     if (typeof uiSize === 'number') {
-      // FontSettingsProvider 的 effect 在子组件之后执行，会把初始字号写回；
-      // 推迟到下一个宏任务再应用，模拟用户在设置里放大界面字号后的真实状态。
       const timer = setTimeout(() => applyFontSettings({ uiFamily: '', codeFamily: '', uiSize, codeSize: 14 }), 0);
       return () => clearTimeout(timer);
     }
