@@ -531,7 +531,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const offer = asRecord(asRecord(asRecord(initializeResult._meta).cindy).contextSnapshot);
     const limit = offer.maxUtf8Bytes;
     let snapshot: AcpContextSnapshot | undefined;
-    let snapshotBytes = 0;
+    let snapshotBytes: number | undefined;
     if (snapshotSource && offer.version === 1 && typeof limit === 'number'
       && Number.isSafeInteger(limit) && limit > 0) {
       const budget = Math.min(limit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES);
@@ -614,7 +614,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         ? snapshot ? opts.dynamicBriefing ?? ''
           : typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
         : '',
-      hasContextSnapshot: snapshot !== undefined,
+      snapshotBytes,
       onRestoredLegacyBriefing: restoreLegacyBriefing ? snapshotSource?.onLegacyBriefingSent : undefined,
       options: snapshot ? { ...opts, skillCommandNames: snapshot.skillCommandNames } : opts,
     });
@@ -626,19 +626,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? false : opts.planMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
-    if (snapshot) {
-      snapshotSource?.onApplied(sessionId, snapshot);
-      opts.logger?.info('session startup context footprint', {
-        ...buildStartupContextFootprint({
-          engine: 'acp',
-          sessionMode: deriveContextSessionMode({ reviewMode: opts.reviewMode }),
-          systemBlocks: {},
-          mcpServerNames: acceptedMcpServers,
-        }),
-        systemTotalBytes: snapshotBytes,
-        systemBlocks: { contextSnapshot: snapshotBytes },
-      });
-    }
+    if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -791,7 +779,7 @@ interface AcpSessionInit {
   acceptedMcpServers: string[];
   droppedMcpServers: string[];
   briefing: string;
-  hasContextSnapshot: boolean;
+  snapshotBytes?: number;
   onRestoredLegacyBriefing?: () => void;
   options: OpenAcpSessionOptions;
 }
@@ -844,6 +832,7 @@ export class AcpSession {
   private initialDirectoryBriefingPending: boolean;
   private compactionDynamicBriefingPending = false;
   private readonly hasContextSnapshot: boolean;
+  private pendingSnapshotFootprintBytes: number | undefined;
   private readonly compactionDynamicBriefing?: string;
   private readonly onRestoredLegacyBriefing?: () => void;
   private readonly captureSessionId: string;
@@ -1002,8 +991,9 @@ export class AcpSession {
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
     this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
-    this.hasContextSnapshot = init.hasContextSnapshot;
-    this.compactionDynamicBriefing = init.hasContextSnapshot ? init.options.compactionDynamicBriefing : undefined;
+    this.pendingSnapshotFootprintBytes = init.snapshotBytes;
+    this.hasContextSnapshot = init.snapshotBytes !== undefined;
+    this.compactionDynamicBriefing = this.hasContextSnapshot ? init.options.compactionDynamicBriefing : undefined;
     this.onRestoredLegacyBriefing = init.onRestoredLegacyBriefing;
     this.refreshDurableBriefing = this.reviewMode || this.hasContextSnapshot ? undefined : init.options.refreshDurableBriefing;
     this.onContextWatermarkChange = this.reviewMode ? undefined : init.options.onContextWatermarkChange;
@@ -1929,6 +1919,22 @@ export class AcpSession {
     }
   }
 
+  private logSnapshotStartupFootprint(dynamicBriefingBytes = 0): void {
+    const snapshotBytes = this.pendingSnapshotFootprintBytes;
+    if (snapshotBytes === undefined) return;
+    this.pendingSnapshotFootprintBytes = undefined;
+    this.logger?.info('session startup context footprint', {
+      ...buildStartupContextFootprint({
+        engine: 'acp',
+        sessionMode: deriveContextSessionMode({ reviewMode: this.reviewMode }),
+        systemBlocks: {},
+        mcpServerNames: this.acceptedMcpServers,
+      }),
+      systemTotalBytes: snapshotBytes + dynamicBriefingBytes,
+      systemBlocks: { contextSnapshot: snapshotBytes, ...(dynamicBriefingBytes ? { dynamicBriefing: dynamicBriefingBytes } : {}) },
+    });
+  }
+
   private pump(refreshAttempted = false): void {
     if (this.turn || this.ended || this.closing) return;
     if (this.pumpRefreshWaiting) return;
@@ -1985,6 +1991,7 @@ export class AcpSession {
       .filter((part): part is string => Boolean(part?.trim()))
       .map((part) => part.trim())
       .join('\n\n');
+    let hasDynamicBriefing = false;
     if (ordinary) {
       const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
@@ -2030,7 +2037,10 @@ export class AcpSession {
           }),
         });
       }
-      if (briefing) next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
+      if (briefing) {
+        hasDynamicBriefing = true;
+        next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
+      }
     }
     if (!this.reviewMode && this.libraryRoot !== undefined) {
       const promptText = next.blocks
@@ -2094,6 +2104,12 @@ export class AcpSession {
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
       if (!ordinary) return;
+      if (this.pendingSnapshotFootprintBytes !== undefined) {
+        const firstBlock = fitted.blocks[0];
+        this.logSnapshotStartupFootprint(hasDynamicBriefing && firstBlock?.type === 'text'
+          ? Buffer.byteLength(firstBlock.text, 'utf8')
+          : 0);
+      }
       this.pendingBriefing = null;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
       const consumedDynamicRefresh = this.compactionDynamicBriefingPending;
@@ -3613,6 +3629,7 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.logSnapshotStartupFootprint();
     this.subagents.close();
     this.ended = true;
     this.generationTiming.dispose();

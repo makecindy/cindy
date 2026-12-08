@@ -469,7 +469,6 @@ export class AcpAgent extends BaseAgent {
         ]);
         const resumeKey = opts.resumeSessionId ? snapshotKey(opts.resumeSessionId) : undefined;
         const retained = resumeKey ? this.contextSnapshots.get(resumeKey) : undefined;
-        if (resumeKey && retained) retainContextEntry(this.contextSnapshots, resumeKey, retained);
         const legacyKey = opts.resumeSessionId ? sessionKey(opts.resumeSessionId) : undefined;
         let pendingDelivery: symbol | undefined;
         let mcpScope = '';
@@ -496,7 +495,6 @@ export class AcpAgent extends BaseAgent {
             if (!legacyKey) return false;
             pendingDelivery = this.pendingLegacyBriefings.get(legacyKey);
             if (!pendingDelivery) return false;
-            retainContextEntry(this.pendingLegacyBriefings, legacyKey, pendingDelivery);
             return true;
           },
           onLegacyBriefingSent: () => {

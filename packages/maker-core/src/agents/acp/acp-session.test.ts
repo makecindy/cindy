@@ -2757,6 +2757,47 @@ describe('Cindy system context snapshot over ACP', () => {
     expect(rebuilt.snapshotId).not.toBe(nextOldest.snapshotId);
   });
 
+  it('evicts the same session from both startup caches after a failed snapshot reconnect', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    let roster = 'initial roster';
+    const host = engine(() => agent, () => roster);
+    const task = (index: number) => ({ ...opts, sessionId: `cindy-task-${index}` });
+    const openNew = async (index: number) => {
+      agent = peer({ maxUtf8Bytes: 32768 });
+      const handle = await host.startSession(task(index));
+      const current = snapshot(paramsFor(agent, 'session/new'));
+      await handle.close();
+      return current;
+    };
+    const oldest = await openNew(0);
+    for (let index = 1; index < 512; index++) await openNew(index);
+
+    const reconnect = (index: number) => ({ ...task(index), resumeSessionId: 'sess-1' });
+    agent = peer({ maxUtf8Bytes: 32768, ack: 'wrong-id' });
+    await expect(host.startSession(reconnect(0))).rejects.toThrow('ACP_CONTEXT_SNAPSHOT_UNCONFIRMED');
+    expect(snapshot(paramsFor(agent, 'session/resume'))).toEqual(oldest);
+
+    roster = 'current roster';
+    expect((await openNew(512)).text).toEqual(expect.stringContaining(roster));
+    agent = peer({});
+    const evictedLegacy = await host.startSession(reconnect(0));
+    expect(await sendToPeer(evictedLegacy, agent, 'continue')).toEqual([{ type: 'text', text: 'continue' }]);
+    await evictedLegacy.close();
+
+    agent = peer({});
+    const retainedLegacy = await host.startSession(reconnect(1));
+    expect(JSON.stringify(await sendToPeer(retainedLegacy, agent, 'continue'))).toContain(roster);
+    expect(await sendToPeer(retainedLegacy, agent, 'again')).toEqual([{ type: 'text', text: 'again' }]);
+    await retainedLegacy.close();
+
+    agent = peer({ maxUtf8Bytes: 32768 });
+    const rebuilt = await host.startSession(reconnect(0));
+    const current = snapshot(paramsFor(agent, 'session/resume'));
+    expect(current.snapshotId).not.toBe(oldest.snapshotId);
+    expect(current.text).toEqual(expect.stringContaining(roster));
+    await rebuilt.close();
+  });
+
   it('restores only the current briefing once when memory is disabled and the plugin stops accepting snapshots', async () => {
     let agent = peer({ maxUtf8Bytes: 32768 });
     let roster = 'initial plugin roster';
@@ -2830,24 +2871,34 @@ describe('Cindy system context snapshot over ACP', () => {
     await legacy.close();
   });
 
-  it.each([undefined, 'Dynamic startup note'] as const)(
+  it.each([undefined, '协作角色提示'] as const)(
     'records the acknowledged snapshot UTF-8 footprint exactly once (dynamic startup: %s)',
     async (pluginEngineBriefing) => {
       const agent = peer({ maxUtf8Bytes: 32768 });
       const info = vi.fn<Logger['info']>();
       const logger: Logger = { ...silentLogger, info, child: () => logger };
       const marker = '插件清单 marker';
-      const handle = await engine(() => agent, () => marker, { logger }).startSession({ ...opts, pluginEngineBriefing });
+      const handle = await engine(() => agent, () => marker, { logger }).startSession({
+        ...opts, pluginEngineBriefing, ...(pluginEngineBriefing ? { extraDirs: [resolve('extra-directory')] } : {}),
+      });
       const text = String(snapshot(paramsFor(agent, 'session/new')).text);
-      await sendToPeer(handle, agent, 'first');
+      const first = await sendToPeer(handle, agent, 'first') as Array<{ type: string; text: string }>;
+      const dynamic = first.length > 1 ? first[0]!.text : '';
+      if (pluginEngineBriefing) {
+        expect(dynamic).toContain(pluginEngineBriefing);
+        expect(dynamic).toContain('extra-directory');
+      }
       await sendToPeer(handle, agent, 'second');
+      await handle.close();
       const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
       const bytes = Buffer.byteLength(text, 'utf8');
+      const dynamicBytes = Buffer.byteLength(dynamic, 'utf8');
       expect(logs).toEqual([['session startup context footprint', expect.objectContaining({
-        systemTotalBytes: bytes, systemBlocks: { contextSnapshot: bytes },
+        systemTotalBytes: bytes + dynamicBytes,
+        systemBlocks: { contextSnapshot: bytes, ...(dynamicBytes ? { dynamicBriefing: dynamicBytes } : {}) },
       })]]);
       expect(JSON.stringify(logs)).not.toContain(marker);
-      await handle.close();
+      if (pluginEngineBriefing) expect(JSON.stringify(logs)).not.toContain(pluginEngineBriefing);
     },
   );
 
