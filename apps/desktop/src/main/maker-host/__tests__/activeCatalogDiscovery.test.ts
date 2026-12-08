@@ -341,6 +341,42 @@ describe('active-catalog discovered augment', () => {
     });
   });
 
+  // Test value
+  // - Production entry and observable result: getActiveCatalog projects image modalities consumed by media execution.
+  // - Bug basis: PR #6333 review P1; a lower-priority supportsImageInput must not override a higher-priority local modality patch.
+  // - Existing coverage gap: prior cases covered public modalities versus user declarations, not a local patch over that declaration.
+  // - Minimal failure input: one custom media model with supportsImageInput=false and a local patch explicitly listing image input.
+  // - Tier: unit; in-memory catalog and override state, no Electron or external process.
+  it('keeps higher-priority local media modalities over a lower-priority image-input declaration', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setLocalCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {
+        'custom-image:openai/gpt-image-2': {
+          base: { modalities: { input: ['text', 'image', 'video'], output: ['image', 'text'] } },
+        },
+      },
+    });
+    setCustomProviderConfigs([{
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: 'https://image.example.invalid/v1',
+        imageApi: 'openai-images',
+        models: [{ id: 'openai/gpt-image-2', name: 'GPT Image 2', mode: 'image_generation', supportsImageInput: false }],
+      } },
+    }]);
+
+    const mediaModel = getActiveCatalog().providers.find((provider) => provider.id === 'custom-image')
+      ?.imageModels?.find((model) => model.id === 'openai/gpt-image-2');
+    expect(mediaModel?.modalities).toEqual({
+      input: ['text', 'image', 'video'],
+      output: ['image', 'text'],
+    });
+  });
+
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
     for (const window of [272000, 400000]) {
       const catalog = structuredClone(BUNDLED_CATALOG);
