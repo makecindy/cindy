@@ -68,6 +68,7 @@ export function createRuntimePluginControl(deps: {
   now?(): number;
 }) {
   const now = deps.now ?? (() => performance.now());
+  const readTaskSettings = deps.readTaskSettings ?? deps.readSettings;
   const turns = new Map<string, { budget: WaitBudget; current: () => boolean }>();
   const beginTurn = (sessionId: string) => {
     const turn = { budget: createWaitBudget(5_000, now), current: deps.captureOwner() };
@@ -76,6 +77,7 @@ export function createRuntimePluginControl(deps: {
   };
   return {
     beginTurn,
+    hasTaskModelRequestSelection: (sessionId: string) => !!readTaskSettings(sessionId)?.['will-model-request']?.length,
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
@@ -101,7 +103,7 @@ export function createRuntimePluginControl(deps: {
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
       const explicit = taskOnly || (point === 'will-model-request' && scope?.explicitTaskSelection === true);
-      const read = explicit && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const read = explicit ? readTaskSettings : deps.readSettings;
       const selected = read(sessionId)?.[point];
       const companionTargets = point === 'will-model-request' && !taskOnly
         ? scope?.companionPayloadTargets?.filter(target => !selected?.some(item => item.pluginId === target.pluginId))

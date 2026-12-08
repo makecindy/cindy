@@ -726,7 +726,7 @@ describe('task runtime plugin control', () => {
     },
   );
 
-  it('requires a task or companion grant before delivering a managed ACP request', async () => {
+  it('skips inherited defaults before and during direct ACP request preparation', async () => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
     const request = { model: 'm1', input: 'original' };
     const rewritten = { model: 'm1', input: 'folded' };
@@ -735,19 +735,29 @@ describe('task runtime plugin control', () => {
     const control = createRuntimePluginControl({
       readSettings: () => settings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen,
     });
-    const policy = createRuntimeModelRequestProxyPolicy({
-      control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
+    const companionSettings = {
       hasCompanionPayloadPlugins: () => true,
-      readCompanionPayloadTargets: async id => granted && id === 'main' ? [{
-        pluginId: 'folder', onFailure: 'allow',
+      readCompanionPayloadTargets: async (id: string) => granted && id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow' as const,
         payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
       }] : [],
+    };
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
+      ...companionSettings,
+    });
+    const turns = createTaskRuntimePlugins({
+      control, readSettings: () => settings, ...companionSettings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported: async () => false,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
     });
     const send = (sessionId: string) => policy.prepareManagedModelRequest({
       sessionId, harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
     }, request, new AbortController().signal);
     expect(await send('main')).toEqual({ kind: 'unchanged' });
     granted = true;
+    await expect(turns.prepare('main', 'continue')).resolves.toEqual({});
     expect(await send('other')).toEqual({ kind: 'unchanged' });
     expect(screen).not.toHaveBeenCalled();
     const outcome = await send('main');

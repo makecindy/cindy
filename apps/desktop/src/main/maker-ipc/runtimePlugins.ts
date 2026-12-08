@@ -64,7 +64,7 @@ export function createTaskRuntimePlugins(deps: {
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
         if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const selected = await deps.readRoute(sessionId).catch(async error => {
-          if (!ordinaryTargets?.length) return undefined;
+          if (!deps.control.hasTaskModelRequestSelection(sessionId)) return undefined;
           if (!await deps.managedAcpRequestSupported?.(sessionId)) throw error;
           return undefined;
         });
