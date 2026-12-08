@@ -63,7 +63,7 @@ test('a whole-mirror save from an older page, or a change for another account, i
   await setProjectHidden({ ...desktopOwner, projectKey: ALPHA, hidden: true });
   const before = fs.readFileSync(file, 'utf8');
   const mirror = { pinnedOrder: [PINNED], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] };
-  await assert.rejects(applySidebarSettingsChange(mirror), /INVALID_PARAMS|PRECONDITION_FAILED/);
+  await assert.rejects(applySidebarSettingsChange(mirror), /INVALID_PARAMS/);
   await assert.rejects(applySidebarSettingsChange({ ...mirror, dataOwnerId: 'user-1' }), /INVALID_PARAMS/);
   await assert.rejects(applySidebarSettingsChange({ ...pin, dataOwnerId: 'user-2' }), /PRECONDITION_FAILED/);
   assert.equal(fs.readFileSync(file, 'utf8'), before);

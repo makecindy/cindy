@@ -15,6 +15,9 @@ export interface SidebarSettingsValue {
 
 export async function applySidebarSettingsChange(raw: unknown): Promise<SidebarSettingsValue> {
   const change = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  if (change.op !== 'pinnedOrder' && change.op !== 'projectHidden' && change.op !== 'mainViewHidden') {
+    throwIpcError('INVALID_PARAMS', 'sidebar settings accept one change at a time; reload the page');
+  }
   const owner = getActiveDataOwnerPushStamp();
   if (!owner.dataOwnerId || change.dataOwnerId !== owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'sidebar change was made for another account');
@@ -23,10 +26,8 @@ export async function applySidebarSettingsChange(raw: unknown): Promise<SidebarS
     await savePinnedOrder({ ...owner, mutation: change.mutation });
   } else if (change.op === 'projectHidden') {
     await setProjectHidden({ ...owner, projectKey: change.projectKey, hidden: change.hidden });
-  } else if (change.op === 'mainViewHidden') {
-    await setMainViewHidden({ ...owner, ghostId: change.ghostId, hidden: change.hidden });
   } else {
-    throwIpcError('INVALID_PARAMS', 'sidebar settings accept one change at a time; reload the page');
+    await setMainViewHidden({ ...owner, ghostId: change.ghostId, hidden: change.hidden });
   }
   const { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds } = loadSidebarSettingsSnapshot();
   return { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds };
