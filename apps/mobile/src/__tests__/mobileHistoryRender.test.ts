@@ -500,6 +500,7 @@ describe('remote history preserves original folding', () => {
     expect(work.children[0]).toMatchObject({ type: 'message', message: { body: 'Checking' } });
     const actions = work.children.find((item) => item.type === 'work_group');
     if (actions?.type !== 'work_group') throw new Error('Missing action details');
+    expect(actions.deferred?.timelineBoundaries?.map(({ lastMessageId }) => lastMessageId)).toEqual([rows[2].id]);
     actions.deferred!.setVisible!(true, false);
     await vi.waitFor(() => expect([...view.getSnapshot().details.values()].some((state) => state.complete)).toBe(true));
     expect(outline(render())).toEqual(outline(buildMobileMessageRenderItems(rows)));

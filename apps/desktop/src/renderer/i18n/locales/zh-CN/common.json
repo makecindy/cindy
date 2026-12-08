@@ -14629,6 +14629,7 @@
       "unavailableHint": "本机或当前执行环境暂不可用，请先配置连接或系统授权。",
       "notOnThisComputer": "这台电脑不可用",
       "empty_toolset": "当前执行环境没有可用的内置工具。",
+      "mcpLoadFailed": "无法加载 MCP 服务列表。",
       "empty_mcp": "尚未添加自定义 MCP 服务。",
       "empty_skill": "暂无可选的技能。",
       "inputHandoff": {
@@ -15207,7 +15208,8 @@
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
         "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
-        "manageByok": "自带 API Key"
+        "manageByok": "自带 API Key",
+        "repeatAfterReconnect": "连接已恢复，刚才的话没收全，请再说一遍。"
       },
       "openConversation": "打开对话",
       "dragFloatingBar": "拖动调整位置，双击复位",
