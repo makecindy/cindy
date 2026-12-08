@@ -216,15 +216,19 @@ describe('模型面板底部「配置模型」', () => {
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
       hostDeviceId: 'host', deviceName: 'Cindy', owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
       status: 'active', hostOnline: true, hostCapable: true }];
-    const command = vi.fn(async () => ({ ok: true }));
-    vi.stubGlobal('electronAPI', { ...window.electronAPI, providerShare: { command } });
-    const panel = renderPanel();
+    const command = vi.fn(async (_request: { action: string }) => ({ ok: true }));
+    const retries = () => command.mock.calls.filter(([request]) => request.action === 'retry-model-catalog');
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      providerShare: { command, onReceivedChanged: vi.fn(() => () => {}) },
+    });
     try {
+      const panel = renderPanel();
       await browse(SHARE_CELL);
       expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteCatalogEmpty');
-      expect(command).not.toHaveBeenCalled();
+      expect(retries()).toEqual([]);
       await browse('newChat.modelSelector.retryRemoteModels');
-      expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'retry-model-catalog', agentDeviceId: share.deviceId });
+      expect(retries()).toEqual([[{ action: 'retry-model-catalog', agentDeviceId: share.deviceId }]]);
       catalogs.byDevice[share.deviceId] = previousCatalog;
       panel.refresh();
       expect(screen.queryByRole('alert')).toBeNull();
