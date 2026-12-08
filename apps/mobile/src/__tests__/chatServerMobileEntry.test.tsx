@@ -54,7 +54,7 @@ import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
-import { isRemoteResourceUnread, clearRemoteResourceCache, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { isRemoteResourceUnread, clearRemoteResourceCache, peekRemoteResourceErrorReadAt, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
@@ -176,6 +176,35 @@ describe('opening a group the account already knows', () => {
     });
     return { opened, frame: async (value: unknown) => { await act(async () => { opened.at(-1)!.onmessage!({ data: JSON.stringify(value) }); }); } };
   }
+  it('keeps a failure unread when notification preferences change at the same main read position', async () => {
+    const socket = sockets();
+    const updatedAt = '2026-10-10T00:00:00Z';
+    let readSequence = '1';
+    let muted = false;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, source_message_id: self, bot_id: id, requester_id: self,
+        status: 'failed', updated_at: updatedAt }];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSequence, muted }] } : result;
+    });
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('error');
+    const event = (cursor: string, data: unknown) => socket.frame({ type: 'changes', scope: `actor:${self}`, cursor,
+      changes: [{ type: 'read.changed', entityId: id, data }] });
+    muted = true;
+    await event('2', { readSeq: '1', threadRootId: null, following: false, muted });
+    expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(0);
+    expect(activity()).toBe('error');
+    await event('3', { readSeq: '2', threadRootId: self, following: true, muted: false });
+    expect(activity()).toBe('error');
+    readSequence = '2';
+    await event('4', { readSeq: '2', threadRootId: null, following: false, muted });
+    expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(updatedAt));
+    expect(activity()).toBe('idle');
+  });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();
     const rootId = '00000000-0000-4000-8000-000000000017';

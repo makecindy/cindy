@@ -272,6 +272,7 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     },
   }));
   await cacheRemoteResourceItems('alice', 'teammates', rows('home', 1_000));
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 1_500);
   await cacheRemoteResourceItems('alice', 'plugins', plugins);
 
   const savedInitial = disk.get('cindy.remoteResources.v1.alice')!;
@@ -303,6 +304,11 @@ it('trims oversized plugin icon caches for disk without JSON.parse round-trippin
     parseSpy.mockRestore();
     stringifySpy.mockRestore();
   }
+  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', saved);
+  await readRemoteResourceSnapshot('alice');
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(1_500);
 });
 
 it('persists group error read watermarks, clears cached roster error phase, and forgets on removal', async () => {

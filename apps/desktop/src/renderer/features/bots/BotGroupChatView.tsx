@@ -1018,13 +1018,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<{ groupId: string; messageId: string; hadError: boolean; failureAt: number } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
-  const latestFailureAt = useMemo(
-    () => (state.kind === 'ready'
-      ? (state.group.executionFailures ?? []).reduce((max, failure) => Math.max(max, failure.updatedAt ?? 0), 0)
-      : 0),
-    [state],
-  );
+  const latestFailureAt = state.kind === 'ready' ? state.group.latestFailureAt : undefined;
   const hasGroupError = state.kind === 'ready' && state.group.teammateActivity?.phase === 'error';
+  useEffect(() => {
+    if (state.kind === 'ready' && !hasGroupError && readRequest.current?.groupId === groupId) {
+      readRequest.current.hadError = false;
+    }
+  }, [groupId, state.kind, hasGroupError]);
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1045,9 +1045,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
     }
     const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
-    const currentFailureAt = current.kind === 'ready'
-      ? (current.group.executionFailures ?? []).reduce((max, failure) => Math.max(max, failure.updatedAt ?? 0), 0)
-      : 0;
+    const currentFailureAt = current.kind === 'ready' ? current.group.latestFailureAt ?? 0 : 0;
     const previous = readRequest.current;
     const needsRead = Boolean(latest) && (
       !previous

@@ -270,7 +270,8 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
 
   let estimatedChars = 128 + snapshot.home.length * 160
     + Object.keys(snapshot.read).length * 48
-    + Object.keys(snapshot.readSequences ?? {}).length * 56;
+    + Object.keys(snapshot.readSequences ?? {}).length * 56
+    + Object.keys(snapshot.errorRead ?? {}).length * 48;
   for (const rows of Object.values(snapshot.items)) {
     for (const row of rows) estimatedChars += estimateRowChars(row);
   }
@@ -293,6 +294,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: emptyItems,
     read: snapshot.read,
     ...(snapshot.readSequences !== undefined ? { readSequences: snapshot.readSequences } : {}),
+    ...(snapshot.errorRead !== undefined ? { errorRead: snapshot.errorRead } : {}),
     ...(emptyChatRosters !== undefined ? { chatRosters: emptyChatRosters } : {}),
     ...(snapshot.cloudHomes !== undefined ? { cloudHomes: snapshot.cloudHomes } : {}),
   };
@@ -339,12 +341,9 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
   }
 
   const trimmed: Snapshot = {
-    home: snapshot.home,
+    ...shell,
     items: trimmedItems,
-    read: snapshot.read,
-    ...(snapshot.readSequences !== undefined ? { readSequences: snapshot.readSequences } : {}),
     ...(trimmedChatRosters !== undefined ? { chatRosters: trimmedChatRosters } : {}),
-    ...(snapshot.cloudHomes !== undefined ? { cloudHomes: snapshot.cloudHomes } : {}),
   };
 
   if (totalLen <= MAX_CHARS) {
@@ -356,6 +355,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
   let remaining = totalLen - MAX_CHARS;
   const trimmedRead = { ...snapshot.read };
   const trimmedSequences = snapshot.readSequences ? { ...snapshot.readSequences } : undefined;
+  const trimmedErrorRead = snapshot.errorRead ? { ...snapshot.errorRead } : undefined;
   const trimmedHome = [...snapshot.home];
   const trimmedCloudHomes = snapshot.cloudHomes
     ? Object.fromEntries(Object.entries(snapshot.cloudHomes).map(([realm, home]) => [
@@ -368,7 +368,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
       trimmedChatRosters[realm] = { items: roster.items, ids: [...roster.ids] };
     }
   }
-  for (const map of [trimmedRead, trimmedSequences ?? {}]) for (const key of Object.keys(map)) {
+  for (const map of [trimmedRead, trimmedSequences ?? {}, trimmedErrorRead ?? {}]) for (const key of Object.keys(map)) {
     if (remaining <= 0) break;
     remaining -= JSON.stringify(key).length + JSON.stringify(map[key]).length + 2;
     delete map[key];
@@ -386,6 +386,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: trimmedItems,
     read: trimmedRead,
     ...(trimmedSequences !== undefined ? { readSequences: trimmedSequences } : {}),
+    ...(trimmedErrorRead !== undefined ? { errorRead: trimmedErrorRead } : {}),
     ...(trimmedChatRosters !== undefined ? { chatRosters: trimmedChatRosters } : {}),
     ...(trimmedCloudHomes !== undefined ? { cloudHomes: trimmedCloudHomes } : {}),
   });

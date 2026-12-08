@@ -461,6 +461,7 @@ describe('Chat Server result delivery and refresh', () => {
     ];
     const message = { id: sourceMessageId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
       content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
+    const mainRead = { thread_key: 'main', read_seq: '1', muted: false };
     let executions: Array<Record<string, unknown>> = [
       { ...execution, id: '40000000-0000-4000-8000-000000000011', bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:05Z' },
       { ...execution, id: '40000000-0000-4000-8000-000000000012', bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:06Z' },
@@ -469,7 +470,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
       if (route.endsWith('/plans')) return { body: [] };
       if (route.endsWith('/executions')) return { body: executions };
-      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [message], cursor: '1', reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [message], cursor: '1', reads: [mainRead] } };
       if (route.includes('/messages')) return { body: [message] };
       if (route.endsWith('/read') && method === 'POST') return { body: { readSeq: '1' } };
       return response(route);
@@ -483,7 +484,7 @@ describe('Chat Server result delivery and refresh', () => {
       { ...execution, id: '40000000-0000-4000-8000-000000000013', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:10Z' },
     ];
     const ownBotFailed = await service.getGroup(roomId);
-    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+    expect(ownBotFailed).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' }, latestFailureAt: Date.parse('2026-10-03T00:00:10Z') } });
 
     expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: sourceMessageId } })).ok).toBe(true);
     const afterRead = await service.getGroup(roomId);
@@ -499,6 +500,27 @@ describe('Chat Server result delivery and refresh', () => {
     expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: sourceMessageId } })).ok).toBe(true);
     const clearedAgain = await service.getGroup(roomId);
     expect(clearedAgain.ok && clearedAgain.group.teammateActivity?.phase).toBe('idle');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets.at(-1)!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(150);
+    executions.push({ ...execution, status: 'failed', updated_at: '2026-10-03T00:00:30Z' });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+    const receiveRead = async (cursor: string, data: unknown) => {
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor,
+        changes: [{ type: 'read.changed', entityId: roomId, data }] }));
+      await vi.advanceTimersByTimeAsync(150);
+    };
+    mainRead.muted = true;
+    await receiveRead('2', { readSeq: '1', threadRootId: null, following: false, muted: true });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+    await receiveRead('3', { readSeq: '2', threadRootId: sourceMessageId, following: true, muted: false });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+    mainRead.read_seq = '2';
+    await receiveRead('4', { readSeq: '2', threadRootId: null, following: false, muted: true });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'idle' } } });
   });
 
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {

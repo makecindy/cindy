@@ -1000,6 +1000,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   messages: BotGroupMessageView[];
   supportsMessageReaders?: boolean;
   executionFailures?: BotGroupExecutionFailureView[];
+  latestFailureAt?: number;
   threadShareUpdates?: Record<string, BotGroupThreadShareView>;
   threadShareVersion?: number;
   hasMoreBefore: boolean;

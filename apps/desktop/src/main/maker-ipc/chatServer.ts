@@ -76,7 +76,7 @@ import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/ho
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
-import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
+import { createChatHistory, mainChatReadAdvanced, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
@@ -1373,14 +1373,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }
             for (const [roomId, reads] of readChanges) {
               const cache = history();
+              const previous = cache?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value;
+              const readAdvanced = mainChatReadAdvanced(previous?.reads, reads);
               if (!await cache?.readState(roomId, reads)) cache?.invalidate(roomId, true);
-              const hasMainRead = !reads.length || reads.some(entry => {
-                const value = entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
-                const key = value?.thread_key ?? value?.threadKey;
-                const threadRootId = value?.threadRootId ?? value?.thread_root_id;
-                return (!key || key === 'main') && !threadRootId;
-              });
-              if (hasMainRead) acknowledgeRoomErrors(roomId);
+              if (readAdvanced) acknowledgeRoomErrors(roomId);
               changed(roomId, true);
             }
             if ((event.changes ?? []).some((change: { type?: unknown }) => change?.type === 'actor.changed')) void refreshHomes('background');
@@ -2398,9 +2394,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (latestFailureAt > 0) latestFailures.set(roomId, latestFailureAt);
     else latestFailures.delete(roomId);
     const errorReadAt = Math.max(workspace?.errorReadAt ?? 0, readErrors.get(roomId) ?? 0);
+    const teammateActivity = teammateChatActivity({ executions: answerableExecutions, plans: serverPlans, planning: !!deciding,
+      archived: s.room.archived, lastMessageAt, lastReadAt: errorReadAt, isOwnFailure });
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
-      teammateActivity: teammateChatActivity({ executions: answerableExecutions, plans: serverPlans, planning: !!deciding,
-        archived: s.room.archived, lastMessageAt, lastReadAt: errorReadAt, isOwnFailure }),
+      teammateActivity, ...(!summaryOnly && latestFailureAt > errorReadAt && teammateActivity.phase === 'error' ? { latestFailureAt } : {}),
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
       ...(!direct && supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       ...(!direct && supportsGroupProject ? { supportsGroupProject: true, project: readGroupRepository(s.room.project), ...(supportsGroupProjectGit ? { supportsGroupProjectGit: true } : {}) } : {}),

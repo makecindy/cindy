@@ -4823,7 +4823,7 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
-it('acknowledges an active server group error on read and re-acknowledges only when a newer failure arrives', async () => {
+it('acknowledges newer room failures even when their sources are outside the current page', async () => {
   resetBotReadStateForTests();
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   const manage = vi.fn().mockResolvedValue({ ok: true });
@@ -4834,6 +4834,7 @@ it('acknowledges an active server group error on read and re-acknowledges only w
     serverUnread: { count: 0, mentioned: false },
     readSequence: '1',
     teammateActivity: { phase: 'error' },
+    latestFailureAt: 200,
     executionFailures: [{ executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'mimi', botName: '咪咪', code: 'RUNTIME_ERROR', planId: null, updatedAt: 200 }],
     messages: [prompt],
   });
@@ -4850,7 +4851,11 @@ it('acknowledges an active server group error on read and re-acknowledges only w
     act(() => window.dispatchEvent(new Event('focus')));
     expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1' } });
 
-    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, teammateActivity: { phase: 'idle' } } });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, latestFailureAt: undefined, teammateActivity: { phase: 'idle' } } });
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
     expect(manage).toHaveBeenCalledTimes(1);
@@ -4860,12 +4865,17 @@ it('acknowledges an active server group error on read and re-acknowledges only w
       group: {
         ...base,
         teammateActivity: { phase: 'error' },
-        executionFailures: [{ executionId: 'e2', epoch: 2, sourceMessageId: 'm1', botId: 'mimi', botName: '咪咪', code: 'RUNTIME_ERROR', planId: null, updatedAt: 500 }],
+        latestFailureAt: 500,
       },
     });
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
     expect(manage).toHaveBeenCalledTimes(2);
+
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, latestFailureAt: 800 } });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(3);
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
 });
 

@@ -18,7 +18,7 @@ import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { chatAccessLost, chatCursor, chatFailureAt, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
 import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
-import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
+import { createChatHistory, mainChatReadAdvanced, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, forgetChatMessages, forgetChatThreadIndex, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex, subscribeChatInvalidation } from './chatMessageCache';
 import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServerMediaCache';
@@ -350,23 +350,26 @@ export function useChatServerRoster(enabled: boolean) {
           }
           await read({ reason: 'connected' });
           return { scope: `actor:${actorId}`, cursor };
-        }, reset: async () => { await api.client.resyncListState(); await read({ reason: 'connected' }); }, changed: changes => {
+        }, reset: async () => { await api.client.resyncListState(); await read({ reason: 'connected' }); }, changed: async changes => {
+          const invalidated = new Set<string>();
+          const acknowledgments = new Map<string, number>();
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
-              if (change.type === 'read.changed') {
-                const value = change.data && typeof change.data === 'object' ? change.data as Record<string, unknown> : null;
-                const key = value?.thread_key ?? value?.threadKey;
-                const rootId = value?.threadRootId ?? value?.thread_root_id;
-                if ((!key || key === 'main') && !rootId) {
-                  const failureAt = api.client.latestFailureAt(change.entityId);
-                  if (failureAt > 0) void markRemoteResourceErrorRead(api.userId, '', change.entityId, failureAt);
-                }
+              const previous = snapshots.current.get(change.entityId);
+              if (change.type === 'read.changed' && previous?.owner === api.owner
+                && mainChatReadAdvanced(previous.value.reads, [change.data])) {
+                const failureAt = api.client.latestFailureAt(change.entityId);
+                if (failureAt > 0) acknowledgments.set(change.entityId, failureAt);
               }
-              api.client.invalidateHistory(change.entityId, true);
-              snapshots.current.delete(change.entityId);
+              invalidated.add(change.entityId);
             }
           }
+          for (const roomId of invalidated) {
+            api.client.invalidateHistory(roomId, true);
+            snapshots.current.delete(roomId);
+          }
+          await Promise.all([...acknowledgments].map(([roomId, failureAt]) => markRemoteResourceErrorRead(api.userId, '', roomId, failureAt)));
           return read({ reason: 'changed' });
         }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; } });
       }).catch(() => {});
