@@ -69,7 +69,7 @@ async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', s
     getWsUrl: () => 'ws://127.0.0.1:' + (wss.address() as AddressInfo).port, getToken: async () => 'synthetic-host',
     canRegister: () => true, profileHold: () => null, deviceDirectory: async () => ['host', 'desk'],
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
-    createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
+    createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, abortRuntimeSession: async () => {},
     send: notInTest, preparePiSkillRuntime: notInTest, publish: notInTest, onProjectTaskStatus: notInTest,
     assertRemoteInputControlBoundary: notInTest, setExtraDirs: notInTest,
     piSubagent: { control: notInTest, stopDetachedTask: notInTest, getLiveSession: () => undefined },
