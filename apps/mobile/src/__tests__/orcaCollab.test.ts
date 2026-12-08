@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { applyRemoteScheduleTimingsToIndex } from '@/scheduler/remoteScheduleEvents';
 import {
+  buildOrcaDispatchCard,
   classifyOrcaDispatchTool,
   parseOrcaPersistedMessage,
   readOrcaPersistedSource,
@@ -75,6 +76,57 @@ describe('orcaCollab dispatch tool classification', () => {
   });
 });
 
+describe('buildOrcaDispatchCard', () => {
+  it('summarizes create_worker with label + initial_task', () => {
+    const card = buildOrcaDispatchCard('mcp__cindy_orca__create_worker', {
+      role: 'developer',
+      agent: 'codex',
+      label: 'frontend',
+      initial_task: '实现登录页',
+    });
+    expect(card).toEqual({ variant: 'dispatch', title: '派活给 Worker frontend', body: '实现登录页' });
+  });
+
+  it('falls back to role/agent meta when create_worker has no initial_task', () => {
+    const card = buildOrcaDispatchCard('create_worker', { role: 'reviewer', agent: 'claude-code' });
+    expect(card).toEqual({ variant: 'dispatch', title: '派活给 Worker reviewer', body: '角色 reviewer · claude-code' });
+  });
+
+  it('summarizes create_workers with the batch size and each worker task', () => {
+    const card = buildOrcaDispatchCard('mcp__cindy_orca__create_workers', {
+      workers: [
+        { role: 'developer', agent: 'codex', label: 'frontend', initial_task: '实现登录页' },
+        { role: 'reviewer', agent: 'claude-code', label: 'review', initial_task: '检查交互' },
+      ],
+    });
+    expect(card).toEqual({
+      variant: 'dispatch',
+      title: '批量派活给 2 个 Worker',
+      body: 'frontend：实现登录页\nreview：检查交互',
+    });
+  });
+
+  it('keeps the empty batch title distinct from the body fallback', () => {
+    expect(buildOrcaDispatchCard('mcp__cindy_orca__create_workers', { workers: [] })).toEqual({
+      variant: 'dispatch',
+      title: '批量派活给多个 Worker',
+      body: '批量创建 Worker',
+    });
+  });
+
+  it('summarizes send_to_worker with the message body', () => {
+    const card = buildOrcaDispatchCard('mcp__cindy_orca__send_to_worker', {
+      target_session_id: 'sess-123',
+      message: '继续下一步',
+    });
+    expect(card).toEqual({ variant: 'dispatch', title: '发消息给 Worker', body: '继续下一步' });
+  });
+
+  it('returns null for non-dispatch tools', () => {
+    expect(buildOrcaDispatchCard('Bash', { command: 'ls' })).toBeNull();
+  });
+});
+
 describe('parseOrcaPersistedMessage', () => {
   it('parses the DB JSON worker report shape (string content) with the stamped worker role', () => {
     expect(parseOrcaPersistedMessage('{"orcaSource":"worker","content":"任务完成"}', 'frontend'))
@@ -111,7 +163,7 @@ describe('parseOrcaPersistedMessage', () => {
 });
 
 describe('normalizeRemoteMessages with orca collaboration', () => {
-  it('keeps dispatch request bodies and Worker report cards', () => {
+  it('renders dispatch tool_use as a standalone system card and worker report as a report card', () => {
     const items = normalizeRemoteMessages([
       message({
         id: 'dispatch',
@@ -129,7 +181,8 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     ]);
 
     const dispatch = items.find((item) => item.source.id === 'dispatch');
-    expect(dispatch).toMatchObject({ kind: 'system', orcaCard: { variant: 'dispatch', body: '建接口' } });
+    expect(dispatch?.kind).toBe('system');
+    expect(dispatch?.orcaCard).toEqual({ variant: 'dispatch', title: '派活给 Worker api', body: '建接口' });
     expect(dispatch?.orcaDispatchEvidence).toBeUndefined();
 
     const report = items.find((item) => item.source.id === 'report');
@@ -166,6 +219,31 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
       align: 'agent',
       orcaCard: { variant: 'lead', title: '来自 Lead 的消息', body: '先跑一遍测试' },
       sessionOrigin: { senderSessionId: 'lead-1' },
+    });
+  });
+
+  it('renders create_workers tool_use as an Orca dispatch card', () => {
+    const [item] = normalizeRemoteMessages([
+      message({
+        id: 'batch-dispatch',
+        role: 'tool_use',
+        content: {
+          toolName: 'mcp__cindy_orca__create_workers',
+          input: {
+            workers: [
+              { label: 'api', role: 'developer', agent: 'codex', initial_task: '实现接口' },
+              { label: 'test', role: 'tester', agent: 'claude-code', initial_task: '补充测试' },
+            ],
+          },
+        },
+      }),
+    ]);
+
+    expect(item?.kind).toBe('system');
+    expect(item?.orcaCard).toEqual({
+      variant: 'dispatch',
+      title: '批量派活给 2 个 Worker',
+      body: 'api：实现接口\ntest：补充测试',
     });
   });
 
@@ -317,12 +395,14 @@ describe('MessageRenderer wires the orca card', () => {
     const host = document.createElement('div');
     const root = createRoot(host);
     expansion.reset();
-    const [normalized] = normalizeRemoteMessages([message({ id: 'report', role: 'user', content: { orcaSource: 'worker', content: 'Build API' } })]);
-    const item = { type: 'message', key: 'report', message: normalized };
+    const [normalized] = normalizeRemoteMessages([message({ id: 'dispatch', role: 'tool_use', content: {
+      toolName: 'create_worker', input: { label: 'api', initial_task: 'Build API' },
+    } })]);
+    const item = { type: 'message', key: 'dispatch', message: normalized };
     const show = (deviceId: string) => createElement(renderer.RenderItemView, { item, actions: { remoteDeviceId: deviceId, screenWidth: 320 } });
-    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.orcaCard.report"]')!;
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.orcaCard.dispatch"]')!;
     try {
-      expansion.setExpanded('orca-toggled-' + JSON.stringify([1, JSON.stringify(['dev-a', 'report']), 'report']), true);
+      expansion.setExpanded('orca-toggled-' + JSON.stringify([1, JSON.stringify(['dev-a', 'dispatch']), 'dispatch']), true);
       act(() => root.render(show('dev-a')));
       expect(toggle().getAttribute('aria-expanded')).toBe('false');
       expect(host.textContent).not.toContain('Build API');
