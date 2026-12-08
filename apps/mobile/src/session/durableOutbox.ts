@@ -78,6 +78,7 @@ export interface DurableOutboxRecord {
     afterServerSequence?: string;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
+  thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
   item: MobileOutboxItem;
   createdAt: number;
@@ -432,6 +433,9 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
+    && (row.thread === undefined || (row.thread !== null && row.resourceRef?.kind === 'bot'
+      && typeof row.thread.rootSessionId === 'string' && !!row.thread.rootSessionId
+      && typeof row.thread.rootClientId === 'string' && !!row.thread.rootClientId))
     && (row.storageSessionId === undefined
       || (typeof row.storageSessionId === 'string' && row.storageSessionId.length > 0))
     && keyFor(row) === key

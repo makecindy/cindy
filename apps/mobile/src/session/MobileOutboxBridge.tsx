@@ -356,7 +356,7 @@ export function MobileOutboxBridge() {
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
         guard();
-        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
+        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language, r.thread);
         guard();
       },
       accepted: async (record) => {
