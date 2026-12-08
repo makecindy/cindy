@@ -263,10 +263,10 @@ export function createCompanionMergePeer(ports: {
       try {
         reply = await ports.invoke(request.homeDeviceId, COMPANION_CLOUD_MERGE_LEDGER_CHANNEL, { action: 'start', request }, check);
       } catch { reply = unknown(request.operationId); }
-      access.read();
-      ledger.readCoordination(request.operationId);
       if (!reply.ok && reply.code === 'BUSY' && (reply.operationId === undefined || reply.operationId === request.operationId)) {
         await ledger.rememberBusy(request.operationId, access.read);
+        ledger.assertReceiptAccess(access.read);
+      } else {
         access.read();
         ledger.readCoordination(request.operationId);
       }

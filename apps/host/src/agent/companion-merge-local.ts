@@ -486,6 +486,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     retrySettlements,
+    assertReceiptAccess: receiptCheck,
     stopCoordination(operationId: string, authorize: () => void, isHeld: () => boolean) {
       return settle(operationId, authorize, () => {
         const hold = checkOwner().holdGeneration;

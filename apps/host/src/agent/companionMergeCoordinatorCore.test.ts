@@ -576,40 +576,60 @@ for (const phase of ['preflight','receipt'] as const) {
   });
 }
 
-test('review temporary ledger contention at definite caller BUSY', async t => {
-  const f=await fixture(t);
-  const writer=f.open('caller').database;
-  const entered=Promise.withResolvers<void>(), resume=Promise.withResolvers<void>(), released=Promise.withResolvers<void>();
-  f.latchPatch(async()=>{entered.resolve();await resume.promise;});
-  const original=globalThis.fetch;
-  t.mock.method(globalThis,'fetch',async (...args: Parameters<typeof original>)=>{
-    const response=await original(...args);
-    if (String(args[0]).includes('/device/') && (await response.clone().json()).code==='BUSY') {
-      writer.exec('BEGIN IMMEDIATE');
-      // real-wait: keep the caller's SQLite write lock briefly to exercise the real settlement backoff.
-      setTimeout(()=>{writer.exec('COMMIT');released.resolve();},40);
+for (const mode of ['IMMEDIATE', 'EXCLUSIVE', 'EXCLUSIVE deferred'] as const) {
+  test(`review temporary ledger contention at definite caller BUSY (${mode})`, async t => {
+    const deferred = mode === 'EXCLUSIVE deferred';
+    const backoff: number[] = [];
+    const f = await fixture(t, deferred ? async delay => { backoff.push(delay); } : undefined);
+    const writer = f.open('caller').database;
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    f.latchPatch(async () => { entered.resolve(); await resume.promise; });
+    const original = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof original>) => {
+      const response = await original(...args);
+      if (String(args[0]).includes('/device/') && (await response.clone().json()).code === 'BUSY') {
+        writer.exec(mode === 'IMMEDIATE' ? 'BEGIN IMMEDIATE' : 'BEGIN EXCLUSIVE');
+        if (!deferred) {
+          // real-wait: keep the caller's SQLite lock briefly to exercise the real settlement backoff.
+          setTimeout(() => { writer.exec('COMMIT'); released.resolve(); }, 40);
+        }
+      }
+      return response;
+    });
+    const first = f.start();
+    const waiting = { ...intent, intentId: 'other-intent', operationId: 'other-id' };
+    const peer = f.makePeer();
+    let immediate;
+    try {
+      await Promise.race([entered.promise, first.then(() => assert.fail('retirement did not reach latch'))]);
+      immediate = await peer.start(waiting).catch(error => ({ error: error.code ?? error.message }));
+      if (deferred) {
+        assert.equal(writer.inTransaction, true);
+        assert.ok(backoff.length > 0 && backoff.reduce((sum, delay) => sum + delay, 0) <= 2_000);
+      }
+    } finally {
+      if (deferred && writer.inTransaction) writer.exec('COMMIT');
+      resume.resolve();
+      await first;
     }
-    return response;
+    if (deferred) {
+      assert.deepEqual(await peer.read(waiting.operationId), { ok: false, code: 'BUSY' });
+    } else {
+      await released.promise;
+    }
+    f.reopen();
+    const saved = await f.makePeer().read(waiting.operationId);
+    t.diagnostic(JSON.stringify({ immediate, saved }));
+    assert.deepEqual(immediate, { ok: false, code: 'BUSY' });
+    assert.deepEqual(saved, { ok: false, code: 'BUSY' });
+    assert.deepEqual(f.requests, [COMPANION_CLOUD_CAPS_CHANNEL, 'start']);
+    assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+    assert.equal(f.calls.filter(call => call === 'import').length, 1);
+    assert.deepEqual(f.patches.map(item => item.route), ['/actors/a', '/actors/b', '/actors/c']);
   });
-  const first=f.start();
-  const waiting={...intent,intentId:'other-intent',operationId:'other-id'};
-  const peer=f.makePeer();
-  let immediate;
-  try {
-    await entered.promise;
-    immediate=await peer.start(waiting).catch(e=>({error:e.code??e.message}));
-  } finally { resume.resolve();await first; }
-  await released.promise;
-  f.reopen();
-  const saved=await f.makePeer().read(waiting.operationId);
-  t.diagnostic(JSON.stringify({immediate,saved}));
-  assert.deepEqual(immediate, { ok: false, code: 'BUSY' });
-  assert.ok(!saved.ok && saved.code==='BUSY');
-  assert.deepEqual(f.requests, [COMPANION_CLOUD_CAPS_CHANNEL, 'start']);
-  assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
-  assert.equal(f.calls.filter(call => call === 'import').length, 1);
-  assert.deepEqual(f.patches.map(item => item.route), ['/actors/a', '/actors/b', '/actors/c']);
-});
+}
 
 for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
   test(`exhausted preflight settlement recovers at ${opportunity} with the original store`, async t => {
