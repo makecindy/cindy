@@ -105,7 +105,6 @@ interface Action extends StructuredAction {
   toggle?: { on: boolean; title: string; hint?: string };
   displayParts?: string[];
   prState?: PrStatusKind;
-  /** Text the button shows while its click is being handled. */
   pendingLabel?: string;
 }
 interface PrSettingsMeta { title?: string; lines: string[] }
@@ -164,7 +163,6 @@ function parse(value: unknown): {
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
   structured?: StructuredParts;
-  /** The computer's record of the latest click; `undefined` when it does not report clicks. */
   pending?: GhostCardPendingView | null;
 } | null {
   if (!value || typeof value !== "object") return null;
@@ -441,8 +439,6 @@ function CardControls({
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
   const dismissedPreviews = useRef(new Set<string>());
-  // The click in flight: the computer's record (pending) wins; this phone's own click covers the gap
-  // until that record arrives with the card, and stays while the request is still on its way.
   const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
     [actionFailed, setActionFailed] = useState(false),
@@ -465,7 +461,6 @@ function CardControls({
     };
     release();
     if (inFlight) return;
-    // Only for computers that never report the click: the earlier short lock, counted from delivery.
     const timer = setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [localClick, revision, pending]);
@@ -677,7 +672,6 @@ function CardControls({
         setPrompt(undefined);
         setDraft("");
         if (pendingRef.current !== undefined) {
-          // The computer reports this click: keep it busy until its record or a new card says otherwise.
           sending.current = false;
           if (click && inFlightClick.current === click) {
             const delivered = { ...click, startedAt: Date.now() };
@@ -688,7 +682,6 @@ function CardControls({
           sending.current = false;
           endClick();
         } else if (click && inFlightClick.current === click) {
-          // Older computers: Send waits for the next card, as before, with the short lock as a backstop.
           const delivered = { ...click, startedAt: Date.now() };
           inFlightClick.current = null;
           setLocalClick(currentClick => currentClick === click ? delivered : currentClick);

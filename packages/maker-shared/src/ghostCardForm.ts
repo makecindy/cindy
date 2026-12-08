@@ -104,7 +104,6 @@ export interface MailCardData {
   state: 'draft' | 'syncing' | 'sending' | 'sent' | 'error' | 'unconfirmed' | 'deleting' | 'deleted';
   status: string;
   sendLabel: string;
-  /** Shown on Send / Send now while the click is being handled (optional; older cards omit it). */
   sendingLabel?: string;
   fromLabel: string;
   continueLabel?: string;

@@ -1,7 +1,3 @@
-// Why: phones and other computers draw the click state from another device's data, and the card must
-// not unlock on its own while that device is still waiting on the plugin.
-// Entry: the helpers every client calls on received card data (parse, local lock release, busy state).
-// Tier: unit.
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -35,7 +31,6 @@ describe('ghostCardAction client helpers', () => {
     expect(shouldReleaseGhostCardLocalClick(local, { revision: 'r1', host: { clickId: 'click0001', actionId: 'pr:publish', phase: 'pending' }, now: 100 })).toBe(true);
     expect(shouldReleaseGhostCardLocalClick(local, { revision: 'r2', host: null, now: 100 })).toBe(true);
     expect(shouldReleaseGhostCardLocalClick(local, { revision: 'r1', host: undefined, now: GHOST_CARD_PENDING_LEGACY_MS })).toBe(true);
-    // Retrying after "unconfirmed": the old record on screen must not end the new click.
     const retry = { ...local, seenClickId: 'click0001' };
     expect(shouldReleaseGhostCardLocalClick(retry, { revision: 'r1', host: { clickId: 'click0001', actionId: 'pr:publish', phase: 'unconfirmed' }, now: 100 })).toBe(false);
     expect(shouldReleaseGhostCardLocalClick(retry, { revision: 'r1', host: { clickId: 'click0002', actionId: 'pr:publish', phase: 'pending' }, now: 100 })).toBe(true);

@@ -16,7 +16,6 @@ export interface RemoteGhostCard {
   revision: string;
   externalLinks: boolean;
   mailUpload?: boolean;
-  /** `undefined`: the other computer does not report clicks; `null`: nothing in flight. */
   pending?: GhostCardPendingView | null;
 }
 

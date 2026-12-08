@@ -180,7 +180,6 @@ it('skips full-session card scans on in-place mail updates and broadcasts new vi
   expect(readMailCard(f.rows.get('first')!.html)?.supersededBy).toBe('second');
 });
 it('gives Send and Send now the sending text the card shows while the click is handled; older drafts stay valid', () => {
-  // Mail cards are drawn by the host itself (not sanitized plugin HTML), so the attribute is read as rendered.
   const key = snapshot().key;
   const label = (html: string, action: string) =>
     new RegExp(`data-ghost-action="mail:${action}:${key}"[^>]*data-ghost-pending-label="([^"]*)"`).exec(html)?.[1];

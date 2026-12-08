@@ -228,7 +228,6 @@ function GhostCardCanvas({
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const liveDisposeRef = useRef<(() => void) | null>(null);
   const liveTargetsRef = useRef<HTMLElement[]>([]);
-  // The click in flight: the host's record wins; the local click covers the gap until it arrives.
   const hostPending = useSyncExternalStore(subscribeGhostCards, () => getGhostCardPending(callId));
   const hostPendingRef = useRef(hostPending);
   hostPendingRef.current = hostPending;
@@ -251,8 +250,6 @@ function GhostCardCanvas({
   }, []);
   useEffect(() => {
     if (!localClick) return;
-    // While the click is still on its way (a card on another computer over a slow link), only a report
-    // or a new card may end it; the short lock counts from delivery.
     const inFlight = inFlightClickRef.current === localClick;
     const release = () => {
       if (shouldReleaseGhostCardLocalClick(localClick, {
@@ -263,7 +260,6 @@ function GhostCardCanvas({
     };
     release();
     if (inFlight) return;
-    // Only for hosts and buttons that never report the click: the earlier short lock.
     const timer = window.setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
     return () => window.clearTimeout(timer);
   }, [localClick, html, hostPending, reportSeq]);
@@ -537,7 +533,6 @@ function GhostCardCanvas({
     };
     inFlightClickRef.current = click;
     setLocalClick(click);
-    // Draw it in the same frame as the click; the render that follows keeps it.
     const doc = iframeRef.current?.contentDocument;
     if (doc) {
       applyGhostCardBusyVisual(doc, { actionId, ...(label ? { label } : {}), slow: false });
@@ -549,14 +544,12 @@ function GhostCardCanvas({
     if (inFlightClickRef.current === click) inFlightClickRef.current = null;
     setLocalClick(current => current === click ? null : current);
   }, []);
-  /** The click reached the plugin: from here the host’s report, a new card or the short lock ends it. */
   const deliveredLocalClick = useCallback((click: GhostCardLocalClick) => {
     if (inFlightClickRef.current !== click) return;
     inFlightClickRef.current = null;
     const delivered = { ...click, startedAt: Date.now() };
     setLocalClick(current => current === click ? delivered : current);
   }, []);
-  /** A plain button or a prompt answer: lock now, unlock at once if the click never left this computer. */
   const sendCardClick = useCallback((el: HTMLElement | null, targetCallId: string, actionId: string, prompt?: string) => {
     const click = beginLocalClick(el, actionId);
     const mailCard = !!readMailCard(htmlRef.current);
@@ -669,7 +662,6 @@ function GhostCardCanvas({
           setFormBusy(true);
           const mailSubmit = !!readMailCard(activeHtml);
           const click = beginLocalClick(el, actionId);
-          // The form stays locked through the card's in-flight state; this only ends the submit itself.
           const finish = (ok: boolean) => {
             formState.current.busy = false;
             setFormBusy(false);
@@ -863,7 +855,6 @@ function GhostCardCanvas({
       busyAppliedRef.current = true;
       measureHeight();
     } else if (busyAppliedRef.current) {
-      // Nothing in flight any more: put the card back exactly as the plugin drew it.
       syncCardDocument(false, true);
       measureHeight();
     }

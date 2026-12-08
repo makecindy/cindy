@@ -294,7 +294,6 @@ export function PluginStructuredCard<A extends StructuredAction>({
   items: A[];
   liveStatus?: ReactNode;
   busyAction?: string;
-  /** Processing text the plugin declared for the clicked button. */
   busyLabel?: string;
   locked: boolean;
   choose: (action: StructuredAction) => void;

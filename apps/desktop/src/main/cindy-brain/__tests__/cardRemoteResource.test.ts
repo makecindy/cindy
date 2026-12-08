@@ -758,8 +758,6 @@ describe('plugin-card-rich projection', () => {
   });
 });
 
-// Why: phones and other computers must show the same processing state as this computer, while older
-// readers keep receiving exactly what they did before. Entry: the plugin-results provider.
 it('sends the click record and processing text only to readers that declare plugin-card-pending', async () => {
   const html = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>' +
     '<button data-ghost-action="pr:draft">Draft</button>';

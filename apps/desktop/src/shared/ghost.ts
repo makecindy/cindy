@@ -7264,7 +7264,6 @@ export type GhostPipeEventPush =
       formChange?: boolean;
       modelSelection?: GhostCardModelSelection;
       spawnCallId: string;
-      /** Present on hosts that track the click; the plugin may answer it with `card-action-ack`. */
       clickId?: string;
       ts: number;
     };

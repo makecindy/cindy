@@ -1,5 +1,5 @@
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
 import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
@@ -24,7 +24,6 @@ export interface GhostRemoteCardSource {
   revision: string;
   externalLinks: boolean;
   mailUpload?: boolean;
-  /** `undefined`: that computer does not report clicks. */
   pending?: GhostCardPendingView | null;
 }
 
@@ -52,10 +51,9 @@ let version = 0;
 let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
 const listeners = new Set<() => void>();
 let subscribed = false;
+let unsubscribePendingOwner: (() => void) | undefined;
 const loadedSessions = new Set<string>();
-/** Clicks on this computer's cards that the host is tracking. */
 const localPending = new Map<string, GhostCardPendingView>();
-/** How many distinct clicks the host has reported per card on this computer. */
 const localReportSeq = new Map<string, number>();
 
 const localViews = new Map<string, number>();
@@ -261,43 +259,54 @@ function ensureSubscribed(): void {
   }).electronAPI;
   api?.ghosts?.onCardUpdated?.((payload) => ingestCardPush(payload as Parameters<typeof ingestCardPush>[0]));
   const ghosts = window.electronAPI?.ghosts;
-  let pushed = false;
+  let snapshotPushes: Set<string> | undefined;
   ghosts?.onCardPending?.((payload) => {
-    pushed = true;
+    snapshotPushes?.add(payload.callId);
     ingestCardPending(payload.callId, payload.pending);
   });
-  const owner = getDataOwnerGeneration();
-  void ghosts?.getCardPendingSnapshot?.().then((views) => {
-    // A push that arrived first is newer than this snapshot.
-    if (pushed || !isDataOwnerGenerationCurrent(owner) || !views) return;
-    for (const [callId, view] of Object.entries(views)) localPending.set(callId, view);
-    if (Object.keys(views).length) bump();
-  }).catch(() => {});
+  function loadPendingSnapshot(): void {
+    if (!ghosts?.getCardPendingSnapshot) return;
+    const owner = getDataOwnerGeneration();
+    const pushed = new Set<string>();
+    snapshotPushes = pushed;
+    void ghosts.getCardPendingSnapshot().then((views) => {
+      if (!isDataOwnerGenerationCurrent(owner) || !views) return;
+      let changed = false;
+      for (const [callId, view] of Object.entries(views)) {
+        if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
+      }
+      if (changed) bump();
+    }).catch(() => {}).finally(() => {
+      if (snapshotPushes === pushed) snapshotPushes = undefined;
+    });
+  }
+  unsubscribePendingOwner = subscribeDataOwnerGeneration(() => {
+    localPending.clear();
+    localReportSeq.clear();
+    loadPendingSnapshot();
+    bump();
+  });
+  loadPendingSnapshot();
 }
 
 export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
-  if (pending && localPending.get(callId)?.clickId !== pending.clickId)
-    localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
-  if (pending) localPending.set(callId, pending);
-  else if (!localPending.delete(callId)) return;
-  bump();
+  if (storeCardPending(callId, pending)) bump();
 }
 
-/**
- * The host's record of the latest click on a card. `null`: nothing in flight; `undefined`: the
- * computer holding the card does not report clicks (an older version), so the card falls back to
- * its own short lock.
- */
+function storeCardPending(callId: string, pending: GhostCardPendingView | null): boolean {
+  if (!pending) return localPending.delete(callId);
+  if (localPending.get(callId)?.clickId !== pending.clickId)
+    localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
+  localPending.set(callId, pending);
+  return true;
+}
+
 export function getGhostCardPending(callId: string): GhostCardPendingView | null | undefined {
   const entry = byCallId.get(callId);
   if (entry?.status === 'ready' && entry.remote) return entry.remote.pending;
   return localPending.get(callId) ?? null;
 }
 
-/**
- * Count of clicks the host has reported for one of this computer's cards; `undefined` for cards
- * read from another device or when this app's host does not report clicks.
- */
 export function getGhostCardReportSeq(callId: string): number | undefined {
   const entry = byCallId.get(callId);
   if (entry?.status === 'ready' && entry.remote) return undefined;
@@ -534,6 +543,8 @@ export function __resetGhostCardStoreForTest(): void {
   snapshot = { version, byCallId, liveCards };
   listeners.clear();
   subscribed = false;
+  unsubscribePendingOwner?.();
+  unsubscribePendingOwner = undefined;
   loadedSessions.clear();
   localPending.clear();
   localReportSeq.clear();

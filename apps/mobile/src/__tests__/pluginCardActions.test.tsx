@@ -1306,7 +1306,6 @@ describe("native plugin card deliberate actions", () => {
     await act(async () => draft(null));
     await act(async () => button('Send')!.click());
     expect(dispatch).toHaveBeenCalledTimes(1);
-    // Delivered, but the computer has not reported back yet: the button keeps saying it is sending.
     expect(button('Send')).toBeUndefined();
     expect(button('Sending…')!.disabled).toBe(true);
     expect(container.textContent).toContain('Synced to Gmail');
@@ -1335,7 +1334,6 @@ describe("native plugin card deliberate actions", () => {
     expect(button('Sending…')!.disabled).toBe(true);
     expect(container.textContent).toContain('plugins.actionSlow');
 
-    // No reply: the card unlocks and says so instead of silently snapping back.
     await act(async () => countdown({ clickId: 'phonenow001', actionId: nowId, label: 'Sending…', phase: 'unconfirmed' }));
     expect(button('Send now')!.disabled).toBe(false);
     expect(button('Undo')!.disabled).toBe(false);

@@ -1621,6 +1621,7 @@ export function suspendCindyAccountGhosts(): void {
 }
 
 export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
+  clearCardActionPending();
   taskEventIndex.replace([]);
   setTaskChangeListener(undefined);
   managerSingleton?.disposeNotificationIndex();
@@ -1667,6 +1668,7 @@ function listGhostOwnerProjectionRoots(): string[] {
 }
 
 export async function suspendAllGhosts(): Promise<void> {
+  clearCardActionPending();
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
   ghostIdleReaperSingleton?.reset();
@@ -3264,11 +3266,16 @@ export function getGhostCardService(): GhostCardService {
         return !!g && g.enabled && g.manifest.card !== undefined;
       },
       sanitize: sanitizeGhostCardHtml,
-      persist: persistGhostCardWithRemoteChange,
+      persist: async (row) => {
+        const tracker = getCardActionPendingTracker();
+        await persistGhostCardWithRemoteChange(row);
+        if (cardActionPendingSingleton?.tracker === tracker && isSameGhostMutationOwner(cardActionPendingSingleton.owner)) {
+          tracker.cardUpdated(row.callId, row.html);
+        }
+      },
       broadcast: (payload) => {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
-      onStored: (callId, html) => getCardActionPendingTracker().cardUpdated(callId, html),
       onActivity: ({ callId, ghostId, sessionId, state }) =>
         getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
       log,
@@ -3278,19 +3285,35 @@ export function getGhostCardService(): GhostCardService {
 }
 
 export const GHOST_CARD_PENDING_CHANNEL = 'ghosts:card-pending';
-let cardActionPendingSingleton: CardActionPendingTracker | null = null;
+let cardActionPendingSingleton: { owner: ActiveAppSession; tracker: CardActionPendingTracker } | null = null;
+
+function clearCardActionPending(): void {
+  const previous = cardActionPendingSingleton;
+  cardActionPendingSingleton = null;
+  previous?.tracker.clear();
+}
+
 export function getCardActionPendingTracker(): CardActionPendingTracker {
-  return cardActionPendingSingleton ??= new CardActionPendingTracker({
+  const owner = getActiveAppSession();
+  if (cardActionPendingSingleton && isSameAppSession(cardActionPendingSingleton.owner, owner)) {
+    return cardActionPendingSingleton.tracker;
+  }
+  clearCardActionPending();
+  const stamp = getGhostOwnerPushStamp();
+  const tracker = new CardActionPendingTracker({
     now: () => Date.now(),
     newClickId: () => randomUUID().replaceAll('-', ''),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onChange: ({ callId, sessionId, pending }) => {
-      broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending });
+      if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
+      broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);
       notifyGhostCardRemoteChanged(sessionId, callId);
     },
     log,
   });
+  cardActionPendingSingleton = { owner, tracker };
+  return tracker;
 }
 
 let cardActionDispatcherSingleton: GhostCardActionDispatcher | null = null;
@@ -3337,7 +3360,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
         return prepareMailAttachmentSelection(result.filePaths[0], sessionId, inline);
       },
       prepareMailUpload: prepareMailAttachmentUpload,
-      pending: getCardActionPendingTracker(),
+      get pending() { return getCardActionPendingTracker(); },
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
@@ -9249,7 +9272,7 @@ export function registerGhostIpc(
       mobilePluginPages.assertInteraction(pageId, ghostId, controllerId);
       return (await getGhostCardActionDispatcher().dispatch(callId, actionId, prompt, pageId, formValues, formChange, mailUpload, modelSelection)).ok;
     },
-    pendingView: callId => getCardActionPendingTracker().view(callId),
+    pendingView: callId => isAppSessionBoundaryPending() ? null : getCardActionPendingTracker().view(callId),
   }, async (sessionId, key, options) => (await loadGitContextIpc()).readSessionPrStatus(sessionId, key, {
     nonBlocking: true,
     onWarmed: options?.onWarmed,
@@ -10391,7 +10414,7 @@ export function registerGhostIpc(
       return { ok: true };
     }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) {
-      return { ok: getCardActionPendingTracker().acknowledge(id, payload) };
+      return { ok: !isAppSessionBoundaryPending() && getCardActionPendingTracker().acknowledge(id, payload) };
     }
     if (type === 'event-verdict') {
       getGhostSubscriptionGateway().handleVerdict(id, payload);
@@ -10518,7 +10541,7 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:card:pending-snapshot', (event) => {
     assertTrustedAppRendererEvent(event);
-    return getCardActionPendingTracker().snapshot();
+    return isAppSessionBoundaryPending() ? {} : getCardActionPendingTracker().snapshot();
   });
 
   ipcMain.handle('ghosts:card:get-remote', async (event, deviceId: unknown, sessionId: unknown, callId: unknown) => {

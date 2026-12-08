@@ -27,8 +27,6 @@ vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => 
 vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }));
 vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-// This computer's host reports each click on its cards (ghosts:card-pending); tests push those reports
-// with ingestCardPending. Without these two entries the card behaves as on an older host.
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
@@ -58,7 +56,6 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
-  // A background sync of the card does not end the click; only the host’s report does.
   view.rerender(<MailCardEditor {...props} html={renderMailCard(mail)} />);
   expect(send.getAttribute('aria-busy')).toBe('true');
   expect(send.textContent).toBe('Sending…');
@@ -79,7 +76,6 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(2);
-  // A click that never reached the host unlocks at once.
   await act(async () => finish({ ok: false }));
   expect(send.getAttribute('aria-busy')).toBeNull();
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, state: 'error', status: 'Save failed' })} />);
@@ -458,7 +454,6 @@ it('keeps Send and Send now processing past the short lock until the host report
     };
     view.rerender(<GhostToolCard {...props} html={renderMailCard(ownEditEcho)} />);
     expect(sendBtn().getAttribute('aria-busy')).toBe('true');
-    // Past the old 8 s lock the button still says it is sending; the host owns the outcome.
     await act(async () => { vi.advanceTimersByTime(9000); });
     expect(sendBtn().getAttribute('aria-busy')).toBe('true');
     expect(notice()).toBeNull();
@@ -490,7 +485,6 @@ it('keeps Send and Send now processing past the short lock until the host report
     await act(async () => { vi.advanceTimersByTime(9000); });
     expect(nowBtn().getAttribute('aria-busy')).toBe('true');
 
-    // No reply at all: the host gives up waiting and the card says so instead of silently resetting.
     act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'unconfirmed' }));
     expect(nowBtn().getAttribute('aria-busy')).toBeNull();
     expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
@@ -506,7 +500,6 @@ it('keeps a click busy while it is still on its way, and counts the short lock f
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     let deliver!: (result: { ok: boolean }) => void;
     const dispatch = vi.fn(() => new Promise<{ ok: boolean }>(resolve => { deliver = resolve; }));
-    // An older host: no click reports, so only delivery and the short lock apply.
     vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
     render(<MailCardEditor callId="slow-link-card" sessionId="slow-link" height={80}
       html={'<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Publish</button>'} />);

@@ -466,7 +466,6 @@ export interface RemotePluginCardAction {
   disclosure?: 'open' | 'closed';
   zone?: 'details';
   modelSelect?: true;
-  /** Processing text the button declared; sent only to readers declaring `plugin-card-pending`. */
   pendingLabel?: string;
 }
 
@@ -567,7 +566,6 @@ export function projectGhostCardActions(
 interface CardInteractions {
   externalLinks(ghostId: string): boolean;
   dispatch(callId: string, actionId: string, prompt: string | undefined, pageId: string, ghostId: string, controllerId: string, formValues?: Record<string, string>, formChange?: boolean, upload?: MailAttachmentUpload, modelSelection?: GhostCardModelSelection): Promise<boolean>;
-  /** The click on this card the host is still waiting on, or the last one's unresolved outcome. */
   pendingView?(callId: string): GhostCardPendingView | null;
 }
 function mailUploadAction(html: string): RemotePluginCardAction | undefined {

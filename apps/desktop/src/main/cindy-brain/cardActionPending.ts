@@ -12,10 +12,7 @@ import {
   type GhostCardPendingView,
 } from '@cindy/maker-shared/ghost-card-action';
 
-// The desktop host's single record of clicks on plugin cards. Every client draws from it: the
-// local card through a window push, phones and other computers through the card resource.
 
-/** Finished notes (unconfirmed / refused) are forgotten after this long if the card never changes. */
 const FINISHED_TTL_MS = 10 * 60_000;
 const MAX_ENTRIES = 512;
 
@@ -48,7 +45,6 @@ export class CardActionPendingTracker {
 
   constructor(private readonly deps: CardActionPendingTrackerDeps) {}
 
-  /** A click with a processing text that is still unanswered blocks a second click on the same card. */
   isLocked(callId: string): boolean {
     const entry = this.byCall.get(callId);
     return !!entry?.record.label && isGhostCardPendingLocking(entry.record);
@@ -82,14 +78,12 @@ export class CardActionPendingTracker {
     return clickId;
   }
 
-  /** The click never reached the plugin: forget it, the caller reports the failure. */
   cancel(callId: string, clickId: string): void {
     const entry = this.byCall.get(callId);
     if (entry?.record.clickId !== clickId) return;
     this.drop(callId, entry, true);
   }
 
-  /** Plugin reply. Only the plugin that received the click can answer it. */
   acknowledge(senderGhostId: string, payload: unknown): boolean {
     if (!payload || typeof payload !== 'object') return false;
     const { clickId, status, note } = payload as { clickId?: unknown; status?: unknown; note?: unknown };
@@ -98,7 +92,6 @@ export class CardActionPendingTracker {
       if (entry.record.clickId !== clickId) continue;
       if (entry.ghostId !== senderGhostId) return false;
       if (status === 'done') {
-        // Handled without changing the card (nothing to redraw): the click is simply over.
         if (!isGhostCardPendingLocking(entry.record)) return true;
         this.deps.log?.info('card-action acknowledged', { callId, status });
         this.drop(callId, entry, true);
@@ -116,7 +109,6 @@ export class CardActionPendingTracker {
     return false;
   }
 
-  /** A new version of a card has been stored. It may answer a click on that card or on the card it grew from. */
   cardUpdated(callId: string, html: string): void {
     for (const [ownerCallId, entry] of [...this.byCall]) {
       if (ownerCallId !== callId && entry.spawnCallId !== callId) continue;

@@ -30,7 +30,6 @@ export interface CardActionDispatchDeps {
   isModelRouteAvailable?(route: GhostCardModelSelection): Promise<boolean>;
   pickMailAttachment?(inline: boolean, sessionId: string): Promise<PreparedMailAttachment | null>;
   prepareMailUpload?: typeof prepareMailAttachmentUpload;
-  /** The host's record of clicks in flight; see cardActionPending.ts. */
   pending?: {
     isLocked(callId: string): boolean;
     begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
@@ -169,13 +168,14 @@ export class GhostCardActionDispatcher {
       selectedModel = route;
     }
 
+    const pending = change ? undefined : this.deps.pending;
     let pendingLabel: string | undefined;
-    if (!change && this.deps.pending) {
-      if (this.deps.pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
+    if (pending) {
+      if (pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
       const stored = await this.deps.resolvePersistedCard(callId);
       if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
       pendingLabel = stored?.html ? readGhostCardPendingLabel(stored.html, actionId) : undefined;
-      if (this.deps.pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
+      if (pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
     }
 
     this.deps.reopenForAction(callId, { ghostId, sessionId });
@@ -187,10 +187,7 @@ export class GhostCardActionDispatcher {
       this.deps.reopenForAction(spawnCallId, { ghostId, sessionId });
     }
 
-    // Recorded before waking the plugin: a cold start is part of the wait the user sees.
-    const clickId = !change && this.deps.pending
-      ? this.deps.pending.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) })
-      : undefined;
+    const clickId = pending?.begin({ callId, spawnCallId, ghostId, sessionId, actionId, ...(pendingLabel ? { label: pendingLabel } : {}) });
     let delivered = false;
     try {
       try {
@@ -257,7 +254,7 @@ export class GhostCardActionDispatcher {
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };
     } finally {
-      if (clickId && !delivered) this.deps.pending?.cancel(callId, clickId);
+      if (clickId && !delivered) pending?.cancel(callId, clickId);
     }
   }
 }

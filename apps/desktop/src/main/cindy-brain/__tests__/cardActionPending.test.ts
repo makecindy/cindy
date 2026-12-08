@@ -1,15 +1,10 @@
-// Why: on a slow network the PR card's "Create PR" button came back after a fixed 8 s lock while the
-// plugin was still working, so the click looked lost. The host now keeps one record per click and only
-// the plugin's answer (a new card or a reply) ends it.
-// Entry: the production click path — GhostCardActionDispatcher → CardActionPendingTracker, with card
-// updates arriving through GhostCardService exactly as plugin `card-update` messages do.
-// Tier: unit, fake clock.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GhostCardActionDispatcher } from '../cardActionDispatch';
 import { CardActionPendingTracker, type CardActionPendingChange } from '../cardActionPending';
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 const PUBLISH = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>';
@@ -37,9 +32,11 @@ function setup(initialHtml = PUBLISH) {
   const cards = new GhostCardService({
     hasCardSlot: () => true,
     sanitize: sanitizeGhostCardHtml,
-    persist: async row => { stored.set(row.callId, row.html); },
+    persist: async row => {
+      stored.set(row.callId, row.html);
+      tracker.cardUpdated(row.callId, row.html);
+    },
     broadcast: () => {},
-    onStored: (callId, html) => tracker.cardUpdated(callId, html),
   });
   const sendToGhost = vi.fn();
   const dispatcher = new GhostCardActionDispatcher({
@@ -52,7 +49,6 @@ function setup(initialHtml = PUBLISH) {
     sendToGhost,
     pending: tracker,
   });
-  /** Plugin pushes a new version of a card; resolves once it is stored. */
   const update = async (callId: string, html: string) => {
     expect(cards.handleCardUpdate('github', { type: 'card-update', callId, html, v: 2 }).accepted).toBe(true);
     await cards.flushWrites();
@@ -65,6 +61,57 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('card click lifecycle', () => {
+  it('fences old-account snapshots, timers and saves when a call ID is reused', async () => {
+    const load = createGhostProductionCallbacks<{
+      getCardActionPendingTracker: () => CardActionPendingTracker;
+      getGhostCardService: () => GhostCardService;
+    }>({
+      functions: ['getCardActionPendingTracker', 'clearCardActionPending', 'getGhostCardService'],
+      initialize: 'let cardActionPendingSingleton = null, cardServiceSingleton = null;',
+    });
+    let owner = { dataOwnerId: 'first', generation: 1 };
+    const pendingPush = vi.fn();
+    const remoteChange = vi.fn();
+    const persist = Promise.withResolvers<void>();
+    let ids = 0;
+    const api = load({
+      getActiveAppSession: () => owner,
+      isSameAppSession: (left: typeof owner, right: typeof owner) => left === right,
+      isSameGhostMutationOwner: (expected: typeof owner) => owner === expected,
+      getGhostOwnerPushStamp: () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }),
+      GHOST_CARD_PENDING_CHANNEL: 'pending', GHOST_CARD_UPDATED_CHANNEL: 'updated',
+      CardActionPendingTracker, GhostCardService, sanitizeGhostCardHtml,
+      randomUUID: () => 'click-id-0000000' + ++ids, log: undefined,
+      broadcastGhostWindowPush: pendingPush,
+      notifyGhostCardRemoteChanged: remoteChange,
+      findGhostForPhysicalStoragePart: ghost,
+      getGhostSessionActivityTracker: () => ({ noteCardUpdate: vi.fn() }),
+      persistGhostCardWithRemoteChange: () => persist.promise,
+    });
+    const click = { callId: 'call', spawnCallId: 'call', ghostId: 'github', sessionId: 'session', actionId: 'pr:publish', label: 'Publishing…' };
+    const first = api.getCardActionPendingTracker();
+    first.begin(click);
+    const cards = api.getGhostCardService();
+    cards.reopenForAction('call', click);
+    expect(cards.handleCardUpdate('github', { type: 'card-update', callId: 'call', html: PUBLISHING, v: 2 }).accepted).toBe(true);
+    pendingPush.mockClear();
+    remoteChange.mockClear();
+    owner = { dataOwnerId: 'second', generation: 2 };
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(pendingPush).not.toHaveBeenCalled();
+    expect(remoteChange).not.toHaveBeenCalled();
+    const second = api.getCardActionPendingTracker();
+    expect(second.snapshot()).toEqual({});
+    expect(first.snapshot()).toEqual({});
+    expect(vi.getTimerCount()).toBe(0);
+    const clickId = second.begin(click);
+    persist.resolve();
+    await cards.flushWrites();
+    expect(second.view('call')).toMatchObject({ clickId });
+    expect(pendingPush).toHaveBeenCalledExactlyOnceWith('pending', { callId: 'call', pending: second.view('call') },
+      { dataOwnerId: 'second', ownerGeneration: 2 });
+  });
+
   it('keeps a slow click locked with its processing text, then reports it unconfirmed instead of reverting', async () => {
     const { tracker, dispatcher, sendToGhost, changes, lastClickId } = setup();
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
@@ -79,7 +126,6 @@ describe('card click lifecycle', () => {
     vi.advanceTimersByTime(37_000);
     expect(tracker.view('call')?.phase).toBe('unconfirmed');
     expect(changes.map(c => c.pending?.phase ?? null)).toEqual(['pending', 'slow', 'unconfirmed']);
-    // The user may try again once the click is reported unconfirmed.
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
   });
 
