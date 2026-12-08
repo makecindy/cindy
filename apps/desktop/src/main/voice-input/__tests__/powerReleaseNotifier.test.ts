@@ -70,8 +70,6 @@ describe('installVoiceInputPowerRelease', () => {
       { warn },
     );
 
-    // The one-shot release must still reach the window after the failing one —
-    // that may be the renderer holding the live microphone.
     expect(delivered).toEqual(['first', 'owner']);
     expect(warn).toHaveBeenCalledTimes(1);
   });

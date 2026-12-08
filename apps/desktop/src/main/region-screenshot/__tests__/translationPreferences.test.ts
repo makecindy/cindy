@@ -9,9 +9,6 @@ import { resolveScreenshotTranslationLanguage } from '../../../shared/screenshot
 vi.mock('electron', () => ({ app: { getPath: vi.fn() } }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
-// Test value: real preference entry persists a language across readers and restores UI following.
-// User requirement: remember the selected target. No prior screenshot preference coverage.
-// Minimum inputs: no override, fr, ui, invalid IPC value, damaged JSON. Unit, isolated temporary files.
 let directory: string;
 let file: string;
 beforeEach(() => {
@@ -61,9 +58,6 @@ it('preserves an unreadable preferences file and reports failure', async () => {
   } finally { unsubscribe(); }
 });
 
-// PR #8410: surface synchronization requires a committed preference, not optimistic
-// UI state. Existing persistence cases do not observe subscribers. Unit: save once,
-// read in the notification, then unsubscribe; a failed surface must not break saving.
 it('notifies after persistence and isolates released or broken subscribers', async () => {
   const values: string[] = [];
   const releaseBroken = onScreenshotTranslationPreferenceChanged(() => { throw new Error('window gone'); });

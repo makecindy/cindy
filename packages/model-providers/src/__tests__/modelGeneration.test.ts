@@ -26,8 +26,6 @@ describe('new model generation defaults', () => {
       for (const agent of ['codex', 'pi', 'claude-code'] as const) {
         const model = provider.models[agent]![0]!;
         expect(model).toMatchObject({ id, name: id, efforts: previous.efforts,
-          // New upstream 6/6.1 API records declare a 272K working window; the
-          // Registry's exact-model 1M override is not a promise for future IDs.
           defaultEffort: previous.defaultEffort, contextWindow: 272000,
           maxOutput: previous.maxOutput, supportsImageInput: true, contextWindowVerified: false });
         expect(model.cost).toBeUndefined();
@@ -36,9 +34,6 @@ describe('new model generation defaults', () => {
     }
   });
 
-  // Unit: official-endpoint Sol / Terra / Luna records keep the 272K working default that future
-  // IDs inherit. Without their own capacity, a verified 272K window becomes a hard ceiling and an
-  // explicit 500K task budget is clamped (review on #11172). buildUserProvider is the entry.
   it.each(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna'])(
     'keeps the public capacity beside the 272K working default for %s on the official API', id => {
       const runtime = { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses' as const, models: discovered(id) };
@@ -208,8 +203,6 @@ describe('new model generation defaults', () => {
     expect(providerModelGenerationRecord('gpt-5.4', 'https://relay.example/v1', 'anthropic-messages')).toBeUndefined();
   });
 
-  // #9630, unit: a relay may accept Messages without supporting message-scoped
-  // effort. Existing inheritance tests only checked ordinary serializer fields.
   it.each(['claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-1', 'claude-fable-5-2'])(
     'keeps message-scoped effort local to the declared endpoint for %s', (id) => {
       const official = providerModelGenerationRecord(id, 'https://api.anthropic.com/', 'anthropic-messages')!;
@@ -225,8 +218,6 @@ describe('new model generation defaults', () => {
     },
   );
 
-  // Editing a preset URL retains its ID; exact catalog rows must enforce the
-  // same channel boundary as generation fallback, without mutating the catalog.
   it('does not treat a saved Anthropic preset ID as a message-scoped effort declaration', () => {
     const official = providerPresetModelRecord('anthropic-api', 'claude-opus-5', 'anthropic-messages')!;
     const original = structuredClone(official);
@@ -296,8 +287,6 @@ describe('new model generation defaults', () => {
     expect(providerModelGenerationRecord('gpt-9-sol', 'https://relay.example/v1', 'anthropic-messages')).toBeUndefined();
   });
 
-  // #9808: a strict OpenAI-compatible gateway rejects DeepSeek's top-level `thinking`
-  // object. Official rows keep the dialect; an unmatched custom endpoint must not.
   it('does not lend a vendor thinking dialect to an unmatched custom chat endpoint (#9808)', () => {
     const upstream = 'https://developer.amd.example/v1';
     for (const id of ['DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash']) {
@@ -312,9 +301,6 @@ describe('new model generation defaults', () => {
     expect(sameHost.execution.pi.compat?.thinkingFormat).toBe('deepseek');
   });
 
-  // #9808 review: an account-pinned template (Cloudflare account/gateway path) still names
-  // one vendor host. A new generation added through that preset must keep the dialect,
-  // while the self-hosted `{endpoint}` template must not.
   it('keeps the dialect for an account-pinned template but not for a self-hosted one (#9808)', () => {
     const cloudflare = providerModelGenerationRecord(
       'workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017',

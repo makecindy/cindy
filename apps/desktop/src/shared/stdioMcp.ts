@@ -1,11 +1,3 @@
-/**
- * stdioMcp.ts (shared, 跨进程)
- * ---------------------------------------------------------------------------
- * 本地 stdio MCP 配置的形状与校验，单独成文件是为了不把 maker-core 的类型引入
- * 只需要这个形状的程序（`scripts/device-link` 的 tsconfig 会把 import 链一起编译）。
- */
-
-/** Runs on the Desktop owning this configuration, never in the task's project. */
 export interface StdioMcpConfig {
   command: string;
   args: string[];

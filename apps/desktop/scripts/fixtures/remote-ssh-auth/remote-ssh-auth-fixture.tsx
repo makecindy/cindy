@@ -14,8 +14,6 @@ void mountPage({
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
-        // Simulate only the host boundary: the real connect handler consumes
-        // the failed status push before receiving the IPC rejection.
         connect: async () => {
           for (const listener of listeners) listener(failed);
           throw new Error(`[SSH_AUTH_FAILED] ${failed.lastError}`);

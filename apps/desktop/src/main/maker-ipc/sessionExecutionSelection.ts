@@ -12,10 +12,8 @@ export interface SessionModelSelection {
 type Selection = SessionModelSelection;
 type Admission = Parameters<typeof resolveSendToSessionExecutionConfig>[0];
 
-/** Opening was refused before any task was written. A caller can opt in to its own fallback. */
 export class SessionModelUnavailableError extends Error {}
 
-/** Shared Session model selection. Callers supply authorized defaults; no caller-specific lifecycle or permissions. */
 export function resolveSessionExecutionSelection(params: {
   selection: Selection;
   source?: SessionExecutionSelection;
@@ -32,8 +30,6 @@ export function resolveSessionExecutionSelection(params: {
   const recover = '请在任务中重新选择模型，或在「设置 → 模型供应商」修复连接后重试。';
   if (!agentKind || !model) throw new SessionModelUnavailableError(`尚未选择任务模型。请先选择新任务模型，或${recover}`);
   if (!params.availableAgents.includes(agentKind)) throw new SessionModelUnavailableError(`Agent ${agentKind} 当前不可用。${recover}`);
-  // An old partial override may change engines/models. Never borrow the previous
-  // model's provider or tuning; choose only a route for this exact requested model.
   const sameIdentity = source?.agentKind === agentKind && source.model === model;
   const providerId = selection.providerId ?? (sameIdentity ? source?.providerId : undefined)
     ?? providerRouting.resolveDefaultProviderIdForModel(agentKind, model);
@@ -67,15 +63,10 @@ export interface SessionExecutionResolverDeps {
   availableAgents(): readonly AgentKind[];
   availableModels(agent: AgentKind): Admission['availableModels'];
   readProviderRouting(): Promise<Admission['providerRouting']>;
-  /** Optional non-blocking snapshot reader tried first when providerId is already explicit. */
   readFastProviderRouting?: () => Promise<Admission['providerRouting']>;
   hasCindyAiApiKey(): boolean;
 }
 
-/**
- * Only the Host supplies a caller's session ID. Without one, undefined permits the
- * new-task draft and null resolves the selection from the model catalog alone.
- */
 export function createSessionExecutionResolver(deps: SessionExecutionResolverDeps) {
   return async (selection: Selection, sourceSessionId?: string | null,
     existing?: { agentKind: string; model: string; providerId?: string | null; effort?: string | null; fastMode?: boolean | 'ultrafast' },
@@ -106,11 +97,6 @@ export function createSessionExecutionResolver(deps: SessionExecutionResolverDep
         availableModels: agent ? deps.availableModels(agent) : [],
         hasCindyAiApiKey: deps.hasCindyAiApiKey(),
       });
-    // When the caller already pins an explicit providerId (ordinary New Task / caller reuse),
-    // try the in-memory snapshot first so opening a Codex or warm session never blocks on
-    // unrelated CLI probes (`claude auth status`) or subscription pool refreshes. If the
-    // snapshot cannot admit the selection (e.g. cold first claim/discovery), fall through to
-    // the full post-claim reader so behavior and error messages remain identical.
     if (explicitProviderId && deps.readFastProviderRouting) {
       try {
         const fastRouting = await deps.readFastProviderRouting();

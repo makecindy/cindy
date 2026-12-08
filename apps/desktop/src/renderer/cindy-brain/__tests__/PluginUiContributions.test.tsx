@@ -20,7 +20,6 @@ const page = vi.hoisted(() => ({ mounted: vi.fn(), released: vi.fn(),
 vi.mock('../useInstalledGhosts', () => ({ useInstalledGhosts: (enabled = true) => enabled ? installed.ghosts : [],
   readInstalledGhostsSnapshot: () => installed.ghosts }));
 vi.mock('react-i18next', () => ({ useTranslation: translation.read }));
-// Presenter lifetime is covered separately at McpAppCard; replace only that boundary here.
 vi.mock('../PluginUiView', async () => {
   const { useEffect } = await import('react');
   return { PluginUiView: ({ context, input, composerAction }: { context?: unknown; input?: unknown; composerAction?: (typeof page.bindings)[number] }) => {
@@ -36,15 +35,11 @@ vi.mock('../PluginUiView', async () => {
 import { memo } from 'react';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
 
-// 生产入口：真实 Provider/正文/控件；只替换已装投影与 IPC，Main 订阅适配器不替换。
-// 规则与旧回归：无候选历史行不发请求、不构造数据；原测试只覆盖 App frame。
-// 最小输入：100/1000 条原文或两个可见控件共享一个源，观察原文、IPC 和源释放。tier: unit。
 let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
 let receiveAction: (input: unknown) => void;
 let host: NativePluginUiState;
 let invoke: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  // jsdom has no scrolling implementation; Radix Select focuses options with it.
   Element.prototype.scrollIntoView ??= () => {};
   translation.read.mockClear();
   page.mounted.mockClear(); page.released.mockClear();
@@ -63,7 +58,6 @@ beforeEach(() => {
   } } } as unknown as typeof window.electronAPI;
 });
 
-// Unit: composer.header must enter the same on-demand view lifecycle as the toolbar.
 it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only on demand and releases it on close', async position => {
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
@@ -77,7 +71,6 @@ it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only 
   expect(page.mounted).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Open here' }));
   expect(await screen.findByText('Local page')).toBeTruthy();
-  // Suspense can commit the page before its passive mount effect runs.
   await waitFor(() => expect(page.mounted).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole('button', { name: 'Open here' }));
   await waitFor(() => {
@@ -86,10 +79,6 @@ it.each(['composer.toolbar', 'composer.header'] as const)('opens a %s page only 
   });
 });
 
-// Unit: actual native controls, lifetime and draft receiver, with only the
-// sandbox page replaced. Legacy popover tests cannot catch latent slots or a
-// previous page landing a queued write after the next click. Hidden slots opt
-// in through their declaration; a static action needs no state publisher.
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {
   setDataOwnerGeneration('owner', 1);
   const sessionId = 'inline-composer-ui';
@@ -142,7 +131,6 @@ it('reveals only configured header slots and rejects stale actions across cleari
     expect(screen.queryByRole('button', { name: 'Empty slot' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Static action' })).toBeTruthy();
     expect(page.mounted).not.toHaveBeenCalled();
-    // A title-only or failed initial projection must not flash the configured slot.
     await act(async () => { host.publish('planner', 'quick', undefined, () => ({ title: 'No visibility state' })); });
     expect(screen.queryByRole('button', { name: 'No visibility state' })).toBeNull();
     await showQuick(true);
@@ -212,8 +200,6 @@ it('reveals only configured header slots and rejects stale actions across cleari
   }
 });
 
-// Unit: a declared action template is not a placeholder. Actual items arrive
-// through the existing native state channel and retain stable IDs after reorder.
 it('renders only published dynamic items and dispatches their IDs through the declared action', async () => {
   installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
     manifest: { schemaVersion: 3, id: 'collection', name: 'Collection', kind: 'chip', entry: 'main.js', version: '1',
@@ -247,8 +233,6 @@ it('renders only published dynamic items and dispatches their IDs through the de
   editor.destroy();
 });
 
-// Unit: a collection may use the existing visible popover presentation too;
-// selected item data must not disappear when the action is a View, not a tool.
 it('passes a dynamic item value to an explicitly opened popover', async () => {
   installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
     manifest: { schemaVersion: 3, id: 'collection', name: 'Collection', kind: 'chip', entry: 'main.js', version: '1', tools: [],
@@ -273,8 +257,6 @@ it('passes a dynamic item value to an explicitly opened popover', async () => {
   editor.destroy();
 });
 
-// Unit: repeated items share a declaration but not a click lifetime. Opening
-// another item must pass its ID and release the previous item's queued writes.
 it('binds inline collection values to separate click lifetimes', async () => {
   setDataOwnerGeneration('owner', 1);
   const sessionId = 'inline-items';
@@ -311,10 +293,6 @@ it('binds inline collection values to separate click lifetimes', async () => {
   } finally { view.unmount(); releaseEditor(); editor.destroy(); }
 });
 
-// Unit: consecutive declared queue actions must reach the real draft receiver
-// in order. A failed action advances, and a replace action invalidates pending work.
-// #13396: typing while a dynamic action runs must preserve its pending queue
-// and native-state subscription; the static-only fixture did not cover this rerender.
 it.each([false, true])('serializes declared actions (dynamic: %s) across typing and replacement', async dynamic => {
   setDataOwnerGeneration('owner', 1);
   const sessionId = 'queued-actions';
@@ -396,8 +374,6 @@ it.each([false, true])('serializes declared actions (dynamic: %s) across typing 
   } finally { view.unmount(); release(); editor.destroy(); }
 });
 
-// Unit: queued work has no page until execution, is invalidated with its source,
-// and an unresponsive action cannot hold the editor beyond the existing call ceiling.
 it.each(['hidden', 'disabled', 'revoked', 'timeout'] as const)('releases queued actions on %s', async change => {
   setDataOwnerGeneration('owner', 1);
   const sessionId = 'queue-cleanup';
@@ -448,8 +424,6 @@ it.each(['hidden', 'disabled', 'revoked', 'timeout'] as const)('releases queued 
   } finally { vi.useRealTimers(); view.unmount(); release(); editor.destroy(); }
 });
 
-// Unit: duplicated presenters (inline and overflow) are one logical entry.
-// Closing only the overflow presenter must not cancel an already accepted action.
 it('retains an action when one of its duplicate presenters unmounts', async () => {
   setDataOwnerGeneration('owner', 1);
   const sessionId = 'duplicate-action';
@@ -476,8 +450,6 @@ it('retains an action when one of its duplicate presenters unmounts', async () =
   } finally { view.unmount(); release(); editor.destroy(); }
 });
 
-// Unit: the workdir chip is a native folder shortcut until a plugin contributes.
-// An approved popover must open from its menu and disappear on revocation.
 it('keeps the native folder action and opens a workdir plugin only after selection', async () => {
   const openDirectory = vi.fn();
   const scene = () => <PluginUiProvider><PluginUiWorkdirButton sessionId="task-a" path="/project" onOpenDirectory={openDirectory}>
@@ -506,9 +478,6 @@ it('keeps the native folder action and opens a workdir plugin only after selecti
   expect(screen.getByRole('button', { name: 'ccAgent.layout.openWorkingDirAria' })).toBeTruthy();
 });
 
-// Unit: the new header slot must leave no wrapper or IPC when empty,
-// and approved native controls must disappear on disable/revocation. The toolbar
-// popover regression does not exercise header tool/select dispatch.
 it('exposes header controls through the existing actions and removes the empty header', async () => {
   const scene = <PluginUiProvider><PluginUiSlot position="composer.header" sessionId="task-a" /></PluginUiProvider>;
   const view = render(scene);
@@ -562,8 +531,6 @@ const sidebarGhost = { enabled: true, dir: '/fixture',
       },
     } } } satisfies InstalledGhost;
 
-// #15790, unit: lifecycle tests do not cover manifest and live titles of collapsed
-// sections sharing a plugin, or their independent installation-source tooltips.
 it('respects each collapsed section’s plugin name preference when its title changes', async () => {
   setDataOwnerGeneration('sidebar-title-owner');
   const ghost = { ...structuredClone(sidebarGhost), installationSource: { kind: 'local' as const } };
@@ -597,9 +564,6 @@ it('respects each collapsed section’s plugin name preference when its title ch
   expect(page.mounted).not.toHaveBeenCalled();
 });
 
-// Unit, sidebar lifecycle: no page before expansion; close/revoke releases the View.
-// Existing popover tests cannot cover a persistent sidebar section. Empty directory
-// must keep the original aside with no native IPC. Frame protocol is tested separately.
 it('keeps the sidebar view through collapse and releases it immediately on revocation', async () => {
   setDataOwnerGeneration('sidebar-owner');
   const Sections = () => {
@@ -632,8 +596,6 @@ it('keeps the sidebar view through collapse and releases it immediately on revoc
   expect(page.released).toHaveBeenCalledTimes(2); expect(screen.getByText('Original sidebar')).toBeTruthy();
 });
 
-// #15475, unit: a fresh sidebar must restore only the instance and contribution
-// the user expanded. The animation test above never remounts an expanded section.
 it('restores each sidebar section on remount and waits for visibility to load its page', async () => {
   let visibility!: IntersectionObserverCallback;
   vi.stubGlobal('IntersectionObserver', class {
@@ -699,9 +661,6 @@ it('restores each sidebar section on remount and waits for visibility to load it
   localStorage.removeItem(legacyKey);
 });
 
-// Unit: titlebar actions use the original native action IPC and disappear on revoke.
-// Existing toolbar buttons do not cover the newly approved placement. No candidate
-// must add a control consumer or invoke IPC; original title content stays in place.
 it('runs an approved titlebar action and restores the original chrome after revocation', async () => {
   const Chrome = () => {
     const entries = readPluginUiEntries('window.titlebar');

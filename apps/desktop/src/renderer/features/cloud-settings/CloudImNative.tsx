@@ -19,13 +19,8 @@ import { errorCode, useBlockRetry } from './blockRetry';
 import { createCloudImTarget, type CloudImAuthorization, type CloudImTarget } from './cloudImTarget';
 
 type Action = ManagementItem['actions'][number];
-/** failed: the instance's IM channel did not answer; it is read again on its own. */
 export type CloudImSupport = 'probing' | 'ready' | 'unsupported' | 'failed';
 
-/**
- * One target per instance for the native IM cards. Binding flows reuse the cloud authorization
- * tickets of the bots list; a directory is chosen in the instance's directory browser.
- */
 export function useCloudImTarget({
   deviceId,
   deviceName,
@@ -38,7 +33,6 @@ export function useCloudImTarget({
 }: {
   deviceId: string;
   deviceName: string;
-  /** Online and the IM page is shown. */
   enabled: boolean;
   items: ManagementItem[];
   run(item: ManagementItem, action: Action): Promise<void>;
@@ -95,7 +89,6 @@ export function useCloudImTarget({
   useEffect(() => {
     setSupport('probing');
   }, [target]);
-  // The target a read belongs to; a read for an earlier target is ignored.
   const probedFor = useRef(target);
   probedFor.current = target;
   const probe = useCallback(() => {
@@ -106,8 +99,6 @@ export function useCloudImTarget({
       .catch((error: unknown) => {
         if (probedFor.current !== asked) return;
         const code = extractIpcError(error)?.code;
-        // An older runtime keeps the ticket cards; any other failure is read again on its own,
-        // then reported where the cards would be, never by falling back to them silently.
         if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'PERMISSION_DENIED')
           setSupport('unsupported');
         else {
@@ -142,7 +133,6 @@ export function useCloudImTarget({
   const readRetry = useBlockRetry({
     failed: enabled && support === 'failed',
     failures,
-    // Read again while still failed, so the tries are counted.
     retry: probe,
   });
   return {
@@ -153,7 +143,6 @@ export function useCloudImTarget({
   };
 }
 
-/** The local Telegram persona, behaviour and group sections against the instance. */
 export function CloudTelegramSettings({ target }: { target: SettingsTarget }) {
   return (
     <SettingsTargetProvider target={target}>
@@ -173,7 +162,6 @@ type WechatSettings = {
   companionBotId?: string;
 };
 
-/** The local WeChat working directory row; the directory comes from the instance browser. */
 export function CloudWechatWorkingDirectory({
   target,
   disabled,

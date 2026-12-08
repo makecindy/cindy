@@ -18,12 +18,8 @@ const log = createLogger('sessionReadActions');
 
 export function useMarkSessionsRead() {
   const { t } = useTranslation();
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
   const markSessionsRead = useCallback(
     async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
       if (!deviceId) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
@@ -71,8 +67,6 @@ export function useMarkSessionsRead() {
         }
       }
       const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      // Remote index was already committed to remoteProjectsStore by readAndSyncRemoteScheduleIndex,
-      // so a no-op (including runs already read on another device) needs no second full-index fetch.
       if (unreadRunIds.length === 0) {
         for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
         return true;

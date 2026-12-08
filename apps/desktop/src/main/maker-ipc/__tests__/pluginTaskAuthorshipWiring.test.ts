@@ -28,9 +28,6 @@ const compile = (code: string) => ts.transpileModule(code, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
 
-// PR #7824 merge regression (guard): run the production target send adapter,
-// queue builder/coordinator and review resolver. DB-only tests and a synthetic
-// active-input callback missed the real delivery overwriting delegation provenance.
 it.each([false, true])('preserves target scope through accepted delivery (delegation=%s)', async delegated => {
   const taskId = 'task', clientId = 'plugin-target:r', text = 'Prepare the report';
   const receipt = { id: clientId, pluginId: 'p', requestKey: 'key', hash: 'hash', status: 'accepted',
@@ -116,7 +113,6 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   }
 });
 
-// Exercise the shared production transaction instead of compiling its old location.
 function sharedSteer(steer: (content: never, options: SendOptions & { beforeProviderStart?: () => Promise<void> }) => Promise<void>, context?: {
   text: string; assertCurrent(): Promise<void>; consume(): void;
 }) {
@@ -136,10 +132,6 @@ function sharedSteer(steer: (content: never, options: SendOptions & { beforeProv
   });
 }
 
-// Review (2026-12-05): an app message steered into a chat turn may run as a turn of its own
-// without a send, so the channel never saw it dispatch. Production entry: this shared steer
-// transaction (INPUT_STEER, queue promotion); observable: the host wake route captured before and
-// after it. Minimal input: one chat turn, one app steer. Unit tier.
 it('keeps a host wake after an app steer in the app', async () => {
   const chatTurn = { id: 'steered-chat', getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
   createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
@@ -150,8 +142,6 @@ it('keeps a host wake after an app steer in the app', async () => {
   expect(hostWakeTurnSource('steered-chat', before)).toBeUndefined();
 });
 
-// #13471 (unit): queue recovery depends on the typed refusal surviving the actual steer
-// transaction. The coordinator's injected steer alone cannot detect IPC error wrapping.
 it('preserves the image-size refusal for steer queue recovery', async () => {
   const refusal = new TurnDispatchRejectedError('Oversized image prompt', { diagnostic: 'acp-image-prompt-too-large' });
   const steer = sharedSteer(async () => { throw refusal; });
@@ -227,23 +217,16 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
   const pluginStart = source.indexOf('      dispatch: async (pluginId, taskId, clientId, text');
   expect(pluginStart).toBeGreaterThan(0);
   const pluginDispatch = source.slice(pluginStart, source.indexOf('      inspect:', pluginStart));
-  // Context may decorate the model message; the reviewed task instruction is the plugin's text.
   expect(pluginDispatch).toContain('autoReviewUserText: text, forceQueue: true');
   const queues = [...dispatch.matchAll(/await enqueueSendToSessionMessage\(\{([\s\S]*?)\}\);/g)];
-  // Worktree provisioning adds two durable queue paths; all must retain provenance.
   expect(queues).toHaveLength(7);
   for (const call of queues) {
     expect(call[1]).toContain('autoReviewUserText: params.autoReviewUserText');
-    // 插件来源随每个入队回退分支传递(含 queued-before-dispatch 竞态),排队项不丢插件身份。
     expect(call[1]).toMatch(/\bsourcePlugin\b/);
   }
-  // Both newly created and resumed direct tasks persist the same authored metadata.
   expect(dispatch.match(/agentMeta: inputAgentMeta/g)).toHaveLength(2);
 });
 
-// PR #10952 regression: the service accepted an attachment-only send, but the real internal
-// dispatcher rejected it before enqueue. Execute the production dispatcher and queue builder;
-// the prior adapter test mocked the dispatcher. Minimal input: empty text + one image. Tier: unit.
 it('queues attachment-only internal sends while rejecting empty and context-only sends', async () => {
   const queueStart = source.indexOf('  async function buildSessionControlInputItem(params: {');
   const queueEnd = source.indexOf('  const orcaInterAgentDispatcher:', queueStart);
@@ -316,15 +299,11 @@ it('builds a durable queued plugin input with its accepted task text', async () 
   expect(queued).toMatchObject({ text: base.message, persistedContent: base.persistedContent, autoReviewUserText: base.message, permissionMode: 'auto', sourcePlugin: { pluginId: 'p' } });
   expect(await build(base)).not.toHaveProperty('autoReviewUserText');
   expect(await build(base)).not.toHaveProperty('agentOmitsTriggerPrefix');
-  // Plugin attribution travels on the queued item for the label and source note; it is not an origin.
   const fromPlugin = await build({ ...base, sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } });
   expect(fromPlugin).toMatchObject({ sourcePlugin: { pluginId: 'gh-1', name: 'Reviewer' } });
   expect(fromPlugin).not.toHaveProperty('origin');
 });
 
-// unit (production register adapter): message-source.md「插件转发的 IM 消息」(2026-11-16). The Host stamps
-// sourcePlugin; a plugin-claimed relay is sanitized with the reader both persistence paths share
-// (steer persists this stamp as-is, drain re-reads it), and a relay-free stamp keeps its old shape.
 it('stamps a sanitized tasks.send relay beside the Host-named plugin and leaves relay-free stamps unchanged', async () => {
   const start = source.indexOf('      dispatch: async (pluginId, taskId, clientId, text, images = [], context');
   expect(start).toBeGreaterThan(0);
@@ -378,10 +357,7 @@ it('keeps host receipts hidden in the queue while the model text omits the trigg
     targetSessionId: 'lead', clientId: 'bot-delegation-completion:d-1', meta: {},
     message: receipt, persistedContent: `[UI_ACTION_TRIGGER]${receipt}`,
   });
-  // Queue rows mask on `text`; the prefix stays there and is dropped at wire assembly.
   expect(queued).toMatchObject({ text: `[UI_ACTION_TRIGGER]${receipt}`, persistedContent: `[UI_ACTION_TRIGGER]${receipt}`, agentOmitsTriggerPrefix: true });
-  // A group DM has a private wire envelope and a separate safe durable body.
-  // Keep the queue row hidden without substituting the safe body into the model input.
   const envelope = '[Group source: Private group (group-private); lane: private-lane]\n\nMessage body';
   const groupInput = await build({
     targetSessionId: 'lead', clientId: 'bot-dm:fixture', meta: {},
@@ -398,7 +374,6 @@ it('keeps host receipts hidden in the queue while the model text omits the trigg
   expect(JSON.stringify(snapshot)).not.toContain('Group source:');
   const guest = redactInputProjectionForSharedGuest({ pendingQueue: [groupInput], recovery: { item: groupInput } });
   expect(JSON.stringify(guest)).not.toMatch(/Private group|group-private|private-lane|Group source/);
-  // Ordinary prefixed synthetic input (continue prompts) is untouched.
   const continueItem = await build({
     targetSessionId: 'lead', clientId: 'c', meta: {},
     message: '[UI_ACTION_TRIGGER] continue', persistedContent: '[UI_ACTION_TRIGGER] continue',
@@ -463,7 +438,7 @@ it('registers the plugin plan under the Lead send lock', () => {
 
 
 it('routes trusted script follow-ups through durable authorization restoration, without trusting wire labels', async () => {
-  const start = source.indexOf('    sendToSession: async (params, fromSessionTool) => {');
+  const start = source.indexOf('    sendToSession: async (params, fromSessionTool,');
   const end = source.indexOf('    enableOrca: enableOrcaInternal,', start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);

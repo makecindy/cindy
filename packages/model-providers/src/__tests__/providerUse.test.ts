@@ -4,13 +4,16 @@ import {
   PROVIDER_LIST_INDEX_KEY,
   PROVIDER_TOMBSTONE_TTL_MS,
   PROVIDER_USE_HEADER_KEY,
+  applyProviderDefinitionChange,
   applyProviderSyncIntent,
   assembleProviderUseTable,
   checkProviderUseChange,
   effectiveProviderUse,
+  isProviderDefinitionFingerprint,
   isProviderDeviceId,
   isProviderEntryKey,
   liveProviderEntryKeys,
+  parseProviderDefinition,
   parseProviderDeviceStatus,
   parseProviderListIndex,
   parseProviderSyncIntent,
@@ -25,6 +28,7 @@ import {
   providerUseColumnKey,
   providerUseDependents,
   stampProviderSyncChange,
+  type ProviderDefinitionChange,
   type ProviderSyncIntent,
   type ProviderUseChoice,
   type ProviderUseFacts,
@@ -47,13 +51,10 @@ interface Fixture {
   entries?: Record<string, unknown>;
   devices?: Record<string, unknown>;
   defaults?: Record<string, unknown>;
-  /** columns[DeviceId][EntryKey] */
   columns?: Record<string, Record<string, unknown>>;
-  /** statuses[DeviceId][EntryKey] */
   statuses?: Record<string, Record<string, string>>;
 }
 
-/** Builds the facts the way a client does: from the raw records, through the parsers. */
 function facts(fixture: Fixture): ProviderUseFacts {
   const index = parseProviderListIndex({ v: 1, entries: fixture.entries ?? {}, order: [] });
   const header = parseProviderUseHeader({ v: 1, devices: fixture.devices ?? {}, deviceDefaults: fixture.defaults ?? {} });
@@ -91,7 +92,6 @@ describe('provider sync record keys', () => {
     ]) expect(parseProviderSyncKey(key)).toBeNull();
   });
 
-  // The server rejects keys over 160 characters; the longest ids must still fit.
   it('keeps the longest keys within the server limit', () => {
     const deviceId = 'd'.repeat(128);
     const entryKey = 'e'.repeat(120);
@@ -142,7 +142,6 @@ describe('reading provider sync records', () => {
       order: ['mid', 'gone', 'mid', 'missing', 'zeta'],
     });
     if (parsed.status !== 'ok') throw new Error('unreadable');
-    // Entries this version cannot use (unknown kind, a local model without its computer, an unsafe key) are left out.
     expect(Object.keys(parsed.value.entries).sort()).toEqual(['alpha', 'gone', 'mid', 'zeta']);
     expect(parsed.value.order).toEqual(['mid', 'zeta', 'alpha']);
     expect(liveProviderEntryKeys(parsed.value)).toEqual(['mid', 'zeta', 'alpha']);
@@ -203,7 +202,6 @@ describe('how a computer ends up using a provider', () => {
       defaults: { [LAPTOP]: cell('direct') },
     });
     expect(effectiveProviderUse(f, 'brought', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'pending', pending: true });
-    // Not held back: the computer it came from, a computer set up after the upgrade, a provider added later.
     expect(effectiveProviderUse(f, 'brought', STUDIO)).toMatchObject({ mode: 'direct', pending: false });
     expect(effectiveProviderUse(f, 'brought', CLOUD)).toMatchObject({ mode: 'direct', pending: false });
     expect(effectiveProviderUse(f, 'added', LAPTOP)).toMatchObject({ mode: 'direct', source: 'device-default', pending: false });
@@ -220,16 +218,12 @@ describe('how a computer ends up using a provider', () => {
       devices,
       statuses: { [STUDIO]: { sub: 'ready' }, [CLOUD]: { sub: 'serving-closed' }, [LAPTOP]: { sub: 'needs-login' } },
     });
-    // An API key provider is used directly even before its key arrives.
     expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'direct', via: [], source: 'kind-default', pending: false });
     expect(effectiveProviderUse(f, 'sub', STUDIO)).toMatchObject({ mode: 'direct' });
-    // Not signed in here: go through the computers that are, in the order they joined.
     expect(effectiveProviderUse(f, 'sub', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO, CLOUD], source: 'kind-default', pending: false });
-    // Signed in nowhere: this computer needs to sign in; it is not "through nothing".
     expect(effectiveProviderUse(f, 'unused', LAPTOP)).toEqual({ mode: 'direct', via: [], source: 'kind-default', pending: false });
     expect(effectiveProviderUse(f, 'local', STUDIO)).toMatchObject({ mode: 'direct' });
     expect(effectiveProviderUse(f, 'local', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default', pending: false });
-    // Cindy AI, enterprise-issued and shared providers are not in the list.
     expect(effectiveProviderUse(f, 'cindy-ai', LAPTOP)).toMatchObject({ mode: 'direct', source: 'kind-default' });
   });
 
@@ -239,7 +233,6 @@ describe('how a computer ends up using a provider', () => {
       devices: { ...devices, relay: device(4) },
       columns: {
         [LAPTOP]: { api: cell('via', [CLOUD, 'relay', STUDIO, 'unregistered']) },
-        // Goes through the studio itself, so nothing can go through it in turn.
         relay: { api: cell('via', [STUDIO]) },
       },
     });
@@ -252,7 +245,6 @@ describe('how a computer ends up using a provider', () => {
       devices,
       columns: { [LAPTOP]: { api: cell('via', [CLOUD]) }, [CLOUD]: { api: cell('off') } },
     });
-    // The studio uses it directly but was not chosen: no fallback to it, and none to direct use.
     expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({
       mode: 'via', via: [], source: 'cell', pending: false, issue: 'via-unavailable',
     });
@@ -275,9 +267,7 @@ describe('how a computer ends up using a provider', () => {
       columns: { [STUDIO]: { elsewhere: cell('off') } },
     });
     expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'device-default', pending: false });
-    // The studio does not use this one: unavailable here, not silently routed to the cloud computer.
     expect(effectiveProviderUse(f, 'elsewhere', LAPTOP)).toMatchObject({ mode: 'via', via: [], issue: 'via-unavailable' });
-    // "Direct" for the whole computer cannot apply to a model installed on another one.
     expect(effectiveProviderUse(f, 'local', CLOUD)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default', pending: false });
   });
 
@@ -329,7 +319,6 @@ describe('checking a change of use before it is written', () => {
     expect(providerUseDependents(f, 'api', STUDIO)).toEqual([
       { deviceId: LAPTOP, others: [] }, { deviceId: CLOUD, others: ['spare'] },
     ]);
-    // The laptop would be left with nothing; the cloud computer still has the spare.
     expect(checkProviderUseChange(f, { entryKey: 'api', deviceId: STUDIO, choice: { mode: 'off' } })).toEqual([
       { code: 'has-dependents', deviceIds: [LAPTOP, CLOUD], stranded: [LAPTOP] },
     ]);
@@ -341,7 +330,6 @@ describe('checking a change of use before it is written', () => {
   it('rejects candidates that cannot serve', () => {
     expect(checkProviderUseChange(f, { entryKey: 'api', deviceId: LAPTOP, choice: { mode: 'via', via: [LAPTOP, CLOUD, 'spare'] } }))
       .toEqual([{ code: 'via-self' }, { code: 'via-not-direct', deviceIds: [CLOUD] }]);
-    // Nobody is signed in to the subscription, so "automatic" has nowhere to go.
     expect(checkProviderUseChange(f, { entryKey: 'sub', deviceId: LAPTOP, choice: { mode: 'via' } }))
       .toEqual([{ code: 'via-unavailable' }]);
     expect(checkProviderUseChange(f, { entryKey: 'local', deviceId: LAPTOP, choice: { mode: 'direct' } }))
@@ -377,7 +365,6 @@ describe('applying a change to the latest record', () => {
   });
 
   it('replaces only the fields it knows in the cell it writes', () => {
-    // A newer version added fields to this very cell. Changing the use on this version keeps them.
     const added = { note: 'kept', weights: [2, 1] };
     const column = { v: 1, cells: { api: { ...cell('via', [STUDIO]), ...added } } };
     expect(applied(column, setCell('api', LAPTOP, { mode: 'direct' }, 100)).cells).toEqual({
@@ -386,7 +373,6 @@ describe('applying a change to the latest record', () => {
     expect(applied(column, setCell('api', LAPTOP, { mode: 'via', via: [CLOUD] }, 100)).cells).toEqual({
       api: { mode: 'via', via: [CLOUD], updatedAt: 100, updatedBy: LAPTOP, ...added },
     });
-    // The same holds for a use this version cannot read at all, and for a computer's default.
     const rotating = { v: 1, cells: { api: { mode: 'rotate', updatedAt: 20, updatedBy: STUDIO, ...added } } };
     expect(applied(rotating, setCell('api', LAPTOP, { mode: 'off' }, 100)).cells).toEqual({
       api: { mode: 'off', updatedAt: 100, updatedBy: LAPTOP, ...added },
@@ -405,14 +391,10 @@ describe('applying a change to the latest record', () => {
 
   it('lets the later change win, and a change made after seeing the current value win regardless of clocks', () => {
     let column = applied(null, setCell('api', LAPTOP, { mode: 'off' }, 500));
-    // The change that loses is not written, and is not reported as if the record already said so.
     expect(applyProviderSyncIntent(column, setCell('api', LAPTOP, { mode: 'direct' }, 400), NOW)).toEqual({ status: 'superseded' });
-    // An older change that asks for what is already there has nothing left to do.
     expect(applyProviderSyncIntent(column, setCell('api', LAPTOP, { mode: 'off' }, 400), NOW)).toEqual({ status: 'unchanged' });
-    // This computer's clock is behind, but the user changed the value they were looking at.
     column = applied(column, setCell('api', LAPTOP, { mode: 'direct' }, 400, 500));
     expect(column.cells).toEqual({ api: { mode: 'direct', updatedAt: 501, updatedBy: LAPTOP } });
-    // Choosing the same value again still moves the time forward, so an older change arriving late cannot undo it.
     column = applied(column, setCell('api', LAPTOP, { mode: 'direct' }, 900));
     expect(applyProviderSyncIntent(column, setCell('api', LAPTOP, { mode: 'off' }, 800), NOW)).toEqual({ status: 'superseded' });
   });
@@ -455,7 +437,6 @@ describe('applying a change to the latest record', () => {
     const header = { v: 1, deviceDefaults: { [LAPTOP]: cell('off') } };
     expect(stampProviderSyncChange({ type: 'deviceDefault.set', deviceId: LAPTOP, choice: { mode: 'direct' } }, { at: 50, deviceId: CLOUD, raw: header }))
       .toMatchObject({ by: CLOUD, base: 20 });
-    // A computer's name: the time it was registered, or the time of its last rename.
     const rename = { type: 'device.register', deviceId: LAPTOP, name: 'Laptop', platform: 'darwin' } as const;
     expect(stampProviderSyncChange(rename, { at: 50, deviceId: CLOUD, raw: header })).toEqual({ ...rename, at: 50 });
     expect(stampProviderSyncChange(rename, { at: 50, deviceId: CLOUD, raw: { v: 1, devices: { [LAPTOP]: device(100) } } })).toEqual({ ...rename, at: 50, base: 100 });
@@ -464,7 +445,6 @@ describe('applying a change to the latest record', () => {
     expect(stampProviderSyncChange({ type: 'cells.prune', deviceId: LAPTOP, entryKeys: ['api'] }, { at: 50, deviceId: CLOUD, raw: column }))
       .toEqual({ type: 'cells.prune', deviceId: LAPTOP, entryKeys: ['api'], at: 50 });
     expect(stampProviderSyncChange({ type: 'cell.set', entryKey: 'bad key', deviceId: LAPTOP, choice: { mode: 'off' } }, { at: 50, deviceId: CLOUD, raw: null })).toBeNull();
-    // A change made on top of the value it saw goes through even though this clock is behind.
     const intent = stampProviderSyncChange({ type: 'cell.set', entryKey: 'api', deviceId: LAPTOP, choice: { mode: 'direct' } }, { at: 50, deviceId: CLOUD, raw: column })!;
     expect(applied(column, intent).cells).toEqual({ api: { mode: 'direct', updatedAt: 71, updatedBy: CLOUD } });
   });
@@ -473,7 +453,6 @@ describe('applying a change to the latest record', () => {
     const add = (entryKey: string, at: number, migrated = false, name = entryKey): ProviderSyncIntent => ({
       type: 'entry.add', entryKey, entry: { kind: 'api', name }, origin: { deviceId: STUDIO, ...(migrated ? { migrated: true as const } : {}) }, at,
     });
-    // The times here are small; `now` stays next to them so the removal is still within its retention period.
     const now = 1000;
     let index = applied(null, add('a', 100, true), now);
     index = applied(index, add('b', 110), now);
@@ -485,7 +464,6 @@ describe('applying a change to the latest record', () => {
       },
       order: ['a', 'b'],
     });
-    // Another computer has the same id: the entry that is already there is kept as it is.
     expect(applyProviderSyncIntent(index, add('a', 999, false, 'other name'), now)).toEqual({ status: 'unchanged' });
 
     index = applied(index, { type: 'entry.update', entryKey: 'a', patch: { name: 'renamed', family: 'openai' }, at: 120 }, now);
@@ -497,19 +475,14 @@ describe('applying a change to the latest record', () => {
     index = applied(index, { type: 'entry.remove', entryKey: 'a', at: 200 }, now);
     expect(index.order).toEqual(['b']);
     expect((index.entries as Record<string, { deleted?: unknown }>).a?.deleted).toEqual({ at: 200 });
-    // A computer that was offline still has it and offers it again; a rename of the removed entry arrives late.
-    // None of them takes effect, and none is reported as if it had.
     expect(applyProviderSyncIntent(index, add('a', 900, true), now)).toEqual({ status: 'superseded' });
     expect(applyProviderSyncIntent(index, { type: 'entry.update', entryKey: 'a', patch: { name: 'late' }, at: 900 }, now)).toEqual({ status: 'superseded' });
     expect(applyProviderSyncIntent(index, add('a', 150), now)).toEqual({ status: 'superseded' });
-    // Removing it a second time, or removing one that was never there, has nothing left to do.
     expect(applyProviderSyncIntent(index, { type: 'entry.remove', entryKey: 'a', at: 900 }, now)).toEqual({ status: 'unchanged' });
     expect(applyProviderSyncIntent(index, { type: 'entry.remove', entryKey: 'never', at: 900 }, now)).toEqual({ status: 'unchanged' });
-    // A rename or a removal that is older than the entry's last change loses to it.
     expect(applyProviderSyncIntent(index, { type: 'entry.update', entryKey: 'b', patch: { name: 'late' }, at: 105 }, now)).toEqual({ status: 'superseded' });
     expect(applyProviderSyncIntent(index, { type: 'entry.update', entryKey: 'b', patch: { name: 'b', family: null }, at: 105 }, now)).toEqual({ status: 'unchanged' });
     expect(applyProviderSyncIntent(index, { type: 'entry.remove', entryKey: 'b', at: 105 }, now)).toEqual({ status: 'superseded' });
-    // Adding it again after seeing the removal works even on a computer whose clock is behind — but never for a copy merged in by an upgrade.
     const seen = stampProviderSyncChange({ type: 'entry.add', entryKey: 'a', entry: { kind: 'api', name: 'slow clock' } }, { at: 150, deviceId: LAPTOP, raw: index })!;
     if (seen.type !== 'entry.add') throw new Error('expected an entry.add intent');
     expect(seen).toMatchObject({ at: 150, base: 200 });
@@ -517,7 +490,6 @@ describe('applying a change to the latest record', () => {
     expect((readded.entries as Record<string, unknown>).a).toEqual({ kind: 'api', name: 'slow clock', origin: { deviceId: LAPTOP }, updatedAt: 201 });
     expect(applyProviderSyncIntent(readded, seen, now)).toEqual({ status: 'unchanged' });
     expect(applyProviderSyncIntent(index, { ...seen, origin: { deviceId: LAPTOP, migrated: true } }, now)).toEqual({ status: 'superseded' });
-    // The user adds it again after removing it.
     index = applied(index, add('a', 300, false, 'again'), now);
     expect(index.order).toEqual(['b', 'a']);
     expect((index.entries as Record<string, unknown>).a).toEqual({ kind: 'api', name: 'again', origin: { deviceId: STUDIO }, updatedAt: 300 });
@@ -530,7 +502,6 @@ describe('applying a change to the latest record', () => {
     expect((renamed.entries as Record<string, unknown>).a).toEqual({ ...entry('api', { badge: 'kept' }), name: 'renamed', updatedAt: 100 });
     const removed = applied(renamed, { type: 'entry.remove', entryKey: 'a', at: 200 }, now);
     expect((removed.entries as Record<string, unknown>).a).toMatchObject({ badge: 'kept', deleted: { at: 200 } });
-    // Adding a removed provider again makes a new entry: nothing from before the removal comes back with it.
     const again = applied(removed, { type: 'entry.add', entryKey: 'a', entry: { kind: 'api', name: 'again' }, origin: { deviceId: LAPTOP }, at: 300 }, now);
     expect((again.entries as Record<string, unknown>).a).toEqual({ kind: 'api', name: 'again', origin: { deviceId: LAPTOP }, updatedAt: 300 });
 
@@ -561,7 +532,6 @@ describe('applying a change to the latest record', () => {
     const next = applied(index, { type: 'order.set', order: ['c', 'gone', 'missing', 'a'], at: 100 }, 1000);
     expect(next.order).toEqual(['c', 'a', 'b']);
     expect(next.orderUpdatedAt).toBe(100);
-    // An older reorder loses, unless it asks for the order the list already has.
     expect(applyProviderSyncIntent(next, { type: 'order.set', order: ['b', 'a', 'c'], at: 90 }, NOW)).toEqual({ status: 'superseded' });
     expect(applyProviderSyncIntent(next, { type: 'order.set', order: ['c', 'a'], at: 90 }, NOW)).toEqual({ status: 'unchanged' });
   });
@@ -593,14 +563,10 @@ describe('applying a change to the latest record', () => {
     const named = (header: unknown) => (header as { devices: Record<string, unknown> }).devices[LAPTOP];
     let header = applied(null, register('Laptop', 100));
     header = applied(header, register('Work laptop', 600));
-    // Queued before the rename (another process on this computer, or a long time offline) and sent after it.
     for (const stale of [register('Laptop', 300), register('Laptop', 600), register('Laptop', 300, 100), register('Work laptop', 300, 100, 'linux')]) {
       expect(applyProviderSyncIntent(header, stale, NOW)).toEqual({ status: 'superseded' });
     }
-    // The same goes for a registration that is older than the one that put the computer in the table.
     expect(applyProviderSyncIntent(applied(null, register('Laptop', 100)), register('Older', 90), NOW)).toEqual({ status: 'superseded' });
-    // A rename made after seeing the current name goes through even though this clock is behind,
-    // and the time only moves forward, so the stale ones still lose afterwards.
     header = applied(header, register('Slow clock', 50, 600));
     expect(named(header)).toEqual({ name: 'Slow clock', platform: 'darwin', addedAt: 100, updatedAt: 601 });
     expect(applyProviderSyncIntent(header, register('Slow clock', 50, 600), NOW)).toEqual({ status: 'unchanged' });
@@ -616,7 +582,6 @@ describe('applying a change to the latest record', () => {
   });
 
   it('does not clear a cell that was chosen after the clean-up was issued', () => {
-    // The provider was added again and given a use while this clean-up was still waiting to be sent.
     const chosenLater = { ...cell('direct'), updatedAt: 150 };
     const column = { v: 1, cells: { a: chosenLater, b: cell('off'), c: { mode: 'off' } } };
     expect(applied(column, { type: 'cells.prune', deviceId: LAPTOP, entryKeys: ['a', 'b', 'c'], at: 100 }).cells).toEqual({ a: chosenLater });
@@ -740,8 +705,6 @@ describe('provider use properties', () => {
         .map(({ entryKeys, at }): ProviderSyncIntent => ({ type: 'cells.prune', deviceId: 'd1', entryKeys, at })),
     ),
   };
-  // What a newer version may have written: next to the parts this version edits (`future`, `zz-future`),
-  // and inside the members it does edit (`x-added`).
   const foreign = { mode: 'rotate', kind: 'gateway', name: 'future', origin: { deviceId: 'd9' }, updatedAt: 5, weights: [1, 2] };
   const extended = (member: Record<string, unknown>) => ({ ...member, 'x-added': { keep: [2] } });
   const seeds: Record<'index' | 'header' | 'column', Record<string, unknown>> = {
@@ -762,7 +725,6 @@ describe('provider use properties', () => {
     future: doc.future,
     members: PARTS.map((part) => members(doc, part)['zz-future']),
   });
-  /** Members that carried a field of a newer version before a change and are still there after it. */
   const survivors = (before: Record<string, unknown>, after: Record<string, unknown>) =>
     PARTS.flatMap((part) => Object.entries(members(before, part))
       .filter(([key, member]) => member?.['x-added'] !== undefined && members(after, part)[key] !== undefined)
@@ -770,10 +732,6 @@ describe('provider use properties', () => {
 
   const sameChoice = (written: ProviderUseChoice | undefined, wanted: ProviderUseChoice) =>
     written !== undefined && written.mode === wanted.mode && (wanted.mode !== 'via' || JSON.stringify(written.via ?? []) === JSON.stringify(wanted.via ?? []));
-  /**
-   * Whether the record, read the way a client reads it, already says what this change asks for.
-   * Left undefined where the answer takes the rules themselves to work out (a reorder, a clean-up).
-   */
   const alreadySays = (doc: unknown, raw: ProviderSyncIntent): boolean | undefined => {
     const intent = parseProviderSyncIntent(raw)!;
     const index = parseProviderListIndex(doc);
@@ -802,15 +760,12 @@ describe('provider use properties', () => {
         for (const intent of sequence) {
           const result = applyProviderSyncIntent(doc, intent, NOW);
           expect(['changed', 'unchanged', 'superseded']).toContain(result.status);
-          // Nothing written means one of two things, and they are never confused: the record already
-          // says so, or the change lost and what it asked for is not there.
           const says = alreadySays(doc, intent);
           if (result.status !== 'changed' && says !== undefined) expect(result.status).toBe(says ? 'unchanged' : 'superseded');
           if (result.status !== 'changed') continue;
           expect(applyProviderSyncIntent(result.value, intent, NOW)).toEqual({ status: 'unchanged' });
           expect(foreignParts(result.value)).toEqual(foreignParts(seeds[record]));
           for (const { key, added } of survivors(doc, result.value)) {
-            // A provider that is added again is a new entry; everything else keeps what it does not know.
             if (intent.type === 'entry.add' && intent.entryKey === key) continue;
             expect(added).toEqual({ keep: [2] });
           }
@@ -820,3 +775,114 @@ describe('provider use properties', () => {
     },
   );
 });
+
+describe('provider definitions', () => {
+  const ONE = '1'.repeat(64);
+  const TWO = '2'.repeat(64);
+  const THREE = 'abcdef0123456789'.repeat(4);
+  const change = (fingerprint: string, at: number, base?: number): ProviderDefinitionChange =>
+    ({ fingerprint, by: STUDIO, at, ...(base ? { base } : {}) });
+  const written = (raw: unknown, input: ProviderDefinitionChange): Record<string, unknown> => {
+    const result = applyProviderDefinitionChange(raw, input);
+    if (result.status !== 'changed') throw new Error(`expected a change, got ${result.status}`);
+    return result.value;
+  };
+
+  it('takes for a fingerprint only what a fingerprint looks like', () => {
+    for (const good of [ONE, THREE]) expect(isProviderDefinitionFingerprint(good)).toBe(true);
+    for (const bad of [ONE.slice(1), `${ONE}1`, THREE.toUpperCase(), `${ONE.slice(1)}g`, ` ${ONE.slice(1)}`, 'https://relay.example/v1', '', 5, null, [ONE]]) {
+      expect(isProviderDefinitionFingerprint(bad)).toBe(false);
+    }
+  });
+
+  it('reads a definition that was never written as absent and one from a newer version as unreadable', () => {
+    for (const raw of [
+      null, 'text', { v: 1 }, { v: 1, fingerprint: ONE }, { v: 1, fingerprint: ONE, updatedAt: 0 },
+      { v: 1, fingerprint: 'https://relay.example/v1', updatedAt: 5 }, { v: 1, config: { id: 'relay' }, auth: 'apiKey', updatedAt: 5 },
+    ]) {
+      expect(parseProviderDefinition(raw)).toEqual({ status: 'ok', value: null });
+    }
+    expect(parseProviderDefinition({ v: 2, fingerprint: ONE, updatedAt: 5 })).toEqual({ status: 'unsupported' });
+    expect(parseProviderDefinition({ v: 1, fingerprint: ONE, config: { id: 'relay' }, updatedAt: 5, updatedBy: 'a b' }))
+      .toEqual({ status: 'ok', value: { v: 1, fingerprint: ONE, updatedAt: 5 } });
+  });
+
+  it('writes the first definition and reads it back, with nothing in it but the fingerprint, when and by which computer', () => {
+    const value = written(null, change(ONE, 100));
+    expect(value).toEqual({ v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO });
+    expect(parseProviderDefinition(value)).toEqual({ status: 'ok', value: { v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO } });
+  });
+
+  it('does not write a definition that already says the same thing', () => {
+    const value = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(value, change(ONE, 900))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(value, change(ONE, 100))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(value, { ...change(ONE, 50), by: LAPTOP })).toEqual({ status: 'unchanged' });
+  });
+
+  it('lets the later edit win, and an edit made after seeing the current one regardless of clocks', () => {
+    const first = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(first, change(TWO, 90))).toEqual({ status: 'superseded' });
+    expect(applyProviderDefinitionChange(first, change(TWO, 100))).toEqual({ status: 'superseded' });
+    expect(written(first, change(TWO, 150))).toMatchObject({ fingerprint: TWO, updatedAt: 150 });
+    const seen = written(first, change(TWO, 90, 100));
+    expect(seen).toMatchObject({ fingerprint: TWO, updatedAt: 101 });
+    expect(applyProviderDefinitionChange(seen, change(TWO, 90, 100))).toEqual({ status: 'unchanged' });
+    expect(applyProviderDefinitionChange(seen, change(ONE, 90, 100))).toEqual({ status: 'superseded' });
+  });
+
+  it('does not let a first publication replace a definition that is already there, however late it comes', () => {
+    const first = written(null, change(ONE, 100));
+    expect(applyProviderDefinitionChange(first, { ...change(TWO, 500), ifAbsent: true })).toEqual({ status: 'superseded' });
+    expect(applyProviderDefinitionChange(first, { ...change(TWO, 500, 100), ifAbsent: true })).toEqual({ status: 'superseded' });
+    expect(written(null, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+    expect(applyProviderDefinitionChange(first, { ...change(ONE, 500), ifAbsent: true })).toEqual({ status: 'unchanged' });
+    expect(written({ v: 1, fingerprint: 'unreadable', updatedAt: 900 }, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+    expect(written({ v: 1, fingerprint: ONE }, { ...change(TWO, 500), ifAbsent: true }).updatedAt).toBe(500);
+  });
+
+  it('replaces only its own fields and leaves what a newer version added', () => {
+    const stored = { ...written(null, change(ONE, 100)), futureField: { keep: 'me' } };
+    const value = written(stored, { ...change(TWO, 200), by: LAPTOP });
+    expect(value).toEqual({ v: 1, fingerprint: TWO, updatedAt: 200, updatedBy: LAPTOP, futureField: { keep: 'me' } });
+    expect(applyProviderDefinitionChange({ ...stored, v: 2 }, change(TWO, 300))).toEqual({ status: 'unsupported' });
+  });
+
+  it('rejects a change that is not well formed and replaces a stored record that is not', () => {
+    for (const bad of [
+      { fingerprint: 'https://relay.example/v1', by: STUDIO, at: 100 },
+      { fingerprint: ONE.slice(1), by: STUDIO, at: 100 },
+      { by: STUDIO, at: 100 },
+      { fingerprint: ONE, by: 'a b', at: 100 },
+      { fingerprint: ONE, by: STUDIO, at: 0 },
+    ]) expect(applyProviderDefinitionChange(null, bad as ProviderDefinitionChange)).toEqual({ status: 'invalid' });
+    expect(written({ v: 1, fingerprint: 'unreadable', updatedAt: 900 }, change(ONE, 100)).updatedAt).toBe(100);
+    expect(written('text', change(ONE, 100))).toEqual({ v: 1, fingerprint: ONE, updatedAt: 100, updatedBy: STUDIO });
+  });
+
+  it('gives the same result however often the same edits are replayed', () => {
+    const edit = fc.record({
+      fingerprint: fc.constantFrom(ONE, TWO, THREE),
+      at: fc.integer({ min: 1, max: 50 }),
+      seen: fc.boolean(),
+    });
+    fc.assert(fc.property(fc.array(edit, { maxLength: 8 }), (edits) => {
+      let raw: unknown = null;
+      for (const item of edits) {
+        const base = item.seen && isRecordWithTime(raw) ? raw.updatedAt : undefined;
+        const input = change(item.fingerprint, item.at, base);
+        const result = applyProviderDefinitionChange(raw, input);
+        if (result.status === 'changed') {
+          raw = result.value;
+          expect(applyProviderDefinitionChange(raw, input).status).toBe('unchanged');
+        } else {
+          expect(['unchanged', 'superseded']).toContain(result.status);
+        }
+      }
+    }));
+  });
+});
+
+function isRecordWithTime(value: unknown): value is { updatedAt: number } {
+  return typeof value === 'object' && value !== null && typeof (value as { updatedAt?: unknown }).updatedAt === 'number';
+}

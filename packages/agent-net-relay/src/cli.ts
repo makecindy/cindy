@@ -17,7 +17,6 @@ function port(flag: string): number | undefined {
 const logger: RelayLogger = Object.fromEntries(['info', 'warn', 'error'].map((level) => [level, (fields: Record<string, unknown>, message: string) => {
   process.stdout.write(JSON.stringify({ level, msg: message, ...fields }) + '\n');
 }])) as unknown as RelayLogger;
-// Diagnostics are allowlisted: arbitrary filesystem/TLS messages may contain paths or secrets.
 const safeCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'EADDRINUSE', 'EADDRNOTAVAIL', 'EINVAL',
   'ERR_OSSL_PEM_NO_START_LINE', 'ERR_OSSL_X509_KEY_VALUES_MISMATCH', 'ERR_OSSL_UNSUPPORTED']);
 const safeReasons = new Set(['DATA_DIRECTORY_REQUIRED', 'TLS_CERT_AND_KEY_REQUIRED_TOGETHER',

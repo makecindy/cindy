@@ -1,10 +1,3 @@
-/**
- * #14826: production coordinator -> send transaction -> local project context,
- * with real Desktop admission and an in-memory SQLite queue. Previous transaction
- * fixtures replaced bootstrap and could not expose ambient sender authorization.
- * Minimum: queue while busy, roll the sender input, then recover the target cwd.
- * Unit tier: no Electron, provider, real account, filesystem or migrations.
- */
 import { afterEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -147,7 +140,6 @@ it.each(cases)(
         busy = false;
         coordinator.resume('target');
         await finished;
-        // The receiving runtime's isolated work must not clear the outer action.
         await expect(assertTaskActionCurrent()).rejects.toThrow(
           change === 'project-boundary' ? 'HOST_NOT_READY' : 'AUTHORIZATION_EXPIRED',
         );

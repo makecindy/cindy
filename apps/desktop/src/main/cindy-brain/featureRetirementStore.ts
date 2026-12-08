@@ -1,4 +1,3 @@
-/** Host-owned, owner/device-scoped retirement receipts. Never modify original install receipts or user data. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +57,6 @@ export class FeatureRetirementStore {
     }
   }
 
-  /** Call only after confirming an actual installed directory and a valid approval receipt. */
   observe(retirementId: string, pluginId: string, enabled: boolean): InstalledFeatureRetirement {
     let record = this.read(retirementId, pluginId);
     if (!record) {
@@ -78,10 +76,6 @@ export class FeatureRetirementStore {
     };
   }
 
-  /**
-   * Read-only projection for held-profile roster reads: the same answer as `observe`
-   * without creating the record the first observation would write.
-   */
   observeReadOnly(retirementId: string, pluginId: string, enabled: boolean): InstalledFeatureRetirement {
     const record = this.read(retirementId, pluginId);
     if (!record) return { id: retirementId, eligible: enabled, unread: enabled };

@@ -1,11 +1,3 @@
-/**
- * ledger.test.ts — cindy-media 账本单测。
- * 内存 SQLite + 真实 0070 migration SQL 建表 + 0071 配套脚本加列(与生产
- * schema 同源,不手写建表语句避免漂移),直测注入 db 的纯函数(规则 14)。
- * 覆盖:blob 幂等入账、引用增删、意识归属校验(出生/画廊/越权/未知)、FK 级联、
- * 画廊清单(排序/归属隔离/label 透传/limit)。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -24,7 +16,6 @@ const sessionCleanup = await import('../sessionCleanup');
 
 const MIGRATION_0000 = path.resolve(__dirname, '../../../../drizzle/0000_init.sql');
 const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
-// 0071 的加列在配套脚本里(SQL 是占位),与生产同源；通过 Vitest 转换 TS helper。
 const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
   default: { run: (db: Database.Database) => void };
 };
@@ -240,10 +231,7 @@ describe('addRef / removeRefs(引用增删)', () => {
       db,
     );
 
-    // 新版运行时仍能把本次交接的指纹交给插件实际使用。
     await expect(ledger.ghostCanRead(HASH_A, 'art', db)).resolves.toBe(true);
-    // 模拟旧客户端不带 provenance 的永久授权 shortcut：它只查
-    // refKind='ghost-grant'，因此不会把新版自动交接误当成人工批准。
     await expect(
       ledger.hasRef({ hash: HASH_A, refKind: 'ghost-grant', refId: 'art' }, db),
     ).resolves.toBe(false);
@@ -257,7 +245,6 @@ describe('removeRefsExceptHash(替换型引用清理:个人头像换图)', () =>
   it('只删同引用方名下、指纹不等于 keepHash 的行;别的引用方不受牵连', async () => {
     await seedBlob(HASH_A);
     await seedBlob(HASH_B);
-    // user-1 换头像:旧图 HASH_A、新图 HASH_B 均已挂 profile-avatar 引用
     await ledger.addRef(
       { hash: HASH_A, refKind: 'profile-avatar', refId: 'user-1', originKind: 'user' },
       db,
@@ -266,7 +253,6 @@ describe('removeRefsExceptHash(替换型引用清理:个人头像换图)', () =>
       { hash: HASH_B, refKind: 'profile-avatar', refId: 'user-1', originKind: 'user' },
       db,
     );
-    // 同指纹的其它业务引用与别的用户头像都必须幸存
     await ledger.addRef({ hash: HASH_A, refKind: 'ghost-gallery', refId: 'art' }, db);
     await ledger.addRef(
       { hash: HASH_A, refKind: 'profile-avatar', refId: 'user-2', originKind: 'user' },
@@ -311,7 +297,6 @@ describe('removeSessionRefs(会话删除钩子)', () => {
   it('删附件/导入/本会话出生的消息引用;画廊与引渡引用不陪葬;别的会话不受牵连', async () => {
     await seedBlob(HASH_A);
     await seedBlob(HASH_B);
-    // 会话 sess-1 名下:附件 ref + 导入 ref + 出生消息 ref
     await ledger.addRef({ hash: HASH_A, refKind: 'session-attachment', refId: 'sess-1' }, db);
     await ledger.addRef(
       {
@@ -333,9 +318,6 @@ describe('removeSessionRefs(会话删除钩子)', () => {
       },
       db,
     );
-    // 免死引用:同一指纹挂了画廊 + 引渡(跨会话持久,删会话不动)。
-    // 特意带上 originSessionId=sess-1:钉死"按出生会话单键误删"的回归——
-    // 出生在被删会话里,但 refKind 不是 message,照样必须幸存。
     await ledger.addRef(
       { hash: HASH_A, refKind: 'ghost-gallery', refId: 'art', originSessionId: 'sess-1' },
       db,
@@ -350,7 +332,6 @@ describe('removeSessionRefs(会话删除钩子)', () => {
       },
       db,
     );
-    // 无关会话 sess-2 的引用
     await ledger.addRef({ hash: HASH_B, refKind: 'session-attachment', refId: 'sess-2' }, db);
     await ledger.addRef(
       { hash: HASH_B, refKind: 'message', refId: 'msg-9', originSessionId: 'sess-2' },
@@ -366,7 +347,6 @@ describe('removeSessionRefs(会话删除钩子)', () => {
       'message',
       'session-attachment',
     ]);
-    // 幸存的 message/session-attachment 都是 sess-2 的
     expect(
       left.filter((r) => r.refKind === 'session-attachment').every((r) => r.refId === 'sess-2'),
     ).toBe(true);
@@ -576,7 +556,6 @@ describe('ghostCanRead(供图归属校验)', () => {
       { hash: HASH_A, refKind: 'ghost-deposit', refId: 'art', originKind: 'user' },
       db,
     );
-    // 这条正是 "画布上的图 = AI 能改的图":resolveOwnedMedia 走 ghostCanRead。
     await expect(ledger.ghostCanRead(HASH_A, 'art', db)).resolves.toBe(true);
     await expect(ledger.ghostCanRead(HASH_A, 'other-ghost', db)).resolves.toBe(false);
   });
@@ -600,7 +579,6 @@ describe('ghostCanRead(供图归属校验)', () => {
 
   it('用户/工具出生的媒体不因 originId 撞名意识 id 而放行', async () => {
     await seedBlob(HASH_A);
-    // originKind 不是 ghost:即使 originId 恰好等于某意识 id 也不算它的出生。
     await ledger.addRef(
       {
         hash: HASH_A,
@@ -629,7 +607,6 @@ describe('getBlobInfo(指纹 → 落盘元数据)', () => {
 });
 
 describe('listGhostGallery(画廊清单:重启回放数据源)', () => {
-  /** 以受控时间戳挂一张画廊图(addRef 的 createdAt 取 Date.now())。 */
   async function hangAt(hash: string, ghostId: string, at: number, label?: string): Promise<void> {
     vi.useFakeTimers();
     vi.setSystemTime(at);
@@ -694,7 +671,6 @@ describe('寄存计量与释放(ghostDepositUsageBytes / removeGhostDepositRef,#
     await deposit(HASH_B, 'art', 250);
     const HASH_C = 'c'.repeat(64);
     await deposit(HASH_C, 'other-ghost', 999);
-    // 画廊(生成产物)不占寄存配额 —— 否则"出图多"会挤掉"存参考图"。
     const HASH_D = 'd'.repeat(64);
     await ledger.recordBlob({ hash: HASH_D, ext: '.png', mimeType: 'image/png', bytes: 500 }, db);
     await ledger.addRef({ hash: HASH_D, refKind: 'ghost-gallery', refId: 'art' }, db);
@@ -706,7 +682,6 @@ describe('寄存计量与释放(ghostDepositUsageBytes / removeGhostDepositRef,#
 
   it('同指纹重复入账只算一份(内容寻址下磁盘也只占一份)', async () => {
     await deposit(HASH_A, 'art', 100);
-    // 历史数据里可能出现重复 ref 行,计量口径必须与真实磁盘占用一致。
     await ledger.addRef({ hash: HASH_A, refKind: 'ghost-deposit', refId: 'art' }, db);
     await expect(ledger.ghostDepositUsageBytes('art', db)).resolves.toBe(100);
   });
@@ -724,7 +699,6 @@ describe('寄存计量与释放(ghostDepositUsageBytes / removeGhostDepositRef,#
       true,
     );
     await expect(ledger.ghostDepositUsageBytes('art', db)).resolves.toBe(0);
-    // 别人的寄存、自己的画廊、聊天消息都还在(字节不会被连带清掉)。
     await expect(ledger.ghostDepositUsageBytes('other-ghost', db)).resolves.toBe(100);
     const kinds = db
       .select()
@@ -736,7 +710,6 @@ describe('寄存计量与释放(ghostDepositUsageBytes / removeGhostDepositRef,#
       'ghost-gallery:art',
       'message:msg-1',
     ]);
-    // 撤回后字节仍在账(recycler 按引用归零判生死,不由本函数删)。
     await expect(ledger.getBlobInfo(HASH_A, db)).resolves.toMatchObject({ bytes: 100 });
   });
 
@@ -754,7 +727,6 @@ describe('寄存计量与释放(ghostDepositUsageBytes / removeGhostDepositRef,#
     const removed = await ledger.removeRefs({ refKind: 'ghost-deposit', refId: 'art' }, db);
     expect(removed).toBe(2);
     await expect(ledger.ghostDepositUsageBytes('art', db)).resolves.toBe(0);
-    // 画廊留存语义不在本改动范围内改动。
     await expect(ledger.listGhostGallery('art', db)).resolves.toHaveLength(1);
   });
 

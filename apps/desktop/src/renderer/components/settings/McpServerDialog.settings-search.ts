@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-// Dialog fields are opened from this section; search must land on its real anchor.
 export const mcpFields = defineSettings({
   name: { id: 'mcp.name', tab: 'builtin-tools', targetId: 'settings-mcp-servers', sectionKey: 'settings.mcp.title', titleKey: 'settings.mcp.fields.name', },
   transport: { id: 'mcp.transport', tab: 'builtin-tools', targetId: 'settings-mcp-servers', sectionKey: 'settings.mcp.title', titleKey: 'settings.mcp.fields.transport', },

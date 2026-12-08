@@ -11,7 +11,6 @@ const provider = (id: string, name: string, model = 'gpt-6-astra'): ProviderView
     contextWindow: 200000, efforts: ['high'], defaultEffort: 'high', defaultEnabled: true }] },
 } as ProviderView);
 const target = [provider('openai', 'OpenAI · alex@example.com'), provider('openai-old', 'OpenAI · alex@example.com')];
-// Another own computer offering the same source the task computer already lists.
 const otherComputer = ctx.case.startsWith('remote-other-');
 if (ctx.case === 'remote-single' || otherComputer) target.pop();
 const rogOffer = { ...provider('openai', 'OpenAI · alex@example.com'), remoteInvocationEnabled: true } as ProviderView;
@@ -20,7 +19,6 @@ if (ctx.case === 'remote-distinct') target[1].subscriptionAccountKeys = ['anothe
 if (ctx.case === 'remote-extra-model') target[1].models.codex!.push({ ...target[1].models.codex![0], id: 'extra-model', name: 'Extra model' });
 const savedDraft = ctx.case === 'saved-draft-source-unavailable';
 const local = ctx.case === 'local' ? target : [provider('viewer', savedDraft ? 'Alternative source' : 'MBP ONLY', 'viewer-only')];
-// ChatInput omits remoteAgent when the host offers no alternative run locations.
 if (!savedDraft && ctx.case !== 'local') local[0].models.codex![0].name = 'VIEWER ONLY MODEL';
 const deviceOnly = ctx.case === 'remote-device-only';
 const draftRestore = ctx.case === 'draft-pending-local' || ctx.case === 'draft-pending-remote';

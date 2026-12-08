@@ -1,6 +1,5 @@
 import { MAX_ENCODED_SPEECH_BYTES, type EncodedSpeechAudio } from '@/../shared/voiceConversation';
 
-/** PCM may cross arbitrary HTTP chunk boundaries, including the middle of a 16-bit sample. */
 export class Pcm16Decoder {
   private carry: number | undefined;
   decode(buffer: ArrayBuffer): Float32Array<ArrayBuffer> {
@@ -32,7 +31,6 @@ export interface SpeechPlayer {
   close(): void;
 }
 
-/** A short playback horizon bounds memory and makes an interruption stop immediately. */
 export class PcmSpeechPlayer implements SpeechPlayer {
   private readonly context: AudioContext;
   private generation = 0;
@@ -48,7 +46,6 @@ export class PcmSpeechPlayer implements SpeechPlayer {
   }
 
   constructor(private readonly onLevel: (level: number) => void) {
-    // Construct/resume in the explicit Start gesture, before any network await.
     this.context = new AudioContext();
     this.contextTransition = this.context.resume();
     void this.contextTransition.catch(() => undefined);
@@ -70,8 +67,6 @@ export class PcmSpeechPlayer implements SpeechPlayer {
       if (audio.format !== 'mp3' || !audio.data.byteLength || audio.data.byteLength > MAX_ENCODED_SPEECH_BYTES)
         throw new Error('Invalid speech audio');
       await this.waitUntilRunning(generation);
-      // decodeAudioData resamples to this AudioContext. Use its actual rate,
-      // rather than interpreting compressed bytes (or 44.1 kHz audio) as 24 kHz PCM.
       const buffer = await this.context.decodeAudioData(audio.data.slice(0));
       await this.waitUntilRunning(generation);
       if (!Number.isFinite(buffer.duration) || buffer.duration <= 0 || buffer.duration > 600
@@ -142,8 +137,6 @@ export class PcmSpeechPlayer implements SpeechPlayer {
     this.onLevel(0);
   }
 
-  // Suspend the audio clock as well as reads: queued samples resume from their
-  // exact position after a false onset, without another paid synthesis request.
   pause(): void {
     if (this.paused) return;
     this.paused = true;
@@ -159,8 +152,6 @@ export class PcmSpeechPlayer implements SpeechPlayer {
   }
 
   private updateContext(): void {
-    // Serialize native transitions, consulting current intent so a late suspend
-    // cannot overtake Resume or reopen a context closed at an account boundary.
     this.contextTransition = this.contextTransition
       .catch(() => undefined)
       .then(async () => {
@@ -203,7 +194,6 @@ export class PcmSpeechPlayer implements SpeechPlayer {
       try {
         source.stop();
       } catch {
-        /* Already ended. */
       }
       source.disconnect();
     }

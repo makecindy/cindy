@@ -1,10 +1,3 @@
-/**
- * Pure loading-gate calculation for the New Task draft model pill (`draftModelPending`).
- *
- * Prevents dormant built-in models (e.g., an older `draft.lastByVendor[draft.vendor]` entry)
- * from flashing on screen while asynchronous model catalogs, plugin engines, model groups,
- * remote defaults, engine-follow confirmation, or workdir model restores are still resolving.
- */
 export interface DraftModelPendingInput {
   isDeviceLinkDraft: boolean;
   isAgentDeviceDraft: boolean;
@@ -15,23 +8,17 @@ export interface DraftModelPendingInput {
   remoteDraftStatus: 'idle' | 'loading' | 'ready' | 'error';
   remoteModelListStatus: 'idle' | 'loading' | 'ready' | 'error';
   deviceDraftDefaultsReady: boolean;
-  /** True while entering a controlled computer before its active engine is confirmed or matched. */
   remoteEngineFollowPending: boolean;
   hasCapabilities: boolean;
   capabilitiesLoading: boolean;
   deviceProvidersLoading: boolean;
   deviceProvidersUnsupported: boolean;
-  /** Controlled computer selected a plugin engine whose catalogue is still loading. */
+  controlledLeadAgentPending: boolean;
   controlledPluginEnginePending: boolean;
-  /** Controlled computer selected a custom model group whose catalogue is still loading. */
   controlledModelGroupPending: boolean;
-  /** Local draft remembered a plugin engine (local or cross-device) whose catalogue is still loading. */
   localPluginEnginePending: boolean;
-  /** Local draft remembered a plugin model whose list is still loading. */
   localPluginModelPending: boolean;
-  /** Local draft remembered a model group (local or cross-device) whose config is still loading. */
   localModelGroupPending: boolean;
-  /** Local project switch is waiting for the remembered per-project model's catalog to load. */
   localWorkdirRestorePending: boolean;
 }
 
@@ -61,6 +48,9 @@ export function resolveDraftModelPending(input: DraftModelPendingInput): boolean
       return false;
     }
     if (input.remoteEngineFollowPending) {
+      return true;
+    }
+    if (input.controlledLeadAgentPending) {
       return true;
     }
     if (input.hasDlSel) {

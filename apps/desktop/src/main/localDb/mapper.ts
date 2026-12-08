@@ -1,14 +1,6 @@
 import { normalizePrTrigger } from '@cindy/maker-scheduler/pr-trigger';
 import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
-/**
- * chat-data-localization F5：IPC 边界 row ↔ camel/ISO 转换。
- *
- * 出口（DB row → IPC payload）：snake_case → camelCase；unix ms → ISO 8601；TEXT → JSON 解析。
- * 入口（IPC payload → DB row）：camelCase → snake_case；ISO 8601 → unix ms；JSON → TEXT。
- *
- * 目的：让上层 sessionService/messageService 函数签名与原 HTTP 响应字段完全一致，hooks 零改动。
- */
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
@@ -37,7 +29,6 @@ import type {
   projectAutomationConsents,
   scheduleRuns,
 } from './schema';
-// 类型从 renderer 共享（仅 type-only import，运行时无 import 副作用）
 import type {
   Session,
   UsageHistorySession,
@@ -50,8 +41,6 @@ import type {
   WorkspaceKind,
 } from '../../renderer/lib/ccAgent.types';
 import type { Effort, PermissionMode } from '../../renderer/lib/userPreferences.types';
-// scheduler 模块的纯类型/接口契约——零运行时依赖（package main 是 src/index.ts，
-// type-only import 编译期消除）。
 import type {
   Schedule,
   ScheduleRun,
@@ -65,7 +54,6 @@ import type {
   PreRunPluginFailureAction,
   ScheduleGroupDelivery,
 } from '@cindy/maker-scheduler';
-// 子路径只加载这一份无依赖的格式校验，不引入引擎。
 import { normalizeScheduleWebhookSource, type ScheduleWebhookSource } from '@cindy/maker-scheduler/webhook-formats';
 import { normalizeSessionSource } from '../../shared/sessionSource.js';
 import type { SessionSource } from '../../shared/sessionSource.js';
@@ -97,10 +85,6 @@ type SessionUsageRow = Pick<
   | 'updatedAt'
 >;
 
-/**
- * 运行时固定 effort 模型用 `null`；`sessions.effort` 是 NOT NULL 枚举。
- * 空白 / null 表示不落库，UPDATE 保留该行已有的合法档位。
- */
 export function persistableSessionEffort(effort: unknown): SessionInsert['effort'] | undefined {
   if (typeof effort !== 'string') return undefined;
   const trimmed = effort.trim();
@@ -127,24 +111,10 @@ export function setSessionRuntimeProjector(projector: SessionRuntimeProjector | 
   sessionRuntimeProjector = projector;
 }
 
-/** Full reads and committed route patches must publish the same runtime snapshot. */
 export function projectSessionRuntimeFields(session: SessionRuntimeFields): Partial<Session> {
   return sessionRuntimeProjector?.(session) ?? {};
 }
 
-/**
- * SessionRow + 同 session 下 messages 总条数。IPC handler 必须通过 LEFT JOIN + GROUP BY
- * 或子查询同时带出 messageCount，再交给 `sessionToCamel`。
- *
- * 原服务端响应里 `_count.messages` 是 Prisma `include: { _count: { select: { messages: true } } }`
- * 注入的字段，侧栏的 projectGrouping 依赖该值 > 0 才把 session 归入 Project 分组，
- * 否则一律放"未分类"。本地切层后必须在 mapper 出口处保留这个契约。
- *
- * sidebar-card-mode：latestMessageContent/Role 是最近一条 user/assistant 消息的
- * 原始 content（JSON string）+ role，由 IPC 层 correlated 子查询带出；mapper 出口
- * 提炼成 `Session.preview` 纯文本。两字段可选——单字段 bump 等不带它们的路径
- * preview 落 null，渲染端兜底隐藏。
- */
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
@@ -157,22 +127,11 @@ export type SessionRowWithCount = SessionRow & {
   latestMessageRole?: string | null;
 };
 
-/** preview 最大长度（字符）。渲染端 3 行 line-clamp 之外的兜底硬上限。 */
 const PREVIEW_MAX_CHARS = 140;
-/** Bound serialized content before JSON.parse so oversized rows stay valid JSON. */
 const PREVIEW_CONTENT_BOUND_CHARS = 4096;
-// Cache only this pure projection, never a session row. Exact text/role keys
-// keep edits visible; both entry count and input size bound retained memory.
 const PREVIEW_CACHE_ENTRIES = 1024;
 const plainPreviewCache = new Map<string, string | null>();
 
-/**
- * 从消息 content（DB 存的 JSON string）提炼 sidebar 卡片预览纯文本。
- *  - user 消息：content 是 `{"text":"...","images":[],"files":[]}` → 取 .text
- *  - assistant 消息：content 是 JSON.stringify 后的 markdown 字符串 → 提取可读正文
- *  - 解析失败 / 空文本 → null（渲染端隐藏预览行）
- * 换行折叠成空格——卡片预览是流式 3 行 clamp，不保留消息内排版。
- */
 export function finalizePlainPreview(
   text: string | null | undefined,
   role: string | null | undefined,
@@ -199,12 +158,8 @@ export function finalizePlainPreview(
 
 function computePlainPreview(text: string, role: string | null | undefined): string | null {
   let next = text;
-  // 合成 UI 指令行(隐藏续跑 / 图片按钮)不进 sidebar 预览(review P2):它是
-  // role='user' 的正常落库行,但对用户不可见 —— 预览显示隐藏英文指令会暴露
-  // 实现细节。返回 null 与"无预览"同渲染语义。
   if (isSyntheticTriggerText(next)) return null;
   if (role === 'assistant') next = richAnswerText(stripInternalWebCitations(next));
-  // Strip formatting before the display limit: URLs must not consume the preview budget.
   const collapsed = markdownPreviewText(next);
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;
@@ -225,17 +180,11 @@ export function extractMessagePreview(
       if (typeof t === 'string') text = t;
     }
   } catch {
-    // 极端情况 content 不是合法 JSON（旧手工写入）——按纯文本兜底
     text = raw;
   }
   return finalizePlainPreview(text, role);
 }
 
-/**
- * Bound oversized serialized message bodies before they enter the mapper.
- * Truncate the extracted text, then re-encode, so JSON objects stay valid and
- * `extractMessagePreview` still sees `.text` instead of a cut-off document.
- */
 export function boundSerializedMessageContent(
   raw: string | null | undefined,
   maxChars = PREVIEW_CONTENT_BOUND_CHARS,
@@ -261,12 +210,6 @@ export function boundSerializedMessageContent(
   }
 }
 
-/**
- * Session 行 → 与原 HTTP 响应同形的 camel + ISO 对象。
- *
- * 注意：原 HTTP `Session` 类型有 `userId` 字段，本地 db 不存（按 db 文件已经按 userId 隔离）。
- * 出口处补一个空字符串 `userId: ''`，避免类型缺失；上层消费如果需要用户 id 应该读 AuthContext。
- */
 export function sessionToCamel(row: SessionRowWithCount): Session {
   const legacyMoney = row.totalCostUsd > 0 ? { ...legacyUsdMoney(row.totalCostUsd), approximate: !!row.totalCostUsdIsApproximate } : undefined;
   const currentMoney =
@@ -284,9 +227,6 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
         ? addRegionalMoney([legacyMoney, currentMoney])
         : currentMoney
       : (currentMoney ?? legacyMoney ?? zeroUsageMoney());
-  // 旧字段兼容投影,与 totalMoney 同一 combine 语义:结构化累计仍是 USD 时并入,
-  // 否则(CNY 无法表达进 USD 字段)保持冻结历史值。只消费 totalCostUsd 的读方
-  // (device-link v1 / 手机端)在全量 reseed 后才不会丢本构建新增的 USD 花费。
   const legacyUsdProjection =
     row.totalCostUsd + (row.totalCostCurrency === 'USD' ? row.totalCostAmount : 0);
   const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
@@ -303,7 +243,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
       ? { pluginPageActivityPhase: pageMetadata?.phase as PluginPageActivityPhase } : {}),
     ...(row.companion ? { companion: row.companion } : {}),
     ...(row.tags ? { tags: row.tags } : {}),
-    userId: '', // 本地 db 已按 user 隔离，无需冗余存储
+    userId: '',
     title: row.title,
     workingDir: row.workingDir,
     projectDir: row.projectDir,
@@ -334,8 +274,6 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     lastActivityAt: msToIso(row.lastActivityAt),
     agentKind: row.agentKind as AgentKind,
     source,
-    // Older controllers fall back to hiding active follow-ups when this is absent.
-    // They still recognize scheduler-created tasks by source before consulting it.
     lastUserTurnFromAutomation: false,
     ...(imChannel ? { imChannel } : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
@@ -351,8 +289,6 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     agentDeviceId: row.agentDeviceId ?? null,
     orcaRemoteLead: parseOrcaRemoteLead(row.orcaRemoteLead ?? null),
     createdBySession: parseSessionCreatedBy(row.createdBySession ?? null),
-    // interrupted-turn-resume:「疑似中断」判定的两个时间戳(unix ms 原样透出,
-    // renderer 打开会话时比较 startedAt > endedAt,见 sessionActiveTurn.ts)。
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
     lastTurnEndedAt: row.lastTurnEndedAt ?? null,
     createdAt: new Date(row.createdAt).toISOString(),
@@ -369,11 +305,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
             ),
     summary: row.summary ?? null,
   };
-  // Only the owning host can distinguish a pre-boot interruption from a live
-  // turn. Keep the generation so existing ended/clear patches revoke it without
-  // another query; a normal read acknowledgement must not revoke this evidence.
   base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base, row.id);
-  // Being continued automatically after restart: shown as waiting, not as an error.
   if (getHostAutoContinuePending(row.source, base, row.id)) base.autoContinuePending = true;
   const taskMove = readTaskMoveStateSafely(row.id);
   if (taskMove) base.taskMove = taskMove;
@@ -397,19 +329,14 @@ export function messageToCamel(row: MessageRow): Message {
   try {
     content = JSON.parse(row.content);
   } catch {
-    // 容错：极端情况下 content 可能不是合法 JSON（例如旧手工写入），保留原字符串
     content = row.content;
   }
-  // Replies imported from the cloud room (`cloud-history:`, companion-cloud/mirror.ts) were once
-  // stored as text blocks; every reader expects a reply as a plain string, so they read as one.
   if (row.role === 'assistant' && row.clientId?.startsWith('cloud-history:')) {
     content = importedReplyText(content);
   }
   if (row.role === 'assistant' && typeof content === 'string') {
     content = stripInternalWebCitations(content);
   }
-  // agent_meta 列存的是 JSON.stringify 后的字符串，老消息为 NULL。
-  // 解析失败时返回 null 而非抛——容错保证历史消息能正常加载。
   let agentMeta: AgentMeta | null = null;
   if (row.agentMeta !== null && row.agentMeta !== undefined) {
     try {
@@ -438,22 +365,12 @@ export function messageToCamel(row: MessageRow): Message {
   };
 }
 
-/**
- * 规范化 remoteHostId 边界值：只有 trim 后非空的字符串才算有效 remote host，
- * 其余(undefined / null / 空串 / 纯空白)一律落 null。
- *
- * 为什么放在 main 边界层：renderer 正常路径已 trim，但 IPC 是信任边界——后续脚本、
- * 测试或新入口可能传入 `''`。若空串原样入库，renderer grouping 用
- * `s.remoteHostId ? 'remote' : 'local'` 仍会把它当本地，但 maker send 等路径却拿着
- * 一个"看似 remote 实则空"的值，行为不一致。统一在此收敛成 null，单一真相。
- */
 export function normalizeRemoteHostId(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/** Session create 入口字段映射。生成 timestamps + 默认值由调用方保证必填。 */
 export function sessionCreateToRow(
   id: string,
   body:
@@ -474,21 +391,11 @@ export function sessionCreateToRow(
         forkedAtMessageId?: string | null;
         extraDirs?: string[];
         writableDirs?: string[];
-        /** Remote codex (P2): 远端 SSH host alias; null/undefined = 本地。 */
         remoteHostId?: string | null;
-        /** Agent 在同账号另一台电脑上运行时那台电脑的 deviceId; null/undefined = Agent 在本机。 */
         agentDeviceId?: string | null;
-        /** 仅运行设备上的协同远端 Worker 入口写入(见 shared/orcaRemoteWorker.ts)。 */
         orcaRemoteLead?: OrcaRemoteLead | null;
-        /** 仅 send_to_session（create 模式）入口写入（见 shared/sessionOrigin.ts）。 */
         createdBySession?: SessionCreatedBy | null;
-        /**
-         * per-session 来源(供应商)显式选择,落盘 sessions.provider_id(与 update 同列)。
-         * null/undefined = 不显式选,跟随该 agent 的原生默认路由(no-break)。草稿态首次
-         * create 由 renderer 透传用户在草稿里选定的来源,使新会话首个请求就走对供应商。
-         */
         providerId?: string | null;
-        /** Main-owned purposes only; the renderer create IPC validates which values it accepts. */
         source?: 'bot' | 'cindy-make' | 'cindy-make-merge';
       }
     | undefined,
@@ -513,9 +420,7 @@ export function sessionCreateToRow(
     totalCostUsd: 0,
     contextTokens: 0,
     contextWindow: 0,
-    // 新建 session 默认 Fast Mode OFF；调用方显式传 true 时才打开。
     fastMode: (body?.fastMode ?? false),
-    // 计划模式默认 OFF；草稿里开了计划模式的会话显式传 true。
     planModeEnabled: !!body?.planModeEnabled,
     clearedAt: null,
     pinnedAt: null,
@@ -528,12 +433,9 @@ export function sessionCreateToRow(
     extraDirs: safeStringify(body?.extraDirs ?? []),
     writableDirs: safeStringify(body?.writableDirs ?? []),
     remoteHostId: normalizeRemoteHostId(body?.remoteHostId),
-    // Agent 运行在另一台电脑时与 SSH 远端互斥：两者同时给出时以 SSH 远端为准、不记录设备。
     agentDeviceId: normalizeRemoteHostId(body?.remoteHostId) ? null : normalizeRemoteHostId(body?.agentDeviceId),
     orcaRemoteLead: body?.orcaRemoteLead ? serializeOrcaRemoteLead(body.orcaRemoteLead) : null,
     createdBySession: body?.createdBySession ? serializeSessionCreatedBy(body.createdBySession) : null,
-    // 显式来源:trim 后非空才入库,其余(undefined / null / 空串 / 纯空白)一律落 null,
-    // 与 session-provider-store 的 null 语义对齐(null → 回落默认路由,字节级不变)。
     providerId:
       typeof body?.providerId === 'string' && body.providerId.trim().length > 0
         ? body.providerId.trim()
@@ -544,12 +446,6 @@ export function sessionCreateToRow(
   };
 }
 
-/**
- * Session patch 入口字段映射。
- * - 仅写入显式提供的字段（undefined 跳过）
- * - 时间字段 ISO ↔ unix ms
- * - `updatedAt` 总是刷新为当前时间
- */
 export function sessionPatchToRow(
   patch: {
     title?: string;
@@ -572,7 +468,6 @@ export function sessionPatchToRow(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
-    /** Inbox Done on a task that stays open: the host stamps its own time. */
     inboxHandled?: string | null;
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
@@ -587,8 +482,6 @@ export function sessionPatchToRow(
   if (patch.workingDir !== undefined)
     out.workingDir = normalizeWorkingDirForStorage(patch.workingDir);
   if (patch.workspaceKind !== undefined) out.workspaceKind = patch.workspaceKind;
-  // Move controls explicitly set workspaceKind; an execution-only cwd update
-  // (e.g. attaching a worktree) must preserve the chosen project.
   if (patch.projectDir !== undefined) {
     out.projectDir = normalizeWorkingDirForStorage(patch.projectDir);
   } else if (patch.workspaceKind === 'dialogue' || (patch.workspaceKind === 'project' && patch.workingDir !== undefined)) {
@@ -632,13 +525,6 @@ export function sessionPatchToRow(
   return out;
 }
 
-/**
- * 序列化 messages.agent_meta：省略事件准备阶段每轮附带的默认 false 标记
- * （`botPrivateReply: false`、`botTaskCoordination: false`），空对象收敛为 NULL。
- * 实时事件流仍保留显式 false 供渲染层与提醒覆盖上一轮状态；持久层所有查询与历史
- * 加载对缺省与 false 语义一致，不省略 `samplingAttemptPending: false` 或
- * `turnCompleted: false` 这类显式终态覆盖字段。
- */
 export function serializePersistedAgentMeta(
   agentMeta: AgentMeta | Record<string, unknown> | null | undefined,
 ): string | null {
@@ -663,7 +549,6 @@ export function serializePersistedAgentMeta(
   return serialized === '{}' ? null : serialized;
 }
 
-/** Message create 入口字段映射。content / agentMeta 序列化为 JSON 字符串。 */
 export function messageCreateToRow(
   id: string,
   sessionId: string,
@@ -696,12 +581,6 @@ function msToIso(ms: number | null | undefined): string | null {
   return new Date(ms).toISOString();
 }
 
-/**
- * 用量历史榜单的最小行映射。
- *
- * 与 sessionToCamel 分开，避免全量 usageHistory 查询把 workingDir、SDK
- * 标识、远程主机等只属于会话管理的字段泄露到 Renderer。
- */
 export function sessionUsageToCamel(row: SessionUsageRow): UsageHistorySession {
   return {
     id: row.id,
@@ -731,10 +610,6 @@ export function safeStringify(value: unknown): string {
   }
 }
 
-/**
- * 把 JSON 字符串解析成 string[];失败/格式不对返回空数组。
- * 用于 sessions.extra_dirs 这类 TEXT JSON 列的反序列化兜底。
- */
 export function safeParseStringArray(raw: string | null | undefined): string[] {
   if (raw == null || raw === '') return [];
   try {
@@ -752,26 +627,6 @@ function normalizeWorkspaceKind(raw: unknown): WorkspaceKind {
   return raw === 'dialogue' ? 'dialogue' : 'project';
 }
 
-// =============================================================================
-// scheduler 模块 mapper (Phase 2)
-// -----------------------------------------------------------------------------
-// 与 sessions/messages mapper 风格一致：DB row 是 snake_case + unix ms；
-// 出口对象是 camelCase + unix ms（**不转 ISO**——Schedule 类型本身就用 number ms，
-// 与 IPC 边界由 mapper 转 ISO 的旧约定刻意不一致；scheduler 引擎内部就是 ms 算的）。
-//
-// 关键约束（Phase 2 plan 硬规则）：
-//   1. `Schedule.notify` 在内存里是嵌套对象 `{ desktop, feishu, wecomGroup? }`，
-//      DB 端拆成三列；mapper 出口合成回对象，入口拆成对应列。
-//   2. patch mapper（`schedulePatchToRow`）必须区分：
-//        - key 不存在 → SQL 不更新该列
-//        - key 存在但值是 undefined → 显式写 NULL
-//      这是 Scheduler 引擎语义（参见 Phase 1 changelog L1173）：`patch.nextFireAt`
-//      未传 vs 传 undefined，意义不同。Drizzle 把 undefined 当作"忽略"，所以遇到
-//      "值是 undefined" 的可空字段必须显式写 null。
-//   3. mapper 不做任何业务逻辑（不重算 nextFireAt、不调 cron 引擎）。
-// =============================================================================
-
-/** 内部小工具：判断对象自身是否真的有这个 key（而不是值为 undefined）。 */
 function hasKey<T extends object>(obj: T, key: keyof T): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -781,9 +636,6 @@ function parseScriptConfig(raw: string | null): ScriptExecutionConfig | undefine
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
     if (typeof value.command !== 'string' || !value.command.trim()) return undefined;
-    // 只做结构校验(string 数组),不做能力白名单过滤:白名单是引擎写入侧
-    // (normalizeScriptConfig)的业务职责,mapper 复制一份必然漂移——review
-    // 实锤过这里漏登记 feishu.read,导致该能力落库后每次回读被静默丢弃。
     const capabilities = Array.isArray(value.capabilities)
       ? value.capabilities.filter(
           (capability): capability is ScriptCapability => typeof capability === 'string',
@@ -802,12 +654,10 @@ function parseScriptConfig(raw: string | null): ScriptExecutionConfig | undefine
 const PRE_RUN_HOOK_STATUSES = new Set(['passed', 'skipped', 'failed', 'timed_out', 'aborted']);
 const PRE_RUN_HOOK_DECISIONS = new Set(['run', 'skip', 'block']);
 
-/** 本文件只做 type-only import,取值表在此重复声明;未知值按最严格的 block 读。 */
 function isPreRunPluginFailureAction(value: string | null): value is PreRunPluginFailureAction {
   return value === 'allow' || value === 'skip' || value === 'block';
 }
 
-/** 兼容损坏/手工写入的 JSON：非法结果不应让整个运行历史加载失败。 */
 function parsePreRunHookResult(raw: string | null): PreRunHookRunResult | undefined {
   if (!raw) return undefined;
   try {
@@ -834,9 +684,6 @@ function parsePreRunHookResult(raw: string | null): PreRunHookRunResult | undefi
   }
 }
 
-/**
- * 更新版本写入的预设本机可能不认识：原样保留，不当作 GitHub，否则下次同步会覆盖服务器上的格式。
- */
 function parseWebhookSource(value: unknown): Pick<ScheduleWebhookTrigger, 'source'> {
   if (value === undefined) return {};
   try {
@@ -852,7 +699,6 @@ function parsePrTrigger(raw: string): Schedule['prTrigger'] {
     const value = JSON.parse(raw);
     return value === null ? null : normalizePrTrigger(value);
   } catch {
-    // A damaged or unknown explicit rule never falls back to matching a shell command.
     return null;
   }
 }
@@ -907,7 +753,6 @@ function serializeScriptConfig(config: ScriptExecutionConfig | undefined): strin
   return config ? JSON.stringify(config) : null;
 }
 
-/** Schedule 行 → 内存对象。`notify` 由两列合成。 */
 export function scheduleToCamel(row: ScheduleRow): Schedule {
   return {
     id: row.id,
@@ -943,7 +788,6 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     targetSessionId: row.targetSessionId ?? undefined,
     persistentSession: !!row.persistentSession,
     silentWhenIdle: !!row.silentWhenIdle,
-    // preRunHook 与 notify 同模式:DB 拆列,内存合成嵌套对象。command 为空即未启用。
     preRunHook: row.preRunHookCommand
       ? {
           command: row.preRunHookCommand,
@@ -974,7 +818,6 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
   };
 }
 
-/** Schedule 全字段 insert（用于 storage.insert）。`notify` 拆成两列。 */
 export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
   return {
     id: s.id,
@@ -1029,17 +872,6 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
   };
 }
 
-/**
- * Schedule patch → 部分行字段。
- *
- * 行为契约：
- *   - 调用方传入的 `patch` 里 **没有** 这个 key → 不进结果（drizzle 跳过）
- *   - 调用方传入了这个 key 但值是 `undefined` → 出口 `null`（写 NULL）
- *   - 调用方传入 `null` → 出口 `null`
- *   - 其它值原样透传
- *
- * `notify` 是嵌套对象，patch 里只要出现就视为整体替换（拆成两列写入）。
- */
 export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleInsert> {
   const out: Partial<ScheduleInsert> = {};
   if (hasKey(patch, 'name')) out.name = patch.name as string;
@@ -1057,7 +889,6 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'timezone')) out.timezone = patch.timezone as string;
   if (hasKey(patch, 'recurring')) out.recurring = patch.recurring as boolean;
   if (hasKey(patch, 'manual')) out.manual = patch.manual as boolean;
-  // intervalMs：undefined → null（清空，回退到 cron 槽位语义）；数字原样写
   if (hasKey(patch, 'intervalMs')) out.intervalMs = patch.intervalMs ?? null;
   if (hasKey(patch, 'agentKind')) out.agentKind = patch.agentKind as ScheduleInsert['agentKind'];
   if (hasKey(patch, 'modelAgentKind')) out.modelAgentKind = patch.modelAgentKind ?? null;
@@ -1076,7 +907,6 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'persistentSession')) out.persistentSession = !!patch.persistentSession;
   if (hasKey(patch, 'silentWhenIdle')) out.silentWhenIdle = !!patch.silentWhenIdle;
   if (hasKey(patch, 'preRunHook')) {
-    // 嵌套对象整体替换(同 notify):出现即两列同写;undefined = 关闭 hook,双列清 NULL
     out.preRunHookCommand = patch.preRunHook?.command ?? null;
     out.preRunHookTimeoutMs = patch.preRunHook?.timeoutMs ?? null;
   }
@@ -1094,7 +924,6 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
       out.notifyFeishu = false;
       out.notifyWecomGroup = false;
     } else {
-      // 兼容不知道新通知渠道的旧客户端：对象内只更新实际出现的 key。
       if (hasKey(n, 'desktop')) out.notifyDesktop = !!n.desktop;
       if (hasKey(n, 'feishu')) out.notifyFeishu = !!n.feishu;
       if (hasKey(n, 'wecomGroup')) out.notifyWecomGroup = !!n.wecomGroup;
@@ -1103,7 +932,6 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
   if (hasKey(patch, 'status')) out.status = patch.status as ScheduleStatus;
   if (hasKey(patch, 'createdAt')) out.createdAt = patch.createdAt as number;
   if (hasKey(patch, 'updatedAt')) out.updatedAt = patch.updatedAt as number;
-  // 三个可空时间戳：undefined 也要写成 null（业务语义"清空 nextFireAt"）
   if (hasKey(patch, 'lastFiredAt')) out.lastFiredAt = patch.lastFiredAt ?? null;
   if (hasKey(patch, 'lastFinishedAt')) out.lastFinishedAt = patch.lastFinishedAt ?? null;
   if (hasKey(patch, 'nextFireAt')) out.nextFireAt = patch.nextFireAt ?? null;
@@ -1137,7 +965,6 @@ export function projectAutomationConsentToRow(
   };
 }
 
-/** ScheduleRun 行 → 内存对象。 */
 export function scheduleRunToCamel(row: ScheduleRunRow): ScheduleRun {
   const legacyCost = row.costUsd > 0 ? legacyUsdMoney(row.costUsd) : undefined;
   const currentCost =
@@ -1201,7 +1028,6 @@ export function scheduleRunToCamel(row: ScheduleRunRow): ScheduleRun {
   };
 }
 
-/** ScheduleRun 全字段 insert。 */
 export function scheduleRunCreateToRow(r: ScheduleRun): ScheduleRunInsert {
   return {
     id: r.id,
@@ -1217,7 +1043,6 @@ export function scheduleRunCreateToRow(r: ScheduleRun): ScheduleRunInsert {
     estimatedValueAmount: r.estimatedValueMoney?.amount ?? 0,
     costCurrency: r.costMoney?.currency ?? r.estimatedValueMoney?.currency ?? null,
     costIsApproximate: r.costMoney?.approximate ?? false,
-    // 新写入的 run 从创建起就带 runId origin；迁移前旧行由列默认值标为 legacy。
     costAttribution: r.costAttribution ?? 'exact',
     resultText: r.resultText ?? null,
     preRunHookResult: r.preRunHookResult ? JSON.stringify(r.preRunHookResult) : null,
@@ -1228,16 +1053,9 @@ export function scheduleRunCreateToRow(r: ScheduleRun): ScheduleRunInsert {
   };
 }
 
-/**
- * ScheduleRun patch → 部分行字段。
- * 与 schedulePatchToRow 同样的 hasOwn 语义：key 不存在 = 不更新；
- * key 存在但 undefined = 写 NULL。
- */
 export function scheduleRunPatchToRow(patch: Partial<ScheduleRun>): Partial<ScheduleRunInsert> {
   const out: Partial<ScheduleRunInsert> = {};
   if (hasKey(patch, 'scheduleId')) out.scheduleId = patch.scheduleId as string;
-  // 空字符串等同 null：FireResult.sessionId 是 required string，但 runner
-  // 在无实际 session 时可能返回 ''；schedule_runs.session_id 是 FK，写空串会触发 FK 违反。
   if (hasKey(patch, 'sessionId')) out.sessionId = patch.sessionId || null;
   if (hasKey(patch, 'firedAt')) out.firedAt = patch.firedAt as number;
   if (hasKey(patch, 'finishedAt')) out.finishedAt = patch.finishedAt ?? null;

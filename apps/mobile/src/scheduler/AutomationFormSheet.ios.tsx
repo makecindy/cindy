@@ -99,13 +99,6 @@ function dateToClock(date: Date): string | null {
   return `${hour}:${minute}`;
 }
 
-/**
- * iOS-native create/edit automation sheet:
- * - System large-detent Liquid Glass BottomSheet with symmetric circular glass Cancel (xmark)
- *   and prominent Confirm (checkmark) actions in the sheet chrome so keyboard never blocks Save.
- * - Native SwiftUI Form + Sections using native Picker (menu & segmented), native DatePicker
- *   (compact hourAndMinute wheel/keypad), native Toggle, and IME-safe native TextField.
- */
 export function AutomationFormSheet({
   visible,
   mode,
@@ -147,8 +140,6 @@ export function AutomationFormSheet({
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
 
-  // Initialize only when opening the sheet or switching the edited target so
-  // background presence/connectivity updates never wipe user input or `saving`.
   const formSessionKey = visible
     ? mode === 'edit'
       ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
@@ -180,7 +171,6 @@ export function AutomationFormSheet({
     } else {
       setSelectedDeviceId(currentOnlineTargets[0]?.deviceId ?? currentInitialDeviceId ?? '');
     }
-    // Intentionally keyed only on `formSessionKey` (which encodes visible + mode + edit target).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formSessionKey]);
 
@@ -190,14 +180,12 @@ export function AutomationFormSheet({
       return () => clearTimeout(timer);
     }
     if (modelPickerStage === 'closing') {
-      // Wait for child sheet dismissal (onClosed) before re-presenting parent BottomSheet; fallback avoids deadlock.
       const timer = setTimeout(() => setModelPickerStage('closed'), 350);
       return () => clearTimeout(timer);
     }
     return undefined;
   }, [modelPickerStage]);
 
-  // Fill an empty computer selection in create mode if a computer comes online after opening.
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
@@ -252,8 +240,6 @@ export function AutomationFormSheet({
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
-    // Pull synchronous native observable text values so tapping confirm immediately after
-    // typing or IME commit never reads a stale React state snapshot.
     const syncedDraft = {
       ...draft,
       name: nameField.text.get(),

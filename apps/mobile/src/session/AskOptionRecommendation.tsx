@@ -22,7 +22,6 @@ const makeAskOptionRecommendationStyles = (colors: ThemeColors) => StyleSheet.cr
   badgeText: { color: colors.textSecondary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium },
 });
 
-/** Only the title shares a row with the badge. Descriptions keep the full copy width. */
 export function AskOptionTitle({ displayLabel, recommended, style, selectable }: {
   displayLabel: string;
   recommended: boolean;

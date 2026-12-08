@@ -1,8 +1,3 @@
-/**
- * GhostGrantConfirmBridge 单测 —— broadcast payload 形状、resolve 命中/未命中、
- * 非法 decision 兜底、超时、按会话清理(镜像 issueConfirmBridge.test 的口径)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GhostGrantConfirmBridge, type GhostGrantConfirmPayload } from '../ghostGrantConfirmBridge';
@@ -131,7 +126,6 @@ describe('GhostGrantConfirmBridge', () => {
     await expect(p1).resolves.toEqual({ confirmed: false, reason: 'session_closed' });
     expect(bridge.pendingSnapshots('sess-1')).toEqual([]);
     expect(bridge.pendingSnapshots('sess-2')).toHaveLength(1);
-    // sess-2 仍挂起:resolve 它以免测试悬挂。
     const requestId2 = lastRequestId(broadcast);
     expect(bridge.resolve(requestId2, { confirmed: true })).toBe(true);
     await expect(p2).resolves.toEqual({ confirmed: true, allowDirs: false });

@@ -19,7 +19,7 @@ vi.mock('@/config/env', () => config);
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   setDeviceIdentity: vi.fn(), setDeviceSessions: vi.fn(), setMessages: vi.fn(),
   setInputProjection: vi.fn(), setPendingInteractions: vi.fn(), setActiveSessionSnapshots: vi.fn(),
-  applySessionPatch: vi.fn(),
+  applySessionPatch: vi.fn(), setOrcaWorkerActivityHost: vi.fn(),
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
@@ -62,8 +62,6 @@ it('serves showcase files without replacing legacy Markdown and media regression
     expect(await request({ op: 'searchCollect', query: 'orbit garden', maxMatches: 1 })).toMatchObject({ matches: [expect.any(Object)], totalFiles: 1, totalMatches: 1, truncated: true });
   }
 
-  // Regression: matching every shared project hid the old media and Markdown fixtures.
-  // Exercise the real mock transport with remote POSIX paths; no filesystem or network.
   for (const name of ['cindy-demo', 'design-system']) {
     const request = (args: Record<string, unknown>) => link.invoke(mock.VISUAL_MOCK_DEVICE_ID,
       'file-browser:remote-op', [{ workdir: `/Users/demo/Projects/${name}`, ...args }]);
@@ -81,14 +79,12 @@ it('serves showcase files without replacing legacy Markdown and media regression
   }
 });
 
-// Layout demo: an Agent-initiated plugin install from a custom market, as the Host's task card carries it.
 it('serves an Agent plugin install task card with the Host-generated source', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
   const pending = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-pending-interactions', ['visual-plugin-install-card']) as any[];
   expect(pending[0].request).toMatchObject({ toolName: 'cindy.plugin.install',
     input: { operation: 'install', origin: 'custom-market', source: { kind: 'git', sourceId: 'DemoLongMarketSource01' } } });
-  // Re-checks of d81200da asked for the card a custom market without a source shows (only Reject).
   const unverified = await link.invoke(mock.VISUAL_MOCK_DEVICE_ID, 'maker:get-pending-interactions', ['visual-plugin-install-card-unverified']) as any[];
   expect(unverified[0].request).toMatchObject({ toolName: 'cindy.plugin.install', input: { operation: 'install', origin: 'custom-market' } });
   expect(unverified[0].request.input).not.toHaveProperty('source');
@@ -100,7 +96,6 @@ it('supplies valid demo plugin projections and confirms enable/disable through t
   const link = mock.createVisualMockDeviceLinkContext();
   const host = { deviceId: mock.VISUAL_MOCK_DEVICE_ID, deviceName: mock.VISUAL_MOCK_DEVICE_NAME };
   const items = normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION);
-  // 28 teammate/demo plugins plus the eight market demos pre-installed at an older version (update consent).
   expect(items).toHaveLength(36);
   expect(items.filter(item => item.display.badges?.length)).toHaveLength(2);
   const ref = items[0].ref;
@@ -222,8 +217,6 @@ it('generates a rename draft without changing the demo task title', async () => 
   expect((await readSession()).title).toBe(original.title);
 });
 
-// Unit / my-questions visual verification: the actual mock transport must
-// expose a cursor and distinct older rows, with real source metadata and attachment-only inputs.
 it('pages the my-questions fixture and excludes messages from other senders', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
@@ -270,6 +263,13 @@ it('projects imported history rows without falling back to synthetic messages', 
   });
 });
 
+it('seeds the mock computer as a host that pushes Orca Worker activity', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  mock.seedVisualMockStore();
+  expect(remoteSessionStore.setOrcaWorkerActivityHost).toHaveBeenCalledWith(mock.VISUAL_MOCK_DEVICE_ID, true);
+});
+
 it('provides a completed preview task and recommendation without a real prediction', async () => {
   const mock = await import('@/debug/visualMock');
   mock.seedVisualMockStore();
@@ -310,8 +310,6 @@ it('deletes an offline fixture without resurrecting it in later directory reads'
   ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 
-// P1-1 / unit: plain --mock must include the management-only Windows fixture and its actual
-// displayed route, keep its new name on refresh, and leave the normal home directory intact.
 it('scopes connection samples and rename actions to the management directory', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
@@ -383,8 +381,6 @@ it('allows preview deep links only for explicit development visual mock fixtures
   vi.unstubAllEnvs();
 });
 
-// Regression: visualMock previously fell through to `{}` for worktree default and
-// source-branch preference channels, causing New Task sync to fail after toggle/select.
 it('persists worktree default and repo-scoped source branch preferences across mock reads', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
@@ -408,8 +404,6 @@ it('persists worktree default and repo-scoped source branch preferences across m
   expect(second).toEqual({ baseRepo, sourceBranch: 'main', revision: 2 });
 });
 
-// Regression: --mock had no sidebar group; deep links alone missed task → group navigation.
-// Unit: exercise the actual roster/get/normalization path, including usable rich message data.
 it('opens the group advertised in the ordinary mock sidebar', async () => {
   const mock = await import('@/debug/visualMock');
   const { BOT_GROUP_REMOTE_COLLECTION_ID } = await import('@cindy/maker-shared/botGroupChat');
@@ -475,13 +469,6 @@ it('keeps snooze metadata through fixture list reload and clears it on wake', as
     .toMatchObject({ snoozedUntil: null, snoozedAt: null });
 });
 
-/* 测试价值（--mock 插件市场的四种确认面板与升级确认，2026-11-25）
- * - 生产入口与可观察结果：模拟电脑的管理动作经真实 createPluginManagementClient（含回执与详情解析）读出的确认内容。
- * - 依据：ui-mock-data.md 模拟数据走真实 wire 形状；模拟器复看要能打开有 / 无高风险、社区、自定义市场与升级确认。
- * - 缺口：此前模拟确认把工具列为权限、Node 项不是 Host 的 node:execute 形状、没有可安装的自定义项也没有升级。
- * - 最小失败输入：升级 begin 带已装实例被当作重复安装拒绝；社区确认缺 communityMarket。
- * - tier: unit。
- */
 it('serves the market demo consents in the Host shape, including updates that add or do not add the high-risk item', async () => {
   const mock = await import('@/debug/visualMock');
   const link = mock.createVisualMockDeviceLinkContext();
@@ -497,7 +484,6 @@ it('serves the market demo consents in the Host shape, including updates that ad
   };
   const keys = (items: Array<{ key: string }>) => items.map((item) => item.key);
   const official = await consentOf('demo-market/demo-device-simulator');
-  // Same source facts as the Host's obtainGhostInstallConsent (trust from the package signature).
   expect(official.consent).toMatchObject({ origin: 'market', trust: 'cindy-official', installationSource: { kind: 'official' } });
   expect(official.consent.communityMarket).toBeUndefined();
   expect(keys((official.consent.facts as any).permissions)[0]).toBe('node:execute');
@@ -507,27 +493,22 @@ it('serves the market demo consents in the Host shape, including updates that ad
   const custom = await consentOf('demo-market/demo-repo-tools');
   expect(custom.consent).toMatchObject({ origin: 'custom-market', originLabel: 'Demo Git Market', trust: 'unverified',
     installationSource: { kind: 'third-party' }, originSource: { kind: 'git', repository: 'github.com/demo-org/demo-git-market' } });
-  // Layout demos: a long repository name with a ref and all five high-risk classes; a local-folder market.
   const longRepo = (await consentOf('demo-market/demo-long-repo-tools')).consent;
   expect(longRepo.originSource).toMatchObject({ kind: 'git', ref: 'release/2026-11' });
   expect(pluginConsentPresentation(longRepo, (key: string) => key).highRisk!.lines).toHaveLength(5);
   expect((await consentOf('demo-market/demo-folder-tools')).consent.originSource).toEqual({ kind: 'local', sourceId: 'DemoFolderMarketSrc001' });
-  // Older Host demos: no repository identity on the new-install item, nor on the installed plugin's update consent.
   expect((await client.detail('demo-market/demo-legacy-tools')).sourceIdentity).toBeUndefined();
   const legacyUpdate = await consentOf('demo-market/demo-legacy-sync', '_root__demo-legacy-sync');
   expect(legacyUpdate.consent).toMatchObject({ origin: 'custom-market', originLabel: 'Demo Legacy Market', facts: { kind: 'update' } });
   expect(legacyUpdate.consent.originSource).toBeUndefined();
   expect(keys((custom.consent.facts as any).permissions)[0]).toBe('node:execute');
-  // Updates: the installed detail's update is an install naming the installed instance.
   const weather = await consentOf('demo-market/demo-weather-board', '_root__demo-weather-board');
   expect(weather.consent.facts).toMatchObject({ kind: 'update', previousVersion: '1.3.0', version: '1.4.2', unchangedCount: 1 });
   expect(keys((weather.consent.facts as any).added)).toEqual(['node:execute', 'notify']);
-  // Maintainer cases: an approved Node plugin whose update only adds a credential binding; Agent high risk without Node.
   const secretSync = await consentOf('demo-market/demo-secret-sync', '_root__demo-secret-sync');
   expect(keys((secretSync.consent.facts as any).added)).toEqual(['node:secret:api-token:node/worker.cjs:sync']);
   expect(keys(((await consentOf('demo-market/demo-auto-agent')).consent.facts as any).permissions))
     .toEqual(['agent:errand', 'agent:background', 'agent:user-action', 'notify']);
-  // Layout check demo: all five high-risk classes at once, with the Host's upper bound of 4 bindings × 16 methods.
   const vaultConsent = (await consentOf('demo-market/demo-vault-bridge')).consent;
   const vault = vaultConsent.facts as any;
   expect(vault.permissions.filter((entry: any) => entry.key.startsWith('node:secret:'))).toHaveLength(4);
@@ -535,23 +516,18 @@ it('serves the market demo consents in the Host shape, including updates that ad
   const vaultSummary = pluginConsentPresentation(vaultConsent, (key: string) => key).highRisk!;
   expect(vaultSummary.lines).toEqual(['plugins.management.permissions.nodeRuntime', 'plugins.management.permissions.nodeSecretCount',
     'plugins.management.permissions.nodeResident', 'plugins.management.permissions.agentBackground', 'plugins.management.permissions.agentErrand']);
-  // The same extreme case as an update: only added items, all five classes and 4 × 16 methods.
   const vaultUpgrade = (await consentOf('demo-market/demo-vault-upgrade', '_root__demo-vault-upgrade')).consent;
   expect(vaultUpgrade.facts).toMatchObject({ kind: 'update', previousVersion: '1.3.0' });
   expect(pluginConsentPresentation(vaultUpgrade, (key: string) => key).highRisk!.lines).toEqual(vaultSummary.lines);
-  // Contract V2.4b demo: the update comes from another source than the installed instance; it is confirmed like a
-  // first install with the full permissions, so every high-risk item shows.
   const moved = (await consentOf('demo-market/demo-moved-source', '_root__demo-moved-source')).consent;
   expect(moved).toMatchObject({ origin: 'custom-market', originSourceChanged: true, facts: { kind: 'install' } });
   const movedView = pluginConsentPresentation(moved, (key: string) => key);
   expect(movedView.originSourceChanged).toBe('plugins.notice.consentSource.originSourceChanged');
   expect(movedView.highRisk!.lines).toEqual(['plugins.management.permissions.nodeRuntime', 'plugins.management.permissions.agentBackground']);
   expect(movedView.permissions).toHaveLength(3);
-  // The local-folder switch: no repository is shown, so the sentence does not ask to trust one.
   const movedFolder = (await consentOf('demo-market/demo-moved-folder', '_root__demo-moved-folder')).consent;
   expect(movedFolder).toMatchObject({ origin: 'custom-market', originSource: { kind: 'local' }, originSourceChanged: true, facts: { kind: 'install' } });
   expect(pluginConsentPresentation(movedFolder, (key: string) => key).originSourceChanged).toBe('plugins.notice.consentSource.sourceChangedIsolated');
-  // Compact sheet check (maintainer review 16:48): long repository with a ref, the source-change notice, five high-risk classes.
   const movedLong = (await consentOf('demo-market/demo-moved-long-repo', '_root__demo-moved-long-repo')).consent;
   expect(movedLong).toMatchObject({ origin: 'custom-market', originSourceChanged: true, facts: { kind: 'install' },
     originSource: { kind: 'git', ref: 'release/2026-11' } });
@@ -560,7 +536,6 @@ it('serves the market demo consents in the Host shape, including updates that ad
   expect(movedLongView.highRisk!.lines).toHaveLength(5);
   const reading = await consentOf('demo-market/demo-reading-list', '_root__demo-reading-list');
   expect(keys((reading.consent.facts as any).added)).toEqual(['notify']);
-  // Allowing the update commits the new version on the mock computer.
   await client.answer(weather.operationId, weather.consent.requestId, true);
   for (let poll = 0; poll < 4; poll++) await client.operation(weather.operationId);
   expect((await client.operation(weather.operationId)).phase).toBe('succeeded');
@@ -580,18 +555,6 @@ it('applies archive overrides consistently to shared and synthetic mock fixtures
   expect(archived.map(item => item.id)).toEqual(expect.arrayContaining(['session-orca-lead', 'session-primary']));
 });
 
-/* 测试价值（--mock 模拟器能力版本与真机桌面端协议对齐，2026-12-02）
- * - 生产入口与可观察结果：经 createVisualMockDeviceLinkContext().invoke 与移动端真实解析器
- *   （normalizeMobileAgentCapabilities、resolveWorktreeEligibility、companionCloudCapsVersion、
- *   parseOrcaExecutionDevices、parseModelFavorites、parseSyncedProjectOrderSnapshot、parseHostProjectAliases）
- *   验证模拟电脑返回当前桌面端能力版本与探测通道，不触发旧版降级或「桌面端版本过旧」。
- * - Bug／规则依据：docs/dev-rules/ui-mock-data.md（模拟数据走真实 wire 形状）；回归：模拟电脑曾写死
- *   settingsVersion=5、缺 planMode 与多项 supports* 能力位、未实现 worktree/迁移/云伙伴/收藏/目录钻取等通道。
- * - 现有覆盖缺口：此前 visualMock.test.ts 仅断言旧版 settingsVersion=5 与文件浏览 gzip=true，未覆盖上述能力对齐。
- * - 最小失败输入：调用 maker:get-capabilities / worktree:detect-cwd / file-browser caps / task-migration caps /
- *   companion-cloud caps / model-favorites / fs:list-dir 任一路径触发旧端降级或抛错。
- * - tier: unit（纯内存模拟，无 I/O 或子进程）。
- */
 it('advertises current desktop capabilities and protocol versions across mock channels', async () => {
   const mock = await import('@/debug/visualMock');
   const {
@@ -614,7 +577,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   const link = mock.createVisualMockDeviceLinkContext();
   const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
 
-  // Agent capabilities: modern first-class planMode and all desktop supports* flags.
   const caps = normalizeMobileAgentCapabilities(await invoke('maker:get-capabilities', ['claude-code']));
   expect(caps).toMatchObject({
     hasFastMode: true,
@@ -635,7 +597,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   });
   expect(caps?.permissionModes.some((mode) => mode.id === 'plan')).toBe(false);
 
-  // Worktree eligibility must not degrade to legacy 'unsupported', and non-repo dirs must report notGitRepo.
   const worktreeDetect = await invoke<import('@/device-link/mobileMakerTransport').MobileWorktreeDetectCwdResult>(
     'worktree:detect-cwd',
     [{ cwd: '/Users/demo/Projects/orbit-garden-zh' }],
@@ -680,7 +641,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     sourceBranch: 'main',
   }])).toMatchObject({ ok: false, error: { kind: 'not_git_repo' } });
 
-  // File browser caps match current desktop on both regular and showcase projects.
   for (const workdir of ['/Users/demo/Projects/cindy-demo', '/Users/demo/Projects/orbit-garden-zh']) {
     expect(await invoke('file-browser:remote-op', [{ workdir, op: 'caps' }])).toEqual({
       ok: true,
@@ -693,7 +653,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     });
   }
 
-  // Capability-probed remote channels do not fall through to legacy/unsupported defaults.
   expect(await invoke(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL)).toEqual({ supported: true, version: 1 });
   expect(await invoke('maker:fork', [{ action: 'capabilities' }])).toEqual({ forkRequestVersion: 1, historyHandoff: true });
   const history = await invoke<RemoteMessage[]>('local-db:messages:list', ['ui-mock-rich-answer', { limit: 100 }]);
@@ -766,7 +725,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   expect(execDevices.length).toBeGreaterThan(0);
   expect(execDevices.every((device) => device.supported && device.supportsAgentDevice && device.supportsModelGroup)).toBe(true);
 
-  // Typed list/snapshot channels satisfy strict parsers instead of returning {}.
   expect(parseModelFavorites(await invoke(MODEL_FAVORITES_GET))).toEqual([]);
   const addedFavs = parseModelFavorites(await invoke(MODEL_FAVORITES_APPLY, [{
     kind: 'add',
@@ -779,7 +737,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   });
   expect(parseHostProjectAliases(mock.VISUAL_MOCK_DEVICE_ID, await invoke(PROJECT_ALIASES_LIST_CHANNEL))).toBeInstanceOf(Map);
 
-  // Path-aware fs:list-dir supports drilling into subdirectories and returning to parent.
   const appsDir = await invoke<import('@/device-link/mobileMakerTransport').RemoteDirectoryListResult>(
     'fs:list-dir',
     [{ path: '/repo/xdt-maker/apps' }],
@@ -788,7 +745,6 @@ it('advertises current desktop capabilities and protocol versions across mock ch
   expect(appsDir.parent).toBe('/repo/xdt-maker');
   expect(appsDir.entries.map((entry) => entry.name)).toEqual(['desktop', 'mobile']);
 
-  // Unknown paths report 'missing' until created via fs:mkdir-p, while known files report 'file'.
   const newProjectDir = '/Users/demo/Projects/new-project';
   expect(await invoke('fs:stat-path', [{ path: '/repo/xdt-maker/visual-report.md' }])).toEqual({
     kind: 'file',
@@ -818,7 +774,6 @@ it('switches a task onto a smart route the way the Host does: resolve, stage for
   const sessionId = 'ui-mock-rich-answer';
   const selection = { type: 'route', id: 'auto:anthropic::claude-opus-5-5' };
 
-  // The quota trial stays a read-only reading; a real pick lands on a member and echoes the requested effort.
   expect(await invoke('model-groups:resolve', [{ selection, dryRun: true }])).not.toHaveProperty('outcome');
   expect(await invoke('model-groups:resolve', [{ selection, existingSession: true, context: { effort: 'xhigh' } }])).toMatchObject({
     outcome: 'routed',
@@ -841,14 +796,12 @@ it('switches a task onto a smart route the way the Host does: resolve, stage for
     mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: staged, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
   expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ modelGroupBinding: staged });
 
-  // Changing only this task's effort while the switch is pending is kept on the staged route.
   await invoke('maker:set-effort', [sessionId, 'low', { taskChoice: true }]);
   expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toMatchObject({ pendingSwitch: true, deferredEffort: 'low' });
   await invoke('maker:set-effort', [sessionId, '', { taskChoice: true }]);
   const { deferredEffort: _effort, ...route } = staged;
   expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(route);
 
-  // Picking a concrete model by hand leaves the route; so does an explicit unbind (also for the bundled binding).
   await invoke('maker:set-model', [sessionId, 'claude-haiku-5-5', 'anthropic']);
   expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
   expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
@@ -875,7 +828,6 @@ it('keeps a model picked for the next message, as the Host does when it advertis
   expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
     mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: intent, pluginEngineSwitchIntent: null });
 
-  // A plugin engine is the same pending switch on the wire; the task carries it in its own field.
   const engineId = 'acp-plugin:visual-antigravity:agy';
   expect(await invoke('maker:switch-session-agent', [sessionId, 'acp', 'gemini-4-neon', engineId, 'high', null])).toEqual({ deferred: true });
   expect(await invoke('maker:get-session-agent-switch-intent', [sessionId]))
@@ -885,14 +837,12 @@ it('keeps a model picked for the next message, as the Host does when it advertis
     pluginEngineSwitchIntent: { providerId: engineId, model: 'gemini-4-neon', effort: 'high' },
   });
 
-  // A smart route taking over replaces the pending model; a pending model replaces a staged route.
   const selection = { type: 'route', id: 'auto:openai::gpt-6-sol' };
   await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: {} }]);
   expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
   await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false]);
   expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
 
-  // Picking the model the task is already running on withdraws the pending switch.
   const runningAgent = running.agentKind === 'cc' ? 'claude-code' : running.agentKind;
   expect(await invoke('maker:switch-session-agent', [sessionId, runningAgent, running.model, running.providerId ?? null, null, false])).toEqual({});
   expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();

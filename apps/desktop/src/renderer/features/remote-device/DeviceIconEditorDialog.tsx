@@ -1,12 +1,3 @@
-/**
- * DeviceIconEditorDialog —— 设备图标编辑弹窗（对标 ProviderAppearanceDialog）。
- * ---------------------------------------------------------------------------
- * 支持：
- *   1. 恢复默认（官方云主机用 Cindy 图标，其余设备用 OS 平台图标）；
- *   2. 从精选预设图标（设备形态 / OS 标志 / 场景角色）中一键选择；
- *   3. 上传自定义 PNG / JPG / WebP 图片（前端 canvas 规整为 48×48 PNG 缩略图）。
- */
-
 import { useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ImagePlus, RotateCcw } from 'lucide-react';
@@ -81,7 +72,7 @@ export function DeviceIconEditorDialog({
     isDeviceCustomImage(initial) ? initial : null,
   );
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [imageFailed, setImageFailed] = useState(false);
   const changed = icon !== initial;
 
   const choices: { value: DeviceCustomIcon | null; label: string }[] = [
@@ -121,13 +112,13 @@ export function DeviceIconEditorDialog({
   async function chooseFile(file?: File) {
     if (!file) return;
     setBusy(true);
-    setError('');
+    setImageFailed(false);
     try {
       const next = await createDeviceIconThumbnail(file);
       setUploadedImage(next);
       setIcon(next);
     } catch {
-      setError(t('remoteDevice.iconEditor.imageError'));
+      setImageFailed(true);
     } finally {
       setBusy(false);
     }
@@ -239,7 +230,7 @@ export function DeviceIconEditorDialog({
                 </div>
               </fieldset>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-h-12 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="secondary"
@@ -249,7 +240,17 @@ export function DeviceIconEditorDialog({
                   <ImagePlus size={16} aria-hidden />
                   {t('remoteDevice.iconEditor.ownImage')}
                 </Button>
-                <span className="text-12 text-[var(--text-tertiary)]">PNG · JPG · WebP</span>
+                <div className="grid min-w-0 flex-1 items-center">
+                  <span className={cn('col-start-1 row-start-1 text-12 text-[var(--text-tertiary)]', imageFailed && 'invisible')}>
+                    PNG · JPG · WebP
+                  </span>
+                  <span
+                    role={imageFailed ? 'alert' : undefined}
+                    className={cn('col-start-1 row-start-1 text-13 text-[var(--error-fg)]', !imageFailed && 'invisible')}
+                  >
+                    {t('remoteDevice.iconEditor.imageError')}
+                  </span>
+                </div>
                 <input
                   hidden
                   ref={fileRef}
@@ -264,13 +265,7 @@ export function DeviceIconEditorDialog({
               </div>
             </fieldset>
 
-            {error && (
-              <p role="alert" className="mt-3 text-13 text-[var(--error-fg)]">
-                {error}
-              </p>
-            )}
-
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-2 flex justify-end gap-2">
               <Button type="button" variant="secondary" size="md" disabled={busy} onClick={onClose}>
                 {t('remoteDevice.iconEditor.cancel')}
               </Button>

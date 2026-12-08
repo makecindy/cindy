@@ -1,19 +1,5 @@
-/**
- * PermissionPrompt
- * ---------------------------------------------------------------------------
- * F-PERM-2: Permission request card that replaces ChatInput when the SDK is
- * waiting for user authorization to execute a tool.
- *
- * Layout:
- *   title  → description → code block (tool input) → action buttons
- *
- * Keyboard shortcuts (registered on mount, removed on unmount):
- *   Enter       → Allow once
- *   Ctrl+Enter  → Always allow for session
- *   Esc         → Deny
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { describePermissionAction, permissionTitle } from '@cindy/maker-shared/interaction';
 
@@ -29,25 +15,19 @@ import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
-
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
+import {
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
 
 interface PermissionPromptProps {
   permission: PendingPermission;
   companion?: BotChatIdentity | null;
-  /** Only the task owning hardware actions may consume window-level shortcuts. */
   keyboardShortcutsEnabled?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
 }
 
-// ---------------------------------------------------------------------------
-// Tool input → display text
-// ---------------------------------------------------------------------------
-
-// harness 无关:命令 / 文件 / 插件 / 浏览器的归类与手机、IM 共用 describePermissionAction;
-// 认不出的工具回退成格式化 JSON。
 export function formatToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName.toLowerCase() === 'cindy.media.download' && typeof input.source === 'string') return input.source;
   const action = describePermissionAction(toolName, input);
@@ -66,21 +46,12 @@ function filterSessionScopedSuggestions(suggestions?: unknown[]): unknown[] {
   );
 }
 
-// Button supplies geometry, focus and disabled behavior. Permission keeps its
-// historic local aliases (including a separately themed Allow once action).
-// DS-9: user chose existing emphasis, neutral information and current density.
 const actionClass = 'h-auto min-h-9 max-w-full gap-2 px-3 py-1.5';
 const secondaryActionClass = cn(
   actionClass,
   '[--button-face-border:var(--chat-input-border)] [--button-face-bg:transparent] text-[var(--chat-input-text)]',
 );
-// Allow once takes its fill and states from palette="permission" (DESIGN.md §4 Filled button
-// states): a local hover class would lose to the variant's more specific selector.
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export function PermissionPrompt({
   permission,
@@ -89,8 +60,6 @@ export function PermissionPrompt({
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PermissionPromptProps) {
   const { t } = useTranslation();
-  // A companion split pane (e.g. a group chat) reports whether it owns the route;
-  // callers that already pass task ownership are unaffected outside such panes.
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
@@ -99,8 +68,6 @@ export function PermissionPrompt({
   const isMcpUrl = toolName === 'mcp_url' && typeof input.url === 'string' && /^https?:\/\//i.test(input.url);
   const [linkOpenFailed, setLinkOpenFailed] = useState(false);
   const isMediaDownload = toolName === 'cindy.media.download';
-  // 插件安装确认由 Host 渲染成纯文本：首行是版本与来源，其余是权限清单。手机按原样
-  // 逐行显示；这里首行作说明，清单放进可滚动区域，不显示内部参数。
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
   const [consentHead, ...consentBody] = isPluginInstallConsent
@@ -125,17 +92,16 @@ export function PermissionPrompt({
     : formatToolInput(toolName, input);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
-  // 这个按钮加的是 agent 给的一条具体规则(Bash 多为 `curl:*` 这类前缀模式),
-  // 范围远小于「总是允许」的字面。把范围写到按钮上,别让用户猜。
-  // 描述不全时返回 null(见该函数顶注:点击会转发**全部** suggestions,文案漏项就是说谎),
-  // 此时退回不声称范围的原文案。分隔符按当前语言取 —— 顿号不能漏进英文句子。
+  const isSharedProviderCredentialSession = hasProviderShareCredentialSessionApproval(suggestions);
+  const sharedProviderTrust =
+    !isPluginInstallConsent && permission.sharedProviderTrust && hasProviderShareCredentialTrustShare(suggestions)
+      ? permission.sharedProviderTrust
+      : null;
   const scopeLabels = useMemo(
     () => describeSessionPermissionScope(sessionSuggestions),
     [sessionSuggestions],
   );
   const allowScope = scopeLabels?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null;
-
-  // ── Action handlers ──
 
   const handleAllowOnce = useCallback(() => {
     if (submitting) return;
@@ -159,6 +125,15 @@ export function PermissionPrompt({
     });
   }, [canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
 
+  const handleTrustShare = useCallback(() => {
+    if (submitting || !sharedProviderTrust) return;
+    onRespond({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      decisionClassification: 'user_permanent',
+    });
+  }, [onRespond, sharedProviderTrust, submitting]);
+
   const handleDeny = useCallback(() => {
     if (submitting) return;
     onRespond({
@@ -168,15 +143,9 @@ export function PermissionPrompt({
     });
   }, [onRespond, submitting]);
 
-  // ── Keyboard shortcuts ──
-
   useEffect(() => {
-    // Split panes stay mounted together. Inactive cards retain their native
-    // button actions, but must never consume a key intended for the active task.
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      // 按键已有归属时不替用户做授权决定：输入法组字、正在打字、刚被菜单处理的 Esc、
-      // 焦点在「拒绝」等按钮上的回车（交给按钮本身激活）都让位。
       if (e.repeat && isPluginInstallConsent) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       const shortcutKind =
@@ -198,8 +167,6 @@ export function PermissionPrompt({
     return () => window.removeEventListener('keydown', handler);
   }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny, isPluginInstallConsent]);
 
-  // ── Render ──
-
   return (
     <div
       ref={cardRef}
@@ -208,7 +175,6 @@ export function PermissionPrompt({
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
-      {/* Keep the request in the conversation, with the exact operation below. */}
       <div className="flex items-center gap-2.5">
         {companion ? <BotAvatar bot={companion} size="sm" /> : null}
         <div className="min-w-0">
@@ -221,7 +187,6 @@ export function PermissionPrompt({
         </div>
       </div>
 
-      {/* Description */}
       {autoReviewUnavailable && permission.sourceDescription && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal text-[var(--status-bar-meta)]">
           {permission.sourceDescription}
@@ -232,14 +197,12 @@ export function PermissionPrompt({
           {promptDescription}
         </p>
       )}
-      {/* Why Auto stopped to ask: the reviewer's own explanation, in the user's language. */}
       {!autoReviewUnavailable && autoReviewReason && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-snug text-[var(--chat-input-text)]">
           {t('newChat.permissionPrompt.autoReviewReason', { reason: autoReviewReason })}
         </p>
       )}
 
-      {/* Keep the complete permission list available in place. */}
       {!showInstallSummary && <div
         className={cn(
           'mt-3 overflow-auto rounded-lg border px-3.5 py-2.5',
@@ -264,9 +227,49 @@ export function PermissionPrompt({
         )}
       </div>}
 
-      {/* Action buttons — inline text + kbd badges, right-aligned.
-          flex-wrap:带范围的「本对话都允许 …」按钮会比原来长,窄宽(doc rail portal)
-          下允许整行折行,而不是把 Deny / Allow once 挤出容器。 */}
+      {sharedProviderTrust && (
+        <div
+          data-testid="shared-provider-trust-strip"
+          className={cn(
+            'mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5',
+            'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
+          )}
+        >
+          <div className="flex min-w-[210px] flex-1 items-start gap-2">
+            <ShieldCheck
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-bar-meta)]"
+              aria-hidden="true"
+            />
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-12 font-medium leading-snug text-[var(--chat-input-text)]">
+                {sharedProviderTrust.providerLabel
+                  ? t('newChat.sharedProviderCredential.trustHintWithProvider', {
+                      name: sharedProviderTrust.ownerName,
+                      provider: sharedProviderTrust.providerLabel,
+                    })
+                  : t('newChat.sharedProviderCredential.trustHint', {
+                      name: sharedProviderTrust.ownerName,
+                    })}
+              </span>
+              <span className="text-12 leading-snug text-[var(--status-bar-meta)]">
+                {t('newChat.sharedProviderCredential.trustScope')}
+              </span>
+            </div>
+          </div>
+          <Button
+            pressFeedback={false}
+            variant="secondary"
+            size="sm"
+            compact
+            onClick={handleTrustShare}
+            disabled={submitting}
+            className="ml-auto"
+          >
+            {t('newChat.sharedProviderCredential.trustAction')}
+          </Button>
+        </div>
+      )}
+
       {(submitting || submissionFailed || linkOpenFailed) && (
         <p role="status" className="mt-3 text-13 text-[var(--status-bar-meta)]">
           {t(submitting ? 'newChat.permissionPrompt.submitting' : linkOpenFailed ? 'newChat.pluginSetup.form.openLinkFailed' : 'newChat.permissionPrompt.submissionFailed')}
@@ -280,7 +283,6 @@ export function PermissionPrompt({
             {t('settings.ghosts.contribution.viewDetails')}
           </button>
         )}
-        {/* Deny */}
         <Button
           pressFeedback={false}
           variant="secondary"
@@ -296,16 +298,13 @@ export function PermissionPrompt({
         </Button>
 
         {canAlwaysAllowForSession && (
-          // 有具体规则就把范围写进按钮(`本对话都允许 Bash(curl:*)`),没有则退回原文案。
-          // tooltip 补两件按钮里放不下的事:完整规则(长命令会被 truncate)、以及
-          // 「作用于整个对话」——用户容易把「本对话」读成「这一次来回」。
-          // 列不出范围时(Codex 的会话级放行只给一个不带规则的标记,范围由 app-server 定)
-          // 换成只讲时效的说法:一条都没列出还说「只限这里列出的范围」就是虚假安心。
           <Tip
             text={
               allowScope
                 ? `${allowScope}\n${t('newChat.permissionPrompt.alwaysAllowScopedHint')}`
-                : t('newChat.permissionPrompt.alwaysAllowSessionHint')
+                : isSharedProviderCredentialSession
+                  ? t('newChat.sharedProviderCredential.sessionApprovalHint')
+                  : t('newChat.permissionPrompt.alwaysAllowSessionHint')
             }
             side="top"
             contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"
@@ -333,7 +332,6 @@ export function PermissionPrompt({
           </Tip>
         )}
 
-        {/* Allow once (primary) */}
         <Button
           pressFeedback={false}
           variant="secondary"

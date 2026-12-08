@@ -289,8 +289,6 @@ describe('db worker tx handlers', () => {
       expect((await client.tx('authorization.readProjection', { sessionId: 'authority', leadId: 'authority' })).sessionIntent).toBe('');
     }, { useInlineWorker, authorityProjection: true });
   });
-  // DB tier: new private state contract requires durable commit, quota and card/owner isolation.
-  // Existing tx tests exercise messages but cannot detect state overwrites or cross-account restoration.
   it.each([false, true])('persists view state across reopen and validates the card in each transaction (inline=%s)', async useInlineWorker => {
     await withClient(async (client, reopen) => {
       await seedSession(client, 'state-task');
@@ -307,7 +305,6 @@ describe('db worker tx handlers', () => {
       const reopened = await reopen();
       const restored = createViewStateStorage(reopened, binding, () => {});
       expect(await restored.read()).toEqual({ version: 1, draft: 'saved' });
-      // Late tool-result writes replace content, not state.
       await reopened.exec('UPDATE messages SET content = ? WHERE id = ?', [content, 'state-message']);
       expect(await restored.read()).toEqual({ version: 1, draft: 'saved' });
       for (const statement of ["UPDATE messages SET rewind_at = 11", "UPDATE sessions SET cleared_at = 10", "UPDATE sessions SET status = 'archived'"]) {
@@ -331,8 +328,6 @@ describe('db worker tx handlers', () => {
       expect(await reopened.query('SELECT * FROM mcp_app_view_states')).toEqual([]);
     }, { useInlineWorker });
   });
-  // DB regression: overwrite import bypassed terminal-status cleanup. Exercise
-  // both worker entries; a failed graph or cleanup must roll back the old drafts.
   it.each([false, true])('deletes replaced task state atomically during share import (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
@@ -397,7 +392,6 @@ describe('db worker tx handlers', () => {
     workerScriptPath = await buildDbWorkerBundle(path.join(workerBundleDir, 'build'));
   });
 
-  // Both desktop worker implementations must check the owning project and protections at commit.
   it.each([false, true])('guards confirmed project archive and restore writes (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
@@ -417,10 +411,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // #10310, DB tier: ordinary terminal writes do not guard against fresh activity
-  // or a concurrently enabled automation. Exercise both production transports.
-  // Inbox merge regression: archive must clear both snooze fields while maintenance
-  // preserves updated_at (#10953); prior fixtures had no snooze metadata.
   it.each([false, true])('rechecks idle eligibility in the archive transaction (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
@@ -448,7 +438,6 @@ describe('db worker tx handlers', () => {
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
-      // A manual archive continues to use the existing flow, without idle guards, and stamps archived_at.
       await seedSession(client, 'manual', { status: 'active', pinnedAt: 50 });
       await client.exec("UPDATE sessions SET updated_at = 123 WHERE id = 'manual'");
       const manualResult = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
@@ -456,14 +445,12 @@ describe('db worker tx handlers', () => {
       expect(manualResult.archivedAt).toBeGreaterThan(123);
       expect(await client.queryOne<{ updatedAt: number; archivedAt: number | null }>("SELECT updated_at AS updatedAt, archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
         .toEqual({ updatedAt: manualResult.archivedAt, archivedAt: manualResult.archivedAt });
-      // Re-archiving an already-archived task preserves its existing archived_at; restoring clears it.
       const repeated = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
       expect(repeated.archivedAt).toBe(manualResult.archivedAt);
       const restored = await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'active' });
       expect(restored[0]).toMatchObject({ sessionId: 'manual', status: 'active', archivedAt: null });
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
         .toEqual({ archivedAt: null });
-      // Explicit archivedAt (quiet re-archive) writes the exact timestamp or null without overriding it.
       const quietRestored = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived', archivedAt: 777 });
       expect(quietRestored.archivedAt).toBe(777);
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
@@ -476,9 +463,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // #11185: DB tier, both production transports. The old renderer snapshot missed
-  // activity arriving before deletion; this exercises the final transaction guard.
-  // Minimal input: an apparently empty task is pinned/sent/started before cleanup.
   it.each([false, true])('preserves a late task used before cleanup commits (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'late');
@@ -719,9 +703,6 @@ describe('db worker tx handlers', () => {
     },
   );
 
-  // CU-008 / BU-010: real importer -> cap -> SQLite -> archive -> shared reader. Previous tests only
-  // checked released bytes; long unknown actions lost even their explicit status.
-  // DB tier, file and inline workers; no user profile, network or GUI fixtures.
   it.each([false, true])('retains bounded diagnostics across truncation and archive (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'diagnostics');
@@ -730,7 +711,6 @@ describe('db worker tx handlers', () => {
           data: { effect: 'unverifiable', delivery: { mode: 'background' }, text: 'PRIVATE'.repeat(4000) },
           outcome: { status: 'unknown' }, observation: { ok: true, image: 'PRIVATE' } }),
           expected: { ok: true, outcome: 'unknown', effect: 'unverifiable', deliveryMode: 'background', observationOk: true } },
-        // #7985: a postcondition accompanies the action, not a standalone verify_state result.
         { id: 'postcheck', text: JSON.stringify({ ok: false, tool: 'type_text',
           errorCode: 'POSTCONDITION_NOT_SATISFIED', data: { effect: 'unverifiable', text: 'PRIVATE'.repeat(2000) },
           outcome: { status: 'failed' }, postcheck: { ok: true, tool: 'verify_state',
@@ -845,8 +825,6 @@ describe('db worker tx handlers', () => {
     },
   );
 
-  // Imported rows never overwrite what the user changed in Cindy afterwards:
-  // tombstoned or rewound rows, and tool results already compacted by Cindy, stay as they are.
   it.each([false, true])('sessionImport.execute messages keeps tombstoned, rewound and compacted rows (inline=%s)', async (useInlineWorker) => {
     await withClient(async (client) => {
       await seedSession(client, 's1');
@@ -871,7 +849,6 @@ describe('db worker tx handlers', () => {
           row('new', 'user', 'fresh', 1400),
         ],
       });
-      // Only the half-written marker and the new row change; a second identical write changes nothing.
       await expect(write()).resolves.toEqual({ changed: 2 });
       await expect(write()).resolves.toEqual({ changed: 0 });
       const rows = await client.query<{ client_id: string; role: string; content: string; rewind_at: number | null }>(
@@ -887,15 +864,11 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // Two imports of the same source (desktop and phone) share one target task: a failed or
-  // cancelled request must not delete the hidden task the other request is still writing.
   it.each([false, true])('sessionImport.execute abort only removes the hidden task of its own request (inline=%s)', async (useInlineWorker) => {
     await withClient(async (client) => {
-      // The shared test schema predates import columns; add just what abort reads.
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
       await client.exec('CREATE TABLE session_imports (session_id TEXT PRIMARY KEY, request_id TEXT)');
       await seedSession(client, 'imp-x');
-      // The phone's request took over the source after the desktop's began.
       await client.exec("UPDATE sessions SET hidden_at = 1000 WHERE id = 'imp-x'");
       await client.exec("INSERT INTO session_imports (session_id, request_id) VALUES ('imp-x', 'req-b')");
       await expect(client.tx('sessionImport.execute', { action: 'abort', sessionId: 'imp-x', requestId: 'req-a' }))
@@ -931,7 +904,6 @@ describe('db worker tx handlers', () => {
         toolUseId: null, agentMeta: null, agentKind: null, createdAt: 100, guarded: false };
       await client.tx('message.insert', { ...args, publication: 'stage' });
       await client.tx('message.insert', { ...args, publication: 'publish' });
-      // An unrelated row and a changed payload are outside this rollback's authority.
       await client.tx('message.insert', { ...args, id: 'other', clientId: 'other' });
       for (const mismatch of [{ id: 'old-id' }, { sessionId: 'other-session' }, { clientId: 'old-key' },
         { role: 'user' }, { content: 'old body' }, { toolUseId: 'old-tool' }, { agentMeta: '{}' },
@@ -1150,11 +1122,6 @@ describe('db worker tx handlers', () => {
     },
   );
 
-  // 测试价值：验证 rewind.commit 事务临界区内 requireLatestUser 守卫在 worker 与 inline 双实现上
-  // 都跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）与子代理内部 user 行，一并软删它们；
-  // 存在更新的真实可见 user 行时仍以 REWIND_TARGET_NOT_LATEST 拒绝且不改库；
-  // 此前 tx.ts 与 WorkerThreadTransport.ts 仅检查 role==='user'；生产入口 client.tx('rewind.commit')；
-  // 最小失败输入为目标 user 之后存在 [UI_ACTION_TRIGGER] 续跑行；tier: db。
   it.each([false, true])(
     'rewind.commit requireLatestUser skips hidden synthetic/autoResume/subagent user rows but blocks newer visible user rows (inline=%s)',
     async (useInlineWorker) => {
@@ -1180,7 +1147,6 @@ describe('db worker tx handlers', () => {
           }),
         ).resolves.toEqual(['auto1', 'cont1', 'e1', 'sub1', 'u1']);
 
-        // Now verify a newer real visible user row still blocks rewind atomically
         await seedSession(client, 's-blocked');
         await client.exec(
           `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES
@@ -1210,8 +1176,6 @@ describe('db worker tx handlers', () => {
     },
   );
 
-  // Claude 首条消息 / 前面轮次都被停掉时没有续接点：软删、清原生会话 id 与交接标记
-  // 必须同一事务落地，否则下次发送会续接仍含被撤回消息的旧原生会话。
   it.each([false, true])(
     'rewind.commit clears the native session and stores the handoff marker when restarting (inline=%s)',
     async (useInlineWorker) => {
@@ -1292,7 +1256,6 @@ describe('db worker tx handlers', () => {
         turnCompleted: true,
         nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId: 'thread-new', id: 'turn-1' },
       });
-      // 异线程锚点与被软删的行都不动。
       expect(rows[1]!.agent_meta).toBe(foreignMeta);
       expect(rows[3]!.agent_meta).toBe(droppedMeta);
     }, { useInlineWorker });
@@ -1527,8 +1490,6 @@ describe('db worker tx handlers', () => {
         ],
       })).resolves.toEqual({
         messageCount: 2,
-        // 隐藏动作那一刻的完整可见集(只有 shared-client 可见;hidden-client 早已 rewind),
-        // 供调用方作删除广播的权威集 —— 含导航期间并发落库的消息。
         hiddenClientIds: ['shared-client'],
       });
 
@@ -1559,8 +1520,6 @@ describe('db worker tx handlers', () => {
   });
 
   it('session.treeRehydrate returns every hidden clientId so a concurrently-persisted message is broadcast for removal', async () => {
-    // codex review 回归:导航前的陈旧快照会漏掉导航期间并发落库的消息,使它被 rewind
-    // 后仍留在 Renderer。事务内原子快照可见集,返回集须含这条并发消息的 clientId。
     await withClient(async (client) => {
       await seedSession(client, 's1', { contextTokens: 10 });
       await client.exec(
@@ -1570,7 +1529,6 @@ describe('db worker tx handlers', () => {
         [
           'pre-visible', 'client-pre', 's1', 'user', JSON.stringify('before navigation'),
           null, 'pi', 100, null,
-          // 模拟导航进行中另一个窗口并发落库、导航前快照未见的消息。
           'concurrent', 'client-concurrent', 's1', 'assistant', JSON.stringify('sent mid-navigation'),
           null, 'pi', 150, null,
         ],
@@ -1590,10 +1548,8 @@ describe('db worker tx handlers', () => {
         ],
       });
 
-      // 两条导航前可见的消息(含并发落库的 client-concurrent)都要进删除广播集。
       expect(result.messageCount).toBe(1);
       expect([...result.hiddenClientIds].sort()).toEqual(['client-concurrent', 'client-pre']);
-      // 并发消息确实被 rewind(不再可见),否则 Renderer 会继续显示 DB 里已隐藏的它。
       await expect(client.query(
         'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY client_id',
         ['s1'],
@@ -1632,11 +1588,8 @@ describe('db worker tx handlers', () => {
         sessionId: 's1', now: 200, contextTokens: 1, contextWindow: 200000,
         messages: [{
           id: 'pi-reprojected-user', clientId: 'pi-tree-pi-user-entry-user', role: 'user',
-          // Pi's transcript keeps only model-consumable blocks; the native image is a placeholder.
           content: JSON.stringify({ text: 'Review these assets\n\n[image]' }),
           toolUseId: null, agentMeta: JSON.stringify({ uuid: 'pi-user-entry' }),
-          // DB createdAt=123 and Pi timestamp=100 are intentionally different: first navigation
-          // must restore by the persisted piEntryId, not by timestamp coincidence.
           agentKind: 'pi', createdAt: 100,
         }],
       });
@@ -1649,7 +1602,6 @@ describe('db worker tx handlers', () => {
         agent_meta: JSON.stringify({ uuid: 'pi-user-entry', ...hostAgentMeta }),
       });
 
-      // 先切到不相关的 B 分支：旧活动分支的附件不能被模糊复制过去。
       await client.tx('session.treeRehydrate', {
         sessionId: 's1', now: 250, contextTokens: 1, contextWindow: 200000,
         messages: [{
@@ -1667,7 +1619,6 @@ describe('db worker tx handlers', () => {
         agent_meta: JSON.stringify({ uuid: 'branch-b' }),
       });
 
-      // B→A 切回时按 entry uuid 复用 A 的历史投影，附件仍在。
       await client.tx('session.treeRehydrate', {
         sessionId: 's1', now: 300, contextTokens: 1, contextWindow: 200000,
         messages: [{
@@ -1926,7 +1877,6 @@ describe('db worker tx handlers', () => {
               expect.objectContaining({ sessionId: 'channel-lane', source: 'bot', status: 'archived' }),
               expect.objectContaining({ sessionId: 'group-lane', source: 'bot', status: 'archived' }),
             ]);
-          // A -> archive -> B -> restore A: only B remains eligible for group delivery.
           await client.exec("UPDATE bot_session_links SET route_key='group:g' WHERE session_id='group-lane'");
           await seedSession(client, 'group-successor', { source: 'bot' });
           await client.exec("INSERT INTO bot_session_links (id,bot_id,session_id,role,route_key,created_at) VALUES ('successor','bot-1','group-successor','group','group:g',2)");
@@ -1937,7 +1887,6 @@ describe('db worker tx handlers', () => {
           await client.tx('sessions.setTerminalStatus', { sessionId: 'group-successor', status: 'deleted' });
           await client.exec("DELETE FROM bot_session_links WHERE session_id='group-successor'");
           await client.exec("DELETE FROM sessions WHERE id='group-successor'");
-          // 一条专线 + 一条私人主对话：整批回滚，专线也保持原状态。
           await client.exec("UPDATE sessions SET status = 'active' WHERE id IN ('routine-lane', 'channel-lane')");
           await expect(client.tx('sessions.setStatus', { sessionIds: ['routine-lane', 'bot-chat'], status: 'archived' }))
             .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
@@ -1947,7 +1896,6 @@ describe('db worker tx handlers', () => {
             { id: 'group-lane', status: 'archived' },
             { id: 'routine-lane', status: 'active' },
           ]);
-          // All group work, including private digests, uses ordinary lifecycle.
           await client.tx('sessions.setStatus', { sessionIds: ['group-lane'], status: 'active' });
           await client.tx('sessions.setTerminalStatus', { sessionId: 'group-lane', status: 'deleted' });
           await expect(client.query("SELECT status FROM sessions WHERE id='group-lane'"))
@@ -1956,6 +1904,41 @@ describe('db worker tx handlers', () => {
           await client.exec("INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES ('digest', 'bot-1', 'digest', 'group', 'group:g:personal-digest', 1)");
           await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'digest', status: 'deleted' }))
             .resolves.toBeDefined();
+        },
+        { useInlineWorker },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'generic archive keeps an active cross-computer Worker proxy for archive_worker (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(
+        async (client) => {
+          for (const id of ['lead', 'ordinary']) await seedSession(client, id);
+          for (const id of ['remote-proxy', 'local-worker']) await seedSession(client, id, { orcaRole: 'worker' });
+          await client.exec("INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES ('team', 'lead', 'active', 1, 1)");
+          await client.exec(`INSERT INTO orca_workers (id, team_id, session_id, label, execution_device_id, remote_session_id, created_at, updated_at)
+            VALUES ('remote', 'team', 'remote-proxy', 'remote', 'device-b', 'remote-task', 1, 1),
+                   ('local', 'team', 'local-worker', 'local', NULL, NULL, 1, 1)`);
+
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['ordinary', 'remote-proxy'], status: 'archived' }))
+            .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+          await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'remote-proxy', status: 'archived' }))
+            .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('archive_worker') });
+          await expect(client.query("SELECT id, status FROM sessions WHERE id IN ('ordinary', 'remote-proxy') ORDER BY id"))
+            .resolves.toEqual([{ id: 'ordinary', status: 'active' }, { id: 'remote-proxy', status: 'active' }]);
+
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['ordinary', 'local-worker'], status: 'archived' }))
+            .resolves.toHaveLength(2);
+          await client.exec("UPDATE orca_workers SET remote_stop_confirmed_at = 5 WHERE id = 'remote'");
+          await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'remote-proxy', status: 'archived' }))
+            .resolves.toEqual(expect.objectContaining({ status: 'archived' }));
+          await client.exec("UPDATE sessions SET status = 'active' WHERE id = 'remote-proxy'");
+          await client.exec("UPDATE orca_workers SET remote_stop_confirmed_at = NULL WHERE id = 'remote'");
+          await client.exec("UPDATE orca_teams SET status = 'completed' WHERE id = 'team'");
+          await expect(client.tx('sessions.setStatus', { sessionIds: ['remote-proxy'], status: 'archived' }))
+            .resolves.toEqual([expect.objectContaining({ sessionId: 'remote-proxy', status: 'archived' })]);
         },
         { useInlineWorker },
       );
@@ -2018,8 +2001,6 @@ describe('db worker tx handlers', () => {
     },
   );
 
-  // DB tier: deletion clears per-task display text, while archiving retains it.
-  // The View-state cleanup tests do not cover text on a page registration.
   it.each([false, true])('clears plugin page display metadata only on task deletion (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'page', { source: 'plugin-page' });
@@ -2034,16 +2015,12 @@ describe('db worker tx handlers', () => {
       expect(await read()).toEqual(binding);
     }, { useInlineWorker });
   });
-  // DB tier, #6529: terminal-status writes must delete hidden children in the
-  // same commit. Existing closure-fence coverage only seeded a single task.
-  // A child UPDATE failure must preserve the parent and all child statuses.
   it.each([false, true])('deletes side chats atomically with their parent (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'parent');
       await seedSession(client, 'active-child', { source: 'side-chat', parentSessionId: 'parent' });
       await seedSession(client, 'archived-child', { source: 'side-chat', parentSessionId: 'parent', status: 'archived' });
       await seedSession(client, 'ordinary-fork', { parentSessionId: 'parent' });
-      // An older controller or a confirmation opened before promotion must not delete this task.
       await seedSession(client, 'promoted', { source: 'side-chat', parentSessionId: 'parent' });
       await client.exec("UPDATE sessions SET side_chat_promoted = 1 WHERE id = 'promoted'");
       for (const deleteTarget of [undefined, 'side-chat'] as const) {
@@ -2093,8 +2070,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // Integration: hold the display projection back and settle both write orders
-  // through the production DB worker, including its inline fallback.
   it.each([false, true])('guards follow-up deletion against a Worker commit (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'parent');
@@ -2135,9 +2110,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // DB: both production Worker-link transactions must keep a normally
-  // archived team's existing work going, while fencing an explicit close and
-  // the first member of an unfinished team whose Lead was archived first.
   it.each([false, true])('admits Workers only to the established team of a normally archived follow-up (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'parent');
@@ -2324,7 +2296,6 @@ describe('db worker tx handlers', () => {
       const result = await client.tx('fork.session', {
         sourceSessionId: 'src',
         targetCreatedAt: 200,
-        // providerId 走凭证形态推导,fork 丢掉它会让新会话与原会话形态漂移(2026-07-03 排队假死回归)。
         newSession: sessionRow('forked', {
           workingDir: 'D:\\repo\\project',
           parentSessionId: 'src',
@@ -2377,14 +2348,10 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // Real worker persistence: a source marker in orchestration alone would silently become desktop.
-  // Cover both shipped transports and parent archival/deletion during native fork preparation (DB tier).
   it.each([false, true])('persists side-chat identity and directory grants atomically (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'src');
       await client.exec('UPDATE sessions SET extra_dirs = ?, writable_dirs = ? WHERE id = ?', ['["/reference"]', '["/output"]', 'src']);
-      // DB tier, #6529: copied future history must remain hidden while a live
-      // message is visible immediately. Identity-only coverage had an empty prefix.
       await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
         VALUES ('old-user', 'old-user', 'src', 'user', 'question', 1000),
           ('old-reply', 'old-reply', 'src', 'assistant', 'answer', 1100)`);
@@ -2411,8 +2378,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // DB tier, #6529: recovery must stay after inherited future history and before
-  // live messages, while ordinary forks retain their original timestamps.
   it.each([[false, false], [true, false], [false, true], [true, true]])(
     'fork.session recovery marker is atomic with the child (inline=%s, sideChat=%s)', async (useInlineWorker, sideChat) => {
     await withClient(async (client) => {
@@ -2443,17 +2408,12 @@ describe('db worker tx handlers', () => {
         .toEqual({ created_at: 50 });
       expect(await client.queryOne('SELECT content, created_at FROM messages WHERE id = ?', ['m1']))
         .toEqual({ content: 'keep my history', created_at: 100 });
-      // A host-time clear hides both the copied future row and its fresh
-      // recovery marker/card, without changing the parent's imported time.
       await client.exec('UPDATE sessions SET cleared_at = ? WHERE id = ?', [50, 'forked']);
       expect(await client.query('SELECT id FROM messages WHERE session_id = ? AND created_at > ?', ['forked', 50]))
         .toEqual([]);
     }, { useInlineWorker });
   });
 
-  // Request-owned forks must reject a rewound anchor even when it sits outside
-  // the copied prefix. The old inline worker lacked the bundled worker's fence.
-  // DB tier: real named transaction through both production transports.
   it.each([false, true])('fork rechecks its selected anchor atomically (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'src');
@@ -2477,7 +2437,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // #11482: ordinary native forks need the same edit protection as recovery forks.
   it.each([[false, false], [false, true], [true, false], [true, true]])('fork validates the full ordered prefix despite unchanged count (inline=%s, recovery=%s)', async (useInlineWorker, recovery) => {
     await withClient(async (client) => {
       await seedSession(client, 'src');
@@ -2517,7 +2476,6 @@ describe('db worker tx handlers', () => {
         expect(await readPrefix()).toEqual(changedRows);
         await client.exec("UPDATE messages SET client_id = 'c1', role = 'user', content = ?, tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, created_at = 100 WHERE id = 'm1'", [originalContent]);
       }
-      // Edits outside the selected prefix do not invalidate this fork.
       await client.exec("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('tail', 'tail-client', 'src', 'user', 'new tail', 200)");
       await expect(client.tx('fork.session', args)).resolves.toEqual({ messageCount: 2 });
       expect(await client.query('SELECT content FROM messages WHERE id IN (?, ?) ORDER BY id', ['copy1', 'copy2']))
@@ -2830,7 +2788,6 @@ describe('db worker tx handlers', () => {
         markerCreatedAt: 1000, updatedAt: 1000,
         replacementRoute: { expectedSdkSessionId: 'source-native', model: 'gpt-6-astra', providerId: 'openai', effort: 'low', fastMode: false },
       };
-      // A competing replacement must not be overwritten, and no marker may leak out.
       await expect(client.tx('context.rebuild', { ...args, replacementRoute: { ...args.replacementRoute, expectedSdkSessionId: 'stale-native' } })).rejects.toThrow();
       expect(await client.query('SELECT id FROM messages WHERE client_id = ?', ['recovery'])).toEqual([]);
       expect(await client.queryOne('SELECT sdk_session_id, model FROM sessions WHERE id = ?', ['s1'])).toEqual({ sdk_session_id: 'source-native', model: 'codex/gpt-5.6-sol' });
@@ -2839,7 +2796,6 @@ describe('db worker tx handlers', () => {
         sdk_session_id: null, model: 'gpt-6-astra', provider_id: 'openai', effort: 'low', fast_mode: 0, context_tokens: 0,
       });
       expect(await client.queryOne('SELECT content FROM messages WHERE client_id = ?', ['recovery'])).toEqual({ content: args.markerContent });
-      // If inserting the durable marker fails, the preceding route update must roll back too.
       await client.exec('UPDATE sessions SET sdk_session_id = ?, model = ?, provider_id = ? WHERE id = ?', ['source-native', 'codex/gpt-5.6-sol', 'xd', 's1']);
       await expect(client.tx('context.rebuild', args)).rejects.toThrow();
       expect(await client.queryOne('SELECT sdk_session_id, model, provider_id FROM sessions WHERE id = ?', ['s1'])).toEqual({ sdk_session_id: 'source-native', model: 'codex/gpt-5.6-sol', provider_id: 'xd' });
@@ -2851,8 +2807,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  // #10187 / integration: stale resume rejection must not clear a newer runtime,
-  // overwrite preferences, or lose history if inserting the durable handoff fails.
   it.each([false, true])('context.rebuild conditionally replaces only the rejected SDK id (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 's1', { contextTokens: 42_000 });
@@ -3059,7 +3013,6 @@ describe('db worker tx handlers', () => {
         ],
       );
 
-      // The run tombstone is retained. Verify the stored bodies on either side of the turn boundary.
       await client.exec(`INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry)
         SELECT id, 'entry', 1, 'private output' FROM subagent_runs`);
 
@@ -3612,9 +3565,6 @@ describe('db worker tx handlers', () => {
     });
   });
 
-  // 锁定 idempotent 重试:同一 rowid 的 vec 行已存在时,再次 commit 不应撞 UNIQUE,
-  // 旧 embedding 应被新值覆盖。原 INSERT OR REPLACE 写法在生产 sqlite-vec vec0 虚表
-  // 上不生效,改成 DELETE + plain INSERT 后必须保证此行为不退化(回归)。
   it('embedding.commit replaces existing vec row on retry without UNIQUE conflict', async () => {
     await withClient(async (client) => {
       const rowid = await insertJob(client, { sourceId: 'm1' });
@@ -3625,7 +3575,6 @@ describe('db worker tx handlers', () => {
         [first.buffer],
       );
 
-      // 模拟 retry 场景:vec 行已存在,jobs 重置回 pending,再次 commit 应成功 + 覆盖。
       await client.exec(`UPDATE embedding_jobs SET status = 'pending' WHERE rowid = ?`, [rowid]);
       const second = new Float32Array([9, 9, 9, 9, 9, 9, 9, 9]);
       await client.tx(
@@ -3730,7 +3679,6 @@ describe('db worker tx handlers', () => {
           proxySession: { title: 'Remote Worker', model: 'remote-model', agentKind: 'acp',
             providerId: 'acp-plugin:example:engine', agentDeviceId: 'models',
             effort: null, permissionMode: 'auto', fastMode: true } }, now: 2 };
-      // Force a failure after the Worker and route writes. None of them may survive.
       await client.exec("CREATE TRIGGER fail_receipt BEFORE DELETE ON orca_remote_opens BEGIN SELECT RAISE(ABORT, 'receipt failure'); END");
       await expect(client.tx('orca.upsertWorker', args)).rejects.toThrow('receipt failure');
       await expect(client.query('SELECT * FROM orca_workers')).resolves.toEqual([]);
@@ -3797,7 +3745,6 @@ describe('db worker tx handlers', () => {
         .resolves.toEqual({ execution_device_id: 'device', remote_session_id: 'remote', label: null });
       await expect(client.queryOne('SELECT status, orca_role FROM sessions WHERE id = ?', ['proxy']))
         .resolves.toEqual({ status: 'archived', orca_role: null });
-      // A failed create no longer consumes a label; its cleanup survives restarting the client.
       await seedSession(client, 'proxy2');
       await client.tx('orca.upsertWorker', { id: 'w2', teamId: 't', sessionId: 'proxy2', label: 'dev', now: 4 });
       await client.exec('UPDATE orca_workers SET remote_released_at = ? WHERE id = ?', [5, 'w']);
@@ -4088,15 +4035,6 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：orca.reserveWorkerCreation（真实 worker 线程与内联两条实现）；已归档
-   *   Worker 的名字能否被新 Worker 使用，仍在团队里的同名 Worker 是否照旧拒绝。
-   * - Bug 依据：2026-11-10 协同任务，归档五个 Worker 后按原名重建，五个全部 DUPLICATE_LABEL。
-   * - 现有覆盖缺口：相邻用例只验证归档释放名额，没有验证名字。
-   * - 最小失败输入：归档 label 为 done 的 Worker 后，用 DONE 申请创建。
-   * - tier：db（真实 SQLite 事务与唯一索引）。
-   */
   it.each([false, true])('frees an archived worker label for reuse and keeps active labels unique (inline=%s)', async (useInlineWorker) => {
     await withClient(async (client) => {
       await seedSession(client, 'lead');
@@ -4124,7 +4062,6 @@ describe('db worker tx handlers', () => {
       await expect(reserve('reuse', 'DONE')).resolves.toEqual({ ok: true, occupiedSlotsBefore: 1 });
       await expect(reserve('active-name', 'BUSY')).resolves.toEqual({ ok: false, errorCode: 'DUPLICATE_LABEL' });
 
-      // 归档的记录保留，名字改成带自身 id 的唯一值；新 Worker 以原名落库不再撞唯一索引。
       await expect(client.query('SELECT id, label FROM orca_workers ORDER BY id')).resolves.toEqual([
         { id: 'worker-1', label: 'done~worker-1' },
         { id: 'worker-2', label: 'busy' },
@@ -4249,9 +4186,6 @@ async function withTwoClients(fn: (clients: [DbClient, DbClient]) => Promise<voi
         workerScriptPath,
       });
       clients.push(client);
-      // createDbClient starts its Worker lazily. Finish each startup before
-      // opening the next connection so this helper tests transaction
-      // contention rather than concurrent WAL initialization.
       await client.queryOne('SELECT 1 AS ready');
     }
     await fn(clients as [DbClient, DbClient]);

@@ -1,10 +1,3 @@
-/**
- * hook-control/queryResponder 单测: query.request -> query.response 的应答
- * 构造(workspaces / models 两种 kind), 重点是 models 应答携带每 agent 的
- * permissionModes(label = displayName 原样透传)与数据源抛错时的 ok:false。
- * 纯函数注入(规则 14), 无 Electron / maker。
- */
-
 import type { CatalogModel, ProviderSource, ProviderView } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,7 +5,7 @@ import { hookModelProviderName } from '../modelProviderName';
 import { buildQueryResponse, type QueryResponderDeps } from '../queryResponder';
 
 const DEPS: QueryResponderDeps = {
-  listWorkspaces: () => ['xdmaker', 'blog'],
+  listWorkspaces: () => ({ workspaces: ['xdmaker', 'blog'] }),
   listSessions: () => [{ id: 's1', title: 'Fix login', workspace: 'xdmaker', lastActiveAt: 10 }],
   listAgentModels: () => [
     {
@@ -34,7 +27,7 @@ const DEPS: QueryResponderDeps = {
     },
     {
       agentKind: 'codex',
-      models: [{ id: 'gpt-5.5', displayName: 'GPT-5.5', efforts: ['low'], defaultEffort: 'low' }], // 无 group -> 线上 null
+      models: [{ id: 'gpt-5.5', displayName: 'GPT-5.5', efforts: ['low'], defaultEffort: 'low' }],
       permissionModes: [
         { id: 'ask', displayName: 'Default permissions' },
         { id: 'bypassPermissions', displayName: 'Full access' },
@@ -98,7 +91,6 @@ describe('buildQueryResponse', () => {
       ],
     });
     expect(res.agents?.[1].models[0].group).toBeNull();
-    // 没有供应商名时不带 provider 键(旧服务端不认识它)。
     expect(res.agents?.[0].models[0]).not.toHaveProperty('provider');
     expect(res.agents?.[1].permissionModes).toEqual([
       { id: 'ask', label: 'Default permissions' },
@@ -178,7 +170,6 @@ describe('buildQueryResponse', () => {
   });
 });
 
-// models[].provider 的取名规则: 与默认路由同一条(effectiveSourceIdForModel 的未指定来源分支)。
 function model(id: string): CatalogModel {
   return { id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null };
 }
@@ -216,7 +207,6 @@ describe('hookModelProviderName', () => {
   });
 
   it('多家都提供同一个模型时, 写未指定来源时默认会走的那一家, 不按清单先后', () => {
-    // codex 的默认来源: openai 优先, 其次 xd, 再兜底首项。
     expect(hookModelProviderName(providers, 'codex', 'gpt-5.5')).toBe('OpenAI');
     expect(hookModelProviderName(providers.slice(0, 2), 'codex', 'gpt-5.5')).toBe('Cindy AI');
     expect(hookModelProviderName(providers.slice(0, 1), 'codex', 'gpt-5.5')).toBe('My Relay');

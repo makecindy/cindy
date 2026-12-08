@@ -1,19 +1,3 @@
-/**
- * Plugin engine favorites (pure logic, zero IO).
- *
- * Plugin engine models share the existing `modelFavorites` store (`xdt:modelFavorites:v1`) and
- * Device Link `MODEL_FAVORITES_*` sync channel without changing wire schemas:
- * - `providerId`: `acp-plugin:<ghostId>:<harnessId>` for the task computer, or wrapped with
- *   `agent-device-favorite:` (same-account remote computer) / `provider-share-favorite:` (received share).
- * - `modelId`: the engine's model id, or `'default'` (`PLUGIN_ENGINE_DEFAULT_MODEL`).
- * - `agent`: `PLUGIN_ENGINE_FAVORITE_WIRE_AGENT` (`'cc'`) so older Desktop/Mobile clients parse the
- *   list cleanly and silently hide the unknown `acp-plugin:` provider instead of rejecting the table.
- * - `effort`: optional canonical reasoning effort offered by the model.
- *
- * Resolution checks the full engine list (including `hidden: true` engines, like hidden built-in
- * providers), rejects unavailable engines or models no longer listed, and never deletes stored
- * entries when an engine is temporarily absent.
- */
 import {
   agentDeviceFavoriteSource,
   isNonLocalModelFavoriteSource,
@@ -45,14 +29,12 @@ export interface ResolvedPluginEngineFavorite {
   favorite: ModelFavoriteItem;
   engine: PluginEngineChoice;
   row: PluginEngineModelRow;
-  /** Resolved reasoning effort for this favorite copy, or null when the model has no levels. */
   effort: PluginEngineEffort | null;
 }
 
 export interface PluginEngineFavoriteEncodeOptions {
   homeDeviceId?: string | null;
   shareFavoriteKeys?: ReadonlyMap<string, { providerId: string; sourceKey: string }>;
-  /** True when writing over Device Link (enforces the 512-char wire bound). */
   wireLimit?: boolean;
 }
 
@@ -60,7 +42,6 @@ export interface PluginEngineFavoriteResolveOptions {
   homeDeviceId?: string | null;
   sharedFavoriteSources?: ReadonlyMap<string, string>;
   running?: PluginEngineSelection | null;
-  /** 真实成员并入合并插件引擎路由(`sroute:`)时，映射到合并后的路由行(按路由走，不退回单成员)。 */
   resolveAlias?: (
     providerId: string,
     modelId: string,
@@ -68,7 +49,6 @@ export interface PluginEngineFavoriteResolveOptions {
   ) => { providerId: string; modelId: string } | null;
 }
 
-/** Stable flash/animation key for the source model row's ☆ star feedback. */
 export function pluginEngineModelFlashKey(
   engine: Pick<PluginEngineChoice, 'providerId' | 'deviceId'>,
   modelId: string,
@@ -76,7 +56,6 @@ export function pluginEngineModelFlashKey(
   return `plugin-model::${pluginEngineChoiceKey(engine)}::${modelId}`;
 }
 
-/** Encodes a plugin engine's storage `providerId` for `modelFavorites`, or null if it cannot be saved. */
 export function pluginEngineFavoriteProviderId(
   engine: Pick<PluginEngineChoice, 'providerId' | 'deviceId'>,
   options?: PluginEngineFavoriteEncodeOptions,
@@ -100,7 +79,6 @@ export function pluginEngineFavoriteProviderId(
   }
 }
 
-/** Builds a wire-compatible `ModelFavoriteConfig` for a plugin engine model (+ optional effort). */
 export function pluginEngineFavoriteConfig(
   engine: Pick<PluginEngineChoice, 'providerId' | 'deviceId'>,
   modelId: string,
@@ -118,10 +96,6 @@ export function pluginEngineFavoriteConfig(
   };
 }
 
-/**
- * Unwraps a stored favorite's `providerId` when it refers to a plugin engine (local, remote
- * computer, or active received share). Returns null for built-in providers or revoked/unknown shares.
- */
 function unwrapPluginEngineTarget(
   storedProviderId: string,
   options?: PluginEngineFavoriteResolveOptions,
@@ -147,11 +121,6 @@ function unwrapPluginEngineTarget(
   return pluginEngineKeyFromProviderId(storedProviderId) ? { providerId: storedProviderId } : null;
 }
 
-/**
- * Resolves a stored `ModelFavoriteItem` against the available plugin engines.
- * Hidden engines (`hidden: true`) still resolve when selectable; unavailable engines or models no
- * longer offered return null without deleting the stored entry.
- */
 export function resolvePluginEngineFavorite(
   item: ModelFavoriteItem,
   engines: readonly PluginEngineChoice[],
@@ -183,7 +152,6 @@ export function resolvePluginEngineFavorite(
   return null;
 }
 
-/** Whether a resolved plugin engine favorite matches the picker search box. */
 export function matchesPluginEngineFavoriteQuery(
   resolved: ResolvedPluginEngineFavorite,
   query: string,
@@ -201,7 +169,6 @@ export function matchesPluginEngineFavoriteQuery(
   ].some((value) => value?.toLowerCase().includes(needle));
 }
 
-/** Whether a resolved plugin engine favorite matches the picker's currently active plugin engine selection. */
 export function isPluginEngineFavoriteActive(
   resolved: ResolvedPluginEngineFavorite,
   active: PluginEngineSelection | null | undefined,

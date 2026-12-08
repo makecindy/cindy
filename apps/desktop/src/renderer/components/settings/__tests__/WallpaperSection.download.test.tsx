@@ -61,9 +61,6 @@ afterEach(() => {
 });
 
 describe('wallpaper download feedback', () => {
-  // User request 2026-10-17: still-only originals share download progress/retry
-  // with scenes, but have no motion switch. Existing cases only exercised
-  // cindy-window; minimum additional input is night-launch (cindy-whisper gained motion on 2026-10-17); unit tier.
   it.each(['cindy-window', 'night-launch'] as const)(
     'shows progress for %s while keeping its tile visible',
     (id) => {
@@ -88,7 +85,6 @@ describe('wallpaper download feedback', () => {
         expect(status.getAttribute('aria-valuenow')).toBe(String(progress * 100));
         expect(within(tile).queryByText(String(progress * 100) + '%')).toBeNull();
       }
-      // A transfer that restarted for a retry says why to assistive technology.
       state.retryReason = 'slow';
       rerender(<WallpaperSection />);
       expect(status.getAttribute('aria-valuetext')).toBe('downloadProgress.retry.slow');

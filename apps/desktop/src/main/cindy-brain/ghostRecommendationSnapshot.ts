@@ -11,7 +11,6 @@ export function buildGhostRecommendationSnapshot(
 ): HomePluginRecommendationsSnapshot {
   const sources = ghosts.map((g) => {
     const instanceId = installedGhostStoragePart(g);
-    // Keep legacy manifest/receipt content intact; invalid optional metadata must not disable a plugin.
     const candidates =
       entries.find((e) => e.id === instanceId)?.items ?? g.manifest.recommendations;
     const validated =

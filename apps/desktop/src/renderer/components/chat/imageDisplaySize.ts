@@ -3,12 +3,6 @@ export interface ImageDimensions {
   height: number;
 }
 
-/**
- * 按 contain 语义把图片收进边界，且不放大超过自然尺寸。
- *
- * 不能只依赖 CSS max-width / max-height：只有 viewBox、没有 width / height
- * 的 SVG 在 shrink-to-fit 容器里会形成循环尺寸计算，资源已加载却渲染成 0×0。
- */
 export function containImageSize(
   natural: ImageDimensions,
   maxWidth: number,

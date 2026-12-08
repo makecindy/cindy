@@ -4,7 +4,6 @@ cd /workspace/source
 export TAR_OPTIONS=--no-same-owner
 test -d apps/codex-package-bin/linux-x64 || node /workspace/recipe/prepare-codex.mjs
 test -d apps/pi-bin/linux-x64 || node /workspace/recipe/prepare-other-assets.mjs
-# The Electron archive is pinned to the official release checksum.
 printf '%s  %s\n' '1f17c115389c6395ce4b19b29ee2ec4be2208257514d61e269f1c0a7323bd45d' '/workspace/electron-v42.11.12-linux-x64.zip' | sha256sum -c -
 node - <<'JS'
 const fs=require('node:fs'),path=require('node:path');
@@ -20,11 +19,6 @@ const {extract}=req('@electron-internal/extract-zip');
 })().catch(e=>{console.error(e);process.exit(1)});
 JS
 CI=1 npm_config_nodedir=/usr/local pnpm install --frozen-lockfile
-# Build-only Debian packages come from the base image's dated snapshot.debian.org
-# sources. DEBIAN_BUILD_MIRROR selects a mirror of the signed Debian archive
-# instead. Either way apt verifies every index with the Debian keyring and each
-# package stays pinned to its exact version. The choice persists into the Dock
-# build-tools stage; runtime images keep the snapshot sources.
 mkdir -p /etc/apt/cindy-build-sources.d
 if [ -n "${DEBIAN_BUILD_MIRROR:-}" ]; then
   case "$DEBIAN_BUILD_MIRROR" in https://*) ;; *) echo 'DEBIAN_BUILD_MIRROR must be an https URL' >&2; exit 1 ;; esac

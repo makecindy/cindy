@@ -4,21 +4,10 @@ import { createAttachmentPreservationReceiver } from '../attachmentPreservation.
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit } from '../../provider-group/failurePolicy.js';
-/**
- * 在另一台电脑上启动 Agent、任务留在本机(控制端入口)。
- *
- * 本机为这个任务准备好执行器(文件与命令在本机执行，过本机权限上限)、本机 Cindy 工具的 MCP
- * 身份与项目说明快照，然后让对方用它自己的 Agent 程序、登录与供应商启动 Agent。返回的句柄对
- * 本机 Maker / Session 来说就是普通会话。
- *
- * 本机部分(执行器及其中的后台命令、本机 MCP 身份、Codex 执行环境中继)跟着句柄走；对方电脑上的
- * Agent 进程是一条可以让出的连接：名额紧张时连接池(connectionPool.ts)只结束对方的进程，对方按用户
- * 设置的时长收回闲置任务(事件流 `closed` 带 idleReclaimed)时也一样，要它干活时带原来的会话 id 连回来，
- * 接回同一套本机部分。
- */
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
@@ -32,12 +21,14 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, Effort, StartSessionOptions } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, Effort, PluginEngineBriefingSkill, StartSessionOptions } from '@cindy/maker-core';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupResourcesReleasedError,
   AgentStartupStoppedError,
   createAcpMcpResultBackfiller,
+  expandPluginEngineSkillInvocation,
+  isolatedBotProfile,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -45,7 +36,11 @@ import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcont
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  type SharedProviderCredentialTrustInfo,
+} from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
 import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
@@ -94,8 +89,6 @@ import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import { isSharedTaskAuthorizationDenied } from './poller';
 
-// Local evidence from the same open that failed. An old offer or a send RPC
-// error must never authorize replay of a persisted input.
 const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
 const reconnectOfferCapture = new AsyncLocalStorage<{
   sessionId: string;
@@ -136,12 +129,9 @@ export function takeStoppedSharedReconnectOffer(error: unknown): (() => void) | 
 }
 
 export interface PreparedRemoteMcp {
-  /** 本任务可用的本机 MCP 服务(名字 → 带本任务身份的地址与请求头)。 */
   servers: Map<string, LocalMcpTarget>;
   dispose(): void;
-  /** Close only the transports owned by a confirmed remote Agent process run. */
   closeSessionInstance?(): void;
-  /** Backfill empty ACP MCP tool results from this computer's Host MCP bridge. */
   takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
 }
 
@@ -150,54 +140,31 @@ export interface StartRemoteAgentDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
-  /** The share opens with its owner, without a delegated executor. */
   recoverSharedReconnect?: boolean;
-  /** Cancellation for this startup attempt only; never cancels other starts of the task. */
   startupSignal?: AbortSignal;
-  /** Recheck this attempt's permission/explicit-close boundary until its first startup finishes. */
   assertStartupCurrent?(): void;
-  /** From this point a failed or lost write may have started a process on the executor. */
   onStartupOpenRequest?(): void;
-  /** A direct share must renew the original executor's grant before reopening. */
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
-  /** True only when this session holds an active direct-share lease eligible for post-restart grant re-issuance. */
   canRecoverAuthorization?(): boolean;
-  /** Background renewal is allowed only while M has confirmed the current grant. */
   onTaskGrantRenewable?(renewable: boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
-  /** 这台电脑的共享拉取器(同一台电脑上的任务共用一个 poll)；缺省时本任务单独一个。 */
   poller?: RemoteAgentPoller;
-  /** 这台电脑的连接池(名额紧张时让出闲置任务的 Agent 进程)；缺省时不让。 */
   pool?: RemoteConnectionPool;
   rgPath: string;
-  /** 为本任务登记本机 Cindy 工具的身份，返回可转发的 MCP 服务。 */
-  /**
-   * vendorOptions 是本任务唯一的一份可变对象：协同等工具改写它后(setVendorOptions)，
-   * 本机 MCP 身份要立即看到，所以登记时必须保留同一个引用。
-   */
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
   fetchMcp?: typeof fetch;
-  /** 本机「每轮改动对比」的抓取钩子(按任务绑定)。 */
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
-  /** 读取要同步到对方影子目录的项目说明类文件。 */
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
-  /** 项目上级目录里的说明文件；缺省不同步。 */
   collectAncestorFiles?(workingDir: string): Promise<RemoteAgentWireAncestorFile[]>;
-  /** 项目各级上级目录里 Codex 要找的名字有没有(对方据此少问)；缺省不带，对方照常逐个来问。 */
   collectAncestorMarkers?(workingDir: string): Promise<RemoteAgentWireAncestorMarkers>;
-  /**
-   * 你这台的个人配置；缺省不同步。agent：对方 caps 里与托管 Skill 有关的声明(新运行端才有)。
-   */
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
     managedSkillDigests?: Readonly<Record<string, string>>;
   }): Promise<{
     personal: RemoteAgentWirePersonal;
     roots: Array<{ relative: string; local: string; managed?: true }>;
   }>;
-  /**
-   * 说明文件里 `@` 导入的文件(只对 Claude Code)；会就地改写传入说明文件里的引用。缺省不同步。
-   */
   collectImports?(input: {
     workingDir: string;
     projectFiles: RemoteAgentWireFile[];
@@ -205,48 +172,22 @@ export interface StartRemoteAgentDeps {
     personal: RemoteAgentWirePersonal;
   }): Promise<RemoteAgentWireImportFile[]>;
   isGitRepo(workingDir: string): Promise<boolean>;
-  /** Read 读 PDF 时取文字(Claude Code)。 */
   extractPdfText?: PdfTextExtractor;
-  /** 远程执行器访问本机工作树（文件/命令工具）前等待后台 worktree 完整检出就绪。 */
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
-  /** 远程执行器（cindy_exec）工作类后台命令自然退出时自动唤醒当前会话。 */
   backgroundContinuation?: RemoteExecBackgroundContinuation;
-  /**
-   * 本任务的执行器上「仍在运行、退出时会唤醒会话」的后台命令有没有(与 backgroundContinuation 一起生效)。
-   * 回合在命令跑完前就结束，界面据此显示任务仍在后台工作。`reporterId` 区分同一任务先后的执行器，
-   * 旧执行器关闭时的熄灭不会盖掉新执行器的点亮。
-   */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
-  /** 远程插件引擎(ACP)连接因远端重启、闲置收回或让出名额释放远端进程时，清空旧运行实例遗留的后台活动态。 */
   onRemotePluginEngineReset?(sessionId: string): void;
-  /**
-   * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
-   * WebFetch 在对方电脑上已关闭)。缺省时不提供。
-   */
   webFetch?: GuardedFetch;
-  /**
-   * 供应商分享的受邀者任务(docs/product-rules/provider-sharing.md §9 第 7 条)：读写凭证类文件、执行读取
-   * 凭证的命令不论权限档都要本机用户确认，没有批准时在本机弹确认卡；`description` 是卡上的说明。
-   * 同账号任务不提供。`grant` 是这个任务在这个分享上的「本任务总是允许」记录，Agent 实例被系统回收
-   * 重建后据此恢复；缺省时授权只在本次启动的执行器内有效。
-   */
   credentialConsent?: {
-    description: string;
+    description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
-    /** 受邀者把这个分享切成了「信任 {分享者}」：每次操作前问一遍，true 时与本机任务一样不弹卡。 */
     skip?: () => boolean;
+    trustInfo?: () => SharedProviderCredentialTrustInfo | null;
+    trust?: () => Promise<void>;
   };
-  /** 改写来自对方的事件(如工具名)。 */
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
-  /** 本机 Codex 程序(给对方的 Codex 提供 exec-server 执行环境)；缺省时不提供。 */
   codexPath?: () => string | undefined;
-  /** 这个任务由供应商组分配到那台：告诉那台直接运行，不再进入它自己的组(防转圈)。 */
   groupAssigned?: boolean;
-  /**
-   * 供应商组「需要换一台」(分享的人，docs/product-rules/provider-groups.md §6.1)：提供即在打开时声明支持。
-   * `token` 是交接后重新打开时带回的凭证；对方发来新凭证时交给 `offer`；`takeNewRound` 为 true 的那次发送告诉
-   * 对方开始新的一轮(用户亲自接手过)。
-   */
   groupSwitch?: { token?: string; requireToken?: true; offer(token: string): void; takeNewRound?(): boolean };
   newId(): string;
   log?: {
@@ -256,7 +197,6 @@ export interface StartRemoteAgentDeps {
   };
 }
 
-/** 去掉一层路径(两种分隔符都认)，到根时返回 null。 */
 function parentOf(value: string): string | null {
   const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
   const index = normalized.lastIndexOf('/');
@@ -265,10 +205,6 @@ function parentOf(value: string): string | null {
   return /^[A-Za-z]:$/.test(parent) ? null : parent;
 }
 
-/**
- * 取走对方状态里的「需要换一台」凭证(供应商组，组所在电脑发来)：格式正确才交给 `offer`；凭证不并入任务状态。
- * 返回剩下的状态，取走后什么都不剩时返回 null。
- */
 export function takeGroupSwitchState(
   state: Record<string, unknown>,
   offer: ((token: string) => void) | undefined,
@@ -279,11 +215,6 @@ export function takeGroupSwitchState(
   return Object.keys(rest).length ? rest : null;
 }
 
-/**
- * 影子目录(对方电脑上的路径) → 本机真实路径的映射。虚拟工作区使用固定 opaque 层级，旧协议
- * 仍按真实路径逐级镜像；同步过去的个人 Skill 等映射回你这台的个人配置目录。越具体的放越前面。
- */
-/** 托管 Skill 的映射在影子目录里的虚拟路径(`shadowAliases` 生成的 `from`)。 */
 export function managedAliasSources(
   shadowDir: string,
   personalRoots: ReadonlyArray<{ relative: string; managed?: true }>,
@@ -345,22 +276,31 @@ export function shadowAliases(
   return aliases;
 }
 
-/** 供应商分享的受邀者任务共用：同一个仓库的扫描结果留给后面的命令与任务。 */
 const sharedGitCredentials = new GitCredentialHistory();
 
-/** 凭证类操作的确认卡：用与 Agent 自带工具同名的工具显示本机路径或命令。 */
-export function credentialConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
+export function credentialConfirmation(
+  action: ExecutorAction,
+  description: string,
+  trust?: { info: SharedProviderCredentialTrustInfo; onTrustShare: () => Promise<void> },
+): LocalConfirmation {
   return confirmationFor(action, {
     description,
-    metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-    suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    metadata: {
+      hostOwnedConfirmation: 'shared_provider_credential',
+      ...(trust
+        ? {
+            sharedProviderOwnerName: trust.info.ownerName,
+            ...(trust.info.providerLabel ? { sharedProviderLabel: trust.info.providerLabel } : {}),
+          }
+        : {}),
+    },
+    suggestions: trust
+      ? [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]
+      : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    ...(trust ? { onTrustShare: trust.onTrustShare } : {}),
   });
 }
 
-/**
- * 权限上限拦下的普通操作的确认卡：与本机任务里 Agent 发来的同名工具确认卡一样(只允许这一次，不带
- * 会话级规则)。Agent 所在电脑没有先问本机用户时(如它的自动审查已放行)，由这张卡补问。
- */
 export function approvalConfirmation(action: ExecutorAction): LocalConfirmation {
   return confirmationFor(action, { metadata: { permissionScope: 'once' } });
 }
@@ -388,12 +328,6 @@ function shellName(): string {
   return (process.env.SHELL ?? '/bin/bash').split('/').pop() || 'bash';
 }
 
-/**
- * 对方打开任务时会把启动选项里的路径按这台电脑的工作目录(及各级上级目录)、用户目录与附加目录投影到
- * 虚拟工作区(host/runHost.ts prepareShadow)，接回用的会话 id 也不例外。Pi 的会话 id 是对方电脑上的会话文件
- * 路径，两台同为 Mac 或同为 Windows 时常落在这些前缀下(如 /Users)，带过去会被改写成不存在的文件、只能开新会话。
- * 返回 true 表示这个 id 带给对方会被改写。
- */
 export function hostRewritesResumeId(
   id: string,
   workspace: { workingDir: string; homeDir?: string; extraDirs: readonly string[]; writableDirs: readonly string[] },
@@ -414,16 +348,10 @@ export function hostRewritesResumeId(
   return projectPathText(id, aliases) !== id;
 }
 
-/** 真正的原生会话 id(Claude Code 首轮完成前是占位)。 */
 function isNativeSessionId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && id !== '<pending>' && id !== '<failed>';
 }
 
-/**
- * 远端 Agent 在闲置回收或重启后重连时，若本机控制端仍有存活或未读的 cindy_exec 后台命令，
- * 构造一次性客观说明随首条 send 附带，避免远端引擎自带的 "server restart" 提示误导模型重跑命令。
- * 仅携带 bash_id 与状态，不含命令文本、本机路径或输出内容。
- */
 export function formatReconnectLocalBackgroundJobsNote(
   jobs: readonly LocalBackgroundJobReconnectSummary[],
 ): string | undefined {
@@ -440,35 +368,21 @@ export function formatReconnectLocalBackgroundJobsNote(
 }
 
 function isConfirmedRunEnd(reason: string, idleReclaimed?: boolean): boolean {
-  // The executor reports idleReclaimed even if native close fails: only quiet
-  // runs are reclaimed, and the next send starts a new run.
   return idleReclaimed === true || reason === 'ended' || reason === 'closed';
 }
 
-/**
- * 连接的状态：connecting(第一次打开或连回中)→ connected → releasing(连接池在让出名额)→ released
- * → connecting …；closed 是句柄已关闭或对方意外结束。
- */
 type LinkState = 'connecting' | 'connected' | 'releasing' | 'released' | 'closed';
 
-/** 尚未完成的远程启动(按任务 id)：任务结束或用户改选时只退役这些尝试。 */
 const pendingStarts = new Map<string, Set<(reason?: Error) => void>>();
 
 export function hasPendingRemoteStart(sessionId: string): boolean {
   return pendingStarts.has(sessionId);
 }
 
-/**
- * 任务被删除或归档时调用。第一次启动还没完成(对方可能还在准备、在供应商组里换电脑或启动 Agent)的，
- * 立即告诉对方结束这个任务，不让它迟到地启动并跑完这一轮(2026-10-22：慢启动期间删掉的任务，对方几分钟后
- * 仍换到另一台电脑启动并生成了回复)。启动已完成的任务由 Maker 照常关闭，这里不管。
- * 用户明确改选时复用同一取消入口，传入改选原因；不把仍保留的任务误报为已结束。
- */
 export function cancelPendingRemoteStart(sessionId: string, reason?: Error): void {
   for (const cancel of [...pendingStarts.get(sessionId) ?? []]) cancel(reason);
 }
 
-/** Reuse attempt cancellation from allocation through preparation, without a permanent task tombstone. */
 export function registerPendingRemoteStart(sessionId: string, parent = currentSessionCreationSignal(sessionId)) {
   const controller = new AbortController();
   const abort = (reason = new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.')) => controller.abort(reason);
@@ -486,11 +400,8 @@ export function registerPendingRemoteStart(sessionId: string, parent = currentSe
       const whenStopped = startup.then(handle => handle.close({ reason: 'account-boundary' }), error => {
         if (error instanceof AgentStartupCleanupPendingError) return error.whenStopped;
         if (error instanceof AgentStartupResourcesReleasedError || error instanceof AgentStartupStoppedError) return;
-        // A rejected wait alone does not prove the unpublished resources were released.
         throw error;
       });
-      // Some callers do not use Maker; retain the rejection for its lifecycle
-      // consumer without an unhandled rejection if no host subscribes to it.
       void whenStopped.catch(() => undefined);
       return new AgentStartupCleanupPendingError(reason instanceof Error ? reason.message : String(reason), {
         cause: reason, whenStopped,
@@ -510,7 +421,6 @@ export async function startRemoteAgentSession(
   deps: StartRemoteAgentDeps,
 ): Promise<AgentSessionHandle> {
   if (!opts.sessionId) throw new Error('remote agent sessions require a session id');
-  // 第一处异步准备之前登记，MCP 启动期间的删除/归档也不能漏掉。
   const sessionId = opts.sessionId;
   const scopedHandoff = reconnectHandoff.getStore();
   const handoff = scopedHandoff?.sessionId === sessionId ? scopedHandoff : undefined;
@@ -533,8 +443,6 @@ export async function startRemoteAgentSession(
   let status: 'ok' | 'failed' = 'failed';
   try {
     if (abort.signal.aborted) throw new AgentStartupResourcesReleasedError(abort.signal.reason ?? expired());
-    // Reject promptly even when MCP preparation or a remote RPC ignores cancellation.
-    // The preparation path still owns cleanup of any late result.
     startup = prepareAndStartRemoteAgentSession(kind, opts, deps, abort.signal, timing).then(async handle => {
       if (abort.signal.aborted) {
         await handle.close({ reason: 'account-boundary' });
@@ -544,9 +452,6 @@ export async function startRemoteAgentSession(
     });
     const handle = await Promise.race([startup, cancelled]);
     if (handoff) {
-      // As in cold startup, if O restarts between opens or the token expires,
-      // G can treat an ordinary fresh open as a completed switch. This can add
-      // one unnecessary handoff. The failed run received no send.
       try {
         abort.signal.throwIfAborted();
         deps.assertStartupCurrent?.();
@@ -575,23 +480,13 @@ async function prepareAndStartRemoteAgentSession(
 ): Promise<AgentSessionHandle> {
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
   const hostToolsOnly = applicationClient?.hostToolsOnly === true;
-  /**
-   * 插件引擎(那台电脑上的插件提供)：本机交过去的 Cindy 工具范围、项目与个人说明文件按内置 Pi 的口径
-   * (与本机的插件引擎任务同一约定)；文件与命令经 cindy_exec 在本机执行，写入前的改动抓取同样在本机执行器完成。
-   */
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
     throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
   }
-  // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
-  // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
   let extraDirs = [...new Set(opts.extraDirs ?? [])];
   let writableDirs = [...new Set(opts.writableDirs ?? [])];
-  /**
-   * 第一次打开时交给对方的目录列表。对方按它的顺序给目录起虚拟名(additional/dir-<序号>)，连回时原样再给一次，
-   * 对话里出现过的虚拟路径才会指向同一个目录；之后的增减按运行中改目录的方式补发(见 reapply)。
-   */
   const openedDirs = { extraDirs: [...(opts.extraDirs ?? [])], writableDirs: [...(opts.writableDirs ?? [])] };
   const workspace = new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [...extraDirs, ...writableDirs] });
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
@@ -601,7 +496,6 @@ async function prepareAndStartRemoteAgentSession(
   const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
-  // 同一任务、同一分享、原始权限档未变时恢复之前的「本任务总是允许」(Orca Worker 等会在两轮之间被回收重建)。
   const grant = credentialConsent?.grant;
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
@@ -615,15 +509,12 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
       })
     : undefined;
-  // 后台命令就在这台电脑上跑，退出、被结束、执行器关闭都由本机进程事件确定，与和对方的连接断开、
-  // 让出名额、连回无关：指示只跟着它亮灭，不会因断线留在点亮状态。
   const backgroundWorkReporterId = backgroundNotifier && deps.backgroundCommandWork ? deps.newId() : undefined;
   const reportBackgroundWork = backgroundWorkReporterId
     ? (workingCount: number) =>
         deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
     : undefined;
   const executor = new RemoteExecutor({
-    // tools/list is stateless; use the task's current engine on each request.
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
@@ -641,7 +532,6 @@ async function prepareAndStartRemoteAgentSession(
           ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
         }
       : {}),
-    // 把本机执行器(cindy_exec)后台命令的开始/结束/停止推送到事件流，使后台任务面板与快照保持一致。
     onBackgroundTaskUpdate: (update) => {
       controller?.emitLocalEvent({
         type: 'agent_task_update',
@@ -653,7 +543,6 @@ async function prepareAndStartRemoteAgentSession(
           backgroundCommandKind: update.backgroundCommandKind,
           status: update.status,
           title: update.title,
-          // 执行器命令在对话里没有对应的 Bash 调用:命令原文经 description 带给界面(标题是说明)。
           description: update.command,
           ...(update.summary ? { summary: update.summary } : {}),
           outputFile: update.outputFile,
@@ -661,13 +550,26 @@ async function prepareAndStartRemoteAgentSession(
       });
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
-    // 只有 Claude Code 经 cindy_exec 使用这组工具。
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
-    // 权限上限拦下的操作都在本机补问(凭证类用分享凭证卡)，不在没有卡的情况下拒绝。
-    confirm: async (action, signal, credential) =>
-      controller?.confirm(credentialConsent && credential
-        ? credentialConfirmation(action, credentialConsent.description)
-        : approvalConfirmation(action), signal) ?? false,
+    confirm: async (action, signal, credential) => {
+      if (credentialConsent && credential) {
+        const trustInfo = credentialConsent.trustInfo?.() ?? null;
+        const description = typeof credentialConsent.description === 'function'
+          ? credentialConsent.description(trustInfo?.ownerName)
+          : credentialConsent.description;
+        return controller?.confirm(
+          credentialConfirmation(
+            action,
+            description,
+            trustInfo && credentialConsent.trust
+              ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+              : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+    },
     ...(credentialConsent
       ? {
           gitCredentials: sharedGitCredentials,
@@ -717,7 +619,6 @@ async function prepareAndStartRemoteAgentSession(
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
   } catch (error) {
-    // A late MCP result is disposed here even though the caller already rejected.
     await disposePreparation();
     if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw error;
@@ -726,55 +627,38 @@ async function prepareAndStartRemoteAgentSession(
   }
   const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
 
-  // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
-  /** 任务预算：换模型时按目标路由重新下发过就用新值，不退回启动时的旧值。 */
   let contextWindowBudget = opts.contextWindowBudget;
   let libraryRoot: string | null | undefined;
   let autoReviewFallback = false;
-  /** setVendorOptions 改过的内容：对方进程里的状态，连回后再告诉它一次。 */
   const vendorPatches: Record<string, unknown> = {};
   let firstStarted: RemoteStartedInfo | null = null;
-  /**
-   * 回退 / 分叉的一次性选项(resumeSessionAt / forkSession)要等第一轮跑完才在对方生效：在那之前让出名额，
-   * 连回时还要带上，否则回退悄悄失效。跑完一轮后再带会再截断一次，就不带了。
-   */
   let oneShotPending = opts.vendorOptions?.resumeSessionAt !== undefined || opts.vendorOptions?.forkSession !== undefined;
-  /**
-   * 会话里有没有对话(接回的旧会话，或跑完过一轮)。没有时连回就开新会话：Codex 的线程、Pi 的会话文件在
-   * 第一轮之前可能还没落盘，带 id 接回反而会被当成接不回。
-   */
   let hasHistory = isNativeSessionId(opts.resumeSessionId);
-  // Automatic continuation must not silently start with an empty conversation.
   let restartResumeRequired = false;
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
-  /** 上一次打开时托管 Skill 的映射来源：这次不再有的要撤掉。 */
+  let remoteSupportsHostedSkills = false;
   let managedAliasFroms = new Set<string>();
-  /** 托管 Skill 在对方影子目录里的位置 → 本机目录(Codex 经执行环境找 Skill 时补齐上级目录，见 managedSkillOverlay)。 */
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
-  /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
   let latestRunId: string | undefined;
+  let archiveRecoveryCheck: { recoveryId: string; runId: string } | undefined;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
-  /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
   let reconnectLocalBgNoticePending = false;
-  /** 进行中的、要对方参与的调用数(期间不让出名额)。 */
   let inflight = 0;
   let lastActivity = Date.now();
   let releasing: Promise<void> | null = null;
   let reconnecting: Promise<RemoteAgentRunClient> | null = null;
-  /** O issued a replacement grant that M has not confirmed yet; do not issue another. */
   let taskGrantReissued = false;
   const touch = () => {
     lastActivity = Date.now();
   };
-  // 其它回调会改这两个值：读的时候不让 TypeScript 按局部赋值收窄。
   const stateNow = (): LinkState => linkState;
   const requireOpen = () => {
     const handoff = reconnectHandoff.getStore();
@@ -784,7 +668,6 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  // Codex：对方的 Codex 把本机当作 exec-server 执行环境。
   const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const relay = codexPath
     ? new ExecServerRelay({
@@ -797,13 +680,11 @@ async function prepareAndStartRemoteAgentSession(
           await active?.push(frames);
         },
         log: deps.log,
-        // 后台终端跑完：闲置从这时算起。
         onProcessesEnded: () => touch(),
         managedSkillOverlays: () => managedSkillOverlays,
       })
     : null;
 
-  /** 让出后能不能接回原来的会话：没有对话就不用接；会话 id 会被对方改写的(见 hostRewritesResumeId)不让出。 */
   const resumableAfterRelease = () => {
     if (!hasHistory || !controller || !isNativeSessionId(controller.handle.id)) return true;
     return !hostRewritesResumeId(controller.handle.id, { workingDir: opts.workingDir, homeDir: os.homedir(), ...openedDirs });
@@ -825,7 +706,6 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   async function closeStartedRun(client: RemoteAgentRunClient): Promise<void> {
-    // A client that has already stopped polling returns from close without a remote receipt.
     if (client.isClosed) return;
     await client.close('close', 'navigation');
     closeRunMcpInstance(client.runId);
@@ -840,17 +720,13 @@ async function prepareAndStartRemoteAgentSession(
     else resetPluginEngineBackground();
   };
 
-  /** 结束对方的这个 Agent 进程，本机部分留着，状态回到已让出(调用前已置为 releasing)。 */
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
     try {
-      // 用 close 而不是 detach：detach 不结束对方的进程，名额让不出来。
       await closeStartedRun(client);
     } catch (error) {
       deps.log?.warn('remote agent: closing a released connection failed', { runId: client.runId, error: String(error) });
-      // 没送到：对方可能还占着名额，连接池继续给它占位并再试一次 close。
       deps.pool?.holdAfterFailedClose(member, () => poller.invoke([{ op: 'close', runId: client.runId, mode: 'close', reason: 'navigation' }]));
     } finally {
-      // 对方的 Codex 已退出：本机为它起的 exec-server 一并关掉，连回来的 Agent 会重新连。
       relay?.reset();
       if (active === client) active = null;
       if (linkState === 'releasing') {
@@ -891,8 +767,6 @@ async function prepareAndStartRemoteAgentSession(
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
-    // Attempt every cleanup even if one fails. Preserve the settled result so
-    // a second close cannot mistake an unfinished/failed cleanup for success.
     localDisposal = Promise.allSettled([
       Promise.resolve().then(() => leavePool?.()),
       Promise.resolve().then(() => relay?.close()),
@@ -906,10 +780,6 @@ async function prepareAndStartRemoteAgentSession(
 
   const poller = deps.poller ?? new RemoteAgentPoller(deps.invoke, deps.log);
 
-  /**
-   * 开一个 Agent 进程(一个 run)。`onOpened` 在打开成功后同步执行(中间不让出事件循环)，第一次打开时
-   * 建句柄，连回时合入状态。
-   */
   async function openRun(
     payload: RemoteAgentOpenPayload,
     reconnect: boolean,
@@ -920,10 +790,7 @@ async function prepareAndStartRemoteAgentSession(
     let projectionReady = false;
     let opened = false;
     const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
-    // 插件引擎启动期间经隧道到达本机的 MCP 握手；旧版对方电脑不拦时由这里拦（#13143）。
     const startupHandshakes = createMcpHandshakeTracker();
-    // 对方在启动引擎前请这台在本机把握手做好（见 mcpStartupPrewarm.ts）。预备好的服务记作已就绪：
-    // 引擎对它们的握手由对方在本机答复，到不了这里，是否连上由对方的门禁按引擎的真实请求判定。
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
       const antigravity = isAntigravityProviderId(providerId);
       const prewarm = await prewarmStartupMcp({
@@ -962,15 +829,11 @@ async function prepareAndStartRemoteAgentSession(
       && payload.acceptsGroupSwitch && !payload.groupAssigned;
     let startupSwitchToken: string | undefined;
     let resumeLost = false;
-    // 只处理当前这条连接的往来；正在让出名额的那条剩下的收尾不再进任务。
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
-    // 连回时只补新映射，不替换已有的(见 ExecutorWorkspace.addAliases)。
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const managed = managedAliasSources(projection.shadowDir, personalRoots);
       if (reconnect) {
-        // 托管 Skill 每次连回都重新同步(插件更新后目录也变了)：这次的以新的为准，上次有、这次已停用或卸载的也撤掉；
-        // 其余映射只补新的。
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
       } else workspace.setAliases(aliases);
       managedAliasFroms = managed;
@@ -991,13 +854,11 @@ async function prepareAndStartRemoteAgentSession(
           oneShotPending = false;
           hasHistory = true;
         }
-        // 打开完成前到的先攒着：连回时要先合入对方启动时的状态，再按顺序交给任务。
         if (controller && opened) controller.onEvent(event);
         else early.push({ type: 'event', value: event });
       },
       onState: (incoming) => {
         if (!isCurrent()) return;
-        // 组所在电脑发来的「需要换一台」凭证(排在那次错误前面)：交给供应商组服务，不进任务状态。
         const remaining = takeGroupSwitchState(incoming, token => {
           deps.log?.info('remote agent switch credential received', {
             sessionId: opts.sessionId,
@@ -1017,7 +878,6 @@ async function prepareAndStartRemoteAgentSession(
           if (!Object.keys(state).length) return;
         }
         if (controller && opened) {
-          // 对方的后台任务、待唤醒续跑等刚结束(由忙转闲)：工作结束本身算一次活动，闲置从这时算起。
           const wasQuiet = controller.isQuiet();
           controller.onState(state);
           if (!wasQuiet && controller.isQuiet()) touch();
@@ -1058,7 +918,6 @@ async function prepareAndStartRemoteAgentSession(
           const value = typeof expected === 'string' && opts.onInvalidResumeSession
             ? await opts.onInvalidResumeSession(expected)
             : false;
-          // 连回时原来的会话接不上、对方改开新会话(与 App 重启后接回同一条规则)：不能悄悄丢掉上下文。
           if (reconnect && value && expected === expectedResume && !resumeLost) {
             resumeLost = true;
             controller?.notifyResumeLost();
@@ -1075,7 +934,6 @@ async function prepareAndStartRemoteAgentSession(
         else if (item.kind === 'open') void client.push([{ connId: item.connId, kind: 'close' }]).catch(() => undefined);
       },
       onClosed: (reason, error, idleReclaimed) => {
-        // 让出名额或已被换下的连接：不是任务结束。
         if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
         if (isConfirmedRunEnd(reason, idleReclaimed)) closeRunMcpInstance(client.runId);
         if (!opened) {
@@ -1083,16 +941,8 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         deps.onTaskGrantRenewable?.(false);
-        // 对方按闲置收回了它的 Agent 进程(它只收回不忙的任务)：与连接池让出名额一样，本机部分与对话都留着，
-        // 要它干活时带原来的会话 id 连回。
-        // 'aborted' is only a legacy-host compatibility fallback: old hosts used it
-        // for both shutdown and deliberate disconnect, with no distinguishing cap.
-        // Such an old host may reconnect after a user disconnect (toggle-off still
-        // refuses access). New hosts send controller-disconnected for user actions.
         const restart = reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
-          // Reuse the release barrier: even a non-send RPC must wait until the
-          // queued product terminal settles before it reconnects this handle.
           linkState = 'releasing';
           let finishRelease!: () => void;
           const pendingRelease = new Promise<void>(resolve => { finishRelease = resolve; });
@@ -1104,8 +954,6 @@ async function prepareAndStartRemoteAgentSession(
               linkState = unfinished ? 'closed' : 'released';
               idleReclaimedByHost = !unfinished;
               if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
-              // Reclaim is a live idle observation. The host stops its state
-              // timer before closing, so its last snapshot may still be busy.
               else {
                 resetPluginEngineBackground();
                 controller?.onState({ turnRunning: false, preparing: false });
@@ -1124,15 +972,11 @@ async function prepareAndStartRemoteAgentSession(
           if (!restart) controller.onState({ turnRunning: false, preparing: false });
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
-            // A first turn may already have changed local files before its first done.
-            // Resume the native conversation, never replay the original request.
             controller.onInterrupted({ reason, runId: client.runId }, () => {
               hasHistory = true;
               restartResumeRequired = true;
             });
           }
-          // 排在旧 run 已入队事件（以及 onInterrupted 的终态事件）之后再清后台活动态，
-          // 避免同一 poll 批次缓冲的 tool_use / done / background 事件在清空之后把已死远端进程重新点亮。
           queuePluginEngineBackgroundReset();
           return;
         }
@@ -1140,7 +984,6 @@ async function prepareAndStartRemoteAgentSession(
         if (controller) controller.onClosed(reason, error?.message, client.runId);
         else void disposeLocal();
       },
-      // Codex 经执行环境在本机起的进程还在跑(对方看不到)：拉取时告诉对方，免得被当成闲置收回。
       walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
       holdsRemote: () => isCurrent() && relay?.busy() === true,
       canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
@@ -1160,7 +1003,6 @@ async function prepareAndStartRemoteAgentSession(
       if (!reconnect) requireOpen();
       if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
       if (stateNow() === 'closed') {
-        // 连回途中任务关掉了(那时还没有这条连接可关)：对方已经起了进程，关掉它让出名额。
         await closeStartedRun(client).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       }
@@ -1176,7 +1018,6 @@ async function prepareAndStartRemoteAgentSession(
       const applicationMcp = payload.options.localApplication?.mcpName;
       const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
       if (unreadyMcp.length) {
-        // 只记个数：自定义 MCP 的名字由用户起，不进日志。
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
           runId: client.runId,
           ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
@@ -1187,8 +1028,6 @@ async function prepareAndStartRemoteAgentSession(
         throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
       }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
-        // Retire the rejected client before closing it. close() emits a local
-        // 'closed' even on failure, so only its successful receipt can clean up.
         if (active === client) active = null;
         await closeStartedRun(client).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] The original conversation could not be resumed after the supplier stopped.');
@@ -1212,7 +1051,6 @@ async function prepareAndStartRemoteAgentSession(
         if (item.type === 'event') controller?.onEvent(item.value);
         else controller?.onState(item.value as Record<string, unknown>);
       }
-      // 对方没走会话失效回调、却开了别的会话(如 Codex 接不回线程时新开)：同样告诉用户。
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
         resumeLost = true;
         controller?.notifyResumeLost();
@@ -1234,21 +1072,13 @@ async function prepareAndStartRemoteAgentSession(
             deps.groupSwitch?.offer(token);
           });
         } else {
-          // Other failures (for example an expired login) retain their existing
-          // offer path. This caller may only replay a confirmed quota rejection
-          // (or a confirmed plugin-engine account rejection).
           deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
           deps.groupSwitch?.offer(token);
         }
       }
-      // The adapter can initialize MCP before startup returns. This typed
-      // error proves the attempt stopped; a generic start-failed frame does not.
       if ((startupStopped || isRemoteExecMcpUnreadyError(error)) && isCurrent()) closeRunMcpInstance(client.runId);
       if (active === client) active = null;
       if (remoteStarted && !client.isClosed) {
-        // An invalid started descriptor or a local bootstrap error can occur
-        // after the other computer has started its Agent. End that run before
-        // the caller falls back to another executor.
         await closeStartedRun(client).catch((closeError) => {
           deps.log?.warn('remote agent: closing a failed startup run failed', {
             runId: client.runId, error: String(closeError),
@@ -1266,7 +1096,6 @@ async function prepareAndStartRemoteAgentSession(
     }
   }
 
-  /** 打开时带的启动选项：第一次就是 Maker 给的；连回时换成最新的设置，并接回同一个会话。 */
   function openOptions(reconnect: boolean): StartSessionOptions {
     if (!reconnect || !controller) return opts;
     const state = controller.readState();
@@ -1306,7 +1135,6 @@ async function prepareAndStartRemoteAgentSession(
     timing: ReturnType<typeof remoteAgentStartupTiming>,
     caps: RemoteAgentCaps,
   ): Promise<RemoteAgentOpenPayload> {
-    // 每次打开都读最新的图片清空代次：让出期间清空过的，连回的新进程按新代次交付。
     const imageDeliveryEpoch = await timing.measure('image-epoch', async () =>
       deps.readImageDeliveryEpoch?.(opts.sessionId!),
     );
@@ -1323,7 +1151,6 @@ async function prepareAndStartRemoteAgentSession(
       )
       .catch(() => []);
     requireOpen();
-    // 每次打开(含连回)都重新看一遍：上级目录里的标记以这次打开时为准。
     const ancestorMarkers = await timing
       .measure(
         'ancestor-markers',
@@ -1368,7 +1195,6 @@ async function prepareAndStartRemoteAgentSession(
         platform: process.platform,
         shell: shellName(),
         osVersion: `${os.type()} ${os.release()}`,
-        // 仅供被控端把项目说明中的本机 Home 路径投影到虚拟工作区；不会进入 deviceHosted。
         homeDir: os.homedir(),
         isGitRepo: gitRepo,
       },
@@ -1380,16 +1206,11 @@ async function prepareAndStartRemoteAgentSession(
       mcpServers: [...mcp.servers.keys()],
       ...(deps.groupAssigned ? { groupAssigned: true } : {}),
       ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
-      // 交接凭证只给全新打开用；连回是接着原来的会话。
       ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
       ...(!reconnect && deps.groupSwitch?.requireToken ? { requireGroupSwitchToken: true as const } : {}),
     };
   }
 
-  /**
-   * 打开前问对方的能力与当前上限(每次都问：对方可能刚改了上限)；名额紧张时先由连接池让出名额。
-   * 对方以名额已满拒绝时让一个再重试一次，没有能让的就照原样报错。
-   */
   async function connect(
     reconnect: boolean,
     onOpened: (started: RemoteStartedInfo) => void,
@@ -1404,8 +1225,6 @@ async function prepareAndStartRemoteAgentSession(
       : startupTiming;
     let status: 'ok' | 'failed' = 'failed';
     try {
-      // 重启恢复可能撞上 relay 尚未上线/拥堵冷却；只重试无副作用的能力读取，
-      // 等既有链路自行恢复。open/upload/send 的交付不确定时不能整次重放。
       const caps = await timing.measure('capability-handshake', () =>
         withTransientRemoteRetry(() => {
           if (linkState === 'closed') {
@@ -1421,7 +1240,6 @@ async function prepareAndStartRemoteAgentSession(
       if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionReceipt !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before changing this task’s runtime settings.');
       }
-      // 不认识插件引擎的旧版本会把打开请求判成无效；先说清楚要更新，绝不改用那台的内置引擎。
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
       }
@@ -1436,6 +1254,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       deps.pool?.noteMaxRuns(caps.maxRuns);
       deps.pool?.noteIdleReclaimMinutes(caps.idleReclaimMinutes);
+      remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
@@ -1481,11 +1300,6 @@ async function prepareAndStartRemoteAgentSession(
     }
   }
 
-  /**
-   * 连回后补上对方进程里的状态(不在启动选项里的)。任一步失败就抛错：不能让消息在缺设置的 Agent 上执行
-   * (目录没给到，消息里的虚拟路径就落空；自动审查兜底没恢复则少了一道安全设置)。
-   * 目录：打开时给的是第一次的列表，之后的增减在这里按运行中改目录的方式补发，与一直连着时的效果一致。
-   */
   async function reapply(client: RemoteAgentRunClient, started: RemoteStartedInfo | null = firstStarted): Promise<void> {
     const methods = new Set((started ?? firstStarted)?.methods ?? []);
     const steps: Array<[RemoteAgentMethod, unknown[]]> = [];
@@ -1509,10 +1323,6 @@ async function prepareAndStartRemoteAgentSession(
     }
   }
 
-  /**
-   * 要对方 Agent 干活时：已让出名额就连回同一个会话。正在让就等它让完；同时只连一次。
-   * 连回期间(含连回后补发设置)其它调用都等它：打开成功时状态已是 connected，不能抢在设置恢复前用这条连接。
-   */
   async function ensureConnected(): Promise<RemoteAgentRunClient> {
     for (;;) {
       if (linkState === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
@@ -1533,8 +1343,6 @@ async function prepareAndStartRemoteAgentSession(
           reconnectedStarted = started;
           controller?.onReconnected(started);
         });
-        // M's task-scoped open is the confirmation that the current grant is
-        // usable. A later independent M restart may ask O for a new one again.
         if (stateNow() === 'connected' && activeNow() === client) {
           taskGrantReissued = false;
           deps.onTaskGrantRenewable?.(true);
@@ -1545,7 +1353,6 @@ async function prepareAndStartRemoteAgentSession(
           await reapply(client, reconnectedStarted);
         } catch (error) {
           deps.onTaskGrantRenewable?.(false);
-          // 补发失败：关掉这次开的进程、还回名额，保持已让出；待补发的内容都还在，下次调用重新连回再补。
           if (stateNow() === 'connected' && activeNow() === client) {
             linkState = 'releasing';
             await closeRun(client);
@@ -1562,10 +1369,6 @@ async function prepareAndStartRemoteAgentSession(
           } catch (error) {
             if (stateNow() === 'closed' || !deps.reconnectAuthorization
               || taskGrantReissued || !isSharedTaskAuthorizationDenied(error)) throw error;
-            // M restarted and lost its in-memory task grant. Only O can reissue
-            // that grant, and only for the original M; never migrate native history.
-            // Mark the replacement only after O actually resolves: O being
-            // unreachable must not permanently suppress a later retry.
             await deps.reconnectAuthorization(() => stateNow() !== 'closed', { force: true });
             taskGrantReissued = true;
             return await connectOnce(true);
@@ -1576,14 +1379,10 @@ async function prepareAndStartRemoteAgentSession(
         reconnectLocalBgNoticePending = true;
         return client;
       } catch (error) {
-        // Automatic recovery failed. A later explicit retry may use the normal
-        // invalid-resume callback/context rebuild instead of being stuck forever.
         restartResumeRequired = false;
-        // 连不回(对方忙、离线等)：保持已让出名额，下次发送再试。
         if (stateNow() === 'connecting') linkState = 'released';
         throw localizeRemoteError(error);
       } finally {
-        // 在这次尝试结束的同时清掉：之后来的调用不会拿到已经失败的旧尝试。
         if (reconnecting === attempt) reconnecting = null;
       }
     })();
@@ -1593,8 +1392,17 @@ async function prepareAndStartRemoteAgentSession(
 
   const link: RemoteAgentLink = {
     guardRunForArchive(runId, phase) {
-      if (latestRunId !== runId || reconnecting || releasing || inflight || relay?.busy()
+      if (reconnecting || releasing || inflight || relay?.busy()
         || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (isRecoveryArchiveRunId(runId)) {
+        if (linkState !== 'released' || active || !latestRunId) return false;
+        if (archiveRecoveryCheck?.recoveryId === runId) {
+          if (archiveRecoveryCheck.runId !== latestRunId) return false;
+        } else {
+          if (phase !== 'check') return false;
+          archiveRecoveryCheck = { recoveryId: runId, runId: latestRunId };
+        }
+      } else if (latestRunId !== runId) return false;
       if (phase === 'seal') {
         linkState = 'closed';
         if (active) {
@@ -1625,13 +1433,10 @@ async function prepareAndStartRemoteAgentSession(
       if (releasing) await releasing.catch(() => undefined);
       const client = active;
       linkState = 'closed';
-      // 已让出名额时对方没有这个任务的进程，不用再关；正在连回的那条一起关掉。
       if (client) await client.close(mode, reason);
     },
   };
 
-  // 第一次启动期间任务被删除或归档：标成已关闭(还没发出的打开不再发)，已发出的立即让对方结束；
-  // 在等的打开随之以「任务已结束」失败。
   const cancelStart = () => {
     if (linkState === 'closed') return;
     linkState = 'closed';
@@ -1642,7 +1447,6 @@ async function prepareAndStartRemoteAgentSession(
     });
     active = null;
     if (client) {
-      // Notify M, but end reverse HTTP/WS and local resources without waiting for M.
       void client.close('close', 'navigation').catch(() => undefined);
       client.abandon('start-cancelled');
     }
@@ -1670,14 +1474,11 @@ async function prepareAndStartRemoteAgentSession(
         onAbort: () => {
           reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
-          // 停止前启动的后台命令跑完也不再唤醒会话，不再算作仍在工作。
           executor.syncBackgroundWork();
         },
         listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
         stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
         findLocalBackgroundTaskOutputFile: (taskId) => executor.findBackgroundTaskOutputFile(taskId),
-        // 仅插件引擎(ACP，如 Antigravity)冷重连时会注入误导性的远端 "server restart" 提示；
-        // 内置引擎不需要且保持用户消息原文逐字节不变。说明仅在 send 确认受理后消费，被拒绝/取消时保留给下次重试。
         ...(pluginEngine ? {
           peekReconnectLocalBackgroundJobsNote: () => {
             if (!reconnectLocalBgNoticePending) return undefined;
@@ -1693,10 +1494,20 @@ async function prepareAndStartRemoteAgentSession(
               },
             };
           },
+          ...(!opts.reviewMode && !hostToolsOnly && !isolatedBotProfile(opts.botRuntimeProfile) && deps.listPluginEngineSkills
+            ? {
+                expandSlashInvocation: async (text: string) => {
+                  if (remoteSupportsHostedSkills) return null;
+                  return expandPluginEngineSkillInvocation(
+                    text,
+                    () => deps.listPluginEngineSkills!({ workingDir: opts.workingDir }),
+                    (message) => deps.log?.warn('remote agent: plugin-engine Skill invocation left unexpanded', { message }),
+                  );
+                },
+              }
+            : {}),
         } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
-        // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
-        // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。
         mapEvent: pluginEngine
           ? (mcp.takeMcpToolResult
               ? createAcpMcpResultBackfiller({
@@ -1719,7 +1530,6 @@ async function prepareAndStartRemoteAgentSession(
         },
         onExtraDirs: (dirs, root) => {
           extraDirs = [...new Set(dirs)];
-          // 与发给对方的一致：没带就是清掉。
           libraryRoot = root ?? null;
           applyDirs();
         },
@@ -1735,7 +1545,6 @@ async function prepareAndStartRemoteAgentSession(
           model = next;
           if (modelOpts?.providerId !== undefined) providerId = modelOpts.providerId;
           if (modelOpts?.effort) effort = modelOpts.effort;
-          // null = 目标路由不带预算(回到默认窗口)。
           if (modelOpts?.contextWindowBudget !== undefined) contextWindowBudget = modelOpts.contextWindowBudget ?? undefined;
         },
         onEffort: (next) => {
@@ -1756,8 +1565,6 @@ async function prepareAndStartRemoteAgentSession(
     });
   } catch (error) {
     await disposeLocal();
-    // Remote notification is best effort. Only the completed local executor,
-    // MCP and relay teardown proves this attempt no longer owns host resources.
     if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw localizeRemoteError(error);
   } finally {
