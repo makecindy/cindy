@@ -293,6 +293,61 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toBeNull();
   });
 
+  it('routes separate-provider usage across multi-account suffix groups instead of taking the first account', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const now = Date.now();
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'headroom' } },
+      placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 20, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 85, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'order' } },
+      placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 74, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-out' });
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 99, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(A));
+  });
+
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
     h.harnesses[0]!.reportsUsage = true;
     h.status.set(A, { state: 'signed-out' });
