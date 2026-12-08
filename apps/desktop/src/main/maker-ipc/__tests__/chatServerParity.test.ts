@@ -766,8 +766,34 @@ describe('server group feature parity', () => {
     let firstContinueStarted: (() => void) | null = null;
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/snapshot` && method === 'GET') {
+        const snap = base(route, method, body) as { body: Record<string, unknown> };
+        return {
+          body: {
+            ...snap.body,
+            members: [
+              { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+              { id: '30000000-0000-4000-8000-000000000009', kind: 'bot', name: 'Bot', ownerActorId: selfId, state: 'joined', role: 'member' },
+            ],
+            messages: [storedMessage],
+          },
+        };
+      }
       if (route === `/conversations/${roomId}/executions` && method === 'GET') {
-        return { body: [{ id: '90000000-0000-4000-8000-000000000099', source_message_id: msgId, status: executionStatus, plan_id: null }] };
+        return {
+          body: [{
+            id: '90000000-0000-4000-8000-000000000099',
+            bot_id: '30000000-0000-4000-8000-000000000009',
+            requester_id: selfId,
+            source_message_id: msgId,
+            status: executionStatus,
+            plan_id: null,
+          }],
+        };
+      }
+      if (route === `/conversations/${roomId}/executions/90000000-0000-4000-8000-000000000099/control` && method === 'POST') {
+        executionStatus = 'stopping';
+        return { body: { ok: true } };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
         return { body: storedMessage };
@@ -878,6 +904,20 @@ describe('server group feature parity', () => {
     releaseHeldPatch!();
     const delayedVetoFirst = await delayedVetoFirstPromise;
     expect(delayedVetoFirst).toEqual({ ok: true, revision: 10, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(5);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    holdNextPatch = true;
+    const delayedStoppedByUserPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v12 stopped while patching', expectedRevision: 11, clientId: 'edit-stopped-by-user-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const stopResult = await service.stopRound(roomId);
+    expect(stopResult).toEqual({ ok: true });
+    releaseHeldPatch!();
+    const delayedStoppedByUser = await delayedStoppedByUserPromise;
+    expect(delayedStoppedByUser).toEqual({ ok: true, revision: 12, rerun: 'skipped' });
     expect(continueOps).toHaveLength(5);
   });
 
