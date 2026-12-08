@@ -45,7 +45,7 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
-import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
@@ -102,7 +102,11 @@ import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { isCloudDeviceId, isSharedTaskPeer } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
+  isCloudDeviceId,
+  isSharedTaskPeer,
+} from '@cindy/device-link';
 import {
   controlledComputerSupportsRemoteAgent,
   selectControlledTaskAgentDevices,
@@ -212,6 +216,7 @@ import {
   saveDraft as saveComposerDraft,
   setDraftPermissionOverride,
   subscribeDraftContent,
+  syncRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
@@ -772,10 +777,16 @@ interface DraftTargetRequest {
 
 export function NewMakerDraftRoute() {
   const { state } = useLocation();
+  const savedDraft = useNewMakerDraft();
   const id = state?.remoteCreationRecoveryId;
-  const key = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)
-    ? `remote-create-draft-${id}` : NEW_MAKER_DRAFT_KEY;
-  return <NewMakerDraftForm key={key} composerKey={key} />;
+  const recoveryKey = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)
+    ? `remote-create-draft-${id}` : null;
+  const routeKey = recoveryKey ?? NEW_MAKER_DRAFT_KEY;
+  const composerKey = recoveryKey
+    ?? (savedDraft.deviceLinkDeviceId
+      ? remoteNewMakerDraftKey(savedDraft.deviceLinkDeviceId)
+      : NEW_MAKER_DRAFT_KEY);
+  return <NewMakerDraftForm key={routeKey} composerKey={composerKey} />;
 }
 
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
@@ -1032,11 +1043,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ...composerDraft,
       text: stripLocalMentionChips(composerDraft.text, deviceChanged),
     });
-  }, []);
+  }, [NEW_MAKER_DRAFT_KEY]);
   const effectiveWorkingDir = draft.workingDir;
   const effectiveRemoteHostId = draft.remoteHostId;
   const isRemoteProjectDraft = effectiveWorkingDir != null && effectiveRemoteHostId != null;
   const effectiveDeviceLinkDeviceId = draft.deviceLinkDeviceId ?? undefined;
+  useEffect(() => {
+    if (!effectiveDeviceLinkDeviceId || NEW_MAKER_DRAFT_KEY.startsWith('remote-create-draft-')) return;
+    void syncRemoteComposerDraft(effectiveDeviceLinkDeviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
+  }, [effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY]);
   const composerBotMentions = useTaskBotMentions(
     effectiveDeviceLinkDeviceId ?? null,
     effectiveRemoteHostId,

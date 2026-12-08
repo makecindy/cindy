@@ -57,24 +57,34 @@ function readLegacyInlineFields(file: AttachedFile | SerializedAttachedFile): Le
 
 export function serializeAttachedFiles(
   files?: readonly AttachedFile[],
+  targetRemoteDeviceId?: string | null,
 ): SerializedAttachedFile[] | undefined {
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
+    const materializedOnTarget =
+      Boolean(targetRemoteDeviceId) &&
+      file.remoteTargetDeviceId === targetRemoteDeviceId &&
+      Boolean(file.remoteMediaUrl || file.remoteStagedPath);
+    const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
+    const effectivePath = materializedOnTarget
+      ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
+      : file.path;
     return {
       id: file.id,
       name: file.name,
-      path: file.path,
+      path: effectivePath,
       ext: file.ext,
       size: file.size,
       category: file.category,
       mimeType: file.mimeType,
       originalName: file.originalName ?? file.name,
-      ...(file.url ? { url: file.url } : {}),
+      ...(effectiveUrl ? { url: effectiveUrl } : {}),
+      ...(materializedOnTarget ? { remoteMaterializedOnTarget: true } : {}),
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }
         : {}),
-      ...(legacy.base64 ? { base64: legacy.base64 } : {}),
+      ...(legacy.base64 && !materializedOnTarget ? { base64: legacy.base64 } : {}),
       ...(legacy.textContent !== undefined ? { textContent: legacy.textContent } : {}),
       ...(legacy.truncated !== undefined ? { truncated: legacy.truncated } : {}),
     };
@@ -108,8 +118,9 @@ function buildImageAttachment(file: AttachedFile): RenderImageAttachment | null 
 
 export function buildUserMessageAttachmentPayload(
   files?: readonly AttachedFile[],
+  targetRemoteDeviceId?: string | null,
 ): UserMessageAttachmentPayload {
-  const serializedFiles = serializeAttachedFiles(files)?.map((file) => (
+  const serializedFiles = serializeAttachedFiles(files, targetRemoteDeviceId)?.map((file) => (
     getAgentInputAttachmentBlockType(file.category, file.ext) === 'image'
       ? { ...file, pathOrigin: 'desktop-host' as const }
       : file
@@ -120,8 +131,38 @@ export function buildUserMessageAttachmentPayload(
   const fileAttachments = files
     ?.filter((file) => file.category !== 'image')
     .map((file) => ({ name: file.name, path: file.path }));
-  const persistImageRefs = imageAttachments?.filter((image): image is ImageRef => 'url' in image) ?? [];
-  const persistFileRefs = fileAttachments ?? [];
+  const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
+    if (file.category !== 'image') return [];
+    const materializedOnTarget =
+      Boolean(targetRemoteDeviceId) &&
+      file.remoteTargetDeviceId === targetRemoteDeviceId &&
+      Boolean(file.remoteMediaUrl || file.remoteStagedPath);
+    const url = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
+    if (!url) return [];
+    return [{
+      url,
+      mimeType: file.mimeType,
+      originalName: file.originalName ?? file.name,
+      ...(file.annotated && file.annotationSourceUrl && file.annotationStrokes?.length
+        ? {
+            annotationSourceUrl: file.annotationSourceUrl,
+            annotationStrokes: file.annotationStrokes,
+          }
+        : {}),
+    }];
+  });
+  const persistFileRefs = (files ?? [])
+    .filter((file) => file.category !== 'image')
+    .map((file) => {
+      const materializedOnTarget =
+        Boolean(targetRemoteDeviceId) &&
+        file.remoteTargetDeviceId === targetRemoteDeviceId &&
+        Boolean(file.remoteMediaUrl || file.remoteStagedPath);
+      return {
+        name: file.name,
+        path: materializedOnTarget ? (file.remoteStagedPath ?? file.path) : file.path,
+      };
+    });
 
   return {
     ...(serializedFiles && serializedFiles.length > 0 ? { serializedFiles } : {}),

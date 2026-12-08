@@ -26,6 +26,12 @@ import {
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from './composerListDocument';
+import {
+  createComposerDraftSyncBridge,
+  isHostComposerDraftBridgeAvailable,
+} from './composerDraftSyncBridge';
+import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import type { ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
 
@@ -199,14 +205,141 @@ const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
+let remoteSessionDeviceResolver: ((sessionId: string) => string | null) | undefined;
+
+function mergeIncomingAttachments(
+  existing: readonly AttachedFile[],
+  incoming: readonly AttachedFile[],
+  targetDeviceId?: string,
+): AttachedFile[] {
+  const incomingIds = new Set(incoming.map((item) => item.id));
+  const localOnly = existing.filter((item) => {
+    if (incomingIds.has(item.id)) return false;
+    if (targetDeviceId && item.remoteTargetDeviceId === targetDeviceId) return false;
+    if (!targetDeviceId && item.url?.startsWith('cindy-media://blobs/')) return false;
+    if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) return false;
+    return true;
+  });
+  return [...incoming, ...localOnly];
+}
+
+const syncBridge = createComposerDraftSyncBridge({
+  getActiveOwnerId: () => activeDataOwnerId,
+  getOwnerPrefix: ownerPrefix,
+  getDraftSnapshot: (localKey) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    return {
+      text: existing?.text ?? null,
+      attachments: existing?.attachments ?? [],
+      hasPendingLocalTextTimer: persistTimers.has(key),
+    };
+  },
+  flushEditor: (localKey) => {
+    flushDraft(localKey);
+  },
+  applySyncedState: (localKey, update) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (update.op === 'clear') {
+      cancelPersistDraft(key);
+      const next: ComposerDraft = {
+        ...(existing ?? { text: null, attachments: [] }),
+        text: null,
+        attachments: [],
+      };
+      if (draftHasContent(next)) {
+        drafts.set(key, next);
+      } else {
+        drafts.delete(key);
+      }
+      notifyDraftListeners(key);
+      recomputeDraftPresence(localKey, key);
+      syncDraftUrlsToMain();
+      return;
+    }
+    const nextAttachments =
+      update.attachments !== undefined
+        ? update.preserveLocalOnlyAttachments
+          ? mergeIncomingAttachments(
+              existing?.attachments ?? [],
+              update.attachments,
+              update.targetDeviceId,
+            )
+          : update.attachments
+        : (existing?.attachments ?? []);
+    const nextText = update.text !== undefined ? update.text : (existing?.text ?? null);
+    if (update.text !== undefined) cancelPersistDraft(key);
+    const nextDraft: ComposerDraft = {
+      ...(existing ?? { text: null, attachments: [] }),
+      text: nextText,
+      attachments: nextAttachments,
+    };
+    if (draftHasContent(nextDraft)) {
+      drafts.set(key, nextDraft);
+    } else {
+      drafts.delete(key);
+    }
+    notifyDraftListeners(key);
+    recomputeDraftPresence(localKey, key);
+    syncDraftUrlsToMain();
+  },
+  tagAttachmentMaterialized: (localKey, attachmentId, info) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (!existing) return;
+    let changed = false;
+    const nextAttachments = existing.attachments.map((file) => {
+      if (file.id !== attachmentId) return file;
+      changed = true;
+      return {
+        ...file,
+        remoteTargetDeviceId: info.deviceId,
+        ...(info.mediaUrl ? { remoteMediaUrl: info.mediaUrl } : {}),
+        ...(info.stagedPath ? { remoteStagedPath: info.stagedPath } : {}),
+      };
+    });
+    if (!changed) return;
+    drafts.set(key, { ...existing, attachments: nextAttachments });
+  },
+  resolveRemoteSessionDeviceId: (sessionId) => remoteSessionDeviceResolver?.(sessionId) ?? null,
+});
+
+export function setComposerDraftRemoteSessionResolver(
+  resolver: ((sessionId: string) => string | null) | undefined,
+): void {
+  remoteSessionDeviceResolver = resolver;
+}
+
+export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
+  return syncBridge.syncRemoteDraft(deviceId, sessionKey);
+}
+
+export function setComposerDraftImeComposing(active: boolean): void {
+  syncBridge.setImeComposing(active);
+}
+
+export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
+  return syncBridge.onRemoteNewSessionDraftCleared(listener);
+}
+
+export function markRemoteDraftDeviceReconnected(deviceId: string): void {
+  syncBridge.markRemoteDeviceReconnected(deviceId);
+}
 
 function isPersistableDraftKey(sessionId: string, key: string): boolean {
-  return !key.startsWith(SIGNED_OUT_OWNER_PREFIX) && isPersistableComposerDraftSessionId(sessionId);
+  if (key.startsWith(SIGNED_OUT_OWNER_PREFIX)) return false;
+  if (parseRemoteNewMakerDraftKey(sessionId)) return true;
+  return isPersistableComposerDraftSessionId(sessionId);
 }
 
 function hydratePersistedDrafts(): void {
   if (!activeDataOwnerId) return;
   const prefix = ownerPrefix();
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.hydrateOwner(activeDataOwnerId, prefix);
+    return;
+  }
   if (hydratedOwnerPrefixes.has(prefix)) return;
   hydratedOwnerPrefixes.add(prefix);
   registerCrossWindowSync();
@@ -264,8 +397,12 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   recomputeDraftPresence(change.sessionId, key);
 }
 
-function persistDraftText(key: string): void {
-  const text = drafts.get(key)?.text;
+function persistDraftText(sessionId: string, key: string): void {
+  const text = drafts.get(key)?.text ?? null;
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.pushText(sessionId, text);
+    return;
+  }
   if (text && tiptapDocHasContent(text)) {
     const serialized = JSON.stringify(text);
     if (persistedTextSnapshots.get(key) === serialized) return;
@@ -285,12 +422,15 @@ function cancelPersistDraft(key: string): void {
 
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+  }
   cancelPersistDraft(key);
   persistTimers.set(
     key,
     setTimeout(() => {
       persistTimers.delete(key);
-      persistDraftText(key);
+      persistDraftText(sessionId, key);
     }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
   );
   if (!flushOnPageHideRegistered) {
@@ -302,9 +442,17 @@ function schedulePersistDraft(sessionId: string, key: string): void {
   }
 }
 
-function dropPersistedDraft(sessionId: string, key: string): void {
+function dropPersistedDraft(
+  sessionId: string,
+  key: string,
+  reason: ComposerDraftClearReason = 'manual',
+): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   cancelPersistDraft(key);
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.pushClear(sessionId, reason);
+    return;
+  }
   removePersistedComposerDraft(key);
   persistedTextSnapshots.delete(key);
 }
@@ -317,9 +465,11 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
+  const prefix = ownerPrefix();
   for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);
-    persistDraftText(key);
+    const sessionId = key.startsWith(prefix) ? key.slice(prefix.length) : key;
+    persistDraftText(sessionId, key);
   }
 }
 
@@ -533,32 +683,41 @@ function saveDraftAtKey(
   schedulePersistDraft(sessionId, key);
 }
 
-export function clearDraft(sessionId: string): void {
+export function clearDraft(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   drafts.delete(key);
   remoteOptimisticRecoveries.delete(key);
-  dropPersistedDraft(sessionId, key);
+  dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }
 
-export function discardDraft(sessionId: string): void {
+export function discardDraft(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   const draft = drafts.get(key);
   if (draft) cleanupStagedChatAttachmentFiles(draft.attachments);
   draftDiscardGenerations.set(key, (draftDiscardGenerations.get(key) ?? 0) + 1);
-  clearDraftAndNotify(sessionId);
+  clearDraftAndNotify(sessionId, opts);
 }
 
 export function discardDraftTree(sessionId: string): void {
   const root = draftKey(sessionId);
   const keys = new Set([root, ...drafts.keys(), ...draftDiscardGenerations.keys(), ...listeners.keys()]);
   for (const key of keys) {
-    if (key === root || key.startsWith(`${root}:`)) discardDraft(key.slice(ownerPrefix().length));
+    if (key === root || key.startsWith(`${root}:`)) discardDraft(key.slice(ownerPrefix().length), { reason: 'deleted' });
   }
 }
 
-export function clearDraftAndNotify(sessionId: string): void {
+export function clearDraftAndNotify(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   const set = listeners.get(key);
   if (set && set.size > 0) {
@@ -573,7 +732,7 @@ export function clearDraftAndNotify(sessionId: string): void {
   }
   drafts.delete(key);
   remoteOptimisticRecoveries.delete(key);
-  dropPersistedDraft(sessionId, key);
+  dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }
@@ -875,6 +1034,16 @@ export function appendBrowserCommentToDraft(
     },
     { preserveRemoteOptimisticRecovery: true },
   );
+}
+
+export function resetComposerDraftSyncForTest(): void {
+  syncBridge.resetForTest();
+  hydratedOwnerPrefixes.clear();
+  persistedTextSnapshots.clear();
+  for (const timer of persistTimers.values()) clearTimeout(timer);
+  persistTimers.clear();
+  drafts.clear();
+  presenceCache.clear();
 }
 
 export function plainTextToTiptapDoc(text: string): JSONContent {

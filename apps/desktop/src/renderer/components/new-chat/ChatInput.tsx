@@ -139,6 +139,7 @@ import {
   saveComposerTextAfterAsyncTransition,
   clearDraft as clearComposerDraft,
   restoreRemoteOptimisticDraft,
+  setComposerDraftImeComposing,
   subscribeDraft as subscribeComposerDraft,
   registerDraftFlush,
   tiptapDocHasContent,
@@ -1932,7 +1933,12 @@ export function ChatInput({
           setMentionDragCaret(editorRef.current, null);
           return false;
         },
+        compositionstart: () => {
+          setComposerDraftImeComposing(true);
+          return false;
+        },
         compositionend: (view) => {
+          setComposerDraftImeComposing(false);
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2517,6 +2523,9 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+  useEffect(() => () => {
+    setComposerDraftImeComposing(false);
+  }, []);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;

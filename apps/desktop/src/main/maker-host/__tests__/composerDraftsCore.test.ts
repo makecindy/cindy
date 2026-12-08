@@ -1,0 +1,268 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COMPOSER_DRAFT_MAX_ENTRIES,
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_TTL_MS,
+  buildAttachmentOssRef,
+  type ComposerDraftChangedEvent,
+} from '@cindy/device-link';
+import { createComposerDraftStore } from '../composerDraftsCore.js';
+
+const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+const BLOB_B = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
+
+describe('composerDraftsCore', () => {
+  let tmpDir: string;
+  let owner: string;
+  let clock: number;
+  let events: ComposerDraftChangedEvent[];
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-drafts-core-'));
+    owner = 'owner-a';
+    clock = 1_700_000_000_000;
+    events = [];
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeStore(overrides?: Partial<Parameters<typeof createComposerDraftStore>[0]>) {
+    return createComposerDraftStore({
+      resolveOwnerScope: () => owner,
+      resolveFilePath: () => path.join(tmpDir, owner, 'composer-drafts.json'),
+      now: () => clock,
+      onChanged: (event) => events.push(event),
+      ...overrides,
+    });
+  }
+
+  it('persists text and attachments independently across restarts without overwriting concurrent ops', async () => {
+    const store = makeStore();
+    const textRes = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'hello from desktop',
+        richDoc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello from desktop' }] }] },
+      },
+      { caller: 'local', sourceDeviceId: 'mac-1' },
+    );
+    expect(textRes.applied).toBe(true);
+    expect(textRes.revision).toBe(1);
+
+    clock += 500;
+    const attRes = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: {
+          id: 'att-1',
+          name: 'photo.png',
+          mimeType: 'image/png',
+          size: 4096,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: BLOB_A,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'iphone-1' },
+    );
+    expect(attRes.applied).toBe(true);
+    expect(attRes.draft?.text).toBe('hello from desktop');
+    expect(attRes.draft?.richDoc).toBeTruthy();
+    expect(attRes.draft?.attachments).toHaveLength(1);
+    expect(attRes.draft?.attachments[0]?.mediaUrl).toBe(BLOB_A);
+    expect(store.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+
+    const restarted = makeStore();
+    const loaded = await restarted.get(COMPOSER_DRAFT_NEW_SESSION_KEY);
+    expect(loaded.draft?.text).toBe('hello from desktop');
+    expect(loaded.draft?.attachments).toHaveLength(1);
+    expect(restarted.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+  });
+
+  it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
+    const store = makeStore();
+    await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-1',
+        text: 'initial',
+        richDoc: { type: 'doc', content: [] },
+      },
+      { caller: 'local' },
+    );
+    clock += 100;
+    const mobileEdit = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-1',
+        text: 'edited on phone',
+      },
+      { caller: 'remote', sourceDeviceId: 'iphone-1' },
+    );
+    expect(mobileEdit.applied).toBe(true);
+    expect(mobileEdit.draft?.text).toBe('edited on phone');
+    expect(mobileEdit.draft?.richDoc).toBeUndefined();
+  });
+
+  it('rejects stale setText and stale offline clear without clobbering newer edits', async () => {
+    const store = makeStore();
+    const first = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-1', text: 'v1', updatedAt: clock },
+      { caller: 'local' },
+    );
+    clock += 1000;
+    const second = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-1', text: 'v2 newer', updatedAt: clock },
+      { caller: 'local' },
+    );
+    expect(second.revision).toBeGreaterThan(first.revision);
+
+    const staleText = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-1',
+        text: 'stale v1 unload',
+        baseRevision: first.revision,
+        updatedAt: clock - 500,
+      },
+      { caller: 'local' },
+    );
+    expect(staleText.applied).toBe(false);
+    expect(staleText.draft?.text).toBe('v2 newer');
+
+    const staleClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-1',
+        reason: 'sent',
+        baseRevision: first.revision,
+        updatedAt: clock - 500,
+      },
+      { caller: 'remote' },
+    );
+    expect(staleClear.applied).toBe(false);
+    expect(staleClear.draft?.text).toBe('v2 newer');
+
+    const deleteClear = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-1', reason: 'deleted', baseRevision: first.revision, updatedAt: clock - 500 },
+      { caller: 'local' },
+    );
+    expect(deleteClear.applied).toBe(true);
+    expect(deleteClear.draft).toBeNull();
+  });
+
+  it('evicts expired and over-cap entries silently without emitting clear events', async () => {
+    const store = makeStore();
+    for (let i = 0; i < COMPOSER_DRAFT_MAX_ENTRIES + 5; i += 1) {
+      clock += 10;
+      await store.mutate(
+        { op: 'setText', sessionKey: `sess-${i}`, text: `draft ${i}` },
+        { caller: 'local' },
+      );
+    }
+    const clearEvents = events.filter((ev) => ev.op === 'clear');
+    expect(clearEvents).toHaveLength(0);
+    const listed = await store.list();
+    expect(listed.drafts).toHaveLength(COMPOSER_DRAFT_MAX_ENTRIES);
+
+    clock += COMPOSER_DRAFT_TTL_MS + 1000;
+    const afterTtl = await store.list();
+    expect(afterTtl.drafts).toHaveLength(0);
+    expect(events.filter((ev) => ev.op === 'clear')).toHaveLength(0);
+  });
+
+  it('materializes remoteRef attachments and rejects remote stagedPath', async () => {
+    const materialize = vi.fn(async () => ({ mediaUrl: BLOB_B, mimeType: 'image/jpeg' }));
+    const store = makeStore({ materializeAttachment: materialize });
+
+    await expect(
+      store.mutate(
+        {
+          op: 'addAttachment',
+          sessionKey: '__new__',
+          attachment: {
+            id: 'bad-1',
+            name: 'secret.txt',
+            mimeType: 'text/plain',
+            size: 10,
+            ext: '.txt',
+            category: 'text',
+            stagedPath: '/etc/passwd',
+          },
+        },
+        { caller: 'remote' },
+      ),
+    ).rejects.toThrow();
+
+    const ok = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: '__new__',
+        attachment: {
+          id: 'img-2',
+          name: 'cam.jpg',
+          mimeType: 'image/jpeg',
+          size: 2048,
+          ext: '.jpg',
+          category: 'image',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/cam.jpg',
+            mimeType: 'image/jpeg',
+            originalName: 'cam.jpg',
+            size: 2048,
+            sha256: 'e'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(materialize).toHaveBeenCalledTimes(1);
+    expect(ok.attachment?.mediaUrl).toBe(BLOB_B);
+    expect(ok.draft?.attachments[0]?.mediaUrl).toBe(BLOB_B);
+  });
+
+  it('imports legacy localStorage entries idempotently without overwriting live or newer cleared drafts', async () => {
+    const store = makeStore();
+    await store.mutate({ op: 'setText', sessionKey: 'live-1', text: 'new text' }, { caller: 'local' });
+    await store.mutate({ op: 'clear', sessionKey: 'sent-1', reason: 'sent' }, { caller: 'local' });
+
+    const imported = await store.mutate(
+      {
+        op: 'importLegacy',
+        entries: [
+          { sessionKey: 'live-1', text: 'old localStorage', updatedAt: clock - 100 },
+          { sessionKey: 'sent-1', text: 'already sent', updatedAt: clock - 100 },
+          { sessionKey: 'legacy-1', text: 'migrated ok', updatedAt: clock - 100 },
+        ],
+      },
+      { caller: 'local' },
+    );
+    expect(imported.applied).toBe(true);
+    expect((await store.get('live-1')).draft?.text).toBe('new text');
+    expect((await store.get('sent-1')).draft).toBeNull();
+    expect((await store.get('legacy-1')).draft?.text).toBe('migrated ok');
+
+    await expect(
+      store.mutate(
+        { op: 'importLegacy', entries: [{ sessionKey: 'x', text: 'nope', updatedAt: clock }] },
+        { caller: 'remote' },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('isolates drafts per owner scope', async () => {
+    const store = makeStore();
+    await store.mutate({ op: 'setText', sessionKey: '__new__', text: 'owner A secret' }, { caller: 'local' });
+    owner = 'owner-b';
+    expect((await store.get('__new__')).draft).toBeNull();
+    owner = 'owner-a';
+    expect((await store.get('__new__')).draft?.text).toBe('owner A secret');
+  });
+});

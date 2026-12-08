@@ -17,6 +17,7 @@ interface StoredComposerDraft {
 export interface PersistedComposerDraft {
   sessionId: string;
   text: JSONContent;
+  updatedAt: number;
 }
 
 function storage(): Storage | null {
@@ -151,5 +152,23 @@ export function readPersistedComposerDrafts(
     } catch {
     }
   }
-  return live.map(({ sessionId, draft }) => ({ sessionId, text: draft.text }));
+  return live.map(({ sessionId, draft }) => ({
+    sessionId,
+    text: draft.text,
+    updatedAt: draft.updatedAt,
+  }));
+}
+
+export function clearMigratedPersistedComposerDrafts(
+  ownerPrefix: string,
+  sessionIds: readonly string[],
+): void {
+  const store = storage();
+  if (!store) return;
+  for (const sessionId of sessionIds) {
+    try {
+      store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
+    } catch {
+    }
+  }
 }

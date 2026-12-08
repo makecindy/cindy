@@ -3,6 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
@@ -267,6 +268,7 @@ export function App() {
   }, []);
 
   useModelFavoritesHost();
+  useComposerDraftHost();
 
   useEffect(() => {
     let applyingReset = false;

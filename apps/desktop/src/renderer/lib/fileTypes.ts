@@ -53,6 +53,9 @@ export interface AttachedFile {
   annotationRegions?: AnnotationRegion[];
   cacheUrlShared?: boolean;
   stagedPathShared?: boolean;
+  remoteTargetDeviceId?: string;
+  remoteMediaUrl?: string;
+  remoteStagedPath?: string;
   thumbnailUrl?: never;
 }
 
@@ -76,6 +79,7 @@ export interface SerializedAttachedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  remoteMaterializedOnTarget?: boolean;
 }
 
 export interface MentionedResource {

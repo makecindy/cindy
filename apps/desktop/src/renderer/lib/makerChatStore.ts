@@ -224,6 +224,15 @@ import {
   buildUserMessageAttachmentPayload,
   type RenderImageAttachment,
 } from '@/lib/messageAttachmentPayload';
+import {
+  fromOutboxAttachments,
+  hasPendingRemoteCreation,
+  persistRemoteOutboxMessage,
+  removeRemoteOutboxMessage,
+  removeRemoteOutboxSession,
+  toOutboxAttachments,
+} from '@/lib/desktopRemoteOutbox';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   parseIssueEnvHarness,
@@ -1359,10 +1368,20 @@ function registerRemoteOptimisticSend(
   opts?: SendMessageOpts,
   recoveryFiles?: readonly AttachedFile[],
   materializationPending = false,
+  skipOutboxPersist = false,
 ): RemoteOptimisticSendRecord {
+  const existingMap = remoteOptimisticSendRecords(sessionId, true)!;
+  let effectiveRecoverySequence = recoverySequence;
+  if (opts?.firstMessageIdentity && existingMap.size > 0 && !existingMap.has(queued.clientId)) {
+    let minSeq = recoverySequence;
+    for (const existing of existingMap.values()) {
+      if (existing.recoverySequence < minSeq) minSeq = existing.recoverySequence;
+    }
+    effectiveRecoverySequence = minSeq - 1;
+  }
   const record: RemoteOptimisticSendRecord = {
     queued,
-    recoverySequence,
+    recoverySequence: effectiveRecoverySequence,
     dataOwner,
     deviceId,
     expectedClearBoundaryMs,
@@ -1391,7 +1410,37 @@ function registerRemoteOptimisticSend(
     ],
     composerResolvedOptimistically: false,
   };
-  remoteOptimisticSendRecords(sessionId, true)!.set(queued.clientId, record);
+  existingMap.set(queued.clientId, record);
+  if (!skipOutboxPersist) {
+    persistRemoteOutboxMessage({
+      deviceId,
+      sessionId,
+      clientId: queued.clientId,
+      deliveryMode,
+      expectedClearBoundaryMs,
+      queued: {
+        clientId: queued.clientId,
+        content: queued.text,
+        createdAt: queued.chatMessage.createdAt ?? new Date().toISOString(),
+        model: queued.model,
+        effort: queued.effort,
+        workingDir: queued.workingDir,
+        attachments: toOutboxAttachments(recoveryFiles ?? queued.chatMessage.retryFiles),
+        ...(queued.mentions?.length ? { mentions: queued.mentions } : {}),
+        ...(queued.chatMessage.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(queued.chatMessage.agentReferences?.length
+          ? { agentReferences: queued.chatMessage.agentReferences }
+          : {}),
+        ...(queued.chatMessage.pastedTextRanges?.length
+          ? { pastedTextRanges: queued.chatMessage.pastedTextRanges }
+          : {}),
+        ...(queued.chatMessage.slashCommandRanges !== undefined
+          ? { slashCommandRanges: queued.chatMessage.slashCommandRanges }
+          : {}),
+        permissionModeAtSend: queued.permissionMode,
+      },
+    });
+  }
   traceRemoteSendRegistered(queued.clientId);
   const composerTransition = findRemoteOptimisticComposerTransition(
     sessionId,
@@ -1551,6 +1600,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  removeRemoteOutboxMessage(sessionId, clientId);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -1630,7 +1680,7 @@ function firstUnacceptedRemoteOptimisticSend(
   let first: RemoteOptimisticSendRecord | undefined;
   for (const record of records?.values() ?? []) {
     if (!isDataOwnerGenerationCurrent(record.dataOwner)) {
-      clearRemoteOptimisticSend(sessionId, record.queued.clientId);
+      clearRemoteOptimisticSend(sessionId, record.queued.clientId, { keepPersisted: true });
       continue;
     }
     if (
@@ -1768,7 +1818,11 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
   }
 }
 
-function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
+function clearRemoteOptimisticSend(
+  sessionId: string,
+  clientId: string,
+  opts?: { keepPersisted?: boolean },
+): void {
   const records = remoteOptimisticSends.get(sessionId);
   const deleted = records?.delete(clientId) === true;
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
@@ -1777,10 +1831,14 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   removed?.delete(clientId);
   if (removed?.size === 0) remoteOptimisticLocallyRemoved.delete(sessionId);
   remoteOptimisticSettlingChecks.delete(`${sessionId}\u0000${clientId}`);
+  if (!opts?.keepPersisted) removeRemoteOutboxMessage(sessionId, clientId);
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
-function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+function clearRemoteOptimisticSendsForSession(
+  sessionId: string,
+  opts?: { keepPersisted?: boolean },
+): void {
   const deleted = remoteOptimisticSends.delete(sessionId);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
@@ -1795,6 +1853,7 @@ function clearRemoteOptimisticSendsForSession(sessionId: string): void {
     if (key.startsWith(`${sessionId}\u0000`)) remoteOptimisticSettlingChecks.delete(key);
   }
   remoteOptimisticLocallyRemoved.delete(sessionId);
+  if (!opts?.keepPersisted) removeRemoteOutboxSession(sessionId);
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
@@ -1873,7 +1932,7 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
   }
   syncRemoteOptimisticAttachmentUrls();
   for (const [sessionId, clientIds] of clientIdsBySession) {
-    clearRemoteOptimisticSendsForSession(sessionId);
+    clearRemoteOptimisticSendsForSession(sessionId, { keepPersisted: true });
     if (sessions.has(sessionId)) {
       setState(sessionId, (state) => ({
         ...state,
@@ -10922,6 +10981,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 }
 
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
+  if (hasPendingRemoteCreation(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
   const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
@@ -10930,6 +10990,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   // eslint-disable-next-line prefer-const
   run = (async () => {
     while (true) {
+      if (hasPendingRemoteCreation(sessionId)) return;
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery) return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
@@ -10977,6 +11038,86 @@ function pumpRemoteOptimisticSendsAfterCurrent(sessionId: string): void {
     void pumpRemoteOptimisticSends(sessionId);
   };
   void existing.then(rerunIfCurrent, rerunIfCurrent);
+}
+
+function resumeRemoteOptimisticSends(sessionId?: string): void {
+  if (sessionId) {
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+    return;
+  }
+  for (const sid of [...remoteOptimisticSends.keys()]) {
+    pumpRemoteOptimisticSendsAfterCurrent(sid);
+  }
+}
+
+function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessageRecord): void {
+  const dataOwner = getDataOwnerGeneration();
+  if (!dataOwner.dataOwnerId) return;
+  const sessionId = record.sessionId;
+  if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
+  remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  const files = fromOutboxAttachments(record.queued.attachments);
+  const queued = buildQueuedMessage(
+    sessionId,
+    record.queued.content,
+    record.queued.model ?? '',
+    record.queued.effort ?? '',
+    record.queued.permissionModeAtSend ?? 'default',
+    record.queued.workingDir ?? '',
+    files,
+    record.queued.mentions as MentionedResource[] | undefined,
+    {
+      ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
+      ...(record.queued.agentReferences
+        ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
+        : {}),
+      ...(record.queued.pastedTextRanges
+        ? { pastedTextRanges: record.queued.pastedTextRanges as PastedTextRange[] }
+        : {}),
+      ...(record.queued.slashCommandRanges !== undefined
+        ? { slashCommandRanges: record.queued.slashCommandRanges as SlashCommandRange[] }
+        : {}),
+    },
+    { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
+  );
+  markLocalSentUserMessage(sessionId, queued.clientId);
+  const remoteRecord = registerRemoteOptimisticSend(
+    sessionId,
+    queued,
+    record.deviceId,
+    record.deliveryMode,
+    dataOwner,
+    nextRemoteOptimisticRecoverySequence++,
+    record.expectedClearBoundaryMs,
+    undefined,
+    files,
+    false,
+    true,
+  );
+  const current = getOrCreateState(sessionId);
+  const waitingForPrevious =
+    firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
+  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+    const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
+    setState(sessionId, (s) =>
+      s.pendingQueue.some((item) => item.clientId === queued.clientId)
+        ? s
+        : { ...s, pendingQueue: [...s.pendingQueue, entry] },
+    );
+  } else {
+    setState(sessionId, (s) =>
+      s.messages.some((m) => m.clientId === queued.clientId)
+        ? s
+        : {
+            ...s,
+            messages: [
+              ...s.messages,
+              reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages),
+            ],
+          },
+    );
+  }
+  pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
 function runAgentDispatchProjectionOperation(
@@ -12892,7 +13033,8 @@ function buildQueuedMessage(
   identity?: { clientId: string; createdAt: string },
 ): QueuedMessage {
   const clientId = identity?.clientId ?? crypto.randomUUID();
-  const attachmentPayload = buildUserMessageAttachmentPayload(files);
+  const targetRemoteDeviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const attachmentPayload = buildUserMessageAttachmentPayload(files, targetRemoteDeviceId);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
   const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
@@ -14005,13 +14147,16 @@ async function sendMessageCore(
         : { ...s, pendingQueue: [...s.pendingQueue, entry] },
     );
   } else {
-    setState(sessionId, (s) =>
-      s.messages.some((m) => m.clientId === queued.clientId)
-        ? s
-        : { ...s, messages: [...s.messages, deviceLinkRemote
-          ? reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages)
-          : { ...queued.chatMessage, isPendingPersist: true }] },
-    );
+    setState(sessionId, (s) => {
+      if (s.messages.some((m) => m.clientId === queued.clientId)) return s;
+      const nextMsg = deviceLinkRemote
+        ? reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages)
+        : { ...queued.chatMessage, isPendingPersist: true };
+      if (deviceLinkRemote && opts?.firstMessageIdentity && s.messages.length > 0 && s.messages.every((m) => m.isPendingPersist)) {
+        return { ...s, messages: [nextMsg, ...s.messages] };
+      }
+      return { ...s, messages: [...s.messages, nextMsg] };
+    });
   }
 
   if (!deviceLinkRemote && opts?.beforeEnqueue) {
@@ -16853,6 +16998,8 @@ export const makerChatStore = {
   isLocalSentUserMessage,
   beginRemoteOptimisticComposerTransition,
   cancelRemoteOptimisticSendsForDataOwnerBoundary,
+  resumeRemoteOptimisticSends,
+  rehydratePersistedRemoteOptimisticSend,
   autoNameSession: scheduleAutoName,
   compactSession,
   steerMessage,

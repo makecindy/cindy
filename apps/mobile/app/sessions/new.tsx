@@ -87,7 +87,14 @@ import {
 } from '@/session/durableOutbox';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { workspacePathsEqual } from '@/session/workspaceSelection';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
+  isSharedTaskPeer,
+} from '@cindy/device-link';
+import {
+  useSyncedComposerDraft,
+  type UseSyncedComposerDraftResult,
+} from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
@@ -1181,6 +1188,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
   });
   const composerAnnotationsRef = useRef<UseComposerImageAnnotationsResult | null>(null);
+  const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const {
     pendingUploads,
     pastePlaceholderCount,
@@ -1218,6 +1226,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
+      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: message => {
       latestUploadError.current = message;
@@ -2219,6 +2228,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
+    if (patch.firstMessage !== undefined) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft]);
   const holdToTalkCreatePendingRef = useRef<string | null>(null);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
@@ -2290,6 +2302,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
+    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
   }, [editRecoveredDraft]);
 
   const handleFirstMessageInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
@@ -4881,6 +4894,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     composerAnnotationsRef.current?.forgetAttachment(id);
     releaseUploadedSources([id]);
+    syncedComposerDraftRef.current?.syncRemovedAttachment(id);
   }, [attachments, auth, editRecoveredDraft]);
 
   const composerAnnotations = useComposerImageAnnotations({
@@ -4932,6 +4946,105 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [attachments, mediaAssetAttachments]);
   const resolveComposerMedia = useBotGroupRemoteMedia(selectedDeviceId ?? "");
+  const newSessionDraftSyncPaused = Boolean(
+    outboxRecoveryRef.current ||
+      params.recoverySessionId ||
+      params.editSessionId ||
+      params.draft ||
+      params.suggestion ||
+      visualInitialDraft,
+  );
+  const prevSyncedDeviceIdRef = useRef<string>('');
+  useEffect(() => {
+    const prev = prevSyncedDeviceIdRef.current;
+    prevSyncedDeviceIdRef.current = selectedDeviceId;
+    if (!prev || !selectedDeviceId || prev === selectedDeviceId || newSessionDraftSyncPaused) {
+      return;
+    }
+    firstMessageRef.current = '';
+    setDraft((current) =>
+      current.firstMessage.length === 0 ? current : { ...current, firstMessage: '' },
+    );
+    attachmentsRef.current = [];
+    setAttachments([]);
+    setAttachmentPreviews({});
+    setMediaAssetAttachments({});
+  }, [selectedDeviceId, newSessionDraftSyncPaused]);
+  const syncedComposerDraft = useSyncedComposerDraft({
+    deviceId: selectedDeviceId || undefined,
+    sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+    invoke,
+    connected:
+      deviceLinkStatus === 'online' &&
+      Boolean(selectedDeviceId) &&
+      deviceAvailable !== false &&
+      !isSharedTaskPeer(selectedDeviceId),
+    paused: newSessionDraftSyncPaused,
+    getCurrentText: () => firstMessageRef.current,
+    getCurrentAttachments: () => attachmentsRef.current,
+    onApplyRemoteText: (text) => {
+      firstMessageRef.current = text;
+      setDraft((current) =>
+        current.firstMessage === text ? current : { ...current, firstMessage: text },
+      );
+    },
+    onApplyRemoteAttachments: (nextAttachments) => {
+      attachmentsRef.current = nextAttachments;
+      setAttachments(nextAttachments);
+    },
+    onRemoteCleared: () => {
+      firstMessageRef.current = '';
+      setDraft((current) =>
+        current.firstMessage.length === 0 ? current : { ...current, firstMessage: '' },
+      );
+      attachmentsRef.current = [];
+      setAttachments([]);
+      setAttachmentPreviews({});
+      setMediaAssetAttachments({});
+    },
+    onAttachmentMaterialized: (attachmentId, materialized) => {
+      attachmentsRef.current = attachmentsRef.current.map((item) =>
+        item.id === attachmentId
+          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+          : item,
+      );
+      setAttachments((current) =>
+        current.map((item) =>
+          item.id === attachmentId
+            ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+            : item,
+        ),
+      );
+    },
+  });
+  syncedComposerDraftRef.current = syncedComposerDraft;
+  const resolvingRemotePreviewIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!selectedDeviceId || deviceLinkStatus !== 'online' || deviceAvailable === false) return undefined;
+    let cancelled = false;
+    for (const attachment of attachments) {
+      if (attachment.category !== 'image') continue;
+      if (attachmentPreviews[attachment.id]) continue;
+      const url = attachment.url;
+      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
+      if (resolvingRemotePreviewIdsRef.current.has(attachment.id)) continue;
+      resolvingRemotePreviewIdsRef.current.add(attachment.id);
+      void resolveComposerMedia({ kind: 'image', url, previewable: false, thumbnail: true })
+        .then((resolved) => {
+          if (cancelled || !resolved.url) return;
+          setAttachmentPreviews((current) =>
+            current[attachment.id] ? current : { ...current, [attachment.id]: resolved.url },
+          );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          resolvingRemotePreviewIdsRef.current.delete(attachment.id);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [attachments, attachmentPreviews, deviceAvailable, deviceLinkStatus, resolveComposerMedia, selectedDeviceId]);
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {
@@ -5395,6 +5508,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setCollabDraft(null);
         voiceDictionaryLearningTrackerRef.current?.flush();
         composerAnnotationsRef.current?.forgetAllAttachments();
+        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
         handedOff = true;
         creationLeases.durable?.();
         creationLeases.durable = null;
@@ -5900,6 +6014,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!legacyPlan) mobileDebugLog('debug', 'new-session', 'creation handed off', {
         client: firstMessageClientId.slice(-8), elapsedMs: Date.now() - startedAt,
       });
+      if (!editingRecovery) syncedComposerDraftRef.current?.clearSyncedDraft('sent');
       if (navigation.isFocused()) {
         const destination = { pathname: '/sessions/[sessionId]' as const,
           params: { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName } };

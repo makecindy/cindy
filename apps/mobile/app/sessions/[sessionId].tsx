@@ -94,6 +94,10 @@ import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationD
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
+import {
+  useSyncedComposerDraft,
+  type UseSyncedComposerDraftResult,
+} from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -1496,6 +1500,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const mediaTapAcceptedRef = useRef(false);
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
   const [composerPreviewAttachmentId, setComposerPreviewAttachmentId] = useState<string | null>(null);
+  const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(() => readRouteParam(params.goalError));
   const [goalRestore, setGoalRestore] = useState<{ sessionId: string; objective: string; limits?: MobileGoalLimitsInput;
@@ -1563,6 +1568,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
+      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: (message) => {
       setAttachmentError(message);
@@ -3316,6 +3322,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       saveComposerDraft(sessionId, projected);
+      if (sendInFlightRef.current && projected.trim().length === 0) {
+        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+      } else {
+        syncedComposerDraftRef.current?.syncText(projected);
+      }
     }
   }, [composerDraftSource, sessionId]);
 
@@ -5056,6 +5067,79 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     remoteMediaQueueRef.current?.queue.evict(sourceUrl);
   }, []);
 
+  const syncedComposerDraft = useSyncedComposerDraft({
+    deviceId: deviceId || undefined,
+    sessionKey: sessionId || undefined,
+    invoke,
+    connected: remoteHistoryAvailable && Boolean(deviceId) && !isSharedTaskPeer(deviceId),
+    paused: Boolean(
+      queueEditing ||
+        messageEditing ||
+        isCompanionSubpage ||
+        !sessionId ||
+        !deviceId ||
+        !composerDraftHydrated,
+    ),
+    getCurrentText: () => draftRef.current,
+    getCurrentAttachments: () => attachmentsRef.current,
+    onApplyRemoteText: (text) => {
+      replaceComposerDraft(text, { persist: true });
+    },
+    onApplyRemoteAttachments: (nextAttachments) => {
+      attachmentsRef.current = nextAttachments;
+      setAttachments(nextAttachments);
+    },
+    onRemoteCleared: () => {
+      replaceComposerDraft('', { persist: true });
+      attachmentsRef.current = [];
+      setAttachments([]);
+      setAttachmentPreviews({});
+      setMediaAssetAttachments({});
+    },
+    onAttachmentMaterialized: (attachmentId, materialized) => {
+      attachmentsRef.current = attachmentsRef.current.map((item) =>
+        item.id === attachmentId
+          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+          : item,
+      );
+      setAttachments((current) =>
+        current.map((item) =>
+          item.id === attachmentId
+            ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+            : item,
+        ),
+      );
+    },
+  });
+  syncedComposerDraftRef.current = syncedComposerDraft;
+  const resolvingRemotePreviewIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!deviceId || !remoteHistoryAvailable) return undefined;
+    let cancelled = false;
+    for (const attachment of attachments) {
+      if (attachment.category !== 'image') continue;
+      if (attachmentPreviews[attachment.id]) continue;
+      const url = attachment.url;
+      if (!url || !url.startsWith('cindy-media://blobs/')) continue;
+      if (resolvingRemotePreviewIdsRef.current.has(attachment.id)) continue;
+      resolvingRemotePreviewIdsRef.current.add(attachment.id);
+      void resolveRemoteMedia({ kind: 'image', url, previewable: false, thumbnail: true })
+        .then((resolved) => {
+          if (cancelled || !resolved.url) return;
+          setAttachmentPreviews((current) =>
+            current[attachment.id] ? current : { ...current, [attachment.id]: resolved.url },
+          );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          resolvingRemotePreviewIdsRef.current.delete(attachment.id);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [attachments, attachmentPreviews, deviceId, remoteHistoryAvailable, resolveRemoteMedia]);
+
   const shareLightboxImage = useCallback(async (
     media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;
       },
@@ -5944,6 +6028,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     composerAnnotationsRef.current?.forgetAttachment(id);
     releaseUploadedSources([id]);
+    syncedComposerDraftRef.current?.syncRemovedAttachment(id);
     setAttachmentError(null);
   }, [attachments, auth]);
 

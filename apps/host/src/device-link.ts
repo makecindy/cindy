@@ -26,6 +26,7 @@ import {
   readInputDeliveryClientIds,
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
+  COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
@@ -104,6 +105,13 @@ import { requireObject, requireString } from '../../desktop/src/main/utils/ipcVa
 import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
 import { applyHostNewMakerDraftPref, applyHostNewMakerWorktreePref } from './agent/remote-draft-preferences.js';
+import {
+  clearHostComposerDraftForLifecycle,
+  getHostComposerDraft,
+  listHostComposerDrafts,
+  mutateHostComposerDraft,
+  subscribeHostComposerDraftChanges,
+} from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
 import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { stampDirectSendSourceDevice } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
@@ -655,6 +663,38 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const defaults = await getHostNewMakerDefaults(kind);
     assertCurrent();
     return defaults;
+  });
+  const assertSameAccountDraftCaller = () => {
+    const caller = getDeviceLinkInvokeContext();
+    if (caller && (caller.sharedTask || isScopedPeer(caller.controllerDeviceId))) {
+      throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    }
+    return caller;
+  };
+  registry.register(COMPOSER_DRAFT_GET_CHANNEL, async ([sessionKey]) => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = await getHostComposerDraft(sessionKey);
+    assertCurrent();
+    return result;
+  });
+  registry.register(COMPOSER_DRAFT_LIST_CHANNEL, async () => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = await listHostComposerDrafts();
+    assertCurrent();
+    return result;
+  });
+  registry.register(COMPOSER_DRAFT_MUTATE_CHANNEL, async ([mutation]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    const caller = assertSameAccountDraftCaller();
+    const result = await mutateHostComposerDraft(mutation, {
+      caller: caller ? 'remote' : 'local',
+      sourceDeviceId: caller?.controllerDeviceId,
+    });
+    assertCurrent();
+    return result;
   });
   const worktrees = deps.worktree;
   registry.register('worktree:detect-cwd', async ([raw]) => {
@@ -2059,6 +2099,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
+      case 'composer_draft_changed':
+        emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.event);
+        break;
       case 'new_maker_worktree_branch_changed':
         emit('maker:new-maker-worktree-branch:changed', event.snapshot);
         break;
@@ -2077,7 +2120,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         else if (event.type === 'session_created' || event.action === 'create') {
           void call('/api/sessions/get', { sessionId: id }).then(row => emit('local-db:sessions:created', row)).catch(() => {});
         } else if (event.patch || event.status || event.action === 'delete' || event.action === 'discard_provisional') {
-          emit('local-db:sessions:patched', { sessionId: id, patch: event.patch ?? { status: event.status ?? 'deleted' } });
+          const patch = event.patch ?? { status: event.status ?? 'deleted' };
+          emit('local-db:sessions:patched', { sessionId: id, patch });
+          if (id && (patch.status === 'deleted' || event.action === 'delete')) {
+            void clearHostComposerDraftForLifecycle(id, 'deleted');
+          }
         }
         break;
       default:
@@ -2170,6 +2217,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
+  const offComposerDrafts = subscribeHostComposerDraftChanges((event) => {
+    deps.publish?.({ type: 'composer_draft_changed', event });
+  });
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   void sshAccess?.activate();
@@ -2480,7 +2530,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

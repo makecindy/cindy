@@ -1,0 +1,236 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DesktopRemoteOutboxRecord } from '../../main/maker-host/remoteOutboxStoreCore';
+import {
+  completePendingRemoteCreation,
+  getPendingRemoteCreation,
+  hasPendingRemoteCreation,
+  hydrateDesktopRemoteOutbox,
+  notifyRemoteOutboxReconnect,
+  persistRemoteOutboxMessage,
+  recordPendingRemoteCreation,
+  registerDesktopRemoteOutboxHandlers,
+  resetDesktopRemoteOutboxForTest,
+} from '@/lib/desktopRemoteOutbox';
+import {
+  createRemoteSessionForPreview,
+  previewRemoteCreation,
+} from '@/features/cc-agent/remoteSessionHandoff';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { DeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
+
+describe('desktopRemoteOutbox and offline remote creation', () => {
+  let storedRecords: DesktopRemoteOutboxRecord[] = [];
+  let upsertMock: ReturnType<typeof vi.fn>;
+  let removeMock: ReturnType<typeof vi.fn>;
+  let removeSessionMock: ReturnType<typeof vi.fn>;
+  let listMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    storedRecords = [];
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-1');
+    upsertMock = vi.fn(async (record: DesktopRemoteOutboxRecord) => {
+      storedRecords = storedRecords.filter(
+        (item) => !(item.kind === record.kind && item.sessionId === record.sessionId && item.clientId === record.clientId),
+      );
+      storedRecords.push(record);
+      return record;
+    });
+    removeMock = vi.fn(async (params: { sessionId: string; clientId: string; kind?: string }) => {
+      const before = storedRecords.length;
+      storedRecords = storedRecords.filter(
+        (item) =>
+          !(
+            item.sessionId === params.sessionId &&
+            item.clientId === params.clientId &&
+            (!params.kind || item.kind === params.kind)
+          ),
+      );
+      return storedRecords.length !== before;
+    });
+    removeSessionMock = vi.fn(async (sessionId: string) => {
+      const before = storedRecords.length;
+      storedRecords = storedRecords.filter((item) => item.sessionId !== sessionId);
+      return before - storedRecords.length;
+    });
+    listMock = vi.fn(async () => [...storedRecords]);
+
+    Object.assign(window, {
+      electronAPI: {
+        remoteOutbox: {
+          list: listMock,
+          upsert: upsertMock,
+          remove: removeMock,
+          removeSession: removeSessionMock,
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    resetDesktopRemoteOutboxForTest();
+    delete (window as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('keeps remote creation queued on transient offline error and succeeds on reconnect', async () => {
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-offline-1',
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/Users/mini/project',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+      permissionMode: 'default',
+      fastMode: false,
+    };
+    previewRemoteCreation(
+      {
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        remoteSessionId: 'sess-offline-1',
+        workDir: '/Users/mini/project',
+        createArgs,
+        nowIso: '2026-12-09T00:00:00.000Z',
+        logTag: 'test',
+      },
+      'Offline task',
+      {
+        clientId: 'client-1',
+        role: 'user',
+        content: 'first message while offline',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    );
+
+    expect(hasPendingRemoteCreation('sess-offline-1')).toBe(true);
+    expect(upsertMock).toHaveBeenCalledTimes(1);
+
+    let attempt = 0;
+    let resolveFirstFailed!: () => void;
+    const firstFailed = new Promise<void>((resolve) => {
+      resolveFirstFailed = resolve;
+    });
+    const invoke = vi.fn(async (channel: string) => {
+      attempt += 1;
+      if (attempt === 1) {
+        queueMicrotask(() => resolveFirstFailed());
+        throw new Error('[NOT_CONNECTED] target computer offline');
+      }
+      if (channel === 'local-db:sessions:get') {
+        throw new Error('[NOT_FOUND] not created yet');
+      }
+      return { sessionId: 'sess-offline-1', workDir: '/Users/mini/project' };
+    });
+
+    const creationPromise = createRemoteSessionForPreview(createArgs, 'sess-offline-1', invoke);
+    await firstFailed;
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getPendingRemoteCreation('sess-offline-1')?.hostCreateStarted).toBe(true);
+
+    notifyRemoteOutboxReconnect('mac-mini');
+    const created = await creationPromise;
+    expect(created).toEqual({ sessionId: 'sess-offline-1', workDir: '/Users/mini/project' });
+
+    const onCompleted = vi.fn();
+    registerDesktopRemoteOutboxHandlers({ onCreationCompleted: onCompleted });
+    remoteProjectsStore.clearCreationPreview('sess-offline-1');
+    expect(hasPendingRemoteCreation('sess-offline-1')).toBe(false);
+    expect(onCompleted).toHaveBeenCalledWith('sess-offline-1');
+  });
+
+  it('fails immediately on deterministic creation error without retrying', async () => {
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-bad-1',
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/nonexistent',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+      permissionMode: 'default',
+      fastMode: false,
+    };
+    recordPendingRemoteCreation({
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-bad-1',
+      clientId: 'client-bad-1',
+      title: 'Bad task',
+      createArgs: { ...createArgs },
+      firstMessage: {
+        clientId: 'client-bad-1',
+        content: 'hello',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+
+    const invoke = vi.fn(async () => {
+      throw new Error('[INVALID_ARGS] workingDir does not exist');
+    });
+
+    await expect(
+      createRemoteSessionForPreview(createArgs, 'sess-bad-1', invoke),
+    ).rejects.toThrow('[INVALID_ARGS]');
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('hydrates persisted creations before follow-up messages in strict localSeq order on restart', async () => {
+    recordPendingRemoteCreation({
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-restart-1',
+      clientId: 'msg-1',
+      title: 'Restart test',
+      createArgs: { id: 'sess-restart-1', agentKind: 'cc', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'msg-1',
+        content: 'first',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-restart-1',
+      clientId: 'msg-2',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'msg-2',
+        content: 'second',
+        createdAt: '2026-12-09T00:00:01.000Z',
+      },
+    });
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-restart-1',
+      clientId: 'msg-3',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'msg-3',
+        content: 'third',
+        createdAt: '2026-12-09T00:00:02.000Z',
+      },
+    });
+    await Promise.resolve();
+
+    resetDesktopRemoteOutboxForTest();
+    const order: string[] = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateCreation: (rec) => {
+        order.push(`creation:${rec.clientId}`);
+      },
+      onRehydrateMessage: (rec) => {
+        order.push(`message:${rec.clientId}`);
+      },
+    });
+
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(order).toEqual(['creation:msg-1', 'message:msg-2', 'message:msg-3']);
+    expect(hasPendingRemoteCreation('sess-restart-1')).toBe(true);
+
+    completePendingRemoteCreation('sess-restart-1');
+    expect(hasPendingRemoteCreation('sess-restart-1')).toBe(false);
+  });
+});
