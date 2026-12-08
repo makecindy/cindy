@@ -298,6 +298,7 @@ import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
@@ -318,7 +319,6 @@ import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js'
 import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
-import { ghostAppContextLocale } from '../../desktop/src/shared/ghost.js';
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
@@ -828,6 +828,7 @@ function adoptAccountRead({ authEpoch: epoch, sequence, ...user }: HostAccountRe
 }
 
 let accountUser: AccountUser | null = null;
+
 let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
@@ -1553,8 +1554,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       });
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
-    appContext: () => ({ ok: true, context: { region: resolveHostRegion(),
-      locale: ghostAppContextLocale(Intl.DateTimeFormat().resolvedOptions().locale) } }),
+    appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      authenticated: account.authenticated, user: accountUser,
+      boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
     publish: (channel, payload, ownerStamp) => {
       if (channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED) {
         eventHub.publish({ ...(payload as Record<string, unknown>),

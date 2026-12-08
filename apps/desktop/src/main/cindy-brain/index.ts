@@ -360,6 +360,8 @@ import {
   ghostUnknownV3FieldsWithinCap,
   isGhostInstallApprovalToken,
   ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
   ghostRequiresCindyAccount,
@@ -1075,11 +1077,24 @@ function sendGhostTrustedWindowPush(
   return sent;
 }
 
+function currentGhostAppContextUser() {
+  const state = getAuthState();
+  return ghostAppContextSessionUser({
+    user: state.isAuthenticated ? state.user : null,
+    boundaryPending: isAppSessionBoundaryPending(),
+    session: getActiveAppSession(),
+  });
+}
+
 function currentGhostAppContext() {
   const region: GhostAppRegion = CURRENT_CINDY_REGION === 'global' ? 'global' : 'cn';
   return {
     ok: true as const,
-    context: { region, ...ghostAppContextLanguages(getResolvedMainLocale()) },
+    context: {
+      region,
+      ...ghostAppContextLanguages(getResolvedMainLocale()),
+      ...ghostAppContextOrganization(currentGhostAppContextUser()),
+    },
   };
 }
 
@@ -12109,8 +12124,10 @@ export function setGhostsChangedObserver(
 export function refreshGhostLocalization(previousLocale: SupportedLocale): void {
   if (!managerSingleton) return;
   const manager = managerSingleton;
+  const { region, organization } = currentGhostAppContext().context;
   refreshGhostLocalizationIfChanged({
-    region: currentGhostAppContext().context.region,
+    region,
+    ...(organization ? { organization } : {}),
     previousLocale,
     currentLocale: getResolvedMainLocale(),
     list: () => manager.list(),
