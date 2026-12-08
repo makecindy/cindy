@@ -11,7 +11,6 @@ type Status = AgentActivityState['status'];
 const rank: Record<Status, number> = { attention: 0, completed: 1, error: 1, running: 2 };
 const listeners = new Set<(device: string, value: unknown) => void>();
 
-/** No process-wide snapshot cache: a suspended or signed-out consumer owns no reports. */
 export function receiveHostTaskActivity(device: string, value: unknown) {
   for (const listener of listeners) listener(device, value);
 }
@@ -31,8 +30,6 @@ function parseReport(value: unknown): ForegroundHostTaskActivity | null {
   return report;
 }
 
-/** An optional, display-only field: a malformed companion falls back to the mascot
- * instead of discarding an otherwise valid host summary. */
 function parseCompanion(value: unknown, status: Status): HostTaskActivityCompanion | undefined {
   if (status === 'running' || !value || typeof value !== 'object') return undefined;
   const { hue, glyph, glyphIsInitial, imageJpeg } = value as Record<string, unknown>;
@@ -54,9 +51,8 @@ export interface ForegroundActivitySource {
 }
 
 let nextOwner = 0;
+export const FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS = 2_500;
 
-/** One foreground/connection lifetime. Each host supplies the exact projection it uploads
- * for APNs. A list page, a failed read or a missing subscription is never a zero. */
 export function startForegroundTaskActivity(source: ForegroundActivitySource, options: {
   active(): boolean;
   labels: Record<Status, string>;
@@ -75,6 +71,16 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
   }>();
   const active = () => !disposed && options.active();
   let previous: string | undefined;
+  let lastWrittenStatus: Status | null | undefined;
+  let lastWriteAt = -Infinity;
+  let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearCoalesceTimer = () => {
+    if (coalesceTimer !== undefined) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = undefined;
+    }
+  };
 
   function publish() {
     if (!active() || !peers.size) return;
@@ -93,7 +99,6 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       attentionCount += waitingCount;
       if (top && (!selected || rank[top.status] < rank[selected.status])) selected = { ...top, device };
     }
-    // An offline computer could still own the last task. Let the server decide when to end.
     if (!selected && devices.some(device => !peers.has(device.deviceId))) return;
     const companion = selected ? parseCompanion(selected.companion, selected.status) : undefined;
     const state: AgentActivityState | null = selected ? {
@@ -103,8 +108,24 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       ...(companion ? { companion } : {}),
     } : null;
     const key = JSON.stringify(state);
-    if (key === previous) return;
+    if (key === previous) {
+      clearCoalesceTimer();
+      return;
+    }
+    const nextStatus: Status | null = state ? state.status : null;
+    const urgent = lastWrittenStatus === undefined || nextStatus === null || nextStatus === 'attention' || nextStatus !== lastWrittenStatus;
+    const elapsed = Date.now() - lastWriteAt;
+    if (!urgent && elapsed < FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS) {
+      coalesceTimer ??= setTimeout(() => {
+        coalesceTimer = undefined;
+        publish();
+      }, FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS - elapsed);
+      return;
+    }
+    clearCoalesceTimer();
     previous = key;
+    lastWrittenStatus = nextStatus;
+    lastWriteAt = Date.now();
     options.write(state, observedAt);
   }
 
@@ -136,7 +157,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         },
       });
       if (current()) receive(device, report, started);
-    } catch { /* An unsupported or unreachable peer leaves APNs in charge. */ }
+    } catch { }
   }
 
   listeners.add(receive);
@@ -151,19 +172,19 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       void (async () => {
         await source.subscribe(owner, deviceId, ['sessions']);
         await readPeer(deviceId, readGeneration);
-      })().catch(() => { /* An unsupported or unavailable computer leaves APNs in charge. */ });
+      })().catch(() => { });
     }
-  })().catch(() => { /* Unknown roster: preserve the account's existing activity. */ });
+  })().catch(() => { });
 
   let rechecking = false;
   return {
     async recheck() {
       if (!active() || rechecking || !peers.size) return;
-      // APNs can legitimately advance first. Re-read the existing links before writing;
-      // a conflict neither changes the account roster nor requires new subscriptions.
       rechecking = true;
       const generation = ++readGeneration;
+      clearCoalesceTimer();
       previous = undefined;
+      lastWrittenStatus = undefined;
       for (const peer of peers.values()) peer.verified = false;
       try {
         await Promise.all([...peers.keys()].map(device => readPeer(device, generation)));
@@ -179,6 +200,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     },
     dispose() {
       disposed = true;
+      clearCoalesceTimer();
       listeners.delete(receive);
       for (const device of peers.keys()) void source.unsubscribe(owner, device, ['sessions']).catch(() => {});
     },

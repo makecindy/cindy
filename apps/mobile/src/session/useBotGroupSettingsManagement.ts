@@ -6,15 +6,10 @@ import { chatGroupView, type ChatActor, type ChatGroupSettingsAction } from '@/c
 import { useChatClient } from '@/chat/useChatServer';
 import { canManageBotGroup } from './botGroupRemote';
 
-/**
- * `archive` also restores an archived group; `nickname`, `avatar`, `bot-access` and adding your
- * own teammate are written as yourself; withdrawing it uses its own actor. Other writes use an owner or admin you control.
- */
-export type GroupSettingsActionId = BotGroupRemoteActionId | 'set-member-role' | 'archive' | 'transfer' | 'nickname' | 'avatar' | 'bot-access';
+export type GroupSettingsActionId = BotGroupRemoteActionId | 'set-member-role' | 'archive' | 'transfer' | 'nickname' | 'avatar' | 'group-avatar' | 'bot-access';
 const SELF_ACTIONS = new Set<GroupSettingsActionId>(['nickname', 'avatar', 'bot-access', 'add-member', 'notifications', 'assistantDevice']);
 type Settings = { group: BotGroupRemoteChatData; managerId?: string };
 
-/** Cloud settings use the account's chat service, never device discovery or a host link. */
 export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, enabled: boolean) {
   const api = useChatClient();
   const groupId = source.id;
@@ -44,7 +39,6 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       if (valid() && sequence.current === run) setState({ binding, loading: false, failed: true });
     }
   }, [api, binding, groupId, valid]);
-  // The parent already subscribes to server changes. Recheck only settings/membership changes.
   const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId,
     source.members.map(member => [member.actorId, member.role, member.status])]);
   useEffect(() => { void refresh(); }, [refresh, sourceVersion]);
@@ -54,7 +48,6 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     const ownCompanion = actionId === 'remove-member' ? current?.group.members.find(member =>
       !!member.actorId && member.actorId === input.actorId && member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true) : undefined;
     const asSelf = SELF_ACTIONS.has(actionId) || !!ownCompanion;
-    // An archived group only takes 取消归档 from its managers.
     const allowed = asSelf ? !current?.group.archived && (actionId !== 'notifications' || current?.group.supportsNotificationSettings === true) : actionId === 'archive'
       ? !!current?.managerId && chatGroupMembership(current.group).manager : !!current?.managerId && canManageBotGroup(current.group);
     if (!valid() || !current || !allowed || current.group.dissolvedAt || writing.current) throw new Error('PERMISSION_DENIED');
@@ -76,6 +69,9 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     } else if (actionId === 'avatar') {
       if (!current.group.supportsMemberAvatar) throw new Error('CHAT_UNAVAILABLE');
       action = { type: 'avatar', actorId: actor(), avatar: typeof input.avatar === 'string' ? input.avatar : null };
+    } else if (actionId === 'group-avatar') {
+      if (!current.group.supportsGroupAvatar) throw new Error('CHAT_UNAVAILABLE');
+      action = { type: 'update', expectedRevision: revision(input.expectedRevision), avatar: typeof input.avatar === 'string' ? input.avatar : null };
     } else if (actionId === 'transfer') {
       action = { type: 'transfer', actorId: actor() };
     } else if (actionId === 'bot-access') {
@@ -107,15 +103,12 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
         action.role = input.role;
       }
     } else throw new Error('UNSUPPORTED_CHAT_ACTION');
-    // A readback may advance the revision after a lost acknowledgement. Retry the original
-    // receipt and body for the same intended edit, rather than creating another mutation.
     const key = JSON.stringify(action.type === 'update' ? { ...action, expectedRevision: undefined } : action);
     const prior = pending.current;
     const operation = prior?.binding === binding && prior.key === key ? prior
       : { binding, key, operationId: randomUUID(), managerId: ownCompanion?.actorId ?? (asSelf ? undefined : current.managerId), action };
     pending.current = operation;
     const write = Symbol(); writing.current = write;
-    // Fence reads started before this mutation, including the parent subscription refresh.
     ++sequence.current; verified.current = null;
     try {
       await api.client.manageGroup(groupId, operation.managerId, operation.action, operation.operationId);
@@ -123,7 +116,6 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       pending.current = null;
       return { effects: [] };
     } catch (error) {
-      // A definite rejection may be corrected; an uncertain network result keeps its receipt ID.
       const status = (error as { status?: number } | null)?.status;
       if (valid() && status && status >= 400 && status < 500) pending.current = null;
       throw error;
@@ -132,17 +124,13 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       if (valid()) await refresh();
     }
   }, [api, binding, groupId, refresh, valid]);
-  /** A join link from an eligible joined actor you control; rights come from the latest snapshot. */
   const invite = useCallback(async (revoke?: string) => {
     const current = verified.current?.binding === binding ? verified.current.settings : undefined;
     const actorId = current?.managerId ?? (current?.group.canInvite ? chatGroupMembership(current.group).self?.actorId : undefined);
     if (!valid() || !actorId || current?.group.dissolvedAt || current?.group.archived) throw new Error('PERMISSION_DENIED');
-    // A group with a public address is always shared by it; it is managed by Cindy, never revoked here.
     const address = current?.group.publicAddress;
     if (address && !revoke) return { link: api.client.publicAddressLink(address), expiresAt: null, reusable: true, publicAddress: true };
     if (revoke) { await api.client.revokeInvite(groupId, actorId, revoke, randomUUID()); return null; }
-    // Share publication may fail after the invite was created. Retry its original
-    // receipt so the Chat Server returns the same token instead of another invite.
     const prior = pendingInvite.current;
     const operation = prior?.binding === binding && prior.managerId === actorId ? prior
       : { binding, managerId: actorId, operationId: randomUUID() };
@@ -155,12 +143,8 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
   const own = state?.binding === binding;
   const settings = own ? state.settings : undefined;
   const loading = enabled && (!own || state.loading);
-  // Follows the account's known values and its /me, so a late answer (another screen's read, a /me that arrives after
-  // this read already failed) reaches an open sheet without waiting for some other render.
   const known = useSyncExternalStore(api.client.subscribeGroupAssistant, () => api.client.knownGroupAssistant(groupId));
   const knownRevision = useSyncExternalStore(api.client.subscribeGroupAssistant, () => api.client.knownGroupAssistantRevision(groupId));
-  // This opening's read is behind what the account knows (a newer revision read elsewhere, or the server's switch came
-  // or went): what it shows would not be what a write is based on. Not writable; read again, once per known state.
   const stale = !!settings && !loading && ((known !== undefined && (typeof known === 'boolean') !== (settings.group.supportsGroupAssistant === true))
     || (knownRevision !== undefined && settings.group.revision !== undefined && knownRevision > settings.group.revision));
   const staleRead = useRef<string | null>(null);
@@ -170,15 +154,10 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     staleRead.current = key; void refresh();
   }, [stale, known, knownRevision, refresh]);
   const editable = !loading && !stale && !!settings?.managerId && canManageBotGroup(settings.group) && !settings.group.dissolvedAt;
-  // Settings reads skip `/actors`; the chat page already knows which computer runs each of your teammates.
   const homes = new Map(source.members.flatMap(member => member.homeDeviceId && member.actorId ? [[member.actorId, member.homeDeviceId] as const] : []));
   const read = settings && homes.size ? { ...settings.group, members: settings.group.members.map(member =>
     member.homeDeviceId === null && member.actorId && homes.has(member.actorId) ? { ...member, homeDeviceId: homes.get(member.actorId) } : member) }
     : settings?.group;
-  // 「群里的 Cindy」 shows the newest value this account has read for the group, whatever the shown data carries: a
-  // settings read kept while the next one loads, a chat page copy that is older or restored without the server's
-  // capabilities. Without a settings read of its own (loading, or failed e.g. offline) the sheet shows the chat page's
-  // group. Display only: writes still need this opening's own settings read. Every case: bot-group-mobile-direct-settings.md.
   const withKnown = (data: BotGroupRemoteChatData) => known === null ? { ...data, supportsGroupAssistant: false }
     : known === undefined ? data : { ...data, supportsGroupAssistant: true, assistantEnabled: known };
   const group = read && withKnown(read);
@@ -187,7 +166,6 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     reason: loading || stale ? null : own && state.failed ? 'unavailable' as const : editable ? null : 'permission' as const };
 }
 
-/** Own cloud actors remain addable while their execution computers are offline. */
 export function useCloudGroupCandidates(enabled: boolean) {
   const api = useChatClient();
   const [state, setState] = useState<{ owner: string; rows: ChatActor[]; loading: boolean; failed: boolean }>();

@@ -7,10 +7,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Android counterpart of CindyIncomingShareModule.swift.
- * Exposes the exact same JS API so incomingShareNative.ts works identically on iOS and Android.
- */
 class CindyIncomingShareModule : Module() {
   private fun slot(): IncomingShareSlot =
     IncomingShareSlot.forContext(requireNotNull(appContext.reactContext))
@@ -32,8 +28,20 @@ class CindyIncomingShareModule : Module() {
       slot().clear(expected, wait = false, retryTimeoutMs = 150L)
     }
 
+    AsyncFunction("clearSnapshotAsync") Coroutine { expected: String ->
+      withContext(Dispatchers.IO) {
+        slot().clear(expected, wait = true)
+      }
+    }
+
     Function("discardSnapshot") { expected: String ->
-      slot().discard(expected, retryTimeoutMs = 150L)
+      slot().discard(expected, wait = false, retryTimeoutMs = 150L)
+    }
+
+    AsyncFunction("completeDiscardSnapshotAsync") Coroutine { expected: String ->
+      withContext(Dispatchers.IO) {
+        slot().completeDiscard(expected, wait = true)
+      }
     }
 
     Function("rejectUnreadableSnapshot") {

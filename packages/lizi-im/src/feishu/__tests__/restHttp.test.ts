@@ -1,10 +1,3 @@
-/**
- * The real FeishuIM send path uses the SDK to acquire a token, then to send or read history.
- * Existing Host loopbacks replace FeishuIM and cannot observe SDK errors.
- * Minimal inputs are a rejected token exchange, a rejected history read and
- * an uncertain thread opener;
- * SDK HTTP uses an in-memory Axios adapter (unit tier, no network).
- */
 import { inspect } from 'node:util';
 import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -18,6 +11,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);
 
+  let cardDenied: { status: number; code: number; subject: string } | undefined;
   let rejectToken = true;
   let rejectSend = true;
   const replyUuids: string[] = [];
@@ -26,6 +20,12 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
     if (tokenRoute) expect(config.data).toContain(secret);
     else expect(config.headers.get('Authorization')).toBe('Bearer ' + bearer);
+    if (!tokenRoute && cardDenied) {
+      const { code, status, subject } = cardDenied;
+      const data = { code, msg: secret, error: { permission_violations: [{ subject, description: secret }] } };
+      if (status === 403) throw Object.assign(new Error(secret), { config, response: { status, data } });
+      return { data, config, status, statusText: 'OK', headers: {} };
+    }
     if (tokenRoute && rejectToken) {
       throw Object.assign(new Error(secret), {
         config,
@@ -60,8 +60,6 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     );
     rejectSend = false;
     await expect(im.sendText('ou_receiver', 'test')).resolves.toMatchObject({ messageId: 'om_safe' });
-    // The SDK may have sent the opener before timing out. Do not fall back
-    // into the group channel while the outcome of that write is unknown.
     await expect(runInScope(im.scope, () => openThread('om_uncertain'))).resolves.toEqual({ kind: 'unconfirmed' });
     expect(replyUuids).toEqual(['om_uncertain', 'om_uncertain', 'om_uncertain']);
     const timeout = await im.replyText('om_uncertain', 'test').catch((error: unknown) => error);
@@ -69,6 +67,15 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(timeout).not.toHaveProperty('config');
     expect(timeout).not.toHaveProperty('response');
     expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
+    for (const [status, code, subject, missing] of [
+      [403, 99991672, 'cardkit:card:write', true], [200, 99991672, 'cardkit:card:write', true],
+      [403, 99991672, 'im:message', false], [200, 230001, 'cardkit:card:write', false],
+    ] as const) {
+      cardDenied = { status, code, subject };
+      const refusal = im.callApi({ method: 'POST', path: '/open-apis/cardkit/v1/cards' });
+      await expect(refusal).rejects.toMatchObject({ code, missingCardWritePermission: missing });
+      expect(inspect(await refusal.catch(err => err))).not.toContain(secret);
+    }
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
     expect(logs).not.toContain(bearer);
@@ -79,9 +86,6 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
 });
 
 
-// The SDK-backed cases below cover early token rejection, which the mocked
-// outbound tests cannot reproduce. The minimum input is one cached token and
-// one rejection. Unit tier: the Axios adapter uses no sockets or real profiles.
 function createRestTestIM(redactRestErrors: boolean, log = vi.fn()) {
   return createFeishuIM({
     secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
@@ -266,8 +270,6 @@ it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token wit
   }
 });
 
-// A truthy, non-string token used to leave the shared exchange settled but
-// uncached. The existing rejected-exchange case never returns a success body.
 it('rejects a malformed token before reading history and recovers on the next read', async () => {
   const appendLog = vi.fn();
   const im = createRestTestIM(true, appendLog);

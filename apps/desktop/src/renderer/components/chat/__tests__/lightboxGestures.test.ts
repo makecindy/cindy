@@ -77,16 +77,11 @@ describe('classifyWheelSample', () => {
   });
 
   it('treats notched wheels as a mouse', () => {
-    // Windows / Linux:每格 wheelDeltaY ±120。
     expect(classifyWheelSample(sample({ deltaY: 100, wheelDeltaY: -120 }))).toBe('mouse');
     expect(classifyWheelSample(sample({ deltaY: 125, wheelDeltaY: -120 }))).toBe('mouse');
-    // macOS 无加速的一格:deltaY 40、wheelDeltaY 120。
     expect(classifyWheelSample(sample({ deltaY: -40, wheelDeltaY: 120 }))).toBe('mouse');
-    // macOS 加速滚轮:小数像素。
     expect(classifyWheelSample(sample({ deltaY: 4.000244140625, wheelDeltaY: -12 }))).toBe('mouse');
-    // 行 / 页单位只来自滚轮。
     expect(classifyWheelSample(sample({ deltaMode: 1, deltaY: 3 }))).toBe('mouse');
-    // Shift+滚轮的横向滚动仍是鼠标。
     expect(classifyWheelSample(sample({ deltaX: 100, shiftKey: true, wheelDeltaY: 0 }))).toBe('mouse');
   });
 
@@ -113,9 +108,7 @@ describe('createWheelSourceTracker', () => {
   it('keeps one classification for a whole stream and re-classifies after idle', () => {
     const track = createWheelSourceTracker(250);
     expect(track(sample({ deltaY: 3, wheelDeltaY: -9 }), 0)).toBe('trackpad');
-    // 惯性尾巴里偶发一个恰好是 40 倍数的大 delta,不翻转。
     expect(track(sample({ deltaY: 40, wheelDeltaY: -120 }), 16)).toBe('trackpad');
-    // 停顿后重新判定。
     expect(track(sample({ deltaY: 100, wheelDeltaY: -120 }), 1000)).toBe('mouse');
   });
 

@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Ler em voz alta",
+    "stopReadAloud": "Parar leitura",
+    "readAloudFailed": "Não foi possível ler esta resposta em voz alta",
     "title": "Chamada de voz",
     "saved": "Registo guardado",
     "you": "Eu",
@@ -120,7 +123,8 @@
       "modeSpeech": "Síntese de voz",
       "modeSpeechShort": "Usa o modelo de chat com TTS",
       "restoreFollowGlobal": "Repor seguir global",
-      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz."
+      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz.",
+      "estimatedPerMinute": "Cerca de {{price}} / min consoante utilização"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Antes de abrir, o telemóvel pede ao dispositivo remoto para carregar este conteúdo multimédia.",
     "controlDelete": "Eliminar mensagem",
     "controlEdit": "Editar",
+    "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Recue até ao início desse turno antes de a reenviar.",
     "controlRewind": "Voltar até aqui",
     "controlFork": "Iniciar nova sessão a partir daqui",
     "markdownDocAriaLabel": "Corpo da mensagem",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Enviado do grupo «{{name}}»",
     "groupSent": "Enviado de um grupo",
     "sourceGroupId": "ID do grupo: {{id}}",
+    "groupRequestSent": "Do grupo «{{group}}» · {{name}}",
+    "groupThreadSent": "Enviado por «{{name}}» num tópico de «{{group}}»",
+    "groupViewChat": "Ver conversa de grupo",
     "selectText": "Selecionar texto",
     "you": "Eu",
     "recentActivity": "Atividade recente"
@@ -426,6 +434,11 @@
     "imagesNotUploaded_many": "Não foi possível carregar {{count}} imagens"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "Movida de {{from}} para {{to}}",
+      "modelChanged": "{{from}} não está disponível aqui, por isso continua com {{to}}",
+      "anotherComputer": "outro computador"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} escolheu {{model}} para esta tarefa",
       "kept": {
@@ -794,6 +807,14 @@
     "untitled": "Tarefa sem título",
     "startedOne": "Iniciada",
     "handedToOne": "Entregue a",
+    "orcaHandedTo": "Atribuído a",
+    "orcaSeparator": ", ",
+    "orcaAnd": " e ",
+    "orcaUnnamed_one": "{{count}} Worker sem nome",
+    "orcaUnnamed_many": "{{count}} Workers sem nome",
+    "orcaUnnamed_other": "{{count}} Workers sem nome",
+    "orcaMore": "{{count}} Workers no total",
+    "orcaCollapse": "Mostrar menos",
     "status": {
       "running": "Em execução",
       "needsAction": "A aguardar por si",

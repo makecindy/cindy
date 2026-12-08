@@ -21,8 +21,6 @@ describe('memory-settings-store', () => {
     const { configureUserDataDir } = await import('../../userDataPath.js');
     const { configureOwnerContext } = await import('../../ownerContext.js');
     configureUserDataDir(userDataDir);
-    // Signed-out profile: owner-scoped writes go to the configured fallback,
-    // while the settings file itself lives at the profile root.
     configureOwnerContext({
       read: () => ({ dataOwnerId: null, generation: 0, boundaryPending: false }),
       fallbackBaseDir: () => userDataDir,

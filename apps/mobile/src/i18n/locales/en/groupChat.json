@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Hidden group chats",
+    "empty": "No hidden group chats",
+    "restore": "Unhide",
+    "loading": "Loading…",
+    "conflict": "The group’s visibility changed. Try again."
+  },
   "assistant": {
     "actingFor": "{{name}} · for {{person}}"
   },
@@ -61,7 +68,9 @@
     "all": "Everyone",
     "allHint": "People only",
     "label": "Mention a buddy",
-    "avatarHint": "Mentions this buddy at the end of the draft.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copy name",
+    "avatarHint": "Opens member actions. Touch and hold to mention this member.",
     "allBots": "All buddies",
     "groupBuddyTag": "Group buddy",
     "allBotsHint": "Buddies only"
@@ -489,6 +498,9 @@
     "hintMany_one": "New replies in {{count}} thread",
     "hintMany_other": "New replies in {{count}} threads",
     "syncingHistory": "Loading earlier threads…",
+    "loadMore": "Load more threads",
+    "loadingMore": "Loading more threads…",
+    "loadFailed": "Failed to load, retry",
     "rootKind": {
       "task": "Task",
       "image": "Image",
@@ -644,6 +656,8 @@
     "nickname": "My name in this group",
     "nicknameHint": "Only shown here. Leave empty to use your profile name.",
     "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+    "changeGroupPicture": "Change group photo",
+    "resetGroupPicture": "Show members' photos",
     "companionTitle": "{{name}} in this group",
     "accessQuestion": "How can other members use {{name}}?",
     "accessNoneTitle": "Only you",
@@ -673,6 +687,7 @@
     "changeAvatar": "Change your group photo",
     "resetAvatar": "Use default photo",
     "avatarFailed": "Couldn't change your group photo. Try again.",
+    "groupPictureFailed": "Couldn't change the group photo. Try again.",
     "inviteLinkNote": "Send the link to a friend. They join after confirming.",
     "publicAddressHint": "This is the group's public link. Every member shares the same one.",
     "copy": "Copy",
@@ -744,5 +759,14 @@
     "unknownMember": "Member",
     "you": "You",
     "formerMember": "Former member"
+  },
+  "failureHint": {
+    "title": "Buddy failed to reply",
+    "one": "{{name}} couldn’t reply",
+    "oneAnonymous": "Buddy couldn’t reply",
+    "many_one": "{{count}} failed reply",
+    "many_other": "{{count}} failed replies",
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+    "dismissAll": "Clear all"
   }
 }

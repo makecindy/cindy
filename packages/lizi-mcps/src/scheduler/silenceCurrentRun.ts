@@ -1,24 +1,3 @@
-/**
- * scheduler/silenceCurrentRun.ts — schedule_silence_current_run tool
- *
- * 任务内 agent 确认"本轮无需用户关注"(如 PR 巡检无新动态)时调用:把**本轮这一条
- * run**标记为静默 —— 完成时跳过桌面/飞书通知,run 落库直接置 readAt(不产生未读
- * 小红点),运行历史照常保留。
- *
- * 定位本轮 run 的方式(优先级):
- *  1. **按调用方 session 自动解析(常态)**:从 MCP 会话上下文拿 sessionId,经
- *     scheduler.resolveInflightRunForSession 反查本会话当前 in-flight 的 runId。
- *     agent 无需(也不应)传 runId —— 把易漂移的 LLM 传参从根上消除,且天然只能
- *     静默自己 session 的 run(caller-ownership)。
- *  2. **回退到显式 runId**:仅当拿不到 sessionId(如未绑定 session 的 codex 调用)
- *     时,才用 agent 传入的 runId。
- *
- * 语义边界(引擎 silenceRun 的约定):
- *  - 仅对 success 终态生效;run 失败/被中止时标记被忽略,通知照发(fail-safe)
- *  - 标记只存内存,进程重启丢失 → 通知照发,安全方向正确
- *  - 解析不到 in-flight run(轮已结束/会话无进行中的 run)时返回 ok:false NOT_FOUND
- */
-
 import { z } from 'zod';
 
 import { resolveSchedulerRunIdCandidates, withScheduler } from './_shared.js';
@@ -57,7 +36,6 @@ export function registerScheduleSilenceCurrentRunTool(
           }
         }
         if (sessionId) {
-          // 消息含 "not found" → classifySchedulerError 归为 NOT_FOUND
           throw new Error(
             'in-flight run not found for current session — silence can only be called while this session has an automation run executing',
           );

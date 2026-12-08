@@ -13,18 +13,23 @@ import {
   resolveProjectDirectories,
   type ProjectDirectory,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
+import Svg, { Circle, Defs, LinearGradient, Stop } from "react-native-svg";
+import { projectIconGradientStops } from "@/theme/tokens";
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
-  PROJECT_ICON_COLORS,
+  hostProjectSymbols,
+  PROJECT_ICON_SOFT_COLORS,
+  hostProjectIconColors,
+  isProjectIconGradient,
   parseProjectSymbol,
   parseProjectLetters,
   projectLettersValue,
@@ -35,11 +40,14 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
+import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -71,6 +79,20 @@ import {
 import { useProjectArchiveAction } from "./useProjectArchiveAction";
 import { removeRemoteRecentWorkdir } from "./remoteRecentWorkdirs";
 
+function ProjectColorSwatch({ color, colors, themeMode }: { color: ProjectIconColor; colors: ReturnType<typeof useTheme>['colors']; themeMode: 'light' | 'dark' }) {
+  const id = `project-swatch-${useId().replace(/:/g, '')}`;
+  if (isProjectIconGradient(color)) {
+    const stops = projectIconGradientStops[themeMode][color];
+    return <Svg width={20} height={20} viewBox="0 0 20 20">
+      <Defs><LinearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
+        {stops.map((stop, index) => <Stop key={index} offset={`${Math.round(index / (stops.length - 1) * 100)}%`} stopColor={stop} />)}
+      </LinearGradient></Defs>
+      <Circle cx={10} cy={10} r={10} fill={`url(#${id})`} />
+    </Svg>;
+  }
+  return <View style={[styles.colorSwatch, { borderWidth: 1, borderColor: colors.border, backgroundColor: color === 'default' ? colors.textPrimary : projectIconColor(colors, color) }]} />;
+}
+
 export function ProjectSettingsSheet({
   deviceId,
   deviceName,
@@ -96,9 +118,9 @@ export function ProjectSettingsSheet({
 }) {
   const { t } = useTranslation();
   const label = (key: string) => t(`settings.projectInfo.${key}`);
-  const { colors } = useTheme();
+  const { colors, mode: themeMode } = useTheme();
   const colorLabel = (color: ProjectIconColor) =>
-    color === "default" ? label("colors.default") : t(`taskTags.${color}`);
+    color === "default" ? label("colors.default") : PROJECT_ICON_SOFT_COLORS.some((item) => item === color) || isProjectIconGradient(color) ? label(`colors.${color}`) : t(`taskTags.${color}`);
   const chooseColor = (color: ProjectIconColor) => {
     setPickerColor(color);
     setColorOpen(false);
@@ -165,7 +187,6 @@ export function ProjectSettingsSheet({
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
-    // Names such as Design/2027 must not silently become GitHub repositories.
     const address = isExplicitProjectRepositoryAddress(value);
     const repository =
       repositoryCreation && address ? parseProjectRepository(value) : null;
@@ -183,6 +204,9 @@ export function ProjectSettingsSheet({
   const [initialDirectories, setInitialDirectories] = useState<
     readonly ProjectDirectory[]
   >([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] =
+    useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{
     name: string;
@@ -207,6 +231,9 @@ export function ProjectSettingsSheet({
       const roots = resolveProjectDirectories(snapshot, projectKey) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, projectKey);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, title, projectKey]);
   const initializedCreationKey = useRef(projectKey);
@@ -229,6 +256,7 @@ export function ProjectSettingsSheet({
     const savedIcon = resolveProjectIcon(snapshot, projectKey);
     const savedDirectories =
       resolveProjectDirectories(snapshot, projectKey) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, projectKey);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -242,9 +270,21 @@ export function ProjectSettingsSheet({
         ? savedDirectories
         : current,
     );
+    setNotificationsMuted((current) =>
+      current === initialNotificationsMuted ? savedMuted : current,
+    );
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, projectKey, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [
+    create,
+    projectKey,
+    directory,
+    snapshot,
+    initial,
+    initialDirectories,
+    initialNotificationsMuted,
+  ]);
   const [stage, setStage] = useState<"profile" | "icon">("profile");
   const [mode, setMode] = useState<"symbols" | "emoji" | "letters" | "image">(
     "symbols",
@@ -254,7 +294,7 @@ export function ProjectSettingsSheet({
   const letterValue = (text: string, color = pickerColor) =>
     projectLettersValue(
       text,
-      (snapshot?.settingsVersion ?? 0) >= 5 ? color : "default",
+      (snapshot?.settingsVersion ?? 0) >= 5 && !isProjectIconGradient(color) ? color : "default",
     );
   const [colorOpen, setColorOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -281,6 +321,9 @@ export function ProjectSettingsSheet({
       mounted.current = false;
     };
   }, []);
+  const canEditMute =
+    (snapshot?.settingsVersion ?? 0) >=
+    HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available =
     !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -288,6 +331,7 @@ export function ProjectSettingsSheet({
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const disabled = busy || imageBusy || !available;
   const close = () => {
@@ -335,6 +379,7 @@ export function ProjectSettingsSheet({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
     const nextName = resolveProjectSettingsNamePatch({
@@ -347,6 +392,9 @@ export function ProjectSettingsSheet({
     });
     if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create &&
         resolveProjectDirectories(snapshot, projectKey) === undefined) ||
@@ -428,7 +476,6 @@ export function ProjectSettingsSheet({
         try {
           new File(saved.uri).delete();
         } catch {
-          /* OS cache cleanup can finish later. */
         }
         let mime = "png";
         if (saved.base64 && saved.base64.length > 299_950) {
@@ -441,7 +488,6 @@ export function ProjectSettingsSheet({
           try {
             new File(saved.uri).delete();
           } catch {
-            /* OS cache cleanup can finish later. */
           }
         }
         if (!saved.base64 || saved.base64.length > 299_950)
@@ -519,7 +565,7 @@ export function ProjectSettingsSheet({
     (mode === "emoji" &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(":")));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
@@ -735,7 +781,12 @@ export function ProjectSettingsSheet({
               )}
               <View style={styles.location}>
                 <View style={styles.computer}>
-                  <Monitor size={iconSize.md} color={colors.textSecondary} />
+                  <LinkedMobileDeviceIcon
+                    deviceId={deviceId}
+                    name={deviceName}
+                    size={iconSize.md}
+                    color={colors.textSecondary}
+                  />
                   <Text style={[styles.note, noteColor]}>
                     {deviceName || label("thisComputer")}
                   </Text>
@@ -788,6 +839,17 @@ export function ProjectSettingsSheet({
                   }
                 />)}
               </View>
+              {canEditMute && (
+                <SettingsGroup footer={label("muteNotificationsHint")}>
+                  <SettingsSwitchRow
+                    label={label("muteNotifications")}
+                    value={notificationsMuted}
+                    onValueChange={setNotificationsMuted}
+                    disabled={disabled}
+                    switchTestID="projectSettings.muteNotificationsSwitch"
+                  />
+                </SettingsGroup>
+              )}
               {!create && directory && !projectKey.startsWith("remote:") ? (
                 <View
                   style={[styles.manageSection, { borderTopColor: colors.border }]}
@@ -983,6 +1045,7 @@ export function ProjectSettingsSheet({
                         Keyboard.dismiss();
                         setMode(item);
                         if (item === "letters") {
+                          if (isProjectIconGradient(pickerColor)) setPickerColor("default");
                           const next =
                             letters ||
                             defaultProjectLetters(name.trim() || defaultName);
@@ -1017,19 +1080,7 @@ export function ProjectSettingsSheet({
                       {t("taskTags.color")}
                     </Text>
                     <View style={[styles.colorValue, styles.grow]}>
-                      <View
-                        style={[
-                          styles.colorSwatch,
-                          {
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                            backgroundColor:
-                              pickerColor === "default"
-                                ? colors.textPrimary
-                                : projectIconColor(colors, pickerColor),
-                          },
-                        ]}
-                      />
+                      <ProjectColorSwatch color={pickerColor} colors={colors} themeMode={themeMode} />
                       <Text style={[styles.path, textColor, { flexShrink: 1 }]}>
                         {colorLabel(pickerColor)}
                       </Text>
@@ -1098,13 +1149,16 @@ export function ProjectSettingsSheet({
                           />
                         )}
                       </Pressable>
-                      <View
-                        style={styles.grid}
-                        accessibilityLabel={t("taskTags.color")}
-                      >
-                        {PROJECT_ICON_COLORS.filter(
-                          (color) => color !== "default",
-                        ).map((color) => (
+                      {(['soft', 'vivid', 'gradient'] as const).map((group) => {
+                        const available = hostProjectIconColors(snapshot?.settingsVersion, mode === 'letters');
+                        const groupColors = available.filter((color) => group === 'soft'
+                          ? PROJECT_ICON_SOFT_COLORS.some((item) => item === color)
+                          : group === 'gradient' ? isProjectIconGradient(color)
+                            : color !== 'default' && !PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color));
+                        return groupColors.length ? <View key={group}>
+                          <Text style={[styles.note, noteColor]}>{label(`colors.${group}`)}</Text>
+                          <View style={styles.grid} accessibilityLabel={label(`colors.${group}`)}>
+                        {groupColors.map((color) => (
                           <View key={color} style={styles.colorCell}>
                             <Pressable
                               accessibilityRole="button"
@@ -1130,26 +1184,14 @@ export function ProjectSettingsSheet({
                                   },
                                 ]}
                               >
-                                {
-                                  <View
-                                    style={[
-                                      styles.colorSwatch,
-                                      {
-                                        borderWidth: 1,
-                                        borderColor: colors.border,
-                                        backgroundColor: projectIconColor(
-                                          colors,
-                                          color,
-                                        ),
-                                      },
-                                    ]}
-                                  />
-                                }
+                                <ProjectColorSwatch color={color} colors={colors} themeMode={themeMode} />
                               </View>
                             </Pressable>
                           </View>
                         ))}
-                      </View>
+                          </View>
+                        </View> : null;
+                      })}
                     </View>
                   )}
                 </View>

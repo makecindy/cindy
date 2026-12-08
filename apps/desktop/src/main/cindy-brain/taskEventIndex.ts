@@ -12,7 +12,6 @@ import { isToolExecutionEvent, projectToolExecutionEvent } from './toolExecution
 
 const log = createLogger('ghost-task-events');
 
-/** Rebuilt only on roster changes. Event delivery never enumerates installed plugins. */
 export class GhostTaskEventIndex {
   private owner: DataOwnerPushStamp | undefined;
   private readonly topics = new Map<GhostTaskEventTopic, InstalledGhost[]>();
@@ -61,17 +60,12 @@ export class GhostTaskEventIndex {
     if (!this.owner || owner.dataOwnerId !== this.owner.dataOwnerId || owner.ownerGeneration !== this.owner.ownerGeneration) return;
     const topic = event.kind === 'message' ? 'message' : 'task-state';
     const subscribed = this.topics.get(topic);
-    // No projection, JSON parsing, cursor encoding, filesystem lookup or runtime wake at zero subscribers.
     if (!subscribed?.length) return;
-    // A cursor read retains its original recipients. The gateway still checks
-    // their live approval; a replacement install cannot inherit pending data.
     const ghosts = pendingRecipients ?? subscribed;
     let data: GhostTaskEventData;
     if (event.kind === 'message') {
       const msg = event.message;
       if (msg.role !== 'user' && msg.role !== 'assistant') return;
-      // The write path deliberately avoids reading content back after INSERT.
-      // Resolve only its committed cursor position, and only for subscribed messages.
       if (msg.rowid === undefined) {
         const db = tryGetDbClient();
         if (!db) return;
@@ -79,7 +73,6 @@ export class GhostTaskEventIndex {
           'SELECT rowid FROM messages WHERE id = ? AND session_id = ? AND rewind_at IS NULL', [msg.id, event.sessionId],
         ).then(row => {
           if (!row || !Number.isSafeInteger(row.rowid) || row.rowid < 1 || db !== tryGetDbClient()) return;
-          // Re-enter the indexed owner/subscription checks after the async read.
           this.publish({ ...event, message: { ...msg, rowid: row.rowid } }, owner, gateway, ghosts);
         }).catch(() => log.warn('committed message cursor lookup failed'));
         return;
@@ -94,7 +87,6 @@ export class GhostTaskEventIndex {
   }
 }
 
-/** Select state facts from the canonical projection; content requires the message topic declaration. */
 function taskState(raw: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const key of ['status', 'changedAtMs']) if (key in raw) result[key] = raw[key];
@@ -109,7 +101,6 @@ function taskState(raw: Record<string, unknown>): Record<string, unknown> {
   return result;
 }
 
-/** Keep ordinary content; project Host attachments without their file URLs/paths. */
 function taskMessageContent(raw: unknown): unknown {
   let parsed = raw;
   if (typeof raw === 'string') { try { parsed = JSON.parse(raw); } catch { return raw; } }

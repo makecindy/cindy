@@ -54,6 +54,7 @@
   "notConnected": "No conectado",
   "loadFailed": "No se pudieron cargar los detalles del complemento. Inténtalo de nuevo.",
   "actionFailed": "La acción no se completó. Verifica tu conexión y vuelve a intentarlo.",
+  "mailSending": "Enviando…",
   "reinstallCleanupPending": "La desinstalación anterior del complemento no se completó. Vuelve a intentar instalarlo más tarde.",
   "reinstallStartupCleanupPending": "La desinstalación anterior del complemento no se completó. Cindy reanudará la limpieza la próxima vez que se inicie. Podrás reinstalar el complemento cuando termine.",
   "noResults": "No hay complementos coincidentes.",
@@ -396,6 +397,13 @@
     "failed": "No se pudieron habilitar las páginas interactivas. Verifica la conexión y la versión del complemento, y vuelve a intentarlo."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "En curso",
+  "structuredStatusQueued": "En cola",
+  "structuredStatusSuccess": "Correcto",
+  "structuredStatusFailure": "Fallido",
+  "structuredStatusWaiting": "En espera",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Omitido",
   "prStatus": {
     "checksFailed": "Con errores",
     "checksPending": "En espera",
@@ -424,6 +432,18 @@
   "market": {
     "title": "Mercado de complementos",
     "installDestination": "Instalar en: {{device}}",
+    "categories": {
+      "label": "Filtrar plugins por categoría",
+      "all": "Todas las categorías",
+      "productivity": "Productividad",
+      "communication": "Comunicación",
+      "creative": "Creatividad",
+      "knowledge": "Búsqueda y conocimiento",
+      "development": "Desarrollo",
+      "assistant": "Asistentes de IA",
+      "lifestyle": "Estilo de vida",
+      "other": "Otros"
+    },
     "filterLabel": "Filtrar complementos por origen",
     "filter": {
       "all": "Todo",

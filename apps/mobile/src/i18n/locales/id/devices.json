@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "Mengerti",
   "usageOther": "Lainnya",
   "usageTitle": "Ringkasan pemakaian",
+  "usageAllComputers": "Semua komputer",
+  "usageAllWaitingNotice": "Menunggu data: {{names}}",
+  "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",
   "usageOnlyDevice": "Hanya {{name}}",
   "usagePlans": "Jatah paket",
   "usageBudget": "Sisa anggaran periode",
@@ -151,7 +154,75 @@
         "failed": "Tidak dapat memperbarui Cindy di “{{name}}”."
       }
     },
-    "systemSection": "Sistem & versi"
+    "systemSection": "Sistem & versi",
+    "wol": {
+      "wakeButton": "Bangunkan",
+      "wakeA11y": "Bangunkan {{name}} melalui LAN",
+      "wakingShort": "Membangunkan…",
+      "waitingShort": "Menunggu…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” sudah online.",
+        "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
+        "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
+        "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
+        "failed": "Tidak dapat membangunkan “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Ubah ikon perangkat",
+      "edit": "Ubah ikon",
+      "sectionLabel": "Ikon",
+      "default": "Kembalikan ke bawaan",
+      "defaultPlatformHint": "Bawaan (platform OS)",
+      "defaultCloudHint": "Bawaan (Cindy Cloud)",
+      "ownImage": "Gambar kustom",
+      "saveError": "Ikon perangkat tidak dapat disimpan. Coba lagi.",
+      "imageError": "Gagal membaca gambar tersebut. Coba file PNG, JPG, atau WebP.",
+      "cancel": "Batal",
+      "save": "Simpan",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Ponsel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Rumah",
+        "building": "Kantor",
+        "briefcase": "Kerja",
+        "globe": "Wilayah jarak jauh",
+        "sparkles": "Utama",
+        "rocket": "Build & rilis",
+        "wrench": "Pengembangan",
+        "shield": "Aman",
+        "bot": "Komputer AI",
+        "gamepad": "Perangkat uji",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Perangkat genggam"
+      },
+      "defaultDetectedHint": "Default · Terdeteksi {{label}}"
+    }
   },
   "common": {
     "cancel": "Batal",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "Kolaborasi dari {{device}}",
       "createdByTask": "Dibuka oleh tugas lain",
       "createdByTaskNamed": "Dibuka oleh tugas “{{title}}”",
-      "unknownDevice": "komputer lain"
+      "unknownDevice": "komputer lain",
+      "im": "Grup IM"
     },
     "accounts": {
       "title": "Ganti akun",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "Info sesi",
       "taskInfo": {
-        "teammate": "Foto profil Rekan",
-        "project": "Ikon dan nama proyek",
+        "project": "Ikon proyek",
+        "projectName": "Nama proyek",
         "harness": "Ikon Harness",
+        "automation": "Ikon otomatisasi",
+        "teammate": "Foto profil Rekan",
+        "remote": "Ikon perangkat jarak jauh",
         "time": "Waktu",
         "pr": "Status PR",
         "tokens": "Token",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "Paling luar",
         "dialogue": "Sesi tanpa proyek",
-        "automation": "Eksekusi otomatisasi"
+        "automation": "Eksekusi otomatisasi",
+        "im": "Tugas dari kanal IM"
       },
       "sortByHint": {
         "priority": "Yang menunggu kamu lebih dulu",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
-        "teammates": "Tugas teman"
+        "teammates": "Tugas teman",
+        "im": "Tugas IM"
       },
       "taskInfoSection": {
         "identity": "Penanda sesi",
         "meta": "Detail di sisi kanan - ditampilkan sesuai urutan yang kamu pilih"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Kelola perangkat",
+      "automationGenerated": "Dibuat oleh otomasi"
     },
     "search": {
       "placeholder": "Cari judul atau konten…",

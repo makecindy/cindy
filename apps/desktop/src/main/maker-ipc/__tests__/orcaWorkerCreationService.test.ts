@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
+import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 
 import {
   buildNoProviderMessage,
@@ -65,8 +68,6 @@ describe('orcaWorkerTitle', () => {
 });
 
 describe('Worker running on another device (execution device)', () => {
-  // Unit regression: a remote model must not move the Team or prevent a Worker
-  // from working on a third computer. The former guards rejected both inputs.
   const remoteDeps = (overrides: Partial<OrcaWorkerCreationDeps> = {}) => createDeps({
     openRemoteWorker: vi.fn(async (input) => ({
       ok: true as const,
@@ -284,7 +285,6 @@ describe('Worker of a lead whose agent runs on another computer', () => {
       return;
     }
     expect(result.ok).toBe(true);
-    // Worker 跟 lead 在同一台电脑运行，模型与来源按那台的目录。
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       model: model ?? 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b',
     }));
@@ -314,7 +314,6 @@ describe('Worker of a lead whose agent runs on another computer', () => {
     expect(deviceAvailableModels(views, 'codex')).toEqual([]);
   });
 
-  // 远程供应商与本机供应商一视同仁(2026-10-10)：每个 Worker 可以单独选 Agent 所在电脑。
   describe('when the Worker picks its own Agent location', () => {
     const create = (service: ReturnType<typeof createDeps>['service'], patch: Partial<OrcaWorkerCreateParams>) =>
       service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'pi', ...patch });
@@ -352,8 +351,6 @@ describe('Worker of a lead whose agent runs on another computer', () => {
     });
 
     it("does not carry the Lead's source to a different computer", async () => {
-      // Lead 在 device-b 用的来源 other 在 device-c 上不存在：跟 Lead 同位置时会按「Lead 来源不可用」拒绝，
-      // 换了位置就按那台的默认来源。
       const routing = deviceWorkerRoutingContext(views, 'pi');
       const { deps, service } = createDeps({
         getLeadSessionRow: vi.fn(async () => deviceLead({ providerId: 'other' })),
@@ -362,6 +359,19 @@ describe('Worker of a lead whose agent runs on another computer', () => {
       const result = await create(service, { agentDeviceId: 'device-c' });
       expect(result).toMatchObject({ ok: true, resolved: { model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-c' } });
       expect(deps.getProviderRoutingContext).toHaveBeenCalledWith('pi', null, 'device-c');
+    });
+
+    it('identifies denied model access before reserving a Worker on the task computer', async () => {
+      const { deps, service } = createDeps({
+        getProviderRoutingContext: vi.fn(async () => {
+          throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+        }),
+      });
+      await expect(create(service, { agentDeviceId: 'device-a' })).resolves.toMatchObject({
+        ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+        message: 'The model computer has revoked access from the task computer.',
+      });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -399,11 +409,9 @@ describe('Worker of a lead whose agent runs on another computer', () => {
     });
   });
 
-  // 协同任务归供应商组(2026-10-10)：跟 Lead 的 Worker 跟的是 Lead 的组，不是 Lead 这次落到的那台。
   describe('when the Lead runs through a provider group', () => {
     const create = (service: ReturnType<typeof createDeps>['service'], patch: Partial<OrcaWorkerCreateParams> = {}) =>
       service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'pi', ...patch });
-    // Lead 由本机的组(组的供应商 spark)分配到了 device-b，那台的同一个供应商 id 是 spark-b。
     const groupedLead = (overrides: Record<string, unknown> = {}) => deviceLead({
       providerId: 'spark-b',
       providerGroupEntry: { agentDeviceId: null, providerId: 'spark' },
@@ -552,14 +560,11 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
   }));
 });
 
-// 2026-12-01 回归：MCP create_worker 只传 model_group（不传 concrete agent，useCreationPrefs: true）时，
-// 须绕过手工创建偏好校验直接走 modelGroupStart、尊重显式 effort，并在模型组无可用候选时 fail-closed 返回 PROVIDER_ROUTE_UNAVAILABLE。
-// 生产入口：createOrcaWorkerCreationService.createWorker；最小输入：无创建偏好的 modelGroup 创建；tier: unit。
 it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
   const prepare = vi.fn()
     .mockResolvedValueOnce({
       token: 'mg-token-1',
-      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
     })
     .mockResolvedValueOnce({ token: 'mg-empty-token' });
   const { deps } = createDeps({
@@ -581,6 +586,7 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium', modelGroup: 'coding' },
   });
   expect(deps.getCreationSelection).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
 
   const unavailable = await service.createWorker({
     leadSessionId: 'lead-1',
@@ -590,6 +596,19 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     useCreationPrefs: true,
   });
   expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+});
+
+it('uses the explicit route effort for a local Worker even with a fallback agent', async () => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', agent: 'codex', modelGroup: 'coding', effort: 'medium',
+  });
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium' } });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
@@ -659,7 +678,6 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
       return {
         session: {
           id: opts.id ?? WORKER_SESSION_ID,
-          // Orca workers are created on built-in engines only.
           agentKind: opts.agentKind as AgentKind,
         },
         didInjectOrcaInstructions: true,
@@ -714,15 +732,36 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
   };
 }
 
-/**
- * 插件引擎 Worker（docs/plans/acp-plugin-bridge.md 第二期「协作」）：经真实 createWorker 入口建出 agentKind=acp 的
- * Worker 任务，按插件自己的准入定模型与权限，不读内置模型目录；只在本机运行，worktree 与内置 Worker 相同。
- * 缺口：此前没有任何用例覆盖 acp 分支，接线错了会静默建成 Claude Code Worker，或 worktree 没检出就在基础仓库里跑。
- * 最小失败输入：agent=acp + provider_id；再分别带 worktree / execution_device_id / SSH Lead / 已停用的引擎。tier：unit。
- */
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
   const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
+
+  it('uses the selected companion route rather than temporary Worker preferences', async () => {
+    const admit = admitted();
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession,
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'dsh-pro',
+        providerId: PROVIDER, agentDeviceId: null,
+      })),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      useCreationPrefs: true,
+    })).resolves.toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', providerId: PROVIDER } });
+    expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
+  });
+
+  it('rejects companion creation when the host cannot bind companion identity', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
 
   it('starts the Worker on the plugin engine the host admitted, without the built-in catalog', async () => {
     const admit = admitted();
@@ -736,13 +775,11 @@ describe('plugin engine Worker', () => {
     expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
       agentKind: 'acp', providerId: PROVIDER, model: 'dsh-pro', permissionMode: 'bypassPermissions', fastMode: false,
-      // The bootstrap gives a plugin-engine Worker its role instructions from these.
       vendorOptions: expect.objectContaining({ orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaLeadSessionId: 'lead-1' }),
     }));
     expect(deps.addOrUpdateWorker).toHaveBeenCalled();
   });
 
-  // 2026-11-25 用户要求插件引擎与内置引擎一样能用 worktree：Worker 在检出好的目录里启动，并登记归属。
   it('checks out the requested worktree and starts the plugin engine Worker inside it', async () => {
     const { deps, service } = createDeps({
       admitPluginEngineWorker: admitted(),
@@ -763,8 +800,27 @@ describe('plugin engine Worker', () => {
     }));
   });
 
-  // 2026-11-27: plugin engine Workers support remote/shared agentDeviceId and remote execution
-  // computers just like built-in Workers, while SSH Leads remain refused.
+  it('allocates a separate dialogue directory before bootstrapping a plugin engine Worker', async () => {
+    const directory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => directory);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admitted(),
+      allocateDialogueWorkspace: allocate,
+    });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workingDir: path.resolve('lead-project') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'dialogue-worker', agent: 'acp',
+      providerId: PROVIDER, workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true, workingDir: directory, resolved: { agent: 'acp', providerId: PROVIDER } });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, agentKind: 'acp', workspaceKind: 'dialogue', workingDir: directory,
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
     const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', permissionMode: 'bypassPermissions' }));
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
@@ -822,7 +878,6 @@ describe('plugin engine Worker', () => {
     expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
   });
 
-  // #13225: the Worker stays in the Lead's workspace, with only its engine running elsewhere.
   it('starts with the explicitly selected plugin source without looking up a local namesake', async () => {
     const admit = admitted();
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
@@ -846,6 +901,18 @@ describe('plugin engine Worker', () => {
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp', providerId: PROVIDER,
     });
     expect(result).toEqual({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: '插件已停用或卸载' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves revoked model access for an explicitly selected remote plugin engine', async () => {
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
+      providerId: PROVIDER, agentDeviceId: 'model-computer',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED' });
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
@@ -895,8 +962,6 @@ describe('plugin engine Worker', () => {
     }));
   });
 
-  // 2026-11-28: register.ts 曾把 acp Lead 的 model/providerId 清空，导致真实生产路径里
-  // acp Lead 省略 provider_id 创建同引擎其他模型（如 Neon Lead 派发 Hydrogen xhigh）必败。
   it.each([
     {
       name: 'explicit model + effort without providerId',
@@ -974,7 +1039,6 @@ describe('plugin engine Worker', () => {
     }));
   });
 
-  // 即使上游快照保留了 acp Lead 的 effort/fastMode/model/providerId，内置 Worker 也绝不能误继承。
   it.each(['claude-code', 'codex'] as const)('never leaks acp Lead model/provider/effort/fastMode onto built-in %s Worker', async (targetAgent) => {
     const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
     const base = await createDeps().deps.getLeadSessionRow('lead-1');
@@ -1011,6 +1075,41 @@ describe('Orca worker working directory', () => {
     initialTask: 'Run in the assigned project',
   };
 
+  it.each(['project', 'dialogue'] as const)('allocates an independent dialogue for a %s Lead and preserves the old default', async workspaceKind => {
+    const newDirectory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => newDirectory);
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workspaceKind, workingDir: path.resolve('lead-directory') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+    await expect(service.createWorker(params)).resolves.toMatchObject({ ok: true, workingDir: lead.workingDir });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({ workingDir: lead.workingDir, workspaceKind }));
+    await expect(service.createWorker({ ...params, label: 'isolated-worker', workerDialogue: true })).resolves.toMatchObject({ ok: true, workingDir: newDirectory });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, workingDir: newDirectory, workspaceKind: 'dialogue',
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workingDir: path.resolve('project') },
+    { worktree: { sourceBranch: 'main' } },
+    { executionDeviceId: 'remote' },
+  ])('rejects conflicting dialogue options before allocation: %j', async fields => {
+    const allocate = vi.fn(() => path.resolve('dialogues', WORKER_SESSION_ID));
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    await expect(service.createWorker({ ...params, workerDialogue: true, ...fields })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicit dialogue when the host lacks an allocator', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({ ...params, workerDialogue: true })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('binds the resolved directory before bootstrap (dispatch belongs to lifecycle)', async () => {
     const requested = path.resolve('candidate link ');
     const resolved = path.resolve('candidate real ');
@@ -1028,8 +1127,6 @@ describe('Orca worker working directory', () => {
       .toBeLessThan(vi.mocked(deps.bootstrapSession).mock.invocationCallOrder[0]!);
   });
 
-  // Product C / #4332 (unit): UI telemetry may select a sibling checkout, but omitted tool
-  // working_dir must keep the recorded directory. Earlier coverage had no telemetry candidate.
   it('keeps the recorded Lead directory even when telemetry resolves to another worktree in the same repository', async () => {
     const recorded = path.resolve('recorded-project');
     const checkout = path.join(recorded, '.cindy-worktrees', 'agent');
@@ -1053,7 +1150,12 @@ describe('Orca worker working directory', () => {
 
   it.each(['', ' ', 'relative/project', './project', 'a\0b'])('rejects invalid directory %j before creating anything', async (workingDir) => {
     const { deps, service } = createDeps();
-    expect(await service.createWorker({ ...params, workingDir })).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected invalid directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
@@ -1062,8 +1164,13 @@ describe('Orca worker working directory', () => {
 
   it.each(['missing directory', 'not a directory', 'collaboration disabled'])('does not fall back when resolution fails: %s', async (reason) => {
     const { deps, service } = createDeps({ resolveWorkerWorkingDir: vi.fn(async () => { throw new Error(reason); }) });
-    expect(await service.createWorker({ ...params, workingDir: path.resolve('candidate') }))
-      .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const workingDir = path.resolve('candidate');
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected unavailable directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.dispatchWorkerTask).not.toHaveBeenCalled();
@@ -1195,9 +1302,6 @@ describe('OrcaWorkerCreationService', () => {
   });
 
   it('runs the remote ensure before bootstrap for a remote lead, and skips it for a local lead', async () => {
-    // codex-1/orca-2 回归:remote lead 的 worker 继承 remoteHostId, 创建前必须
-    // 走 SSH 重连 / agent 安装 / codex daemon MCP 注入的 ensure, 否则远端
-    // 协同 MCP 通道不就绪。
     const order: string[] = [];
     const ensureRemoteReadyForSessionStart = vi.fn(async () => {
       order.push('ensure');
@@ -1237,7 +1341,6 @@ describe('OrcaWorkerCreationService', () => {
     });
     expect(order.slice(0, 2)).toEqual(['ensure', 'bootstrap']);
 
-    // 本地 lead: 不调 ensure。
     const local = createDeps();
     await expect(
       local.service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer' }),
@@ -1433,7 +1536,6 @@ describe('OrcaWorkerCreationService', () => {
       async (agent) => {
         const { deps, service } = aliasHarness({
           agent,
-          // Gateway capabilities only advertise the managed canonical ID in the real regression.
           availableModels: [canonicalModelCapabilities],
         });
 
@@ -1556,8 +1658,6 @@ describe('OrcaWorkerCreationService', () => {
 
     it('does not map a managed candidate that is absent from list_available_models capabilities', async () => {
       const { deps, service } = aliasHarness({
-        // list_available_models consumes this capabilities list; the resolver must not create
-        // a route to a canonical ID that the same host snapshot does not advertise.
         availableModels: [modelCapabilities[0]],
       });
 
@@ -1658,8 +1758,6 @@ describe('OrcaWorkerCreationService', () => {
         name: 'Other Custom',
       };
       const { deps, service } = aliasHarness({
-        // Default-route lookup would choose this first exact Custom route if the stale
-        // provider-only default incorrectly triggered model route re-resolution.
         providers: [managedProvider(), otherCustom, customProvider()],
         overrides: {
           getLeadSessionRow: vi.fn(async () => customLead),
@@ -1720,7 +1818,6 @@ describe('OrcaWorkerCreationService', () => {
       message: expect.stringContaining('Claude Code'),
     });
 
-    // Read the Lead host to scope the catalog, but do not create any state.
     expect(deps.getLeadSessionRow).toHaveBeenCalledWith('lead-1');
     expect(deps.getWorkerDefaults).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
@@ -1919,7 +2016,6 @@ describe('OrcaWorkerCreationService', () => {
       }),
     ).resolves.toMatchObject({ ok: true });
 
-    // remote lead 的 worker 必须在同一台远端主机 spawn,继承远端 workingDir。
     expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: '/srv/repo',
       remoteHostId: 'remote-host-1',
@@ -2053,7 +2149,6 @@ describe('OrcaWorkerCreationService', () => {
       ok: true,
       resolved: {
         model: 'gpt-5.4-mini',
-        // ultra 无对应档 → 级联到最高兼容档 xhigh,而不是掉回 defaultEffort(high)。
         effort: 'xhigh',
       },
     });
@@ -2087,7 +2182,6 @@ describe('OrcaWorkerCreationService', () => {
   });
 
   it('keeps an explicit effort for a custom model whose capabilities were never declared (#5535)', async () => {
-    // 自定义来源只填了 id/name:目录与路由快照都没有档位声明,[] 只是占位而不是 valid: none。
     const model = 'custom/step-5-preview';
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
@@ -2204,8 +2298,6 @@ describe('OrcaWorkerCreationService', () => {
   });
 
   it('honors an explicit fast request for a Pi worker on a fast-capable model', async () => {
-    // Pi 也支持 Fast:显式 fast:true 必须被消费(此前两处判定只认 codex,静默丢弃)。
-    // lead.fastMode 默认 false —— 若 pi 未接线,结果会退回 false,构成有效判别。
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
         agent === 'pi'
@@ -2764,7 +2856,6 @@ describe('OrcaWorkerCreationService', () => {
           id: 'xd',
           name: 'XD Gateway',
           models: [model],
-          // gateway-key 不属于 requiresExplicitRoute；唯一来源仍必须固化。
           requiresExplicitRoute: false,
         }],
       })),
@@ -3061,8 +3152,6 @@ describe('buildNoProviderMessage', () => {
       })),
     });
 
-    // 显式 model 且未显式来源时既有语义是强制默认路由(providerId=null);
-    // 标准面板显式选定来源后必须原样生效,不再被强制回落。
     await expect(service.createWorker({
       leadSessionId: 'lead-1',
       role: 'reviewer',
@@ -3093,12 +3182,10 @@ describe('buildNoProviderMessage', () => {
       providerId: '',
     })).resolves.toMatchObject({
       ok: true,
-      // 空串仍按未显式处理；唯一可用来源由运行时目录解析,不按模型名写死。
       resolved: { providerId: 'xd', model: 'gpt-5.5' },
     });
   });
 
-  // Protocol/admission regression: Fast access alone must not grant the distinct Ultrafast tier.
   it.each([true, false])('admits explicit Ultrafast only with selected account access (%s)', async (allowed) => {
     const { service, deps } = createDeps({
       getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
@@ -3119,8 +3206,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('resolves Fast from the explicit provider catalog entry, not the flattened union', async () => {
-    // gpt-5.5 在 xd(拍平清单首来源,不支持 Fast)与 openai(支持)都有:显式选 openai
-    // 时 Fast 必须按 openai 自己的条目放行,不被拍平首来源误杀;反向显式选 xd 时压掉。
     const routing = () => providerRoutingContext({
       'claude-code': [],
       codex: [
@@ -3136,7 +3221,6 @@ describe('buildNoProviderMessage', () => {
 
     const enabled = createDeps({
       getProviderRoutingContext: vi.fn(async () => routing()),
-      // 拍平清单说不支持(首来源 xd wins)——显式 openai 仍应放行。
       getAvailableModels: supportsFastByUnion(false),
     });
     await expect(enabled.service.createWorker({
@@ -3154,7 +3238,6 @@ describe('buildNoProviderMessage', () => {
 
     const suppressed = createDeps({
       getProviderRoutingContext: vi.fn(async () => routing()),
-      // 拍平清单说支持(假设首来源换位)——显式 xd 不支持,必须压掉。
       getAvailableModels: supportsFastByUnion(true),
     });
     await expect(suppressed.service.createWorker({
@@ -3172,9 +3255,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('normalizes effort against the explicit provider catalog entry, not the flattened union', async () => {
-    // gpt-5.5 的拍平首见条目只有 medium 档,而显式来源 openai 的同 id 条目支持
-    // low/medium/high:explicit effort=high 必须按 openai 自己的元数据放行,不被
-    // 拍平条目在 resolveWorkerConfig 内 error 早退误拒(codex review)。
     const { service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
         agent === 'codex'
@@ -3212,9 +3292,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('rejects efforts the explicit no-effort provider copy does not support and defaults to null', async () => {
-    // 自定义来源的 gpt-5.5 副本无 effort 档(efforts:[]):explicit effort 必须按该
-    // 来源条目拒绝,不能沿用拍平首见条目的档位表放行;非显式输入则落该来源的
-    // defaultEffort(null),不带着拍平归一出的档位派发(codex review)。
     const routing = () => providerRoutingContext({
       'claude-code': [],
       codex: [
@@ -3257,9 +3334,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('allows an explicit effort the flattened descriptor lacks when the route provider supports it', async () => {
-    // 拍平首见条目(可能来自已断开来源,不含连接态)缺 xhigh,而实际路由来源
-    // (未显式时的生效默认来源)支持:explicit effort 不得在首次归一处 error 早退,
-    // 暂存后由路由来源档位表裁决放行(codex review)。
     const { service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
         agent === 'codex'
@@ -3293,8 +3367,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('surfaces the flattened rejection when the route provider carries no effort metadata', async () => {
-    // 路由来源无 effort 元数据(旧组装方)时没有更权威的档位表:explicit 无效输入
-    // 的暂存拒绝按拍平条目落地,不静默吞掉派发 null(行为与重构前一致)。
     const { service } = createDeps();
 
     await expect(service.createWorker({
@@ -3311,9 +3383,6 @@ describe('buildNoProviderMessage', () => {
   });
 
   it('renormalizes effort against the default route provider when no explicit source is set', async () => {
-    // 未显式选来源时实际路由来源是 lead/defaults 解析出的 xd:其 gpt-5.5 条目只有
-    // low 档,lead effort=medium 按拍平条目(四档)归一原样通过,必须再按路由来源
-    // 条目重归一落到该来源的 defaultEffort(codex review;与 Fast 的路由来源口径一致)。
     const { service } = createDeps({
       getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
         'claude-code': [],
@@ -3471,9 +3540,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
   });
 
   it('allows Pi workers for a remote lead (pi SSH remote runtime landed — round 42)', async () => {
-    // 轮 42:原闸(pi sessions are local-only)写于 Pi SSH remote 能力落地前;
-    // 现 remote pi 全链路可用,worker 继承 lead.remoteHostId 走通用 remote 路径,
-    // preflight 不再拒绝,直接进 bootstrap。
     const { service, deps } = createDeps({
       getLeadSessionRow: vi.fn(async () => remoteLeadRow),
       getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
@@ -3489,7 +3555,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
       label: 'pi-dev',
     });
     expect(result).toMatchObject({ ok: true });
-    // worker bootstrap 继承 lead 的 remoteHostId + workingDir(同远端主机 spawn)。
     expect(deps.bootstrapSession).toHaveBeenCalledWith(
       expect.objectContaining({
         agentKind: 'pi',
@@ -3502,8 +3567,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
 });
 
   it('rejects chat-bridged providers resolved through the default route (no explicit providerId)', async () => {
-    // R23 P2 回归:resolved.providerId 为 null (默认路由) 时, 兼容闸必须
-    // 仍按 budgetRouteProviderId 解析出的实际落点判定 — 只查显式选择会漏。
     const { service } = createDeps({
       getLeadSessionRow: vi.fn(async () => ({
         id: 'lead-1',
@@ -3533,7 +3596,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
         agent: 'codex',
         label: 'reviewer',
         model: 'deepseek-v4',
-        // 不传 providerId — 走默认路由解析到 deepseek (chatBridged)。
       }),
     ).resolves.toMatchObject({
       ok: false,
@@ -3543,9 +3605,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
   });
 
   it('rejects chat-bridged providers resolved for an inherited (lead) model with no explicit worker model/provider (R24 P2)', async () => {
-    // R24 P2 回归:worker 不传 model/provider 时 resolved.providerId 与
-    // budgetRouteProviderId 均为 null — 兼容闸必须按 routeProviderId
-    // (resolveDefaultProviderIdForModel 解析的实际落点) 判定。
     const { service } = createDeps({
       getLeadSessionRow: vi.fn(async () => ({
         id: 'lead-1',
@@ -3574,7 +3633,6 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
         role: 'reviewer',
         agent: 'codex',
         label: 'reviewer',
-        // 不传 model / providerId — 继承 lead 的 deepseek-v4 + 默认路由。
       }),
     ).resolves.toMatchObject({
       ok: false,
@@ -3583,14 +3641,9 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
     });
   });
 
-// Test value: the UI's optional worktree creates new filesystem ownership before bootstrap.
-// The former tests only cover binding an existing path. Failures at each persistence boundary
-// must release that new ownership, never an inherited checkout. Unit tier, injected I/O.
 describe('local Worker worktree ownership', () => {
   const request = {leadSessionId: 'lead-1', role: 'developer', label: 'worker', agent: 'codex' as const,
     worktree: {sourceBranch: 'feature'}};
-  // PR2 unit: a tool can omit the source revision; return actual cwd and registered ownership.
-  // UI coverage always supplied a source and never asserted the public spawn facts.
   it('resolves an omitted source and returns the actual subproject cwd separately from the owned checkout', async () => {
     const {deps, service} = createDeps({
       createWorkerWorktree: vi.fn(async () => '/repo/.cindy-worktrees/worker/apps/web'),
@@ -3623,7 +3676,7 @@ describe('local Worker worktree ownership', () => {
     expect(deps.createWorkerWorktree).not.toHaveBeenCalled();
   });
 
-  it.each(['Repository has no commits', 'Worktree source_branch must reference an existing commit'])('rejects an unavailable Git target before reservation: %s', async message => {
+  it.each(['Repository has no commits', ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing])('rejects an unavailable Git target before reservation: %s', async message => {
     const {deps, service} = createDeps({createWorkerWorktree: vi.fn(), discardWorkerWorktree: vi.fn(),
       resolveWorkerWorktreeSource: vi.fn(async () => {throw new Error(message);}),
     });
@@ -3633,8 +3686,6 @@ describe('local Worker worktree ownership', () => {
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
   });
 
-  // #6623 P1 (unit): source policy does not authorize a fallback checkout root.
-  // Earlier coverage accepted every resolved directory and missed this bootstrap boundary.
   it.each([false, true])('revalidates a missing-subproject fallback before bootstrap (root allowed=%s)', async allowed => {
     const selected = path.resolve('repo/apps/web');
     const checkoutRoot = path.resolve('repo/.cindy-worktrees/worker');
@@ -3654,7 +3705,7 @@ describe('local Worker worktree ownership', () => {
       expect(deps.discardWorkerWorktree).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ok: false, errorCode: 'INVALID_PARAMS',
-        message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'});
+        message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable});
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
       expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
       expect(deps.discardWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);
@@ -3732,16 +3783,10 @@ describe('local Worker worktree ownership', () => {
   });
 });
 
-// Worker defaults parity (unit): real creation/bootstrap results, not source inspection.
-// Old tests always supplied agent and had no submitted panel route. Minimal regression:
-// omit agent/model with a saved route, or disconnect that exact provider before creation.
 describe('Worker tool defaults follow the submitted panel route atomically', () => {
   const request = { leadSessionId: 'lead-1', role: 'developer', label: 'worker', useCreationPrefs: true };
   const saved = { agent: 'codex' as const, model: 'gpt-5.4', effort: 'high', fast: true,
     providerId: 'xd', agentDeviceId: null };
-  // PR #7933 unit regression: createWorker must preserve admission errors before
-  // resolving defaults. Existing admission tests always supplied agent; the minimal
-  // failure is an unavailable saved provider, no agent, and a full team or used label.
   it.each([
     { label: 'another-worker', errorCode: 'WORKER_LIMIT_HARD_EXCEEDED',
       limit: { workerHardLimit: 1, occupiedSlots: 1, remainingSlots: 0 } },
@@ -3814,7 +3859,6 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ ok: true, defaults: { source: 'original-policy' }, resolved: { model: 'gpt-5.5', fastMode: false } });
-      // Only matching route attempts must explain rejection; a different model never uses memory.
       if ('agent' in explicit && result.ok) expect(result.defaults?.fallbackReason).toContain('provider is disconnected');
     }
   });
@@ -3824,6 +3868,16 @@ describe('Worker tool defaults follow the submitted panel route atomically', () 
     const result = await service.createWorker(request);
     expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     if (!result.ok) { expect(result.message).toContain('shared provider'); expect(result.message).not.toContain('secret-endpoint'); }
+    expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+  });
+  it('explains why a saved computer can no longer supply the Worker model', async () => {
+    const { service, deps } = createDeps({
+      getCreationSelection: () => ({ ...saved, agentDeviceId: 'model-computer' }),
+      getProviderRoutingContext: vi.fn(async () => { throw new Error('access revoked by target device'); }),
+    });
+    expect(await service.createWorker(request)).toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining('revoked access from the task computer'),
+    });
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
   });
   it('uses the saved agent to disambiguate a model, but refuses ambiguity after rejecting the route', async () => {

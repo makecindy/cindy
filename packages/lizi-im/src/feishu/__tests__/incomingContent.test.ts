@@ -1,9 +1,3 @@
-/**
- * incomingContent.test.ts
- * ---------------------------------------------------------------------------
- * Migrated from apps/desktop/src/main/__tests__/feishuBotIncomingContent.test.ts.
- * Pure unit tests for parseIncoming — no electron / SDK / network deps.
- */
 import { describe, it, expect } from 'vitest';
 import { parseIncoming } from '../incomingContent.js';
 

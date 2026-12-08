@@ -25,10 +25,6 @@ import { cindyHandheld } from '../../modules/cindy-handheld/src';
 
 const CAPTURE_TIMEOUT_MS = 10_000;
 
-/**
- * 掌机模式设置页(仅 Android 新原生包)。开关、语音键与副屏都即时生效;
- * 整页可以只用手柄完成:每一行都是可聚焦的按钮,A 确认,B 返回。
- */
 export default function HandheldSettingsScreen() {
   const router = useRouter();
   const { t } = useTranslation();
@@ -174,7 +170,6 @@ export default function HandheldSettingsScreen() {
   );
 }
 
-/** 整行可聚焦、可点的开关:手柄焦点落在行上,A 一次就切换。 */
 function ToggleRow({
   disabled,
   label,
@@ -229,6 +224,5 @@ function KeyOptionRow({ label, onPress, selected }: { label: string; onPress(): 
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: { backgroundColor: colors.surface, flex: 1 },
-  // 与设置主页同一组间距:footer 与下一组标题之间留出分组间隔。
   content: { gap: spacing.xl, paddingBottom: spacing.xxl, paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
 });

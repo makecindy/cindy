@@ -8,7 +8,7 @@ import { LoginNativeButton } from "../components/LoginNativeButton.ios";
 import { ShareImageNativeButton } from "../session/ShareImageNativeButton.ios";
 import { useNativeGlassButtonStyle } from "../platform/chrome/nativeGlassButtonStyle.ios";
 import { NewTaskSelectionSheet } from "../session/NewTaskSelectionSheet.ios";
-import { ContextSheetFooterButton, ContextSheetRow } from "../session/ContextSheet.ios";
+import { ContextSheetFooterButton, ContextSheetInfoCard, ContextSheetRow } from "../session/ContextSheet.ios";
 import { PermissionGuideView } from "../remote-desktop/PermissionGuideView.ios";
 import { HomeDisplayMenu } from "../session/HomeDisplayMenu.ios";
 import { NativePreviewHeader } from "../session/PreviewNativeChrome.ios";
@@ -24,17 +24,19 @@ vi.mock("@/theme", () => ({
       dark: { foreground: "white", scrim: "dark-scrim" },
     },
   },
-  iconSize: { action: 20 },
+  iconSize: { xs: 12, sm: 14, md: 16, lg: 18, action: 20 },
   iconStroke: { regular: 2 },
   radius: { pill: 9999 },
   typeScale: { body: 16 },
-  spacing: { sm: 8, md: 12, lg: 16 },
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16 },
   textStyles: { caption: {} },
   useTheme: () => ({
     mode: state.mode,
     colors: {
       textPrimary: "primary",
       textSecondary: "secondary",
+      textTertiary: "tertiary",
+      errorText: "error-text",
       cta: state.mode === "dark" ? "white" : "black",
       ctaText: state.mode === "dark" ? "black" : "white",
       destructive: "danger",
@@ -48,11 +50,8 @@ vi.mock("@/session/useLiquidGlassAvailable", () => ({
 vi.mock("@/platform/chrome/useNativeMenuReminderImage", () => ({
   useNativeMenuReminderImage: () => '/cache/reminder.png',
 }));
-// Display settings do not use device scope navigation or remote collections.
 vi.mock("@/session/mobileHome", () => ({ canBrowseMobileHomeDevice: () => true }));
 vi.mock("@/device-link/remoteResources", () => ({ serializeRemoteResourceTargets: vi.fn() }));
-// MenuView 2.0 Fabric's SubAction has no subactions: inline sections consume
-// its only child level. Model that native boundary for the pre-fix regression.
 vi.mock("@/platform/chrome/NativePullDownMenu", () => ({
   NativePullDownMenu: ({ actions, onAction }: any) => actions.flatMap((section: any) =>
     (section.subactions ?? [section]).map((action: any) =>
@@ -110,8 +109,21 @@ vi.mock("@expo/ui/swift-ui", async () => {
   const { useRef } = await import("react");
   const Container = ({ children }: any) => <div>{children}</div>;
   return {
-    HStack: ({ children, modifiers }: any) => <div data-hstack-style={JSON.stringify(modifiers)}>{children}</div>,
-    VStack: Container,
+    HStack: ({ children, modifiers, testID }: any) => (
+      <div
+        data-testid={testID}
+        data-hstack-style={JSON.stringify(modifiers)}
+        onClick={() => {
+          const tap = (modifiers ?? []).find((m: any) => m?.name === "onTapGesture");
+          tap?.value?.();
+        }}
+      >
+        {children}
+      </div>
+    ),
+    VStack: ({ children, modifiers, testID }: any) => (
+      <div data-testid={testID} data-vstack-style={JSON.stringify(modifiers)}>{children}</div>
+    ),
     Spacer: () => null,
     RNHostView: Container,
     ContextMenu: Object.assign(Container, { Trigger: Container, Items: Container }),
@@ -143,7 +155,9 @@ vi.mock("@expo/ui/swift-ui", async () => {
     Section: Container,
     Divider: () => null,
     LabeledContent: Container,
-    Image: () => null,
+    Image: ({ systemName, modifiers }: any) => (
+      <span data-system-name={systemName} data-image-style={JSON.stringify(modifiers)} />
+    ),
     Label: ({ title, modifiers }: any) => (
       <span data-label-style={JSON.stringify(modifiers)}>{title}</span>
     ),
@@ -171,12 +185,17 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
     "frame",
     "glassEffect",
     "accessibilityElement",
+    "accessibilityHidden",
+    "accessibilityHint",
     "accessibilityLabel",
     "accessibilityAddTraits",
     "disabled",
     "font",
     "labelStyle",
+    "layoutPriority",
     "lineLimit",
+    "onLongPressGesture",
+    "onTapGesture",
     "truncationMode",
     "tint",
     "pickerStyle",
@@ -219,8 +238,6 @@ function mount(children: ReactNode) {
   return host;
 }
 
-// attachment-preview.md: the title slot passes touches to the canvas and caps
-// the glass at 560 pt. The native layout props are the contract at this boundary.
 it.each(["clip.mp4", "Antigravity-English-UI-Cindy-Animated-Product-Walkthrough.mp4"])(
   "bounds the noninteractive preview title between the actions and exposes the full name for %s",
   (name) => {
@@ -287,8 +304,6 @@ it("keeps the preview actions available when the title is omitted", () => {
   expect(fileInfo).toHaveBeenCalledOnce();
 });
 
-// Sidebar scrolling and task selection update the trigger without changing its
-// choices. Those updates must not resend every Toggle through the native bridge.
 it("keeps native choices idle on trigger updates and refreshes changed choices and callbacks", () => {
   const actions = [{ id: "status.active", title: "Active", state: "on" as const }];
   const onAction = vi.fn();
@@ -320,9 +335,6 @@ it("keeps native choices idle on trigger updates and refreshes changed choices a
   expect(onAction).not.toHaveBeenCalled();
 });
 
-// Unit: Duo's sidebar display settings must deliver deep leaf IDs to the real
-// preference reducer. Existing menu-model tests never cross the native presenter.
-// Minimum failure: inline section → submenu → leaf (MenuView Fabric drops leaf).
 it.each(["light", "dark"])("applies nested sidebar display choices in %s", (mode) => {
   state.mode = mode;
   const changed = vi.fn();
@@ -341,8 +353,6 @@ it.each(["light", "dark"])("applies nested sidebar display choices in %s", (mode
     }}><span>More</span></HomeDisplayMenu>;
   }
   const host = mount(<DisplayMenu />);
-  // Preserve the existing automation identifier across component extraction;
-  // losing it would make the menu trigger undiscoverable by its stable ID.
   expect(host.querySelector('[data-testid="home.displaySettingsButton"]')).not.toBeNull();
   const option = (id: string) => host.querySelector(`[data-testid="home.displayMenu.${id}"]`) as HTMLButtonElement;
   expect(option('status.archived')).not.toBeNull();
@@ -402,6 +412,78 @@ it("lets custom trailing text keep its content size and preserves busy-row behav
   expect(busyHost.textContent).not.toContain("✓");
   expect(busyHost.querySelector("button")!.disabled).toBe(true);
 });
+
+it("isolates iOS ContextSheetRow trailingAction from row tap gestures and configures ContextSheetInfoCard truncation/a11y", () => {
+  const onRowPress = vi.fn();
+  const onRowLongPress = vi.fn();
+  const onManagePress = vi.fn();
+  const rowHost = mount(
+    <ContextSheetRow
+      detail="Windows Work PC · claude-sonnet-4-6"
+      label="tester #win-e2e"
+      onLongPress={onRowLongPress}
+      onPress={onRowPress}
+      testID="collab.worker.w-remote"
+      trailingAction={{
+        accessibilityLabel: "Manage tester #win-e2e",
+        icon: <span>...</span>,
+        iosSystemName: "ellipsis",
+        onPress: onManagePress,
+        testID: "collab.workerManage.w-remote",
+      }}
+      value="Error"
+      valueTestID="collab.workerStatus.w-remote"
+      valueTone="error"
+    />,
+  );
+  const mainRow = rowHost.querySelector<HTMLDivElement>('[data-testid="collab.worker.w-remote"]')!;
+  const manageBtn = rowHost.querySelector<HTMLButtonElement>('[data-testid="collab.workerManage.w-remote"]')!;
+  expect(mainRow).not.toBeNull();
+  expect(manageBtn).not.toBeNull();
+  expect(mainRow.contains(manageBtn)).toBe(false);
+  act(() => manageBtn.click());
+  expect(onManagePress).toHaveBeenCalledTimes(1);
+  expect(onRowPress).not.toHaveBeenCalled();
+  act(() => mainRow.click());
+  expect(onRowPress).toHaveBeenCalledTimes(1);
+  const ellipsisImg = manageBtn.querySelector('[data-system-name="ellipsis"]')!;
+  expect(JSON.parse(ellipsisImg.getAttribute("data-image-style")!)).toContainEqual({
+    name: "frame",
+    value: { width: 44, height: 44 },
+  });
+  const statusText = rowHost.querySelector('[data-testid="collab.workerStatus.w-remote"]')!;
+  expect(JSON.parse(statusText.getAttribute("data-text-style")!)).toContainEqual({
+    name: "foregroundStyle",
+    value: "error-text",
+  });
+
+  const cardHost = mount(
+    <ContextSheetInfoCard
+      badge="Running"
+      badgeTone="error"
+      path={"D:\\projects\\cindy"}
+      subtitle="claude-sonnet-4-6"
+      testID="collab.workerInfoCard"
+      title="Windows Work PC"
+    />,
+  );
+  const folderImg = cardHost.querySelector('[data-system-name="folder"]')!;
+  expect(JSON.parse(folderImg.getAttribute("data-image-style")!)).toContainEqual({
+    name: "accessibilityHidden",
+    value: true,
+  });
+  const texts = Array.from(cardHost.querySelectorAll("[data-text-style]"));
+  const pathNode = texts.find((el) => el.textContent === "D:\\projects\\cindy")!;
+  expect(JSON.parse(pathNode.getAttribute("data-text-style")!)).toContainEqual({
+    name: "truncationMode",
+    value: "middle",
+  });
+  const badgeNode = texts.find((el) => el.textContent === "Running")!;
+  expect(JSON.parse(badgeNode.getAttribute("data-text-style")!)).toContainEqual({
+    name: "layoutPriority",
+    value: 1,
+  });
+});
 it("prevents disabled glass actions", () => {
   const click = vi.fn();
   const host = mount(
@@ -432,7 +514,6 @@ it.each(["light", "dark"])(
     expect(host.querySelectorAll("button")).toHaveLength(1);
     const label = host.querySelector("[data-label-style]")!;
     expect(label.textContent).toBe("Share image");
-    // Inherit the native button's Dynamic Type font instead of fixing its size.
     expect(
       JSON.parse(label.getAttribute("data-label-style")!),
     ).not.toContainEqual(expect.objectContaining({ name: "font" }));
@@ -531,8 +612,6 @@ it("keeps provider artwork inside a native button and prevents disabled activati
   );
   expect(host.querySelectorAll("button")).toHaveLength(1);
   expect(host.querySelector('button [data-brand="original"]')).not.toBeNull();
-  // A duplicate foreground closer to the native label would override this
-  // disabled color even if the last modifier appears correct in a DOM mock.
   expect(JSON.parse(host.querySelector("button")!.getAttribute("data-button-style")!)
     .filter((modifier: any) => modifier.name === "foregroundStyle"))
     .toEqual([{ name: "foregroundStyle", value: "secondary" }]);
@@ -554,7 +633,6 @@ it.each(["light", "dark"])("pairs prominent fill and foreground across native st
       }
       mount(<Probe />);
       if ("shape" in options || "dimensions" in options) {
-        // Framed login controls own their label colors, including disabled ones.
         expect(modifiers.some((m) => m.name === "foregroundStyle")).toBe(false);
         expect(modifiers).toContainEqual(glass
           ? { name: "glassEffect", value: expect.objectContaining({ glass: expect.objectContaining({ tint: fill }) }) }
@@ -657,7 +735,6 @@ it.each(["light", "dark"])("pairs permission-guide primary labels without changi
   }
 });
 
-// PR #9826 / unit: iOS must show the failure without disabling an already loaded folder.
 it("allows an explicit folder retry while displaying a move error", () => {
   const props = directoryProps({ actionError: "Move failed" });
   const host = mount(<NewTaskSelectionSheet {...props} />);
@@ -666,7 +743,6 @@ it("allows an explicit folder retry while displaying a move error", () => {
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("/project");
 });
 
-// PR #9826 / unit: keep current project membership selected and disabled in move mode.
 it("does not dispatch the disabled current project membership", () => {
   const props = directoryProps({ page: "workspace", workspaces: [{ title: "Project", workingDir: "/project", disabled: true }] });
   const host = mount(<NewTaskSelectionSheet {...props} />);
@@ -677,7 +753,6 @@ it("does not dispatch the disabled current project membership", () => {
   expect(props.onProject).not.toHaveBeenCalled();
 });
 
-// PR #14562 / unit: missing host directories stay removable on iOS but cannot be selected into a draft.
 it("disables selecting a missing workspace row on iOS while keeping its remove button active", () => {
   const onRemoveWorkspace = vi.fn();
   const props = directoryProps({
@@ -696,7 +771,6 @@ it("disables selecting a missing workspace row on iOS while keeping its remove b
   expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("/gone");
 });
 
-// PR #9826: browseLoading may stay true after returning to workspace on the new-task page.
 it.each([false, true])("gates workspace selection only for its own loading (%s)", workspaceLoading => {
   const props = directoryProps({ page: "workspace", loading: true, workspaceLoading,
     workspaces: [{ title: "Project", workingDir: "/project" }] });

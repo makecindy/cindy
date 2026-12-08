@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "已悉",
   "usageOther": "其餘",
   "usageTitle": "用度總覽",
+  "usageAllComputers": "諸電腦",
+  "usageAllWaitingNotice": "尚未同步：{{names}}",
+  "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "諸約餘量",
   "usageBudget": "本期預算之餘",
@@ -151,7 +154,75 @@
         "failed": "未能更「{{name}}」上之 Cindy。"
       }
     },
-    "systemSection": "系統與版次"
+    "systemSection": "系統與版次",
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "候其上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "未能喚醒「{{name}}」。"
+      }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽記",
+      "default": "復舊制",
+      "defaultPlatformHint": "舊制（隨本機系統）",
+      "defaultCloudHint": "舊制（官署雲機）",
+      "ownImage": "自備圖樣",
+      "saveError": "器標未能存，請再試。",
+      "imageError": "此圖不辨，請易 PNG、JPG 或 WebP。",
+      "cancel": "罷",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 雲機",
+        "laptop": "行囊機",
+        "desktop": "案頭機",
+        "pc-case": "主機",
+        "server": "樞機",
+        "cloud": "雲端",
+        "smartphone": "掌機",
+        "tablet": "手版",
+        "terminal": "端機",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公幹",
+        "globe": "遠域",
+        "sparkles": "主器",
+        "rocket": "構築頒行",
+        "wrench": "修治調校",
+        "shield": "守禦專用",
+        "bot": "智械主機",
+        "gamepad": "試機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "樹莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍機",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨為 {{label}}"
+    }
   },
   "common": {
     "cancel": "罷",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "自 {{device}} 之協同",
       "createdByTask": "他差事所立",
       "createdByTaskNamed": "差事「{{title}}」所立",
-      "unknownDevice": "遠方之機"
+      "unknownDevice": "遠方之機",
+      "im": "即時通訊組"
     },
     "accounts": {
       "title": "易名籍",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "差事資訊",
       "taskInfo": {
-        "teammate": "同伴像",
-        "project": "案徽與名",
+        "project": "案徽",
+        "projectName": "案名",
         "harness": "Harness 圖標",
+        "automation": "自運徽",
+        "teammate": "同伴像",
+        "remote": "遠機徽",
         "time": "時",
         "pr": "PR 狀",
         "tokens": "Token",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "最外之層",
         "dialogue": "無案之差事",
-        "automation": "自運所行之差事"
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
       },
       "sortByHint": {
         "priority": "待君者先",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
-        "teammates": "同伴之務"
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
       },
       "taskInfoSection": {
         "identity": "差事之識",
         "meta": "右側之訊 · 依勾選之序"
-      }
+      },
+      "groupIm": "即時通訊",
+      "imFolder": "即時通訊",
+      "manageDevices": "理裝置",
+      "automationGenerated": "自運所立"
     },
     "search": {
       "placeholder": "尋標題或內容…",
@@ -1110,7 +1191,7 @@
     "automationInvalid": "自運之定義不能轉換，尚未建立。",
     "itemFailed": "此項未竟，可再試並觀所納之詳。",
     "chatPartial": "同伴已立，然部分資料未盡存。下列諸項仍待處置；餘者與言談皆可如常使用。",
-    "imBotOwnerMissing": "尋不得主人之使用者 ID，請至同伴之「訊之平台」頁連上此機器人。",
+    "imBotOwnerMissing": "尋不得已繫使用者之 ID，請至同伴之「訊之平台」頁連上此機器人。",
     "imBotGatewayRunning": "原閘道仍在用此機器人。先止之，再至「訊之平台」頁連線。",
     "imBotInUse": "此機器人已於此機使用：在 設定 → IM 機器人 中，或在另一同伴處。",
     "imBotConnectFailed": "未能連上此機器人，請至同伴之「訊之平台」頁再試。",
@@ -1119,7 +1200,7 @@
     "bots": "訊之機器人",
     "botsNote": "納後，{{source}} 中此等機器人將停用，由同伴接掌。",
     "sourceDisabled": "原已停用",
-    "botOwner": "主人 ID {{id}}",
+    "botOwner": "已繫使用者 ID {{id}}",
     "grokBotExportInvalid": "未識有效之 Grok Bot 匯出文。請錄全篇 JSON 復語，或擇 .json / .zip 檔。",
     "grokBotExportSecrets": "匯出文中疑含密鑰令牌，已拒納。請去秘辛而復出之。",
     "grokBotReviewNote": "未勾之憶與常課暫不徑錄，既立之後，由茲同伴與君核其脈絡而後定。",

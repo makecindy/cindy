@@ -3,7 +3,7 @@ import {
   type AgentTaskUpdate,
 } from '@cindy/maker-shared/agent-task';
 import type { MessageRenderOptions } from '@cindy/maker-shared/message-render';
-import { isPlanUserBoundary } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import {
   answeredAsyncQuestionRequestId,
   isAnsweredAsyncQuestionClientId,
@@ -53,7 +53,6 @@ export interface MobileStreamingRenderPrefixCacheRef {
 }
 
 interface BuildMobileStreamingRenderWindowInput {
-  /** History outlines fold recovery work across assistant boundaries. */
   allowTruncatedTurn?: boolean;
   cacheKey: string;
   messages: readonly RemoteMessage[];
@@ -78,11 +77,6 @@ export interface MobileStreamingRenderWindowResult {
   stablePrefixItemCount: number;
 }
 
-/**
- * Only a prefix that participated in the previous committed render can safely skip reconciliation.
- * A concurrently abandoned render may publish a newer speculative prefix into the cache; its rows
- * still need to be compared with the last committed rows before React can reuse them.
- */
 export function committedMobileStreamingPrefixItemCount(
   renderWindow: MobileStreamingRenderWindowResult,
   committedPrefix: MobileStreamingRenderPrefixCache | null | undefined,
@@ -92,7 +86,6 @@ export function committedMobileStreamingPrefixItemCount(
     : 0;
 }
 
-/** Keep a newly committed cache prefix on the exact row objects React received. */
 export function commitMobileStreamingPrefixItems(
   prefix: MobileStreamingRenderPrefixCache,
   committedItems: readonly MobileMessageRenderItem[],
@@ -101,15 +94,6 @@ export function commitMobileStreamingPrefixItems(
   prefix.items = committedItems.slice(0, prefix.items.length);
 }
 
-/**
- * Rebuild only the active turn while a session streams.
- *
- * The loaded history is immutable during ordinary text deltas. Normalizing and grouping that
- * entire window for every token creates a large allocation stream even though row reconciliation
- * later reuses the resulting React props. Prefer a real root-user boundary. Very large active
- * turns can push that row outside the retained window, so the fallback advances across an already
- * rendered assistant boundary and keeps explicit dependencies for late tool results/task updates.
- */
 export function buildMobileStreamingRenderWindow(
   input: BuildMobileStreamingRenderWindowInput,
 ): MobileStreamingRenderWindowResult {
@@ -173,7 +157,7 @@ export function buildMobileStreamingRenderWindow(
         : undefined,
     )
   ) {
-    return buildTruncatedActiveTurnWindow({
+    const truncated = buildTruncatedActiveTurnWindow({
       boundaryIndex: stableAssistantBoundary,
       cacheKey,
       messages,
@@ -185,6 +169,7 @@ export function buildMobileStreamingRenderWindow(
       sessionId,
       taskUpdates,
     });
+    if (truncated.prefix !== null || activeTurnStart <= 0) return truncated;
   }
   const cachedHistoryAsyncQuestionMeta = trustedPreviousBoundary?.mode === 'history'
     && trustedPreviousBoundary.messages.length === activeTurnStart
@@ -264,10 +249,6 @@ export function buildMobileStreamingRenderWindow(
     prefix,
     stablePrefixItemCount: canReusePrefix ? prefixItems.length : 0,
   };
-  // Token updates may interrupt a concurrent render before it commits. Publishing this purely
-  // derived prefix only from a layout effect would then make every retry rebuild the full history.
-  // A speculative entry is safe: reuse still requires the same session, render options key, and
-  // exact message references, so a superseded render can affect performance but never output.
   if (prefixCache) prefixCache.current = prefix;
   return result;
 }
@@ -453,6 +434,7 @@ function buildTruncatedTurnPrefix(input: {
   const boundaryMessage = input.messages[boundaryIndex];
   const boundaryItemIndex = findTopLevelMessageItemIndex(input.items, boundaryMessage);
   if (boundaryItemIndex < 0) return null;
+  if (!input.items.slice(boundaryItemIndex + 1).some((item) => item.type === 'work_group')) return null;
   const prefixMessages = input.messages.slice(0, boundaryIndex + 1);
   return {
     asyncQuestionMeta: collectPrefixAsyncQuestionMetadata(prefixMessages, prefixMessages.length),
@@ -548,11 +530,6 @@ function findLastStableAssistantBoundaryIndex(
   return -1;
 }
 
-/**
- * Some render transforms intentionally inspect a whole turn. Keep those messages together until
- * a later stable assistant moves the split past them; otherwise an independently rebuilt tail can
- * duplicate a plan/subagent row or miss cross-boundary media/tool-result reconciliation.
- */
 function stableAssistantBoundaryCanSplit(
   messages: readonly RemoteMessage[],
   boundaryIndex: number,
@@ -560,12 +537,10 @@ function stableAssistantBoundaryCanSplit(
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
   cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
 ): boolean {
-  // The boundary assistant is rebuilt with the active tail and then discarded as a duplicate.
-  // If it contains an inline image, however, full-turn normalization may use it to remove an
-  // earlier tool-media row. Keep that boundary in the full build so cross-boundary image dedupe
-  // cannot diverge when the completed assistant and its following delta arrive in one batch.
+  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  if (!isDeliveryProseText(boundaryText)) return false;
   if (
-    collectMobileMarkdownImages(contentToPreview(messages[boundaryIndex]?.content)).length > 0
+    collectMobileMarkdownImages(boundaryText).length > 0
     || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
   ) {
     return false;
@@ -578,8 +553,6 @@ function stableAssistantBoundaryCanSplit(
 
   for (let index = boundaryIndex + 1; index < messages.length; index += 1) {
     const message = messages[index];
-    // A done seal folds the work before this split as well. Reusing an active prefix would
-    // keep those old rows expanded until a later idle update happened to rebuild the list.
     if (remoteMessageCompletesTurn(message)) return false;
     if (message.role === 'user') return false;
     if (typeof message.agentMeta?.parentUuid === 'string' && message.agentMeta.parentUuid) {

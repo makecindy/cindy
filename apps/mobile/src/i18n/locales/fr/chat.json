@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Nouvelle tentative en cours",
+    "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
+    "sourceSwitched": "Passage à une autre source effectué",
+    "tryAnotherSource": "Essai avec une autre source…",
+    "retryRecord": "Nouvelle tentative automatique",
+    "retrySucceeded": "Nouvelle tentative automatique réussie",
+    "retryFailed": "Échec de la nouvelle tentative automatique"
+  },
   "imageDelivery": {
     "stored": "Image transmise",
     "failed": "Échec de la transmission de l'image. Réessayez de transférer l'image existante.",
@@ -26,6 +35,7 @@
       "searched": "Recherché",
       "fetched": "Récupéré",
       "used": "Utilisé",
+      "waited": "Attendu",
       "updateTodos": "Tâches mises à jour",
       "listed": "Listé",
       "inspect": "Inspecter le contenu",
@@ -182,7 +192,19 @@
   "workGroup": {
     "working": "Travail en cours…",
     "worked": "A travaillé pendant {{duration}}",
-    "workDetails": "Détails du travail"
+    "workDetails": "Détails du travail",
+    "rhythm": {
+      "steps_one": "{{count}} étape",
+      "steps_many": "{{count}} étapes",
+      "steps_other": "{{count}} étapes",
+      "kind": {
+        "thinking": "Réflexion",
+        "looking": "Consultation",
+        "acting": "Exécution",
+        "editing": "Modification",
+        "failed": "Échecs"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Réessayer",

@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "知道了",
   "usageOther": "其他",
   "usageTitle": "用量概覽",
+  "usageAllComputers": "全部電腦",
+  "usageAllWaitingNotice": "尚未同步：{{names}}",
+  "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
   "usageOnlyDevice": "僅 {{name}}",
   "usagePlans": "方案剩餘額度",
   "usageBudget": "本期剩餘預算",
@@ -151,7 +154,75 @@
         "failed": "未能更新「{{name}}」上的 Cindy。"
       }
     },
-    "systemSection": "系統與版本"
+    "systemSection": "系統與版本",
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "等待上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "無法喚醒「{{name}}」。"
+      }
+    },
+    "iconEditor": {
+      "title": "編輯裝置圖示",
+      "edit": "編輯圖示",
+      "sectionLabel": "圖示",
+      "default": "恢復預設",
+      "defaultPlatformHint": "預設（系統平台）",
+      "defaultCloudHint": "預設（官方雲端主機）",
+      "ownImage": "自訂圖片",
+      "saveError": "無法儲存裝置圖示，請再試一次。",
+      "imageError": "無法讀取該圖片，請改用 PNG、JPG 或 WebP 圖片。",
+      "cancel": "取消",
+      "save": "儲存",
+      "presets": {
+        "cindy": "Cindy 雲端主機",
+        "laptop": "筆電",
+        "desktop": "桌上型顯示器",
+        "pc-case": "主機",
+        "server": "伺服器",
+        "cloud": "雲端",
+        "smartphone": "手機",
+        "tablet": "平板",
+        "terminal": "終端機",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家裡",
+        "building": "辦公室",
+        "briefcase": "工作",
+        "globe": "海外節點",
+        "sparkles": "主力機",
+        "rocket": "建置與發布",
+        "wrench": "開發除錯",
+        "shield": "安全專用",
+        "bot": "AI 主機",
+        "gamepad": "測試機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "樹莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主機",
+        "handheld": "掌機"
+      },
+      "defaultDetectedHint": "預設 · 自動辨識為 {{label}}"
+    }
   },
   "common": {
     "cancel": "取消",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "來自 {{device}} 的協同",
       "createdByTask": "由其他任務建立",
       "createdByTaskNamed": "由任務「{{title}}」建立",
-      "unknownDevice": "另一台電腦"
+      "unknownDevice": "另一台電腦",
+      "im": "IM 分組"
     },
     "accounts": {
       "title": "切換帳號",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "任務資訊",
       "taskInfo": {
-        "teammate": "夥伴頭像",
-        "project": "專案圖示和名稱",
+        "project": "專案圖示",
+        "projectName": "專案名稱",
         "harness": "Harness 圖示",
+        "automation": "自動化圖示",
+        "teammate": "夥伴頭像",
+        "remote": "遠端裝置圖示",
         "time": "時間",
         "pr": "PR 狀態",
         "tokens": "Token",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "最外層",
         "dialogue": "沒有專案的任務",
-        "automation": "自動化執行的任務"
+        "automation": "自動化執行的任務",
+        "im": "來自 IM 頻道的任務"
       },
       "sortByHint": {
         "priority": "等你處理的在前",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "自動化任務",
         "taskCreated": "由其他任務建立的任務",
-        "teammates": "夥伴的任務"
+        "teammates": "夥伴的任務",
+        "im": "IM 任務"
       },
       "taskInfoSection": {
         "identity": "任務標識",
         "meta": "右側資訊 · 按勾選順序顯示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "管理裝置",
+      "automationGenerated": "由自動化建立"
     },
     "search": {
       "placeholder": "搜尋標題或內容…",
@@ -1110,7 +1191,7 @@
     "automationInvalid": "自動化定義無法轉換，尚未建立。",
     "itemFailed": "此項未完成，可重試並查看匯入詳情。",
     "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
-    "imBotOwnerMissing": "沒找到主人的使用者 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
+    "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
     "imBotGatewayRunning": "原本的閘道還在使用這個機器人。先停掉它，再到「訊息平台」頁連線。",
     "imBotInUse": "這個機器人已經在這台電腦上使用了：在 設定 → IM 機器人 裡，或是在另一位夥伴那裡。",
     "imBotConnectFailed": "沒能連上這個機器人，請到夥伴的「訊息平台」頁重試。",
@@ -1119,7 +1200,7 @@
     "bots": "訊息機器人",
     "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
     "sourceDisabled": "原本已停用",
-    "botOwner": "主人 ID {{id}}",
+    "botOwner": "已繫結使用者 ID {{id}}",
     "grokBotExportInvalid": "未能識別有效的 Grok Bot 匯出內容。請複製 Bot 的完整 JSON 回覆，或選擇匯出檔案（.json / .zip）。",
     "grokBotExportSecrets": "匯出內容包含金鑰或權杖欄位，已拒絕讀取。請移除敏感資訊後重新匯出。",
     "grokBotReviewNote": "未勾選的記憶與自動化不會直接寫入，建立後將交由這位夥伴陪你核對上下文再整理落地。",

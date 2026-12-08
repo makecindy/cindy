@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { useConfirmDialog } from './ui/confirm-dialog-provider';
 
-/** Reuse Cindy's modal queue, focus trap, theme and dismiss/abort behavior. */
 export function LocalAgentConfirmationHost() {
   const { confirm } = useConfirmDialog();
   useEffect(() => {
@@ -26,7 +25,6 @@ export function LocalAgentConfirmationHost() {
           if (!controller.signal.aborted)
             await api.answerConfirmation(request.requestId, approved);
         } catch {
-          // Main's bounded request lifecycle fails closed if the renderer is gone.
         } finally {
           pending.delete(request.requestId);
         }

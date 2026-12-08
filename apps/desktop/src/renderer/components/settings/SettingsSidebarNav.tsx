@@ -24,18 +24,18 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { THEME_DECOR_PANE_PROPS, themeDecorRowProps } from '@/themes/decorationHooks';
 import { TAB_LABEL_KEY, type SettingsTab, type VisibleSettingsTab } from '@/lib/tabLabels';
 import { SettingsSearchBox } from './SettingsSearchBox';
 import type { SettingsSearchDocument } from './settingsSearchCatalog';
 import type { PluginSettingsPage } from './pluginSettingsNavigation';
 
-const NAV_ITEM_CLASS = 'flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
+const NAV_ITEM_CLASS = 'relative flex h-9 items-center gap-2.5 rounded-full px-3 text-sm transition-colors';
 const NAV_ITEM_IDLE_CLASS =
   'border border-transparent text-[var(--settings-menu-text)] hover:bg-sidebar-item-hover';
 const NAV_ITEM_ACTIVE_CLASS =
   'border border-[var(--sidebar-item-active-border)] bg-sidebar-item-active font-medium text-[var(--sidebar-item-active-foreground)]';
 
-/** Screen + top capsule: the Dynamic Island silhouette, not a generic window. */
 function AgentIslandNavIcon({
   size = 15,
   strokeWidth = 1.8,
@@ -87,7 +87,6 @@ const TAB_ICON: Record<VisibleSettingsTab, SettingsNavIcon> = {
   storage: Database,
 };
 
-/** A category of the page that is not a settings tab. */
 interface SettingsNavExtraTab {
   id: string;
   label: string;
@@ -99,7 +98,6 @@ interface SettingsNavExtraTab {
 interface SettingsSidebarNavProps {
   requestedQuery?: string;
   tabIds: readonly VisibleSettingsTab[];
-  /** Categories search looks in; the listed tabs when not given. */
   searchTabIds?: readonly VisibleSettingsTab[];
   searchContext?: SettingsSearchContext;
   allowSearchEntry?: (entry: SettingsSearchEntry) => boolean;
@@ -107,6 +105,7 @@ interface SettingsSidebarNavProps {
   activePanelId?: string;
   leadingTab?: SettingsNavExtraTab;
   extraTabs?: readonly SettingsNavExtraTab[];
+  extraTabsBefore?: readonly VisibleSettingsTab[];
   trailingTab?: SettingsNavExtraTab;
   onSelectTab: (tab: SettingsTab) => void;
   onSelectSearchResult?: (result: { tab: SettingsTab; sectionId: string }) => void;
@@ -116,7 +115,6 @@ interface SettingsSidebarNavProps {
   onSelectPluginPage?: (page: PluginSettingsPage) => void;
 }
 
-/** Settings left nav. Every item is an in-panel tab with a matching lucide mark. */
 export function SettingsSidebarNav({
   requestedQuery,
   tabIds,
@@ -133,20 +131,26 @@ export function SettingsSidebarNav({
   onSelectPluginPage,
   leadingTab,
   extraTabs,
+  extraTabsBefore,
   trailingTab,
 }: SettingsSidebarNavProps) {
   const { t } = useTranslation();
+  const listed = tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
+    id: tabId,
+    label: t(TAB_LABEL_KEY[tabId]),
+    icon: TAB_ICON[tabId],
+    selected: activeTab === tabId && !selectedPluginPage,
+    onSelect: () => onSelectTab(tabId),
+  }));
+  const before = extraTabsBefore
+    ? listed.findIndex((item) => extraTabsBefore.includes(item.id))
+    : -1;
+  const at = before < 0 ? listed.length : before;
   const items = [
     ...(leadingTab ? [leadingTab] : []),
-    // 「智能路由」(model-groups) 并在模型供应商页里，是可路由的标签但不在左侧单独列出（2026-11-24 用户裁决）。
-    ...tabIds.filter((tabId) => tabId !== 'model-groups').map((tabId) => ({
-      id: tabId,
-      label: t(TAB_LABEL_KEY[tabId]),
-      icon: TAB_ICON[tabId],
-      selected: activeTab === tabId && !selectedPluginPage,
-      onSelect: () => onSelectTab(tabId),
-    })),
+    ...listed.slice(0, at),
     ...(extraTabs ?? []),
+    ...listed.slice(at),
     ...(trailingTab ? [trailingTab] : []),
   ];
 
@@ -160,7 +164,7 @@ export function SettingsSidebarNav({
         additionalDocuments={pluginSearchDocuments}
         onSelect={onSelectSearchResult}
       />
-      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5">
+      <nav role="tablist" aria-label={t('settings.title')} className="flex flex-col gap-0.5" {...THEME_DECOR_PANE_PROPS}>
         {items.map(({ id: tabId, label, icon: Icon, selected, onSelect }) => {
           return (
             <button
@@ -173,6 +177,7 @@ export function SettingsSidebarNav({
               aria-controls={selected && activePanelId ? activePanelId : `settings-panel-${tabId}`}
               onClick={onSelect}
               className={cn(NAV_ITEM_CLASS, selected ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+              {...themeDecorRowProps(selected)}
             >
               <Icon
                 size={15}
@@ -194,7 +199,8 @@ export function SettingsSidebarNav({
           {pluginPages.map(page => <button data-settings-search-action="Open plugin settings indexed from the approved manifest" key={page.id} type="button" role="tab"
             id={`settings-tab-${page.id}`} aria-selected={selectedPluginPage === page.id}
             aria-controls={page.id} onClick={() => onSelectPluginPage?.(page)}
-            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}>
+            className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
+            {...themeDecorRowProps(selectedPluginPage === page.id)}>
             <Plug size={15} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
             <span className="truncate leading-none" title={page.title}>{page.title}</span>
           </button>)}

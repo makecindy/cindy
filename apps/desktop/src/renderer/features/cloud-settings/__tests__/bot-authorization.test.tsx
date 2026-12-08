@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
 vi.mock('react-i18next', async (original) => ({
@@ -26,6 +26,43 @@ beforeEach(() => {
 });
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 afterEach(cleanup);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
+function gateRunOperations(
+  client: ReturnType<typeof createTrialCloudSettingsClient>,
+): { manage: MockInstance<typeof client.manage>; release: () => void } {
+  const original = client.manage.bind(client);
+  const gate = deferred<void>();
+  const manage = vi.spyOn(client, 'manage').mockImplementation(async (command) => {
+    if (command.operation !== 'run') return original(command);
+    const value = await original(command);
+    await gate.promise;
+    return value;
+  });
+  return { manage, release: () => gate.resolve() };
+}
+
+async function flushUntil(assertion: () => void, rounds = 20): Promise<void> {
+  for (let round = 0; ; round += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (round >= rounds - 1) throw error;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  }
+}
+
 describe('cloud IM authorization', () => {
   it.each(['Slack', 'Telegram', 'X'])(
     'connects and cancels %s with cloud tickets and no local API',
@@ -40,17 +77,22 @@ describe('cloud IM authorization', () => {
           },
         ),
       });
-      const client = createTrialCloudSettingsClient(),
-        manage = vi.spyOn(client, 'manage');
+      const client = createTrialCloudSettingsClient();
+      const { manage, release } = gateRunOperations(client);
       const props = { client, online: true, active: true, name: 'Cloud', trial: true };
       const view = render(<CloudBotAuthorization deviceId="cloud-test-device" {...props} />);
       const toggle = await screen.findByRole('switch', { name: label });
       fireEvent.click(toggle);
-      const complete = await screen.findByRole('button', {
-        name: 'cloudSettings.authTrialComplete',
+      await act(async () => {
+        release();
       });
-      fireEvent.click(complete);
-      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+      await flushUntil(() =>
+        expect(
+          screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }));
+      await flushUntil(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
       expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
       expect(manage.mock.calls[0][0]).toMatchObject({ section: 'bots' });
       view.rerender(<CloudBotAuthorization deviceId="cloud-test-device" {...props} online={false} />);
@@ -59,8 +101,6 @@ describe('cloud IM authorization', () => {
   );
 });
 
-// Unit/jsdom: official cards used the instance name as description and plain colored
-// text as status; they must show the local channel copy and the local status badge.
 it('shows official channels with the local description and status badge', async () => {
   const client = createTrialCloudSettingsClient();
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
@@ -76,9 +116,6 @@ it('shows official channels with the local description and status badge', async 
   }
 });
 
-// Regression: the native panel must not hide disconnected credential-based bots.
-// Beyond fieldless OAuth, a connect ticket with required fields
-// must remain visible and submit once through the scoped bridge (unit/jsdom).
 it.each([
   ['wecom', { botId: 'test-bot', secret: 'synthetic-secret' }, 'connect'],
   ['feishu', { appId: 'test-app', appSecret: 'synthetic-secret' }, 'bind'],
@@ -132,11 +169,9 @@ it.each([
   },
 );
 
-// Unit/jsdom: WeChat must share the local confirmation/waiting/bound UI, not a generic switch.
-// No cloud-only switch may skip the native flow, and no local controller may run.
 it('uses native WeChat authorization and a single unbind confirmation', async () => {
   const client = createTrialCloudSettingsClient();
-  const manage = vi.spyOn(client, 'manage');
+  const { manage, release } = gateRunOperations(client);
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
   fireEvent.click(await screen.findByText('settings.wechatBot.title'));
   expect(screen.queryByRole('switch', { name: 'settings.wechatBot.title' })).toBeNull();
@@ -148,19 +183,24 @@ it('uses native WeChat authorization and a single unbind confirmation', async ()
   await waitFor(() => expect(confirms.confirm).toHaveBeenCalledTimes(1));
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
   fireEvent.click(authorize);
-  await screen.findByText('settings.wechatBot.waiting.heading');
-  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }));
-  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' });
+  await act(async () => {
+    release();
+  });
+  await flushUntil(() =>
+    expect(screen.getByText('settings.wechatBot.waiting.heading')).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }));
+  await flushUntil(() =>
+    expect(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' })).toBeTruthy(),
+  );
   expect(confirms.confirm).toHaveBeenCalledTimes(2);
-  fireEvent.click(unbind);
-  await waitFor(() =>
+  fireEvent.click(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' }));
+  await flushUntil(() =>
     expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(2),
   );
   expect(confirms.confirm).toHaveBeenCalledTimes(3);
 });
 
-// An uncertain remote result must stay recoverable without re-running the action: it is read
-// back on its own (useSettleUnknown; there is no 「检查授权状态」 button).
 it('reads an unknown credential operation back without a second submission', async () => {
   const client = createTrialCloudSettingsClient();
   const original = client.manage!;
@@ -173,7 +213,6 @@ it('reads an unknown credential operation back without a second submission', asy
   fireEvent.click(
     await screen.findByRole('button', { name: 'settings.wechatBot.actions.connect' }),
   );
-  // The first read-back runs 2 s after the lost answer (SETTLE_DELAYS_MS.authorization).
   await waitFor(
     () => expect(manage.mock.calls.some(([c]) => c.operation === 'status')).toBe(true),
     { timeout: 4_000 },
@@ -181,11 +220,7 @@ it('reads an unknown credential operation back without a second submission', asy
   expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
 }, 10_000);
 
-// Unit/jsdom: capabilities and identity details can be absent on an older Host.
-// The shared card must remain honest and must not offer successful-looking no-op actions.
 it('keeps a read-only remote connection visible without enabling unsupported actions', async () => {
-  // An older Host: no IM channel (only that keeps the ticket cards; a failing channel
-  // shows its failure instead), so its IM probe is refused.
   Object.assign(window, {
     electronAPI: new Proxy(
       {},
@@ -230,7 +265,6 @@ it('keeps a read-only remote connection visible without enabling unsupported act
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
 });
 
-// Credentials must not survive leaving the native card (previous generic forms unmounted).
 it('clears a credential draft when the channel card is collapsed', async () => {
   const client = createTrialCloudSettingsClient();
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
@@ -247,9 +281,6 @@ it('clears a credential draft when the channel card is collapsed', async () => {
   );
 });
 
-// The new controller must never save model or group settings to this computer or
-// to an official hook. Mock only the heavy picker, keep the native view/controller.
-// The props the controller passes to the target pickers that these tests inspect.
 type PickerProps = {
   deviceId: string;
   onUnifiedSelect: (selection: Record<string, unknown>) => unknown;
@@ -304,7 +335,6 @@ it('saves an admitted target route, rejects a local-only route and resets only t
     claudeCode: saved.value?.claudeCode,
   });
   view.rerender(<CloudImSettings {...props} states={{ imFeishu: saved }} />);
-  // 「自动选择」是列表首行(model-selector-unified §1.2);云端 IM 的推理强度照常可调。
   expect(pickers.model!.fallbackOption?.active).toBe(false);
   expect(pickers.model!.configurationEnabled).toBeUndefined();
   await act(async () => { await pickers.model!.fallbackOption!.onSelect(); });
@@ -351,8 +381,6 @@ it('keeps missing saved Telegram groups and never applies personal groups to off
   ).toBe(true);
 });
 
-// Unit/jsdom: real shared section must survive per-domain read errors and retry.
-// Covers failed reads, not only ready snapshots; no local controller or credentials may be consulted.
 it.each([
   ['wechat', 'imWechat'],
   ['wecom', 'imWecom'],
@@ -397,7 +425,6 @@ it.each([
         }}
       />,
     );
-    // One line and 「重试」, as the client's settings read failure (CloudRequestError).
     expect(within(section).getByText('cloudSettings.imReadFailed')).toBeTruthy();
     expect(within(section).queryByText('Target model picker')).toBeNull();
     fireEvent.click(

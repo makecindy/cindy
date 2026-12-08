@@ -1,19 +1,3 @@
-/**
- * RemoteConnectionV2Section —— 「远程连接」页打开「Agent-Net (Beta)」后多出来的拓扑区块。
- * ---------------------------------------------------------------------------
- * 自上而下:一行数字(几台在线、几台直连 / 经中转 / 要处理 / 离线)+ 右边与中转的连接状态和「最近活动」
- * 图标(点开是最近上下线的弹出层)→ 拓扑图(离线多时底下一行显示 / 收起离线设备)。没有单独的「需要处理」
- * 卡片(用户裁决 2026-11-07):有问题的设备在拓扑里是红色,点开卡片就写着原因;总开关和连接问题在上方本机卡片。
- * 拓扑图只管拓扑(用户裁决 2026-11-07):外层页面在它上面放「我的设备」的本机卡片(改名、开关、远程桌面),
- * 其它设备不再列出。设备深链(消息上的设备标签等)指向
- * 其它设备时,在这里打开那台设备的卡片,离线折叠着就先展开。
- *
- * 数据:设备目录与开关来自 useDeviceLinkSettings(与「我的设备」同一份);本机已建链对端的路径 / 往返 /
- * 最近业务收发来自 usePeerLinks(新 IPC);中转名来自 useSelfHostedRelayState;无响应熔断来自
- * unresponsiveDevicesStore。拓扑只画真实存在的数据:消息流动只在这台电脑与那台设备之间真有业务消息时出现,
- * 本机连接流量来自同一份快照。第三方之间的链路不画。
- */
-
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { History } from 'lucide-react';
@@ -29,6 +13,7 @@ import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesMod
 import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevicesDeepLink';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
@@ -59,7 +44,6 @@ function statsLine(model: TopologyModel, t: (k: string, o?: Record<string, unkno
   return parts.join(' · ');
 }
 
-/** 拓扑右上角的「最近活动」:一个图标,点开是最近上下线的弹出层(用户要求 2026-11-07:不必单独一张卡片)。 */
 function RecentActivity({ events }: { events: readonly PresenceEvent[] }) {
   const { t } = useTranslation();
   const label = t('settings.remoteControl.v2.recent.title');
@@ -111,9 +95,7 @@ export function RemoteConnectionV2Section({
   relay: SelfHostedRelayController;
   deepLink: RemoteDevicesDeepLink;
   peerLinks: PeerLinksState;
-  /** 设为 false 时只展示「设备连接」拓扑图（例如主界面状态弹窗已有简洁入口）。 */
   showProviderTab?: boolean;
-  /** 设为 false 时隐藏右上角「最近活动」小图标（例如主界面状态弹窗左侧已有独立「活动」页）。 */
   showRecentActivity?: boolean;
 }) {
   const { t } = useTranslation();
@@ -123,6 +105,11 @@ export function RemoteConnectionV2Section({
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
     unresponsiveDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
   );
   const [showOffline, setShowOffline] = useState(false);
   const [activeTab, setActiveTab] = useState<'devices' | 'providers'>('devices');
@@ -154,15 +141,15 @@ export function RemoteConnectionV2Section({
         selfHosted: relay.state?.mode === 'self-hosted',
         controlledBy: s.controlledBy.map((c) => c.deviceId),
         unresponsive: Array.from(unresponsive),
+        untrustedTransport: Array.from(untrustedTransport),
         showOffline,
       }),
-    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, showOffline],
+    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, untrustedTransport, showOffline],
   );
 
   const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
   const activeIssue = resolveActiveConnectionIssue(s.linkStatus, s.connectionIssue);
 
-  // 深链指向其它设备:切回设备连接视图并打开它在拓扑里的卡片;离线折叠着就先展开。本机由上面的本机卡片接住。
   const focusDeviceId =
     deepLink.focusDeviceId && deepLink.focusDeviceId !== self?.deviceId ? deepLink.focusDeviceId : null;
   const focusOffline = focusDeviceId ? model.byId.get(focusDeviceId)?.status === 'offline' : false;
@@ -280,7 +267,6 @@ export function RemoteConnectionV2Section({
 
   const statusRight = (
     <span className="flex items-center gap-1.5">
-      {/* 与中转的连接:连着绿、出问题红、其它(连接中 / 已停)灰,和拓扑同一套颜色 */}
       <span
         className={
           s.connectionIssue

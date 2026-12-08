@@ -7,20 +7,14 @@ import { isPluginTaskPermissionAllowed, PluginTaskError } from '../pluginTaskSer
 import { PluginWriteAccessGate } from '../pluginWriteAccessGate.js';
 import { withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
+import { hasLocalAgentVisibleRuntime, registerLocalAgentVisibleRuntime, takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions.js';
 import type { PermissionMode } from '@cindy/maker-core';
 import { forgetCredentialGrants, watchCredentialGrantRevocation } from '../../remote-agent/executor/credentialGrants.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 const ownership = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => ownership.current }));
 
-// Execute the real switch branch with controlled Host boundaries.
-// Git may check out CRLF on Windows; all source boundaries below use LF.
 const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-// commitSessionPermissionMode's body, SET_PERMISSION_MODE's and SET_PLAN_MODE's bodies after their sender
-// check, and emitWiredSessionEvent's plan_mode_changed handling moved verbatim into
-// sessionPermissionSettings.ts; register.ts keeps the function, the registrations and the event callback and
-// calls the moved bodies. The text run below is register.ts with each moved body put back in place of its call, as
-// it read before the move.
 const permissionSettingsSource = readFileSync(new URL('../sessionPermissionSettings.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 function movedBody(fn: string, indent = '  '): string {
   const start = permissionSettingsSource.indexOf(`function ${fn}(`);
@@ -42,14 +36,14 @@ function putBack(text: string, call: string, body: string): string {
   return text.replace(call, () => body);
 }
 const source = putBack(registerSource, `    return commitSessionPermissionModeWith({
-      maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);`, movedBody('commitSessionPermissionModeWith'))
   .split('  const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });\n').join('')
   .replace('      return handleSetSessionPermissionMode(sessionId, mode);',
     () => movedHandlerBody('createSetSessionPermissionMode', 'sessionId: unknown, mode: unknown'))
   .split(`  const handleSetSessionPlanMode = createSetSessionPlanMode({
-    maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
+    maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
   });
 `).join('')
   .replace('      return handleSetSessionPlanMode(sessionId, enabled);',
@@ -61,8 +55,10 @@ const js = ts.transpileModule(`return async function(pluginId, request, explicit
 const settingSource = source.slice(source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PERMISSION_MODE,'), source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PLAN_MODE,'));
 const permissionCommitSource = source.slice(source.indexOf('  async function commitSessionPermissionMode('), source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PERMISSION_MODE,'));
 const planSource = source.slice(source.indexOf('  ipcMain.handle(\n    MAKER_INVOKE.SET_PLAN_MODE,'), source.indexOf('  ipcMain.handle(MAKER_INVOKE.EXPORT_SESSION_HTML,'));
-const planJs = ts.transpileModule(planSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const settingJs = ts.transpileModule(permissionCommitSource + settingSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const permissionGuard = registerSource.slice(registerSource.indexOf('  async function assertPermissionSettingsEditable('),
+  registerSource.indexOf('  async function assertReviewSettingsUnlocked('));
+const planJs = ts.transpileModule(permissionGuard + planSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const settingJs = ts.transpileModule(permissionGuard + permissionCommitSource + settingSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 function fixture() {
  let identity = 'owner-epoch-install';
  let usesDefaults = true;
@@ -90,7 +86,7 @@ function fixture() {
  let remote = false;
  const persistedResults = new WeakSet<object>();
  const forgetGrants = vi.fn();
- const settingDeps = {...deps, parseScheduledModelBaseline, syncBotLinkedLanePermissions: vi.fn(async()=>{}), forgetCredentialGrants:forgetGrants, log:{warn:vi.fn()}, ipcMain:{handle:(_name:unknown,fn:typeof setMode)=>{setMode=fn;}}, MAKER_INVOKE:{SET_PERMISSION_MODE:'permission'}, isDeviceLinkInvoke:()=>remote, assertTrustedAppRendererEvent:()=>{}, assertReviewSettingsUnlocked:async()=>{}, isSessionPermissionMode:()=>true, throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});}, persistPermissionModeWithoutRuntime:async(_id:string,mode:string)=>(await epoch.client.tx('bots.persistSessionPermission',{mode})).updated, markRemoteSettingPersistedInsideHandler:(result:object)=>persistedResults.add(result)};
+ const settingDeps = {...deps, parseScheduledModelBaseline, syncBotLinkedLanePermissions: vi.fn(async()=>{}), forgetCredentialGrants:forgetGrants, log:{warn:vi.fn()}, ipcMain:{handle:(_name:unknown,fn:typeof setMode)=>{setMode=fn;}}, MAKER_INVOKE:{SET_PERMISSION_MODE:'permission'}, isDeviceLinkInvoke:()=>remote, assertTrustedAppRendererEvent:()=>{}, assertTaskSettingsEditable:async()=>{}, hasLocalAgentVisibleRuntime, isSessionPermissionMode:()=>true, throwIpcError:(code:string,message:string)=>{throw Object.assign(Error(message),{code});}, persistPermissionModeWithoutRuntime:async(_id:string,mode:string)=>(await epoch.client.tx('bots.persistSessionPermission',{mode})).updated, markRemoteSettingPersistedInsideHandler:(result:object)=>persistedResults.add(result)};
  new Function(...Object.keys(settingDeps), settingJs)(...Object.values(settingDeps));
  expect(setMode, 'SET_PERMISSION_MODE source extraction must register its handler').toBeTypeOf('function');
  const planPersist=vi.fn(async(_id:string,patch:{planModeEnabled:boolean})=>{history.planModeEnabled=patch.planModeEnabled;});
@@ -105,10 +101,26 @@ function fixture() {
  });
  return {hideCard: () => { usesDefaults = false; }, setPlan:(enabled:boolean)=>setPlan({},'task',enabled),planPersist,forgetGrants,runtimePlan:()=>runtimePlan,nativePlan:(enabled:boolean|null)=>{runtimePlan=enabled;},setImMode, setMode:(mode:string)=>setMode({},'task',mode), persistedResults, remote:()=>{remote=true;}, cold:()=>{cold=true;}, runtimeMode:()=>runtimeMode, changeOwner:()=>{ownership.current={};}, run: (mode = 'acceptEdits', explicit = false) => run('plugin', { kind: 'requestWriteAccess', taskId: 'task', mode }, explicit), queue, gate, identity: (next: string) => {identity=next;}, service, live, epoch, dialog, slots, write, history, drain, config: () => cfg, change: (next: Record<string, unknown>) => { cfg = next; } };
 }
+it('keeps permission edits read-only until the visible app releases the task', async () => {
+  const f = fixture();
+  const close = vi.fn(async () => unregister());
+  const unregister = registerLocalAgentVisibleRuntime('task', 'native', close, vi.fn());
+  try {
+    await expect(f.setMode('ask')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(f.setPlan(true)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(close).not.toHaveBeenCalled();
+    expect(f.epoch.client.tx).not.toHaveBeenCalled();
+    expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+    await takeOverLocalAgentVisibleSession('task');
+    await f.setMode('ask');
+    expect(f.history.permissionMode).toBe('ask');
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    unregister();
+  }
+});
+
 describe('shared-provider credential grants on permission changes', () => {
- // guard: native self rewind can close its runtime before a real UI permission
- // change. Execute the existing IPC branches and the same revocation Set so an
- // ABA change remains observable without inventing a second authority source.
  it.each(['permission', 'plan'] as const)('revokes a cold task on a real %s ABA change and releases its observer', async kind => {
   const f=fixture();f.cold();f.forgetGrants.mockImplementation(forgetCredentialGrants);
   const revoked=vi.fn();const unwatch=watchCredentialGrantRevocation('task',revoked);
@@ -148,7 +160,6 @@ describe('shared-provider credential grants on permission changes', () => {
  });
 });
 describe('plugin write confirmation interleavings', () => {
- // unit: hidden-card consent affects only the task and never touches saved defaults.
  it('keeps a hidden plugin card ineffective during permission confirmation', async () => {
   const f = fixture(); f.hideCard();
   f.dialog.showMessageBox.mockImplementationOnce(async () => {
@@ -160,8 +171,6 @@ describe('plugin write confirmation interleavings', () => {
   expect(f.write).not.toHaveBeenCalled();
   expect(f.config()).toEqual({ permissionMode: 'bypassPermissions', model: 'changed' });
  });
- // unit: adding full access must not make an older write-access request lower
- // an already granted task or the user's independent plugin permission ceiling.
  it('keeps full-access grants when an older client requests Auto', async () => {
   const f=fixture();f.change({permissionMode:'bypassPermissions'});
   f.service.get.mockResolvedValue({taskId:'task',revision:1,status:'active',permissionMode:'bypassPermissions'});
@@ -210,6 +219,26 @@ describe('plugin write confirmation interleavings', () => {
   });
   await expect(f.run()).rejects.toMatchObject({code:'TASK_BUSY'});
   expect(f.live.setPermissionMode).not.toHaveBeenCalled();expect(f.epoch.client.tx).not.toHaveBeenCalled();
+ });
+
+ it('uses the Full access warning and leaves permissions unchanged on cancellation', async () => {
+  const f = fixture();
+  f.dialog.showMessageBox.mockResolvedValueOnce({ response: 1 });
+  await expect(f.run('bypassPermissions')).resolves.toEqual({ granted: false });
+  expect(f.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+   type: 'warning', title: 'pluginTaskWriteAccess.fullTitle', message: 'pluginTaskWriteAccess.fullMessage',
+   detail: 'pluginTaskWriteAccess.fullDetail', defaultId: 1, cancelId: 1,
+  }));
+  expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).not.toHaveBeenCalled();
+  expect(f.write).not.toHaveBeenCalled();
+ });
+ it('persists the confirmed Full access mode for the task and the plugin', async () => {
+  const f = fixture();
+  await expect(f.run('bypassPermissions')).resolves.toMatchObject({ granted: true });
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' });
+  expect(f.write).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions', model: 'old' });
  });
 
  it('remembers refusal across modes and repeats, and only Host retry opens the original confirmation',async()=>{
@@ -390,8 +419,6 @@ describe('permission commits share the same order', () => {
   const grant=f.run('auto').then(()=> 'granted',(e: Error)=>e.message);
   await started;
   const change=entry.startsWith('im')?f.setImMode('ask'):f.setMode('ask');
-  // Let the ordinary handler reach its old runtime-only boundary before the
-  // delayed plugin write, or queue behind the complete grant after the fix.
   await Promise.resolve();await Promise.resolve();
   release();await grant;const result=await change;
   expect(f.history.permissionMode).toBe('ask');
@@ -455,8 +482,6 @@ it.each(['queued','runtime','database'])('rejects IM ownership changes during %s
  expect(f.epoch.client.tx).toHaveBeenCalledTimes(point==='database'?1:0);
 });
 
-// Regression: all permission transitions must have identical runtime/persistence
-// results for ordinary and IM-leased tasks through local, remote and IM entry points.
 it.each(['local','remote','im'].flatMap(entry=>[false,true].map(groupTurn=>({entry,groupTurn}))))('commits every permission transition immediately ($entry, group turn=$groupTurn)',async({entry,groupTurn})=>{
  const f=fixture(), transport=vi.fn(async()=>{});
  if(entry==='remote')f.remote();
@@ -470,7 +495,6 @@ it.each(['local','remote','im'].flatMap(entry=>[false,true].map(groupTurn=>({ent
  try{
   f.history.permissionMode='ask';
   const expected:PermissionMode[][]=[];
-  // Covers all six directions and a repeated selection without ending the turn.
   for(const mode of ['ask','auto','bypassPermissions','auto','ask','bypassPermissions','ask'] as const){
    const previous=session.permissionModeState;
    const previousMode=previous.mode;
@@ -542,7 +566,6 @@ describe('native Plan mirrors preserve the current binding and armed value',()=>
   const deps={session,ownerDb:f.epoch,getCurrentDbClientSnapshot:()=>ownership.current,sessionBindings:{getSession:()=>bound},withSessionPermissionChange,persistSessionFields:f.planPersist,handleSessionEvent:vi.fn(),ownerEventDependencies:{},log:{warn:vi.fn()}};
   const emit=new Function(...Object.keys(deps),code)(...Object.values(deps));
   f.nativePlan(false);expect(emit({type:'plan_mode_changed',data:{enabled:false}})).toBeUndefined();
-  // The event callback is synchronous even while a permission change is held.
   expect(f.planPersist).not.toHaveBeenCalled();
   if(scenario==='stale-value')f.nativePlan(true);
   if(scenario==='unknown')f.nativePlan(null);
@@ -571,7 +594,6 @@ describe('new user input waits outside execution fences',()=>{
   const run=new Function(...Object.keys(deps),entry==='send'?sendJs:enqueueJs)(...Object.values(deps));
   const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{})).then((v:unknown)=>v,(e:Error)=>e);
   await Promise.resolve();await Promise.resolve();expect(dispatch).not.toHaveBeenCalled();
-  // Completion/continuation can use the normal send fence while input waits.
   await withSendToSessionLock('task',async()=>{});
   if(switchOwner)f.changeOwner();release();await prior;const value=await result;
   if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}

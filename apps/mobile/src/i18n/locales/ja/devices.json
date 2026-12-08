@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "閉じる",
   "usageOther": "その他",
   "usageTitle": "使用量",
+  "usageAllComputers": "すべてのコンピュータ",
+  "usageAllWaitingNotice": "未同期：{{names}}",
+  "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",
   "usageOnlyDevice": "{{name}} のみ",
   "usagePlans": "プランの残り利用枠",
   "usageBudget": "今期の残り予算",
@@ -151,7 +154,75 @@
         "failed": "「{{name}}」の Cindy を更新できませんでした。"
       }
     },
-    "systemSection": "システムとバージョン"
+    "systemSection": "システムとバージョン",
+    "wol": {
+      "wakeButton": "リモート起動",
+      "wakeA11y": "LAN 経由で {{name}} を起動",
+      "wakingShort": "起動中…",
+      "waitingShort": "接続待ち…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。"
+      }
+    },
+    "iconEditor": {
+      "title": "デバイスアイコンを編集",
+      "edit": "アイコンを編集",
+      "sectionLabel": "アイコン",
+      "default": "デフォルトに戻す",
+      "defaultPlatformHint": "デフォルト（OS プラットフォーム）",
+      "defaultCloudHint": "デフォルト（Cindy クラウド）",
+      "ownImage": "カスタム画像",
+      "saveError": "デバイスのアイコンを保存できませんでした。もう一度お試しください。",
+      "imageError": "画像を読み込めませんでした。PNG、JPG、または WebP ファイルをお試しください。",
+      "cancel": "キャンセル",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy クラウド",
+        "laptop": "ノート PC",
+        "desktop": "デスクトップ",
+        "pc-case": "ワークステーション",
+        "server": "サーバー",
+        "cloud": "クラウド",
+        "smartphone": "スマートフォン",
+        "tablet": "タブレット",
+        "terminal": "ターミナル",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "自宅",
+        "building": "オフィス",
+        "briefcase": "仕事",
+        "globe": "海外リージョン",
+        "sparkles": "メイン機",
+        "rocket": "ビルド・リリース",
+        "wrench": "開発・デバッグ",
+        "shield": "セキュア",
+        "bot": "AI ホスト",
+        "gamepad": "テスト機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "ミニ PC",
+        "handheld": "ハンドヘルド"
+      },
+      "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    }
   },
   "common": {
     "cancel": "キャンセル",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "{{device}} からの協同",
       "createdByTask": "他のタスクから作成",
       "createdByTaskNamed": "タスク「{{title}}」から作成",
-      "unknownDevice": "別のコンピューター"
+      "unknownDevice": "別のコンピューター",
+      "im": "IM グループ"
     },
     "accounts": {
       "title": "アカウントを切り替え",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
-        "teammate": "仲間のアバター",
-        "project": "プロジェクトのアイコンと名前",
+        "project": "プロジェクトアイコン",
+        "projectName": "プロジェクト名",
         "harness": "Harness アイコン",
+        "automation": "自動化アイコン",
+        "teammate": "仲間のアバター",
+        "remote": "リモートデバイスアイコン",
         "time": "時間",
         "pr": "PR ステータス",
         "tokens": "トークン",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "最上位",
         "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "sortByHint": {
         "priority": "要対応を先頭に",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "taskInfoSection": {
         "identity": "セッションの目印",
         "meta": "右側の情報 · 選択した順に表示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "デバイスを管理",
+      "automationGenerated": "自動化により作成"
     },
     "search": {
       "placeholder": "タイトルまたは内容を検索…",

@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "Verstanden",
   "usageOther": "Sonstige",
   "usageTitle": "Nutzungsübersicht",
+  "usageAllComputers": "Alle Computer",
+  "usageAllWaitingNotice": "Wartet auf Daten: {{names}}",
+  "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",
   "usageOnlyDevice": "Nur {{name}}",
   "usagePlans": "Verbleibende Kontingente",
   "usageBudget": "Verbleibendes Periodenbudget",
@@ -151,7 +154,75 @@
         "failed": "Cindy auf „{{name}}“ konnte nicht aktualisiert werden."
       }
     },
-    "systemSection": "System & Version"
+    "systemSection": "System & Version",
+    "wol": {
+      "wakeButton": "Aufwecken",
+      "wakeA11y": "{{name}} über LAN aufwecken",
+      "wakingShort": "Wecke auf…",
+      "waitingShort": "Warte…",
+      "feedback": {
+        "alreadyOnline": "„{{name}}“ ist bereits online.",
+        "proxyUpdateRequired": "Aktualisiere Cindy auf einem Online-Computer im selben LAN, um Wake-on-LAN zu nutzen.",
+        "rateLimited": "Zu viele Aufweck-Anfragen. Bitte kurz warten und erneut versuchen.",
+        "noLanProxy": "Kein Online-Computer mit Cindy im selben LAN kann dieses Gerät derzeit aufwecken.",
+        "failed": "„{{name}}“ konnte nicht aufgeweckt werden."
+      }
+    },
+    "iconEditor": {
+      "title": "Gerätesymbol bearbeiten",
+      "edit": "Symbol bearbeiten",
+      "sectionLabel": "Symbol",
+      "default": "Auf Standard zurücksetzen",
+      "defaultPlatformHint": "Standard (Betriebssystem)",
+      "defaultCloudHint": "Standard (Cindy Cloud)",
+      "ownImage": "Eigenes Bild",
+      "saveError": "Das Gerätesymbol konnte nicht gespeichert werden. Versuche es erneut.",
+      "imageError": "Das Bild konnte nicht gelesen werden. Verwende eine PNG-, JPG- oder WebP-Datei.",
+      "cancel": "Abbrechen",
+      "save": "Speichern",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Smartphone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Zuhause",
+        "building": "Büro",
+        "briefcase": "Arbeit",
+        "globe": "Entfernte Region",
+        "sparkles": "Hauptgerät",
+        "rocket": "Build & Release",
+        "wrench": "Entwicklung",
+        "shield": "Geschützt",
+        "bot": "KI-Rechner",
+        "gamepad": "Testgerät",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini-PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Standard · {{label}} erkannt"
+    }
   },
   "common": {
     "cancel": "Abbrechen",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "Zusammenarbeit von {{device}}",
       "createdByTask": "Von einer anderen Aufgabe geöffnet",
       "createdByTaskNamed": "Von Aufgabe „{{title}}“ geöffnet",
-      "unknownDevice": "einem anderen Computer"
+      "unknownDevice": "einem anderen Computer",
+      "im": "IM-Gruppe"
     },
     "accounts": {
       "title": "Konto wechseln",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "Aufgabeninfo",
       "taskInfo": {
-        "teammate": "Avatar des Freundes",
-        "project": "Projektsymbol und -name",
+        "project": "Projektsymbol",
+        "projectName": "Projektname",
         "harness": "Harness-Symbol",
+        "automation": "Automatisierungssymbol",
+        "teammate": "Avatar des Freundes",
+        "remote": "Symbol für Remote-Gerät",
         "time": "Zeit",
         "pr": "PR-Status",
         "tokens": "Tokens",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "Äußerste Ebene",
         "dialogue": "Sitzungen ohne Projekt",
-        "automation": "Automatisierungsläufe"
+        "automation": "Automatisierungsläufe",
+        "im": "Aufgaben aus IM-Kanälen"
       },
       "sortByHint": {
         "priority": "Wartet auf dich zuerst",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
-        "teammates": "Aufgaben von Freunden"
+        "teammates": "Aufgaben von Freunden",
+        "im": "IM-Aufgaben"
       },
       "taskInfoSection": {
         "identity": "Sitzungskennzeichen",
         "meta": "Details rechts · in Auswahlreihenfolge"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Geräte verwalten",
+      "automationGenerated": "Durch Automatisierung erstellt"
     },
     "search": {
       "placeholder": "Titel oder Inhalte durchsuchen…",

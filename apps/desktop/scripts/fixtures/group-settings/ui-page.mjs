@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 
 const key = name => `bots.groupChat.server.settings.${name}`;
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** A settings row is one button whose name starts with its title and continues with its hint. */
 const row = async (page, text) => page.getByRole('button', { name: new RegExp(`^${escape(text)}`) });
 
 export default {
@@ -13,7 +12,6 @@ export default {
   notCovered: 'Server writes (every chatServer.manage call is forbidden), the invite link dialog, AI 代答 (see group-mask), full chat host/entry, real accounts and mobile rendering',
   stubs: {
     'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalDataOwnerGeneration = () => 0; export const useOptionalAuthUser = () => null;' },
-    // 新建伙伴 opens the full roster; it is not part of these settings.
     'src/renderer/features/bots/BotRosterView': 'export const BotRosterView = () => null;',
   },
   cases: {
@@ -31,6 +29,8 @@ export default {
     dissolved: { about: 'Dissolved group: no invite, no personal sections', data: { role: 'member', dissolved: true } },
     'many-teammates': { about: '邀请伙伴 with 30 spare teammates: search and scrolling', data: { role: 'owner', spare: 30 } },
     'group-cindy': { about: 'Server with the group Cindy, on: its switch, 「Cindy 回答」, organizer under 分工, Cindy in 成员 without a menu', data: { role: 'owner', assistant: 'on' } },
+    'group-picture': { about: 'Owner sees the group picture with a camera badge on it', data: { role: 'owner', picture: true } },
+    'group-picture-editor': { about: 'Admin opens 更换群头像 from the group avatar', data: { role: 'admin' } },
     'group-cindy-off': { about: 'The group Cindy switched off: 没有 @ 人的时候 reads as before', data: { role: 'owner', assistant: 'off' } },
   },
   async ready(page) { await page.getByRole('dialog').waitFor(); },
@@ -53,8 +53,6 @@ export default {
       await picker.click();
       const mac = page.getByRole('option', { name: 'QA-Mac.local', exact: true });
       await mac.waitFor();
-      // UI tier: the real group field with no selection must keep a trigger-width
-      // listbox (DESIGN.md §4). The existing row-height check missed wider panels.
       const listboxWidth = await page.getByRole('listbox').evaluate(element => element.offsetWidth);
       assert.equal(listboxWidth, triggerWidth, 'the group settings listbox matches its trigger');
       assert.equal(await page.getByRole('option', { name: 'a'.repeat(64) }).count(), 0, 'routing IDs are never device labels');
@@ -69,6 +67,19 @@ export default {
       await ui.capture('choose-computer');
       return;
     }
+    if (ui.case === 'group-picture' || ui.case === 'group-picture-editor') {
+      const change = dialog.getByRole('button', { name: await t('changeGroupPicture') });
+      await change.waitFor();
+      if (ui.case === 'group-picture') {
+        await dialog.locator('img').first().waitFor();
+        await ui.capture('group-picture');
+        return;
+      }
+      await change.click();
+      await page.getByText(await t('groupPictureHint')).waitFor();
+      await ui.capture('group-picture-editor');
+      return;
+    }
     if (ui.case === 'member-invites') {
       await manage.click();
       const toggle = dialog.getByRole('switch', { name: await ui.t('bots.groupChat.settings.allowMemberInvites') });
@@ -78,9 +89,8 @@ export default {
       return;
     }
     if (ui.case === 'dismissal') {
-      const scrimPoint = { x: 80, y: 340 }; // Directly over the background action: detect click-through.
+      const scrimPoint = { x: 80, y: 340 };
       const clickScrim = () => page.mouse.click(scrimPoint.x, scrimPoint.y);
-      // Keyboard input has no Playwright actionability wait. Let Radix register/retire layers first.
       const settleLayers = () => page.evaluate(() => new Promise(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       }));
@@ -130,7 +140,6 @@ export default {
       await dialog.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
       await closed();
       await reopen();
-      // The close button is auto-focused on open; leave its tooltip before testing drawer Escape.
       await dialog.focus();
       await settleLayers();
       await page.keyboard.press('Escape');
@@ -140,7 +149,6 @@ export default {
       return;
     }
     if (ui.case === 'default') {
-      // Narrow drawer exception (DESIGN.md §4): 13px/500 names and section titles, rows at least 48px.
       const name = (await manage.evaluate((el) => {
         const title = el.querySelector('span span span') ?? el;
         const box = el.getBoundingClientRect();
@@ -178,7 +186,6 @@ export default {
       assert.equal(await toggle.getAttribute('aria-checked'), String(on));
       const replyHint = on ? await t('replyModeAssistantNote') : await ui.t('bots.groupChat.settings.replyModeNote');
       await dialog.getByText(replyHint, { exact: true }).waitFor();
-      // The organizer stays under 分工; the project section holds only the repository and the folder.
       const organizer = dialog.getByRole('combobox', { name: await ui.t('bots.groupChat.organizer') });
       assert.equal(await organizer.evaluate(el => el.closest('section')?.querySelector('h2, h3')?.textContent), await t('work'));
       await ui.capture('manage-group-cindy');
@@ -195,7 +202,6 @@ export default {
       return;
     }
 
-    // 邀请: two items; links only for owners and admins, teammates for everyone.
     await invite.click();
     const menu = page.getByTestId('chat-group-invite-menu');
     await menu.waitFor();
@@ -213,19 +219,16 @@ export default {
       return;
     }
     await menu.getByRole('menuitem', { name: '伙伴 1', exact: true }).waitFor();
-    // Teammates already in the group are not offered again.
     assert.equal(await menu.getByRole('menuitem', { name: 'Aster', exact: true }).count(), 0);
     await ui.capture('invite-bots');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
 
-    // 群设置: your own things first; 群管理 only for owners and admins.
     assert.equal(await manage.count(), role === 'member' ? 0 : 1);
     const edit = dialog.getByRole('button', { name: await t('edit'), exact: true });
     assert.equal(await edit.count(), role === 'member' ? 0 : 1, 'only managers edit 群介绍');
 
-    // 成员: search and the ⋯ menu.
     await dialog.getByRole('tab', { name: new RegExp(escape(await ui.t('bots.groupChat.settings.members'))) }).click();
     const members = page.getByTestId('chat-group-members');
     await members.waitFor();
@@ -236,7 +239,6 @@ export default {
       await page.getByRole('menuitem', { name: await t('transfer'), exact: true }).waitFor();
       await ui.capture('member-menu-owner');
       await page.keyboard.press('Escape');
-      // Ownership only goes to a person.
       await menuFor('Aster').click();
       await page.getByRole('menuitem', { name: await t('accessMenu'), exact: true }).waitFor();
       assert.equal(await page.getByRole('menuitem', { name: await t('transfer'), exact: true }).count(), 0);
@@ -275,7 +277,6 @@ export default {
       await back.click();
     }
 
-    // 伙伴在本群: three choices in second person.
     await (await row(page, 'Aster')).click();
     await dialog.getByRole('radiogroup').waitFor();
     await ui.capture('companion');
@@ -286,7 +287,6 @@ export default {
     await withdrawal.getByRole('button', { name: await ui.t('bots.cancel'), exact: true }).click();
     await back.click();
 
-    // 本群资料: nickname and the group-only avatar, without account profile controls.
     await (await row(page, 'Nana')).click();
     await dialog.getByRole('button', { name: await t('groupAvatar'), exact: true }).click();
     await page.getByText(await t('groupAvatarHint'), { exact: true }).last().waitFor();

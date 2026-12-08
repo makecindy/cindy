@@ -24,6 +24,7 @@ const harness = vi.hoisted(() => ({
   untrustedSend: vi.fn(),
   destroyedSend: vi.fn(),
   assertTrusted: vi.fn(),
+  guardTrustedIpcOn: vi.fn((..._args: unknown[]) => true),
   sharedLegacyExclusive: true,
   sharedLegacyExclusiveChecks: 0,
   legacyClaimOwner: 'current' as 'current' | 'other' | 'missing',
@@ -93,6 +94,7 @@ vi.mock('../logger.js', () => ({
 
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (...args: unknown[]) => harness.assertTrusted(...args),
+  guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) => harness.guardTrustedIpcOn(...args),
   isTrustedAppRendererWindow: (w: { appContent?: boolean; isDestroyed: () => boolean }) =>
     w.appContent === true && !w.isDestroyed() && !harness.navigated,
 }));
@@ -188,6 +190,8 @@ describe('sidebarSettingsStore', () => {
     harness.untrustedSend.mockReset();
     harness.destroyedSend.mockReset();
     harness.assertTrusted.mockReset();
+    harness.guardTrustedIpcOn.mockReset();
+    harness.guardTrustedIpcOn.mockReturnValue(true);
     harness.sharedLegacyExclusive = true;
     harness.sharedLegacyExclusiveChecks = 0;
     harness.legacyClaimOwner = 'current';
@@ -452,7 +456,6 @@ describe('sidebarSettingsStore', () => {
   });
 
   it('reuses the stat-validated Renderer legacy marker and avoids double exclusivity scans in steady state', async () => {
-    // 1. Initial creation mutates disk and must perform both start + post-IO exclusivity checks.
     harness.sharedLegacyExclusiveChecks = 0;
     expect(claimLegacyRendererOwner()).toMatchObject({
       claimed: true,
@@ -461,8 +464,6 @@ describe('sidebarSettingsStore', () => {
     });
     expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
 
-    // 2. While pinnedLegacyConsumed is false, currentPinnedOrderIsAuthoritative() performs I/O,
-    // so post-IO exclusivity re-check still runs.
     harness.sharedLegacyExclusiveChecks = 0;
     expect(claimLegacyRendererOwner()).toMatchObject({
       claimed: true,
@@ -471,7 +472,6 @@ describe('sidebarSettingsStore', () => {
     });
     expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
 
-    // 3. Persist pinned order so pinnedLegacyConsumed flips true on the next claim.
     await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: [] } }));
     const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
     expect(claimLegacyRendererOwner()).toMatchObject({
@@ -490,7 +490,6 @@ describe('sidebarSettingsStore', () => {
     try {
       const readFileSpy = vi.spyOn(fs, 'readFileSync');
 
-      // Inside the 50ms racy-mtime window, reads must not populate the marker cache.
       vi.setSystemTime(markerStampMs + 10);
       expect(claimLegacyRendererOwner()).toMatchObject({
         claimed: true,
@@ -499,8 +498,6 @@ describe('sidebarSettingsStore', () => {
       });
       expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
 
-      // First read past the 50ms racy window must re-read disk (proving racy read wasn't cached),
-      // checks exclusivity exactly once, and populates the marker stat cache.
       vi.setSystemTime(markerStampMs + 200);
       readFileSpy.mockClear();
       harness.sharedLegacyExclusiveChecks = 0;
@@ -512,7 +509,6 @@ describe('sidebarSettingsStore', () => {
       expect(harness.sharedLegacyExclusiveChecks).toBe(1);
       expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
 
-      // Second aged steady-state read hits the marker stat cache (0 marker reads) and checks exclusivity once.
       readFileSpy.mockClear();
       harness.sharedLegacyExclusiveChecks = 0;
       expect(claimLegacyRendererOwner()).toMatchObject({
@@ -523,8 +519,6 @@ describe('sidebarSettingsStore', () => {
       expect(harness.sharedLegacyExclusiveChecks).toBe(1);
       expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(false);
 
-      // Replacing the marker with another owner's claim must invalidate the stat cache immediately
-      // and return an observably different outcome (claimed: false) while re-reading markerPath.
       const replacementPath = `${markerPath}.replacement`;
       fs.writeFileSync(
         replacementPath,
@@ -552,13 +546,12 @@ describe('sidebarSettingsStore', () => {
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 
-  it('rejects an untrusted Renderer before touching the legacy owner marker', () => {
-    harness.assertTrusted.mockImplementationOnce(() => {
-      throw new Error('untrusted renderer');
-    });
+  it('rejects an untrusted Renderer on sendSync channels with null returnValue and no marker write', () => {
+    harness.guardTrustedIpcOn.mockReturnValueOnce(false).mockReturnValueOnce(false);
     const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
 
-    expect(() => claimLegacyRendererOwner()).toThrow('untrusted renderer');
+    expect(claimLegacyRendererOwner()).toBeNull();
+    expect(loadSnapshot()).toBeNull();
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 
@@ -960,9 +953,6 @@ describe('sidebarSettingsStore', () => {
     });
   });
 
-  // #6345, unit: production drag builder -> registered IPC -> durable owner file.
-  // Existing rebase tests rank every visible pin first; remotely observed pins
-  // can have pinnedAt without a rank on the displaying computer.
   it.each([
     {
       name: 'moves a ranked pin below the first unranked pin',
@@ -1268,8 +1258,6 @@ describe('sidebarSettingsStore', () => {
       pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'owner-a-session' } })),
     ).resolves.toEqual(['owner-a-session', 'legacy-session']);
 
-    // The parent release has one global, unowned slot. Recreating it after a
-    // downgrade must not override or contaminate either owner's scoped state.
     const parentState = {
       pinnedOrder: ['changed-by-parent-release'],
       hiddenProjectKeys: ['local:/workspace/from-parent'],

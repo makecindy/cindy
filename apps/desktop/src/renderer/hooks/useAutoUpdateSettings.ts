@@ -7,10 +7,6 @@ export interface AutoUpdateSettingsState {
   isCustomized: boolean;
   defaultAutoRelaunchOnIdle: boolean;
   defaultAutoUpdateWindow: AutoUpdateWindow | null;
-  /**
-   * Whether the idle switch can take effect on this installation. False for a
-   * Linux system `.deb`, which needs a password to install; null until read.
-   */
   unattendedInstallSupported: boolean | null;
   timeZone: string | null;
   loading: boolean;

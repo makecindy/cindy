@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-/** Unit: real confirmation UI must stage diagnosis without sending, serialize startup
- * notices, preserve the retry action on failure, and never collect after dismissal. */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -16,8 +14,6 @@ vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mock
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => ({ brandStageMounted: false }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendUiTrigger: mocks.send } }));
-// Draft persistence itself is covered by ErrorLocalization.test.tsx. Keep this
-// modal test on the real prompt builder without loading unrelated composer stores.
 vi.mock('@/lib/composerDraftStore', () => ({
   draftHasContent: vi.fn(), getDraft: vi.fn(), plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn(),
 }));
@@ -26,7 +22,7 @@ vi.mock('@/lib/errorDiagnosisPrompt', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/errorDiagnosisPrompt')>(), prefillErrorDiagnosisDraft: mocks.prefill,
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, info: mocks.info } }));
-import { StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
+import { STARTUP_AUTO_RESUME_NOTICE_MS, StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
 beforeAll(async () => {
   await i18next.use(initReactI18next).init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
 });
@@ -112,6 +108,26 @@ it('waits for an unresolved task list before showing diagnosis', async () => {
   await act(async () => finish([]));
   await screen.findByRole('button', { name: '诊断问题' });
 });
+it('waits for the startup resume marker and auto-continues without flashing the manual dialog', async () => {
+  let resolveMarker!: (value: boolean) => void;
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessions: {
+      interruptedResumeCandidates: mocks.candidates,
+      getMany: async () => [{ id: 'unfinished', title: '未完成任务', source: 'desktop', agentKind: 'cc', workingDir: '/example', createdAt: new Date().toISOString() }],
+    } },
+    getCrashDiagnosis: mocks.get, prepareCrashDiagnosis: mocks.prepare, dismissCrashDiagnosis: mocks.dismiss,
+    consumeStartupResumeInterruptedTasks: () => new Promise<boolean>((resolve) => { resolveMarker = resolve; }),
+  } });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
+  expect(screen.queryByText('未完成任务')).toBeNull();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  await act(async () => resolveMarker(true));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  await screen.findByRole('button', { name: '诊断问题' });
+  expect(screen.queryByText('未完成任务')).toBeNull();
+});
 
 it.each([
   ['resumed', '已自动继续 3 个上次中断的任务'],
@@ -120,9 +136,26 @@ it.each([
   mocks.get.mockResolvedValue(null);
   mocks.startupSummary.mockResolvedValue({ mode, count: 3 });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
-  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast, { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(mocks.candidates).not.toHaveBeenCalled();
+});
+
+it('still offers tasks auto-resume left behind in the batch dialog, only on explicit continue', async () => {
+  mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.assign(window.electronAPI, { consumeStartupResumeInterruptedTasks: async () => true });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  await screen.findByText('未完成任务');
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', {
+    name: i18next.t('chat.interruptedResumeDialog.continueSelected', { count: 1 }),
+  }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  expect(mocks.send.mock.calls[0][0]).toBe('unfinished');
+  await screen.findByRole('button', { name: '诊断问题' });
 });
 
 it('waits until localDbGateStatus is ready before querying startupAutoResumeSummary', async () => {
@@ -136,5 +169,5 @@ it('waits until localDbGateStatus is ready before querying startupAutoResumeSumm
   mocks.db.localDbGateStatus = 'ready';
   view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await waitFor(() => expect(mocks.startupSummary).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务'));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
 });

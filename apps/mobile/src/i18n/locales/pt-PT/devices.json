@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "Entendido",
   "usageOther": "Outros",
   "usageTitle": "Resumo de utilização",
+  "usageAllComputers": "Todos os computadores",
+  "usageAllWaitingNotice": "A aguardar dados: {{names}}",
+  "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
   "usageOnlyDevice": "Apenas {{name}}",
   "usagePlans": "Quotas disponíveis",
   "usageBudget": "Orçamento restante do período",
@@ -151,7 +154,75 @@
         "failed": "Não foi possível atualizar o Cindy em «{{name}}»."
       }
     },
-    "systemSection": "Sistema e versão"
+    "systemSection": "Sistema e versão",
+    "wol": {
+      "wakeButton": "Acordar",
+      "wakeA11y": "Acordar {{name}} por LAN",
+      "wakingShort": "A acordar…",
+      "waitingShort": "A aguardar…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” já está online.",
+        "proxyUpdateRequired": "Atualize o Cindy num computador online na mesma LAN para usar Wake-on-LAN.",
+        "rateLimited": "Demasiados pedidos de ativação. Aguarde um momento e tente novamente.",
+        "noLanProxy": "Nenhum computador Cindy online na mesma LAN consegue acordar este dispositivo.",
+        "failed": "Não foi possível acordar “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Editar ícone do dispositivo",
+      "edit": "Editar ícone",
+      "sectionLabel": "Ícone",
+      "default": "Repor predefinição",
+      "defaultPlatformHint": "Predefinição (sistema)",
+      "defaultCloudHint": "Predefinição (Cindy Cloud)",
+      "ownImage": "Imagem personalizada",
+      "saveError": "Não foi possível guardar o ícone do dispositivo. Tente novamente.",
+      "imageError": "Não foi possível ler essa imagem. Experimente um ficheiro PNG, JPG ou WebP.",
+      "cancel": "Cancelar",
+      "save": "Guardar",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Portátil",
+        "desktop": "Computador de secretária",
+        "pc-case": "Estação de trabalho",
+        "server": "Servidor",
+        "cloud": "Nuvem",
+        "smartphone": "Telemóvel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Casa",
+        "building": "Escritório",
+        "briefcase": "Trabalho",
+        "globe": "Região remota",
+        "sparkles": "Principal",
+        "rocket": "Compilação e publicação",
+        "wrench": "Desenvolvimento",
+        "shield": "Seguro",
+        "bot": "Anfitrião de IA",
+        "gamepad": "Dispositivo de teste",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Portátil"
+      },
+      "defaultDetectedHint": "Predefinido · {{label}} detetado"
+    }
   },
   "common": {
     "cancel": "Cancelar",
@@ -473,7 +544,8 @@
       "orcaRemoteLead": "Colaboração a partir de {{device}}",
       "createdByTask": "Aberta por outra tarefa",
       "createdByTaskNamed": "Aberta pela tarefa «{{title}}»",
-      "unknownDevice": "outro computador"
+      "unknownDevice": "outro computador",
+      "im": "Grupo de IM"
     },
     "accounts": {
       "title": "Mudar de conta",
@@ -551,9 +623,12 @@
       },
       "taskInfoHeading": "Informações da tarefa",
       "taskInfo": {
-        "teammate": "Avatar do amigo",
-        "project": "Ícone e nome do projeto",
+        "project": "Ícone do projeto",
+        "projectName": "Nome do projeto",
         "harness": "Ícone do harness",
+        "automation": "Ícone de automatização",
+        "teammate": "Avatar do amigo",
+        "remote": "Ícone de dispositivo remoto",
         "time": "Tempo",
         "pr": "Estado do PR",
         "tokens": "Tokens",
@@ -631,7 +706,8 @@
       "groupHint": {
         "device": "Nível exterior",
         "dialogue": "Sessões sem projeto",
-        "automation": "Execuções de automatizações"
+        "automation": "Execuções de automatizações",
+        "im": "Tarefas de canais de IM"
       },
       "sortByHint": {
         "priority": "Primeiro as que aguardam por si",
@@ -647,12 +723,17 @@
       "hideOptions": {
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
-        "teammates": "Tarefas de amigos"
+        "teammates": "Tarefas de amigos",
+        "im": "Tarefas de IM"
       },
       "taskInfoSection": {
         "identity": "Identificadores da sessão",
         "meta": "Detalhes à direita · pela ordem de seleção"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Gerir dispositivos",
+      "automationGenerated": "Criada por automatização"
     },
     "search": {
       "placeholder": "Pesquisar títulos ou conteúdo…",

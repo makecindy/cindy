@@ -7,7 +7,6 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.sin
 
-/** Gallery and preview content: shape only, never real account data. */
 object WidgetSamples {
   private const val HOUR = 3_600_000.0
 
@@ -45,7 +44,6 @@ object WidgetSamples {
     return JSONObject().put("scope", "all").put("days", days).put("daily", daily)
   }
 
-  /** `variant`: "multi" (the gallery), "single" (one source with the detail ring), "stale" or "offline". */
   fun state(variant: String = "multi", nowMs: Long = System.currentTimeMillis()): WidgetState {
     val now = nowMs.toDouble()
     val sources = JSONArray()

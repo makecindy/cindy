@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { projectSessionActivity, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getIssueConfirmBridge, IssueConfirmBridge, setIssueConfirmBridge } from '../../github-issue/issueConfirmBridge.js';
 import * as schema from '../../localDb/schema.js';
-import { getSessionInterruptionBootAt, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
+import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
 import {
   createCanonicalSessionRightStatusBatchReader,
   createSessionActivityReader,
@@ -29,6 +29,7 @@ function facts(
     startedAt: null,
     endedAt: null,
     clearedAt: null,
+    hiddenAt: null,
     ...patch,
   };
 }
@@ -37,6 +38,7 @@ function setup(opts?: {
   live?: ReturnType<typeof projectSessionActivity> | null;
   persisted?: PersistedSessionActivityFacts | null;
   terminal?: { status: 'error'; createdAt?: number };
+  turnRunning?: boolean;
 }) {
   const deps = {
     getLiveSnapshot: vi.fn(() => opts?.live ?? null),
@@ -44,6 +46,7 @@ function setup(opts?: {
       opts && 'persisted' in opts ? (opts.persisted ?? null) : facts(),
     ),
     getLatestTerminal: vi.fn(async () => opts?.terminal),
+    isTurnRunning: vi.fn(() => opts?.turnRunning === true),
   };
   return { deps, read: createSessionActivityReader(deps) };
 }
@@ -137,6 +140,34 @@ describe('canonical session activity reader', () => {
     });
   });
 
+  it('does not read a turn that is still running as an interrupted one', async () => {
+    const { read } = setup({
+      persisted: facts({ startedAt: 300, endedAt: 200, clearedAt: 250 }),
+      turnRunning: true,
+    });
+
+    await expect(read('working')).resolves.toMatchObject({
+      phase: 'running',
+      currentTurnActive: true,
+      currentActionSummary: null,
+      attention: false,
+    });
+  });
+
+  it('keeps the durable error in phase while the newer turn is active', async () => {
+    const { read } = setup({
+      persisted: facts({ startedAt: 300, endedAt: 200, clearedAt: 250 }),
+      terminal: { status: 'error', createdAt: 260 },
+      turnRunning: true,
+    });
+
+    await expect(read('working')).resolves.toMatchObject({
+      phase: 'error',
+      currentTurnActive: true,
+      currentActionSummary: '上次运行出错',
+    });
+  });
+
   it('does not resurrect terminal state from before the clear boundary', async () => {
     const { deps, read } = setup({
       persisted: facts({
@@ -168,8 +199,6 @@ describe('canonical session activity reader', () => {
   });
 });
 
-// Unit regression: the sidebar restores unresolved alerts from active rows on their owning host.
-// The MCP reader above intentionally reports historical interruptions without the sidebar's boot boundary.
 it('restores pre-boot interruptions and visible error tails only while the native alert is pending', async () => {
   const sqlite = new Database(':memory:');
   const bootAt = getSessionInterruptionBootAt();
@@ -198,8 +227,28 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
   expect(await Promise.all(cases.map(([id]) => read(id)))).toEqual(cases.map(([, , status]) => status));
 });
 
-// Unit regression: the Issue bridge owns these confirmations outside Agent Island's live phase.
-// A real pending card outlives a turn. A native error tail takes precedence until the user dismisses it.
+it('only suppresses visible pre-boot errors and records the exact interruption in the batch read', async () => {
+  const sqlite = new Database(':memory:');
+  const bootAt = getSessionInterruptionBootAt();
+  onTestFinished(() => {
+    setSessionInterruptionBootAtForTests(bootAt);
+    setHostAutoContinuePendingRegistry(null);
+    sqlite.close();
+  });
+  setSessionInterruptionBootAtForTests(200);
+  const isPending = vi.fn(() => true);
+  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false, noteVisibilityLost: () => false });
+  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+  const rows = new Map([
+    ['visible', facts({ startedAt: 199 })],
+    ['hidden', facts({ startedAt: 198, hiddenAt: 150 })],
+  ]);
+  const read = createCanonicalSessionRightStatusBatchReader(rows, drizzle(sqlite, { schema }), () => undefined);
+  await expect(read('visible')).resolves.toBe('time');
+  await expect(read('hidden')).resolves.toBe('error');
+  expect(isPending.mock.calls).toEqual([['visible', 199]]);
+});
+
 it('shows an owner-local Issue confirmation above running and below error until dismissed', async () => {
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');

@@ -1,21 +1,7 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
-/**
- * Phase 2: DrizzleScheduleStorage —— `ScheduleStorage` 接口的 SQLite 实现。
- *
- * 设计要点：
- *   - **构造接收 `getDb: () => DrizzleDb`**，沿用 maker-host / sessions IPC 的 lazy
- *     模式（参见 `localDb/index.ts:35` getDrizzle）。这样 storage 实例可在
- *     localDb 还没 ensureReady 时就 new 出来，调用方法时才解引用 DB。
- *   - **只 import 来自 `@cindy/maker-scheduler` 的 type/interface 或纯 helper 子路径**，
- *     **绝不** import 引擎类（Scheduler / nextRun）。Phase 2 hardrule。
- *   - **storage 不生成 run id**：Plan 明示 id 由 Scheduler 引擎传入 `insertRun(run)`。
- *   - **`update(id, patch)` 找不到 row 时返回 `null`，不 throw**：与 Phase 1 接口
- *     契约一致（参见 Phase 1 changelog L1133）。drizzle 的 update 不会自动 throw，
- *     需要主动 select 验证是否真的命中了行。
- *   - snake↔camel 全部走 `localDb/mapper.ts`，本文件不写字段转换代码。
- */
+import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
-import { eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { asc, eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -28,8 +14,10 @@ import type {
   TransientPrecheckOutageState,
 } from '@cindy/maker-scheduler';
 import {
+  DECISIVE_PR_CHECK_DIAGNOSIS_KINDS,
   isTransientPrecheckHookFailure,
   PERSISTENT_PRECHECK_STDERR_TOKENS,
+  TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
@@ -74,7 +62,6 @@ import {
 
 export type SchedulerDrizzleDb = BetterSQLite3Database<typeof schema>;
 
-/** pre_run_hook_result.missingPlugin is stored JSON; malformed rows simply omit it. */
 function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissingPlugin } {
   if (!raw) return {};
   try {
@@ -85,10 +72,17 @@ function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissi
   }
 }
 
-/** SQL counterpart of isTransientPrecheckHookFailure, shared by outage tracking. */
 function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   const stderrExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.stderr'), ''))`;
+  const decisiveKinds = sql.join(
+    DECISIVE_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
+  const transientKinds = sql.join(
+    TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
   const transientStderrMatch = sql.join(
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
@@ -105,12 +99,25 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       AND json_type(${row}.pre_run_hook_result, '$.missingPlugin') IS NULL
     THEN CASE
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
-        AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'auth', 'rate-limit', 'unknown')
-      THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'rate-limit')
+        AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${decisiveKinds})
+      THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${transientKinds})
       ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
     END
     ELSE 0 END
   )`;
+}
+
+export interface ScheduleSidebarIndexRunsOptions {
+  compact?: boolean;
+}
+
+export const COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT = 50;
+export const COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS = 512;
+
+function truncateCompactScheduleErrorMsg(errorMsg: string | null | undefined): string | undefined {
+  if (typeof errorMsg !== 'string' || errorMsg.length === 0) return undefined;
+  if (errorMsg.length <= COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS) return errorMsg;
+  return errorMsg.slice(0, COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS);
 }
 
 export interface ScheduleSidebarIndexRun {
@@ -145,7 +152,6 @@ export interface ScheduleCostSummary {
   totalEstimatedValueAmounts?: RegionalMoney[];
   totalCostUsd?: number;
   totalEstimatedValueUsd?: number;
-  /** 至少一轮 agent run 无法得到可靠费用。 */
   hasUnavailableCost?: boolean;
   sessionCount: number;
   sessions: ScheduleSessionCostSummary[];
@@ -163,15 +169,10 @@ export interface ScheduleSessionCostSummary {
 interface ScheduleMoneyValues {
   costValues: RegionalMoney[];
   estimatedValueValues: RegionalMoney[];
-  /** 最新一笔金额的币种(按时间戳取最大)——汇总聚合的偏好币种。 */
   latestCurrency?: RegionalMoney['currency'];
   latestCurrencyAt?: number;
 }
 
-/**
- * 记录「当前账本币种」:跨币种切换的 schedule 汇总必须偏好最新片段的币种,
- * 静态 USD 偏好会让任意历史 USD 片段把切换后的新币种 run 整段挤出汇总。
- */
 function noteLatestCurrency(
   values: ScheduleMoneyValues,
   money: RegionalMoney | null | undefined,
@@ -206,11 +207,6 @@ function emptyScheduleTurnCostState(): ScheduleTurnCostState {
   };
 }
 
-/**
- * 与 shared addCompatibleRegionalMoney 同语义的本地版(带显式 preferred 参数
- * 的调用点较多故保留):preferred 币种没有任何值时回退第一个 actual-cost 值
- * 的币种——全 CNY(来源真声明)账本绝不能被 USD 偏好清零。
- */
 function addCompatibleRegionalMoney(
   values: readonly RegionalMoney[],
   currency: RegionalMoney['currency'] = DEFAULT_USAGE_CURRENCY,
@@ -224,7 +220,6 @@ function addCompatibleRegionalMoney(
   return compatible.length > 0 ? addRegionalMoney(compatible) : null;
 }
 
-// Keep IN (...) bind counts well below SQLite's historical 999 variable limit.
 const SQLITE_IN_CHUNK_SIZE = 500;
 
 interface LegacyScheduleLookupEntry {
@@ -261,6 +256,20 @@ function legacyTitleWhere() {
     eq(sessions.source, 'scheduler'),
     sql`${sessions.title} LIKE ${`${LEGACY_SCHEDULE_TITLE_PREFIX}%`}`,
   );
+}
+
+function selectLegacySidebarSessions(db: SchedulerDrizzleDb, compact: boolean) {
+  return db
+    .select({
+      id: sessions.id,
+      title: sessions.title,
+      workspaceKind: sessions.workspaceKind,
+      workingDir: sessions.workingDir,
+      updatedAt: sessions.updatedAt,
+    })
+    .from(sessions)
+    .where(compact ? and(legacyTitleWhere(), eq(sessions.status, 'active')) : legacyTitleWhere())
+    .orderBy(asc(sessions.id));
 }
 
 function legacyScheduleNameFromSessionTitle(title: string): string | null {
@@ -395,18 +404,14 @@ function legacyRunFromSession(
     costUsd: 0,
     estimatedValueUsd: 0,
     costAttribution: 'legacy',
-    // Legacy fallback sessions have no schedule_runs.read_at row. Treat them as read
-    // so old imported history does not create new attention dots.
     readAt: finishedAt,
   };
 }
 
-/** Public automation history must not expose or mutate the routine execution ledger. */
 function publicScheduleRunWhere() {
   return sql`${scheduleRuns.scheduleId} NOT IN (SELECT id FROM schedules WHERE NOT (${publicSchedule}))`;
 }
 
-/** A finished run can change its own route only when no persistent or routine automation reuses this task. */
 function canSwitchRunPluginEngine() {
   return sql<boolean>`(
     ${scheduleRuns.sessionId} IS NOT NULL
@@ -425,30 +430,60 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     private readonly getDb: () => SchedulerDrizzleDb,
     private readonly broadcastSessionPatched: typeof BroadcastSessionPatched,
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
+    private readonly assertWrite?: () => void,
+    private readonly replyOrigins?: ScheduleReplyOriginPersistence,
   ) {}
 
+  protected admitWrite(): void {
+    this.assertWrite?.();
+  }
+
   private sidebarIndexGeneration = 0;
-  private sidebarIndexCache: {
+  private sidebarIndexCaches: Partial<Record<'full' | 'compact', {
     generation: number;
     revision: string;
     runs: ScheduleSidebarIndexRun[];
-  } | null = null;
-  private sidebarIndexInFlight: {
+  }>> = {};
+  private sidebarIndexInFlights: Partial<Record<'full' | 'compact', {
     generation: number;
     promise: Promise<ScheduleSidebarIndexRun[]>;
-  } | null = null;
+  }>> = {};
 
   private bumpSidebarIndexCache(): void {
     this.sidebarIndexGeneration += 1;
-    this.sidebarIndexCache = null;
-    this.sidebarIndexInFlight = null;
+    this.sidebarIndexCaches = {};
+    this.sidebarIndexInFlights = {};
   }
 
-  private async readSidebarIndexRevision(): Promise<string> {
+  private async readSidebarIndexRevision(compact = false): Promise<string> {
     const db = this.getDb();
-    const [latest] = await db
-      .select({ n: sql<number>`count(*)`.mapWith(Number) })
-      .from(scheduleSessionLatestRuns);
+    let latestRevision: string;
+    if (compact) {
+      const [latest] = await db
+        .select({
+          n: sql<number>`count(*)`.mapWith(Number),
+          activeN: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then 1 else 0 end), 0)`.mapWith(Number),
+          archivedN: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then 1 else 0 end), 0)`.mapWith(Number),
+          activeFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
+          archivedFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
+          maxSessionUpdatedAt: sql<number>`coalesce(max(${sessions.updatedAt}), 0)`.mapWith(Number),
+        })
+        .from(scheduleSessionLatestRuns)
+        .leftJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id));
+      latestRevision = [
+        latest?.n ?? 0,
+        latest?.activeN ?? 0,
+        latest?.archivedN ?? 0,
+        latest?.activeFiredSum ?? 0,
+        latest?.archivedFiredSum ?? 0,
+        latest?.maxSessionUpdatedAt ?? 0,
+      ].join(',');
+    } else {
+      const [latest] = await db
+        .select({ n: sql<number>`count(*)`.mapWith(Number) })
+        .from(scheduleSessionLatestRuns);
+      latestRevision = String(latest?.n ?? 0);
+    }
     const [runStats] = await db
       .select({
         n: sql<number>`count(*)`.mapWith(Number),
@@ -458,15 +493,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
       })
       .from(scheduleRuns);
-    // nextFireAt / status 会被另一 Cindy 进程改（dev/release 双开共用 DB，见 claimDueFire），
-    // 本进程 generation 不会 bump。行数和 max(firedAt/readAt) 覆盖不到这些 UPDATE。
     const [scheduleStats] = await db
       .select({
         n: sql<number>`count(*)`.mapWith(Number),
         nextFireSum: sql<number>`coalesce(sum(${schedules.nextFireAt}), 0)`.mapWith(Number),
         nextFireN: sql<number>`coalesce(sum(case when ${schedules.nextFireAt} is not null then 1 else 0 end), 0)`.mapWith(Number),
         activeN: sql<number>`coalesce(sum(case when ${schedules.status} = 'active' then 1 else 0 end), 0)`.mapWith(Number),
-        // A different instance can repoint or toggle persistent/routine ownership without changing those totals.
         boundTasks: sql<string>`(SELECT json_group_array(bound.target_session_id) FROM (
           SELECT DISTINCT target_session_id FROM schedules
           WHERE target_session_id IS NOT NULL
@@ -476,7 +508,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       })
       .from(schedules);
     return [
-      latest?.n ?? 0,
+      latestRevision,
       runStats?.n ?? 0,
       runStats?.maxFired ?? 0,
       runStats?.maxRead ?? 0,
@@ -489,8 +521,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       scheduleStats?.boundTasks ?? '[]',
     ].join(':');
   }
-
-  // ---------- Schedule CRUD ----------
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const db = this.getDb();
@@ -515,12 +545,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insert(s: Schedule): Promise<Schedule> {
     const db = this.getDb();
+    const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
+    this.admitWrite();
     await db.insert(schedules).values(row);
-    // 返回 round-tripped 版本（确保 timezone/booleans/默认值都按 DB 实际形态回流）
+    await commitReplyOrigin?.();
     const inserted = await this.get(s.id);
     if (!inserted) {
-      // 理论上不可能：刚插完；防御性 throw 让上层立刻看到
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
     }
     this.bumpSidebarIndexCache();
@@ -529,25 +560,20 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
-    // All ordinary scheduling writes invalidate prior replan receipts, including
-    // pause/resume into the same slot. Metadata edits preserve their generation.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {
         scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
       } : {}),
-      // Completion time is a watermark, including ordinary writes after a
-      // recovery loses CAS. Compare in the write, never in a prior SELECT.
       ...(patch.lastFinishedAt !== undefined ? {
         lastFinishedAt: sql`MAX(COALESCE(${schedules.lastFinishedAt}, ${patch.lastFinishedAt}), ${patch.lastFinishedAt})`,
       } : {}),
     };
     const where = and(
       eq(schedules.id, id),
-      // Evaluate the deadline inside SQLite: the request may have stalled in
-      // transit long enough for the proposed slot to become overdue.
       mode === 'replan' ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
@@ -579,9 +605,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const [current] = await db.select().from(schedules).where(where).limit(1);
       return current ? scheduleToCamel(current) : null;
     }
+    this.admitWrite();
     const [updated] = await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
     this.bumpSidebarIndexCache();
+    await commitReplyOrigin?.();
     return scheduleToCamel(updated);
   }
 
@@ -600,25 +628,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async delete(id: string): Promise<void> {
     const db = this.getDb();
-    // schedule_runs.schedule_id ON DELETE CASCADE，相关 run 由 SQLite 自动清
+    this.admitWrite();
     await db.delete(schedules).where(eq(schedules.id, id));
     this.bumpSidebarIndexCache();
   }
 
-  /**
-   * 跨进程"认领"一次到点触发(dev / release 双开共用同一 DB 时的互斥核心)。
-   * 单条 UPDATE 做 compare-and-swap:仅当任务仍 active 且 next_fire_at 仍等于
-   * 调用方内存里看到的 expected 值时,把 next_fire_at 置 NULL(= 这次触发已被
-   * 本进程拿走)。两个进程同时到点只会有一个 UPDATE 命中行;另一个 changes=0
-   * → 返回 null,引擎据此放弃本次触发。原子性由 SQLite 单语句写锁保证。
-   */
   async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const db = this.getDb();
-    // ⚠️ 写操作要读 changes 必须显式 .run():主进程的 db 实际是 drizzleProxy
-    // (worker RPC 代理),隐式 await(then → executeAll)对非 SELECT 会丢弃写结果
-    // 返回 [],changes 永远是 undefined;只有 .run() 终结符透传 worker 返回的
-    // { changes, lastInsertRowid }。真 better-sqlite3 drizzle 下 .run() 同样返回
-    // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
+    this.admitWrite();
     const result = await db
       .update(schedules)
       .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
@@ -632,9 +649,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       )
       .run();
     const changes = (result as unknown as { changes?: number }).changes;
-    // changes 读不到(驱动返回形状变化)必须 throw 而不是按"输"处理:UPDATE 可能已
-    // 生效,按输返回 null 会置空 nextFireAt 又放弃执行,任务静默停摆到下次重启。
-    // throw 落进引擎的 catch 分支(放回内存、下个 tick 重试),方向安全。
     if (typeof changes !== 'number') {
       throw new Error('claimDueFire: sqlite driver did not report changes count');
     }
@@ -643,10 +657,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return this.get(id);
   }
 
-  // ---------- ScheduleRun CRUD ----------
-
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
     const db = this.getDb();
+    this.admitWrite();
     await db.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1);
     if (!row) {
@@ -663,25 +676,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
       return row ? scheduleRunToCamel(row) : null;
     }
+    this.admitWrite();
     await db.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
-    // 联动:run 终态落 finishedAt 时,把绑定 session 的 updatedAt 一并推到该时刻。
-    // 侧栏时间轴统一读 sessions.updatedAt,"任务结束"作为一次会话被推进的动作,
-    // 必须进入这个时间轴 —— 否则用户看到的会话时间在 run 结束后停在 fire 触发那刻,
-    // 与"刚跑完一轮"直觉相悖(schedules.lastFinishedAt / schedule_runs.finishedAt
-    // 同一时刻写入,这里挑 run 侧作为唯一联动点,避免 schedule 侧再重复一次)。
-    // 例外:静默的瞬时前置检查失败（status='failed' 且生而已读）不推进任务时间，
-    // 避免限流／网络抖动把任务顶到列表前面。
     const skipSessionTouch = patch.status === 'failed' && patch.readAt !== undefined;
     if (patch.finishedAt !== undefined && row?.sessionId && !skipSessionTouch) {
+      this.admitWrite();
       await db
         .update(sessions)
-        // 用 MAX 防止倒退：若另一路径（用户发送/clear）在 run 结束前已推进了
-        // updatedAt，不应该被 finishedAt 覆盖回旧值。
         .set({ updatedAt: sql`MAX(${sessions.updatedAt}, ${patch.finishedAt})` })
         .where(eq(sessions.id, row.sessionId));
-      // 双路广播（webContents.send + device-link tap）让本机和远端 renderer
-      // sessionsStore.patchLocal 就地更新 updatedAt，侧栏时间立即跳到"刚跑完"。
       this.broadcastSessionPatched(row.sessionId, {
         updatedAt: new Date(patch.finishedAt).toISOString(),
       });
@@ -690,10 +694,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  /** Claim only the interrupted turn in the task the user chose to continue.
-   * Ordinary user input, completed/cleared turns and another running owner
-   * invalidate the claim. Later runs in other tasks do not rewrite this run. */
   async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+    this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
     }).where(sql`${scheduleRuns.id} = (
@@ -721,18 +723,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  /** Same failure stays quiet until the existing recovery contract observes success. */
   async hasUnrecoveredMatchingFailure(run: ScheduleRun): Promise<boolean> {
     if (!run.errorMsg) return false;
     let errorMatch = sql`${scheduleRuns.errorMsg} = ${run.errorMsg}`;
-    // #10547: claim IDs vary each turn. Keep them in history, but match only
-    // the fixed cancellation reason when deciding whether to notify again.
     const cancellation = /^Scheduled turn continuation was cancelled \(reason: (all_wake_tasks_stopped|bridge_aborted|graceful_stop|user_stop|wake_contract_unfulfilled|unknown), continuationId: ([1-9][0-9]*|unknown)\)$/.exec(run.errorMsg);
     if (cancellation && (cancellation[2] === 'unknown' || Number.isSafeInteger(Number(cancellation[2])))) {
       const prefix = `Scheduled turn continuation was cancelled (reason: ${cancellation[1]}, continuationId: `;
       const storedId = sql`substr(${scheduleRuns.errorMsg}, ${prefix.length + 1}, length(${scheduleRuns.errorMsg}) - ${prefix.length + 1})`;
-      // Validate stored rows too: do not merge unrelated or malformed errors.
-      // Filtering stays in SQLite and retains the existing LIMIT 1 bound.
       errorMatch = sql`substr(${scheduleRuns.errorMsg}, 1, ${prefix.length}) = ${prefix}
         AND substr(${scheduleRuns.errorMsg}, -1) = ')'
         AND (${storedId} = 'unknown' OR (
@@ -741,8 +738,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           AND CAST(${storedId} AS INTEGER) BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
         ))`;
     }
-    // 瞬时前置检查故障按 24h 窗口升级兜底提醒：窗口内重复通知照常去重，满 24h 后
-    // 不让上一次升级记录吞掉新一轮兜底外发通知；非瞬时故障仍保持恢复前全量去重。
     const transientPrecheck = isTransientPrecheckHookFailure(run.preRunHookResult);
     const matchWindow = transientPrecheck
       ? sql`AND ${scheduleRuns.firedAt} > ${run.firedAt - TRANSIENT_PRECHECK_ESCALATION_MS}`
@@ -763,7 +758,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
-  /** Inspect unrecovered transient precheck failures so the scheduler can keep brief outages quiet and escalate after 24 hours. */
   async getTransientPrecheckOutageState(
     scheduleId: string,
     excludeRunId: string,
@@ -804,7 +798,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
-  /** Any completed run since `since`, whatever started it. */
   async hasSuccessfulRunSince(scheduleId: string, since: number): Promise<boolean> {
     const rows = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns).where(and(
       eq(scheduleRuns.scheduleId, scheduleId), gte(scheduleRuns.firedAt, since),
@@ -825,7 +818,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .select({ run: scheduleRuns, recovered: failureRecoveredSql('schedule_runs') })
       .from(scheduleRuns)
       .where(eq(scheduleRuns.scheduleId, scheduleId))
-      // 最近的一次在前，便于 UI 抽屉直接展示
       .orderBy(desc(scheduleRuns.firedAt))
       .limit(cap);
     const runs = await this.hydrateRunCostsFromMessages(db, rows.map(({ run, recovered }) => ({
@@ -846,11 +838,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return [...runs, ...legacyRuns].sort((a, b) => b.firedAt - a.firedAt).slice(0, cap);
   }
 
-  /**
-   * message agent_meta 是 runId、单段费用与 Token 用量的持久化账本。正常路径已同步更新
-   * schedule_runs 费用聚合；这里在读取时用消息账本覆盖费用，并顺手汇总展示所需 Token，
-   * 不增加额外查询。legacy run 没有 runId，保持“不可精确拆分”。
-   */
   private async hydrateRunCostsFromMessages(
     db: SchedulerDrizzleDb,
     runs: ScheduleRun[],
@@ -869,7 +856,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     }
 
     const rows: { agentMeta: string | null }[] = [];
-    // Chunking bind parameters must also bound RPC fan-out for large histories.
     for (const sessionIdChunk of chunkArray([...sessionIds], SQLITE_IN_CHUNK_SIZE)) {
       rows.push(...await db.select({ agentMeta: messages.agentMeta }).from(messages)
         .where(and(inArray(messages.sessionId, sessionIdChunk), inArray(messages.role, ['user', 'assistant']))));
@@ -897,8 +883,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const persisted = ledger.get(run.id);
       if (!persisted) return run;
       if (run.costAttribution === 'unavailable' && !persisted.costValues.length && !persisted.estimatedValues.length) {
-        // Attributable tokens can arrive without a quote. Preserve the
-        // unavailable charge so history can display its token fallback.
         return persisted.totalTokens > 0 ? { ...run, totalTokens: persisted.totalTokens } : run;
       }
       if (run.costAttribution === 'direct') {
@@ -941,26 +925,19 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     });
   }
 
-  /**
-   * Sidebar 聚合索引用的轻量 run 列表：
-   * - 每个 session 只返回最新的 run 映射，读取量不随同一任务的运行次数增长。
-   * - 额外包含全部 running 与未读终态 run，供运行标记对账和未读计数。
-   * - 每个 session 保留最近一次尚未恢复的失败/中断，以及最新的真实失败；已读不等于恢复。
-   * - 未读旧 run 先返回以累计 session 红点，最新映射最后返回以裁决 Automation 归属。
-   * - 非最新 running 不携带 sessionId，只参与运行标记对账。
-   * - 内部例行任务在 SQL 内排除，避免未读历史随运行次数累积到公共侧栏内存中。
-   */
-  async listSidebarIndexRuns(): Promise<ScheduleSidebarIndexRun[]> {
-    if (
-      this.sidebarIndexInFlight &&
-      this.sidebarIndexInFlight.generation === this.sidebarIndexGeneration
-    ) {
-      return this.sidebarIndexInFlight.promise;
+  async listSidebarIndexRuns(options?: ScheduleSidebarIndexRunsOptions): Promise<ScheduleSidebarIndexRun[]> {
+    const compact = options?.compact === true;
+    const mode = compact ? 'compact' : 'full';
+    const inFlight = this.sidebarIndexInFlights[mode];
+    if (inFlight && inFlight.generation === this.sidebarIndexGeneration) {
+      return inFlight.promise;
     }
     const generation = this.sidebarIndexGeneration;
     const promise = runAsBackgroundDbRpc(async () => {
-    const revision = await this.readSidebarIndexRevision();
-    const cached = this.sidebarIndexCache;
+    const db = this.getDb();
+    const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
+    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact), compactLegacySessions]);
+    const cached = this.sidebarIndexCaches[mode];
     if (
       generation === this.sidebarIndexGeneration &&
       cached &&
@@ -968,119 +945,280 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ) {
       return cached.runs;
     }
-    const db = this.getDb();
-    const projection = {
-      runId: scheduleRuns.id,
-      scheduleId: schedules.id,
-      scheduleName: schedules.name,
-      scheduleStatus: schedules.status,
-      scheduleSource: schedules.source,
-      nextFireAt: schedules.nextFireAt,
-      workingDir: schedules.workingDir,
-      projectConfigId: schedules.projectConfigId,
-      sessionId: scheduleRuns.sessionId,
-      status: scheduleRuns.status,
-      costAttribution: scheduleRuns.costAttribution,
-      readAt: scheduleRuns.readAt,
-      firedAt: scheduleRuns.firedAt,
-      finishedAt: scheduleRuns.finishedAt,
-      canSwitchPluginEngine: canSwitchRunPluginEngine(),
-      failureRecovered: failureRecoveredSql('schedule_runs'),
-      failureKind: failureKindSql('schedule_runs'),
-      errorMsg: scheduleRuns.errorMsg,
-      preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
-          AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
-      preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
-      prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
-      missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
-    };
-    // 依次执行而非 Promise.all 并发 5 路：SQLite 单线程执行，并发派发只会占满
-    // backgroundInFlight/backgroundQueued 配额并阻塞前台写入插队。
-    const latestSessionRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
-    const unreadRows = await db
-      .select(projection)
-      .from(scheduleRuns)
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(inArray(scheduleRuns.id, recentUnreadRunIds))
-      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
-    const runningRows = await db
-      .select(projection)
-      .from(scheduleRuns)
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
-    const latestFailedRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(
-        scheduleRuns,
-        eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
-      )
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(publicScheduleRunWhere());
-    const latestRealFailedRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(
-        scheduleRuns,
-        eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
-      )
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(publicScheduleRunWhere());
-    const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
-    // SQL 按 fired_at 新→旧截 200 条；组装仍把其中较旧的未读放前面，红点累计后再用尾部最新映射裁决归属。
-    const unreadOldestFirst = unreadRows.slice().reverse();
-    const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
-    const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
-    const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
-      if (retainedRunIds.has(row.runId)) return false;
-      retainedRunIds.add(row.runId);
-      return true;
-    });
-    const rows = [
-      ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)),
-      ...retainedFailureRows,
-      ...runningRows
-        .filter((row) => !latestRunIds.has(row.runId))
-        .map((row) => ({ ...row, sessionId: null })),
-      ...latestSessionRows,
-    ];
+    let indexedRuns: ScheduleSidebarIndexRun[];
+    if (compact) {
+      const compactProjection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        nextFireAt: schedules.nextFireAt,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        finishedAt: scheduleRuns.finishedAt,
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+        failureKind: failureKindSql('schedule_runs'),
+        errorMsg: scheduleRuns.errorMsg,
+        preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
+            AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
+        missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
+      };
+      const compactArchivedProjection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+      };
+      const activeLatestRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
+      const recentArchivedRows = await db
+        .select(compactArchivedProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'archived'), isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()))
+        .orderBy(desc(scheduleSessionLatestRuns.firedAt), desc(scheduleSessionLatestRuns.sessionId))
+        .limit(COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT);
+      const unreadRows = await db
+        .select(compactProjection)
+        .from(scheduleRuns)
+        .innerJoin(sessions, eq(scheduleRuns.sessionId, sessions.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(
+          inArray(scheduleRuns.id, recentUnreadRunIds),
+          eq(sessions.status, 'active'),
+          inArray(scheduleRuns.status, ['success', 'failed', 'interrupted']),
+          sql`NOT ${failureRecoveredSql('schedule_runs')}`,
+        ))
+        .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
+      const runningRows = await db
+        .select(compactProjection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleRuns.id));
+      const latestFailedRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
+      const latestRealFailedRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
 
-    const indexedRuns = rows.map((row) => ({
-      runId: row.runId,
-      scheduleId: row.scheduleId,
-      scheduleName: row.scheduleName,
-      scheduleStatus: row.scheduleStatus,
-      scheduleSource: toScheduleSource(row.scheduleSource),
-      nextFireAt: row.nextFireAt ?? undefined,
-      workingDir: row.workingDir ?? undefined,
-      projectConfigId: row.projectConfigId ?? undefined,
-      sessionId: row.sessionId ?? undefined,
-      status: row.status,
-      costAttribution: row.costAttribution ?? undefined,
-      readAt: row.readAt ?? undefined,
-      firedAt: row.firedAt ?? undefined,
-      ...(row.canSwitchPluginEngine && row.sessionId ? { canSwitchPluginEngine: true as const } : {}),
-      ...(row.status === 'failed' || row.status === 'interrupted' ? {
-        finishedAt: row.finishedAt ?? undefined,
-        failureRecovered: Boolean(row.failureRecovered),
-        failureKind: row.failureKind,
-        ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
-        ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
-        errorMsg: row.errorMsg ?? undefined,
-        prCheckDiagnosis: row.prCheckDiagnosis ? readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) : undefined,
-        ...missingPluginField(row.missingPlugin),
-      } : {}),
-    }));
+      const latestRunIds = new Set([
+        ...activeLatestRows.map((row) => row.runId),
+        ...recentArchivedRows.map((row) => row.runId),
+      ]);
+      const unreadOldestFirst = unreadRows.slice().reverse();
+      const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
+      const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
+      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+        if (retainedRunIds.has(row.runId)) return false;
+        retainedRunIds.add(row.runId);
+        return true;
+      });
+      const mapCompactActiveRow = (row: (typeof activeLatestRows)[number]): ScheduleSidebarIndexRun | null => {
+        if (toScheduleSource(row.scheduleSource) === 'bot') return null;
+        const isFailure = row.status === 'failed' || row.status === 'interrupted';
+        const recovered = isFailure && Boolean(row.failureRecovered);
+        return {
+          runId: row.runId,
+          scheduleId: row.scheduleId,
+          scheduleName: row.scheduleName,
+          scheduleStatus: row.scheduleStatus,
+          ...(row.scheduleStatus === 'active' && row.nextFireAt != null ? { nextFireAt: row.nextFireAt } : {}),
+          ...(row.sessionId != null ? { sessionId: row.sessionId } : {}),
+          status: row.status,
+          ...(row.readAt != null ? { readAt: row.readAt } : {}),
+          ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
+          ...(recovered ? { failureRecovered: true } : {}),
+          ...(isFailure && !recovered ? {
+            ...(row.finishedAt != null ? { finishedAt: row.finishedAt } : {}),
+            ...(row.failureKind ? { failureKind: row.failureKind } : {}),
+            ...(row.status === 'failed' ? {
+              ...(row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
+              ...(truncateCompactScheduleErrorMsg(row.errorMsg) !== undefined
+                ? { errorMsg: truncateCompactScheduleErrorMsg(row.errorMsg) }
+                : {}),
+              ...(row.prCheckDiagnosis ? { prCheckDiagnosis: readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) } : {}),
+              ...missingPluginField(row.missingPlugin),
+            } : {}),
+          } : {}),
+        };
+      };
+      const mapCompactArchivedRow = (row: (typeof recentArchivedRows)[number]): ScheduleSidebarIndexRun | null => {
+        if (toScheduleSource(row.scheduleSource) === 'bot') return null;
+        const isFailure = row.status === 'failed' || row.status === 'interrupted';
+        const recovered = isFailure && Boolean(row.failureRecovered);
+        return {
+          runId: row.runId,
+          scheduleId: row.scheduleId,
+          scheduleName: row.scheduleName,
+          scheduleStatus: row.scheduleStatus,
+          ...(row.sessionId != null ? { sessionId: row.sessionId } : {}),
+          status: row.status,
+          ...(row.readAt != null ? { readAt: row.readAt } : {}),
+          ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
+          ...(recovered ? { failureRecovered: true } : {}),
+        };
+      };
+      const mapped: Array<ScheduleSidebarIndexRun | null> = [
+        ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)).map(mapCompactActiveRow),
+        ...retainedFailureRows.map(mapCompactActiveRow),
+        ...runningRows
+          .filter((row) => !latestRunIds.has(row.runId))
+          .map((row) => mapCompactActiveRow({ ...row, sessionId: null })),
+        ...recentArchivedRows.slice().reverse().map(mapCompactArchivedRow),
+        ...activeLatestRows.map(mapCompactActiveRow),
+      ];
+      indexedRuns = mapped.filter((run): run is ScheduleSidebarIndexRun => run !== null);
+    } else {
+      const projection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        nextFireAt: schedules.nextFireAt,
+        workingDir: schedules.workingDir,
+        projectConfigId: schedules.projectConfigId,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        costAttribution: scheduleRuns.costAttribution,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        finishedAt: scheduleRuns.finishedAt,
+        canSwitchPluginEngine: canSwitchRunPluginEngine(),
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+        failureKind: failureKindSql('schedule_runs'),
+        errorMsg: scheduleRuns.errorMsg,
+        preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
+            AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
+        prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
+        missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
+      };
+      const latestSessionRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
+      const unreadRows = await db
+        .select(projection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(inArray(scheduleRuns.id, recentUnreadRunIds))
+        .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
+      const runningRows = await db
+        .select(projection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
+      const latestFailedRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(publicScheduleRunWhere());
+      const latestRealFailedRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(publicScheduleRunWhere());
+      const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
+      const unreadOldestFirst = unreadRows.slice().reverse();
+      const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
+      const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
+      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+        if (retainedRunIds.has(row.runId)) return false;
+        retainedRunIds.add(row.runId);
+        return true;
+      });
+      const rows = [
+        ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)),
+        ...retainedFailureRows,
+        ...runningRows
+          .filter((row) => !latestRunIds.has(row.runId))
+          .map((row) => ({ ...row, sessionId: null })),
+        ...latestSessionRows,
+      ];
+
+      indexedRuns = rows.map((row) => ({
+        runId: row.runId,
+        scheduleId: row.scheduleId,
+        scheduleName: row.scheduleName,
+        scheduleStatus: row.scheduleStatus,
+        scheduleSource: toScheduleSource(row.scheduleSource),
+        nextFireAt: row.nextFireAt ?? undefined,
+        workingDir: row.workingDir ?? undefined,
+        projectConfigId: row.projectConfigId ?? undefined,
+        sessionId: row.sessionId ?? undefined,
+        status: row.status,
+        costAttribution: row.costAttribution ?? undefined,
+        readAt: row.readAt ?? undefined,
+        firedAt: row.firedAt ?? undefined,
+        ...(row.canSwitchPluginEngine && row.sessionId ? { canSwitchPluginEngine: true as const } : {}),
+        ...(row.status === 'failed' || row.status === 'interrupted' ? {
+          finishedAt: row.finishedAt ?? undefined,
+          failureRecovered: Boolean(row.failureRecovered),
+          failureKind: row.failureKind,
+          ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
+          ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
+          errorMsg: row.errorMsg ?? undefined,
+          prCheckDiagnosis: row.prCheckDiagnosis ? readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) : undefined,
+          ...missingPluginField(row.missingPlugin),
+        } : {}),
+      }));
+    }
 
     const linkedSessionIds = new Set(
       indexedRuns.map((run) => run.sessionId).filter((id): id is string => Boolean(id)),
@@ -1089,16 +1227,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
-        : await db
-            .select({
-              id: sessions.id,
-              title: sessions.title,
-              workspaceKind: sessions.workspaceKind,
-              workingDir: sessions.workingDir,
-              updatedAt: sessions.updatedAt,
-            })
-            .from(sessions)
-            .where(legacyTitleWhere());
+        : compactLegacySessions ?? await selectLegacySidebarSessions(db, false);
     const legacyRuns: ScheduleSidebarIndexRun[] = [];
 
     for (const session of legacySessions) {
@@ -1113,8 +1242,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         }),
       );
       if (!schedule) continue;
+      if (compact && schedule.source === 'bot') continue;
 
-      legacyRuns.push({
+      legacyRuns.push(compact ? {
+        runId: `${LEGACY_SESSION_RUN_ID_PREFIX}${session.id}`,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        scheduleStatus: schedule.status,
+        ...(schedule.status === 'active' && schedule.nextFireAt !== undefined ? { nextFireAt: schedule.nextFireAt } : {}),
+        sessionId: session.id,
+        status: 'success',
+        readAt: session.updatedAt,
+      } : {
         runId: `${LEGACY_SESSION_RUN_ID_PREFIX}${session.id}`,
         scheduleId: schedule.id,
         scheduleName: schedule.name,
@@ -1125,23 +1264,21 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         projectConfigId: schedule.projectConfigId,
         sessionId: session.id,
         status: 'success',
-        // Legacy rows have no schedule_runs.read_at. Treat them as read so old
-        // history can group under the real schedule without creating new dots.
         readAt: session.updatedAt,
       });
     }
 
     const runs = [...indexedRuns, ...legacyRuns].filter((run) => run.scheduleSource !== 'bot');
     if (generation === this.sidebarIndexGeneration) {
-      this.sidebarIndexCache = { generation, revision, runs };
+      this.sidebarIndexCaches[mode] = { generation, revision, runs };
     }
     return runs;
     }).finally(() => {
-      if (this.sidebarIndexInFlight?.promise === promise) {
-        this.sidebarIndexInFlight = null;
+      if (this.sidebarIndexInFlights[mode]?.promise === promise) {
+        delete this.sidebarIndexInFlights[mode];
       }
     });
-    this.sidebarIndexInFlight = { generation, promise };
+    this.sidebarIndexInFlights[mode] = { generation, promise };
     return promise;
   }
 
@@ -1156,11 +1293,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return run?.eligible === true;
   }
 
-  /**
-   * Automation 任务总开销：新数据按 scheduler user 消息标记的 turn 归属汇总
-   * messages.agent_meta.turnCostUsd；绑定到已有会话时不把整条 session 的历史 cost 算进来。
-   * 老数据没有 origin 标记，继续按 legacy schedule session 的总 cost 兜底。
-   */
   async listCostSummaries(): Promise<ScheduleCostSummary[]> {
     const db = this.getDb();
     const runCostRows = (await db.select().from(scheduleRuns)).map(scheduleRunToCamel);
@@ -1218,7 +1350,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       )).orderBy(
         messages.sessionId,
         messages.createdAt,
-        // Same-millisecond user rows establish attribution before assistant costs.
         sql`case ${messages.role} when 'user' then 0 else 1 end`,
         messages.id,
       ));
@@ -1281,9 +1412,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       bySchedule.set(attributedScheduleId, entry);
     }
 
-    // 纯 tool turn 没有 assistant message 可挂账，费用会直接写在 schedule_runs。
-    // 正常消息费用已经进入 message ledger；混合 run 则只补 schedule_runs 快照中
-    // 尚未被消息账本覆盖的余量，避免漏记 direct segment 或双计。
     const appendRunMoney = (
       entry: ScheduleTurnCostState,
       sessionId: string | undefined,
@@ -1316,7 +1444,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       if (messageValues.length === 0) return total;
       const messageTotal = addCompatibleRegionalMoney(messageValues, total.currency);
       if (!messageTotal) return total;
-      // 历史脏数据的币种不一致时保留持久化实际金额，不能让整个 dashboard 抛错。
       if (messageTotal.currency !== total.currency) return total;
       const amount = Math.max(0, total.amount - messageTotal.amount);
       return amount > 0 ? { ...total, amount } : null;
@@ -1324,8 +1451,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
     for (const run of runCostRows) {
       if (run.costAttribution === 'unavailable' && run.status !== 'running') {
-        // 消息账本已经给出该 run 的费用时，以账本为准；schedule_runs 快照可由
-        // listRuns 的 hydrate 路径自愈，不应把任务误标成“部分费用不可用”。
         if (messageCostRunIds.has(run.id)) continue;
         const entry = bySchedule.get(run.scheduleId) ?? emptyScheduleTurnCostState();
         entry.hasUnavailableCost = true;
@@ -1443,14 +1568,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null> {
     const db = this.getDb();
-    // 先 select 一次拿到 scheduleId（callers 需要它来定位 'changed' 事件目标 schedule）；
-    // 找不到直接返回 null，不抛错（与 update/updateRun 的契约对齐）。
     const condition = and(
       eq(scheduleRuns.id, id),
       options?.excludeBotSchedules ? publicScheduleRunWhere() : undefined,
     );
     const [row] = await db.select().from(scheduleRuns).where(condition).limit(1);
     if (!row) return null;
+    this.admitWrite();
     await db.delete(scheduleRuns).where(condition);
     this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
@@ -1458,7 +1582,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async deleteOrphanRuns(): Promise<number> {
     const db = this.getDb();
-    // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
+    this.admitWrite();
     const result = await db
       .delete(scheduleRuns)
       .where(sql`${scheduleRuns.scheduleId} NOT IN (SELECT ${schedules.id} FROM ${schedules})`)
@@ -1467,11 +1591,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return typeof changes === 'number' ? changes : 0;
   }
 
-  /**
-   * 是否存在 running 行;传 scheduleId 只查该 schedule 名下(引擎清扫善后的
-   * "是否仍有活 run"不变量用,无上限,不受 listRuns 展示条数影响);
-   * 不传 = 全局(updater 自动重启的 busy probe 沿用)。
-   */
   async hasRunningRuns(scheduleId?: string): Promise<boolean> {
     const db = this.getDb();
     const [row] = await db
@@ -1501,8 +1620,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .select({ id: scheduleRuns.id })
       .from(scheduleRuns)
       .where(and(eq(scheduleRuns.scheduleId, scheduleId), or(
-        // A live owner may not have committed its input yet. After the stale
-        // sweep, only the existing accepted-input ledger consumes the trigger.
         eq(scheduleRuns.status, 'running'),
         and(eq(scheduleRuns.status, 'interrupted'), sql`EXISTS (
           SELECT 1 FROM messages m
@@ -1522,12 +1639,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   ): Promise<string[]> {
     const db = this.getDb();
     const now = Date.now();
-    // 僵尸判定 = 'running' 且过期:带心跳的行按 heartbeat_at 对 staleBefore;
-    // NULL 心跳行(老版本实例写入)按 fired_at 对 legacyStaleBefore(未传则回落
-    // staleBefore,即启动清理的兜底语义)。心跳仍新鲜的 running 行属于另一个共库
-    // 活实例,绝不能动 —— 曾经的无条件 UPDATE 会把对方 in-flight run 标成
-    // interrupted,留下假失败红点与 errorMsg 残留。excludeRunIds(本进程
-    // in-flight)无条件排除,自家心跳停摆也不自伤。
     const legacyStaleBefore = opts?.legacyStaleBefore ?? staleBefore;
     const excludedRunCondition =
       excludeRunIds && excludeRunIds.length > 0
@@ -1575,11 +1686,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ]);
     const staleRows = [...heartbeatRows, ...legacyRows];
     if (staleRows.length === 0) return [];
-    // UPDATE 的 WHERE 重查完整僵尸条件而不是只按上面 SELECT 的 id 快照:两步之间
-    // owner 实例可能刚好正常收口(status 已翻 success/failed),不能把它改回
-    // interrupted。极端竞态下 UPDATE 实际命中可能少于 SELECT,返回的 scheduleIds
-    // 至多让调用方多广播一次无害刷新。errorMsg 固定 'app restarted',UI 错误摘要
-    // 框直接展示中断原因。
+    this.admitWrite();
     await db
       .update(scheduleRuns)
       .set({
@@ -1603,9 +1710,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async touchRunHeartbeats(runIds: readonly string[], heartbeatAt: number): Promise<void> {
     if (runIds.length === 0) return;
+    this.admitWrite();
     const db = this.getDb();
-    // 只动仍是 'running' 的行:run 刚被引擎收口(success/failed/...)的竞态下,
-    // 心跳续期不该往终态行上补写。
     await db
       .update(scheduleRuns)
       .set({ heartbeatAt })
@@ -1613,13 +1719,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .run();
   }
 
-  // ---------- 未读 run 统计 / 标记（sidebar badge 用） ----------
-
-  /**
-   * 全局未读 run 数：状态为终态（success/failed/aborted/interrupted）且 read_at IS NULL。
-   * 'running' 不计入：跑到一半的不算"用户漏看的结果"。
-   * 'interrupted' 计入：app 重启时丢的 run 也需要让用户感知，便于决定是否重跑。
-   */
   async getUnreadRunCount(): Promise<number> {
     const db = this.getDb();
     const [row] = await db
@@ -1629,14 +1728,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return Number(row?.n ?? 0);
   }
 
-  /**
-   * 把单条 run 标记为已读。仅终态 run（success/failed/aborted）有效，
-   * 'running' 调用 = no-op。返回该 run 的 scheduleId（用于事件广播）；
-   * run 不存在 / 状态不是终态 / 已经读过 → 返回 null（调用方据此跳过广播）。
-   *
-   * 选 per-run 而不是 per-schedule：用户只点击查看了这一条 run，
-   * 同 schedule 下其他历史 run 不应被自动消化。
-   */
   async markRunRead(runId: string): Promise<string | null> {
     const db = this.getDb();
     const [row] = await db
@@ -1658,28 +1749,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ) {
       return null;
     }
+    this.admitWrite();
     await db.update(scheduleRuns).set({ readAt: Date.now() }).where(eq(scheduleRuns.id, runId));
     this.bumpSidebarIndexCache();
     return row.scheduleId;
   }
 
-  /**
-   * 把指定 schedule 下所有未读的终态 run 一次性标记为已读。
-   * 调用方场景：用户主动 pause / delete 一条 automation —— 既然不再关心后续触发,
-   * 历史结果的红点也跟着清掉,避免 sidebar badge 永远停在一个非零数。
-   * 仍只覆盖终态 run (与 markRunRead 一致),'running' 不动。
-   * 返回实际被更新的行数,调用方据此决定是否需要广播 read 事件。
-   */
-  /**
-   * 把所有 schedule 下的未读终态 run 一次性标记为已读。
-   * 用户场景：sidebar 右键 "Automations" → "Mark all as read",
-   * 一次清掉全部红点(常见于离线一段时间回来攒了一堆通知不想逐条看)。
-   * 仍只覆盖终态 run,'running' 不动。
-   * 返回实际被更新的行数,调用方据此决定是否广播事件。
-   */
   async markAllUnreadRuns(): Promise<number> {
+    this.admitWrite();
     const db = this.getDb();
-    // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
     const result = await db
       .update(scheduleRuns)
       .set({ readAt: Date.now() })
@@ -1692,8 +1770,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async markAllRunsRead(scheduleId: string): Promise<number> {
+    this.admitWrite();
     const db = this.getDb();
-    // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
     const result = await db
       .update(scheduleRuns)
       .set({ readAt: Date.now() })
@@ -1705,11 +1783,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return updated;
   }
 
-  /**
-   * Legacy compatibility: older/deleted automation data can leave scheduler-created
-   * sessions without schedule_runs rows. The sidebar can still surface them through
-   * source/title grouping; the automation detail should not look empty in that case.
-   */
   private async listLegacySessionRuns(
     db: SchedulerDrizzleDb,
     scheduleId: string,
@@ -1824,8 +1897,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         workspaceKind: schedule.workspaceKind,
         workingDir: schedule.workingDir,
       });
-      // 只有 migration 显式标记的存量任务允许按名称/目录认领无 runId 的旧会话。
-      // 新任务（包括删除后同名重建）只认稳定 scheduleId，不能覆盖实例身份隔离。
       if (!schedule.legacySessionFallback) continue;
       if (directScheduleIdByLegacyKey.get(key) !== schedule.id) continue;
       if (scheduleByLegacyKey.has(key)) continue;
@@ -1841,9 +1912,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       });
     }
 
-    // 每个 session 只需要最新一次显式 run 归属来裁决 legacy key。直接扫
-    // schedule_runs 会让 Sidebar 查询随 Automation 全历史线性增长；0098 的
-    // 投影把这里收敛为每个 session 至多一行。
     const linkedLegacyRows = await db
       .select({
         id: schedules.id,
@@ -1916,7 +1984,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
     const directScheduleIdByLegacyKey = new Map<string, string>();
     for (const schedule of scheduleRows) {
-      // 非兼容的新任务不能抢走真正存量任务的 legacy key 所有权。
       if (!schedule.legacySessionFallback) continue;
       const key = legacyScheduleKey({
         name: schedule.name,

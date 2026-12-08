@@ -31,8 +31,6 @@ function createAuthAdapter(env: Record<string, string> = {}): AuthAdapter {
 }
 
 describe('buildClaudeEnv', () => {
-  // #10523, unit: endpoint materialization used to freeze the direct fallback
-  // even when a managed local proxy was still starting or had failed.
   it('waits for the managed local endpoint and does not emit the fallback after failure', async () => {
     let complete!: (url: string) => void;
     const resolveLocalEndpoint = vi.fn(() => new Promise<string>(resolve => { complete = resolve; }));
@@ -111,7 +109,6 @@ describe('buildClaudeEnv', () => {
     vi.stubEnv('OTEL_SDK_DISABLED', undefined);
     const env = await buildClaudeEnv(createAuthAdapter(), {}, { nativeCliAuth: true });
 
-    // DISABLE_TELEMETRY also disables the served model catalog (Fable 5.2).
     expect(env.DISABLE_TELEMETRY).toBeUndefined();
     expect(env.DISABLE_ERROR_REPORTING).toBe('1');
     expect(env.OTEL_SDK_DISABLED).toBe('true');
@@ -121,7 +118,6 @@ describe('buildClaudeEnv', () => {
     vi.stubEnv('DISABLE_TELEMETRY', undefined);
     const env = await buildClaudeEnv(createAuthAdapter(), {}, {
       mode,
-      // Remote spawns must not accidentally inherit the local subscription exception.
       nativeCliAuth: mode === 'remote',
     });
     expect(env.DISABLE_TELEMETRY).toBe('1');
@@ -133,9 +129,6 @@ describe('buildClaudeEnv', () => {
     expect(env.DISABLE_TELEMETRY).toBe(value);
   });
 
-  // Anthropic #106458: API credits can be rejected when an SDK request claims a
-  // Desktop entrypoint. Assert the actual spawn env; OAuth/native-login cases below
-  // retain the Desktop filtering and refresh contract. Tier: unit.
   it.each(['local', 'remote'] as const)('pins the SDK entrypoint for API keys after auth and behavior flags in %s mode', async (mode) => {
     const env = await buildClaudeEnv(
       createAuthAdapter({ ANTHROPIC_API_KEY: 'session-key', CLAUDE_CODE_ENTRYPOINT: 'cli' }),
@@ -157,8 +150,6 @@ describe('buildClaudeEnv', () => {
   });
 
   it('pins ANTHROPIC_SMALL_FAST_MODEL to the session wire model when provided (#3557)', async () => {
-    // 网关路由会话:CLI 内部小模型调用不能用内置裸名默认值(网关白名单按
-    // 字面比对必 403),钉到会话自身已授权的 wire 模型。
     const env = await buildClaudeEnv(createAuthAdapter(), {}, {
       smallFastModel: 'anthropic/claude-opus-5',
     });
@@ -167,11 +158,9 @@ describe('buildClaudeEnv', () => {
   });
 
   it('leaves ANTHROPIC_SMALL_FAST_MODEL untouched when not provided or already set (#3557)', async () => {
-    // 裸名会话(订阅直连/自定义中继)不传 → 保持 CLI 默认行为零变化。
     const absent = await buildClaudeEnv(createAuthAdapter(), {});
     expect(absent.ANTHROPIC_SMALL_FAST_MODEL).toBeUndefined();
 
-    // behaviorFlags / 用户显式覆盖优先,不被会话值盖掉。
     const overridden = await buildClaudeEnv(
       createAuthAdapter(),
       { behaviorFlags: { ANTHROPIC_SMALL_FAST_MODEL: 'anthropic/claude-haiku-4-5' } },
@@ -284,8 +273,6 @@ describe('buildClaudeEnv', () => {
   });
 
   it('lets behaviorFlags override an inherited CLAUDE_CODE_ATTRIBUTION_HEADER from the host env', async () => {
-    // local spawn 继承宿主 process.env:宿主 shell export 过 =0 时,flags 缺席压不住
-    // 继承值 —— 保留归因必须显式 '1'(desktop issue #758 的环境继承回归面)。
     process.env.CLAUDE_CODE_ATTRIBUTION_HEADER = '0';
     try {
       const env = await buildClaudeEnv(createAuthAdapter(), {
@@ -318,7 +305,6 @@ describe('buildClaudeEnv', () => {
   it('options.subagentModel = null → 明确不设 env(让手写 agent 的 frontmatter model 生效)', async () => {
     delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
 
-    // runtimeConfig 配了默认值,但调用方解析后判定「本会话不要设 env」。
     const env = await buildClaudeEnv(
       createAuthAdapter(),
       { subagentModel: 'claude-haiku-4-5-20251001' },
@@ -348,9 +334,6 @@ describe('buildClaudeEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('legacy');
   });
 
-  // 回归:该键归 host 独占。继承来的残留会以最高优先级静默盖掉手写 agent 的 frontmatter
-  // model,而 host 判定的「不要设」在 SDK 的 {...process.env, ...userEnv} 合并里压不住它
-  // (只能覆盖、删不掉)—— 所以必须进 strip 名单,从根上清掉。
   it('CLAUDE_CODE_SUBAGENT_MODEL 在 strip 名单里,process.env 的继承值不漏给子进程', async () => {
     expect(SENSITIVE_ANTHROPIC_ENV_KEYS).toContain('CLAUDE_CODE_SUBAGENT_MODEL');
 
@@ -361,9 +344,6 @@ describe('buildClaudeEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
   });
 
-  // 回归:CLI 用 CLAUDE_SECURESTORAGE_CONFIG_DIR 决定读哪条钥匙串登录,且优先于
-  // CLAUDE_CONFIG_DIR(空串还会回到默认条目)。继承残留会让默认账号或供应商内订阅账号
-  // 读到另一份登录,所以和 CLAUDE_CONFIG_DIR 一样必须进 strip 名单。
   it.each([
     ['default account', undefined],
     ['added subscription account', '/fixture/.claude-second'],
@@ -438,8 +418,6 @@ describe('buildClaudeEnv', () => {
   });
 
   it('mirrorOneMillionSuffix=false 的条目只写原样键,不镜像 [1m] (#3661)', async () => {
-    // claude-* 的 [1m] 是真实 1M 通道,不是同窗口路由别名:按会话路由注入的
-    // 中转站窗口若被镜像,会把 200K 压到 Fast 切换后的 [1m] 形态上。
     const env = await buildClaudeEnv(createAuthAdapter(), {}, {
       modelContextWindows: [
         { id: 'claude-opus-4-6', contextWindow: 1_000_000, mirrorOneMillionSuffix: false },
@@ -518,8 +496,6 @@ describe('buildClaudeEnv', () => {
   });
 
   describe('built-in Explore inherit cap (CC 2.1.198+)', () => {
-    // 上游把内置 Explore 的 `model: "inherit"` 按「模型名里有没有 haiku/sonnet/opus」
-    // 判定是否超过 opus,超了就**替换**成 opus。经 fp 路由的非 Claude 模型全部误判。
     it('disables the cap for non-Claude session models so Explore inherits the parent', async () => {
       for (const activeModel of ['gpt-5.6-sol[1m]', 'codex/gpt-5.6-sol', 'z-ai/glm-5.2[1m]']) {
         const env = await buildClaudeEnv(createAuthAdapter(), {}, { activeModel });
@@ -528,8 +504,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('keeps upstream behaviour for Claude-family session models', async () => {
-      // haiku / sonnet / opus:cap 本来就不触发,设了反而是无谓的行为变化。
-      // fable:不在那三档里 → cap 会触发,而那是上游有意的成本上限,必须保留。
       for (const activeModel of [
         'claude-opus-5[1m]',
         'claude-sonnet-5',
@@ -566,7 +540,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('applies to the remote spawn env too', async () => {
-      // 远端 daemon 跑的是同一个 CC CLI,同一个误判。
       const env = await buildClaudeEnv(createAuthAdapter(), {}, {
         mode: 'remote',
         activeModel: 'gpt-5.6-sol[1m]',
@@ -665,8 +638,6 @@ describe('buildClaudeEnv', () => {
 
       const env = await buildClaudeEnv(createAuthAdapter(), {});
 
-      // debug (not info) so the SDK logs request headers — needed to verify fast
-      // (anthropic-beta: fast-mode-*) and provider routing headers actually hit the wire.
       expect(env.ANTHROPIC_LOG).toBe('debug');
       expect(env.NODE_DEBUG).toBe('http,https,net,tls');
     });
@@ -706,8 +677,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('remote mode prefers remoteEndpoint over endpoint (never the local loopback)', async () => {
-      // 回归保护: 远端机器够不到本地 loopback proxy。host 用 remoteEndpoint 注入真上游,
-      // 退役兼容模式开关后这是远端 cc 唯一的逃生口 (见 runtime-config.ts remoteEndpoint 文档)。
       const env = await buildClaudeEnv(
         createAuthAdapter(),
         { endpoint: LOOPBACK, remoteEndpoint: UPSTREAM },
@@ -728,8 +697,6 @@ describe('buildClaudeEnv', () => {
     });
   });
 
-  // 锁死 2026-07-03 事故修复(cc >= 2.1.198 的 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
-  // 语义扩大 → host 显式递订阅 token)引入的安全边界。
   describe('subscription OAuth env boundaries', () => {
     const METADATA_KEYS = [
       'CLAUDE_CODE_OAUTH_SCOPES',
@@ -754,12 +721,7 @@ describe('buildClaudeEnv', () => {
     });
 
     it('oauth-spawn: uses the Desktop entrypoint without IDE-specific defaults', async () => {
-      // cc 的 401 续命回调有 entrypoint 白名单(claude-desktop/local-agent/claude-vscode),
-      // SDK 默认 sdk-ts 不在其中;dev 下 Electron 由终端 cc 启动继承来的 sdk-ts 同样会
-      // 关掉闸门 —— 必须硬覆盖,否则回调静默失效(不报错不打日志)。
       process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-ts';
-      // 清掉宿主可能自带的 IDE_SKIP,确保断言命中的是 builder 的默认填充分支,
-      // 而不是 process.env 继承(继承时测试假通过,没测到目标逻辑)。
       delete process.env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL;
       const env = await buildClaudeEnv(
         createAuthAdapter({ CLAUDE_CODE_OAUTH_TOKEN: 'at-live' }),
@@ -773,8 +735,6 @@ describe('buildClaudeEnv', () => {
 
     it('gateway-key: uses the SDK entrypoint without OAuth or IDE defaults', async () => {
       delete process.env.CLAUDE_CODE_ENTRYPOINT;
-      // 宿主环境(如 Claude Code IDE 会话)可能自带 IDE_SKIP=1,不清会经 process.env
-      // 继承进 buildClaudeEnv 输出,让下面的 toBeUndefined 断言只在特定环境失败。
       delete process.env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL;
       const env = await buildClaudeEnv(createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-gw' }), {});
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
@@ -783,8 +743,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('合并顺序:process.env 的订阅 token 被剥离,authEnv 注入值存活', async () => {
-      // SENSITIVE_ANTHROPIC_ENV_KEYS 的两道防线只作用于 process.env 继承;authEnv 在
-      // cleanProcessEnv 之后合并 —— 本测试锁住该顺序,防止将来重排把注入值吞掉。
       process.env.CLAUDE_CODE_OAUTH_TOKEN = 'at-system-leak';
       const injected = await buildClaudeEnv(
         createAuthAdapter({ CLAUDE_CODE_OAUTH_TOKEN: 'at-injected' }),
@@ -797,8 +755,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('订阅身份元数据 env 同受 strip 防线管辖:继承残留被剥离,authEnv 注入存活', async () => {
-      // review P2:凭证库没提供 scopes/tier 时 getAuthEnv 不注入对应 key,若继承残留
-      // 不剥离,会以「别人的档位/scopes」顶上 —— 三个 metadata key 必须进 strip 名单。
       process.env.CLAUDE_CODE_OAUTH_SCOPES = 'user:inference stale:scope';
       process.env.CLAUDE_CODE_SUBSCRIPTION_TYPE = 'stale-pro';
       process.env.CLAUDE_CODE_RATE_LIMIT_TIER = 'stale-tier';
@@ -821,8 +777,6 @@ describe('buildClaudeEnv', () => {
     });
 
     it('remote 模式 + gateway-key:env 不含订阅 token(订阅凭证不出本机)', async () => {
-      // remote 会话在 index.ts 固定 credentialMode='gateway-key'(startParams.env 经
-      // SSH 送远端 daemon)。锁死:即便 process.env 有残留,remote env 也不携带订阅 token。
       process.env.CLAUDE_CODE_OAUTH_TOKEN = 'at-system-leak';
       const env = await buildClaudeEnv(
         createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-gw' }),
@@ -831,12 +785,10 @@ describe('buildClaudeEnv', () => {
       );
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
       expect(env.ANTHROPIC_API_KEY).toBe('sk-gw');
-      // remote 从空字典起,不继承本机 OS env
       expect(env.HOME).toBeUndefined();
     });
   });
 
-  // Claude 订阅会话只用 CLI 自己的登录:host 不接管连接、不递任何凭证。
   describe('native CLI auth (Claude subscription)', () => {
     const LOOPBACK = 'http://127.0.0.1:54321';
     const origManaged = process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
@@ -883,9 +835,7 @@ describe('buildClaudeEnv', () => {
       ]) {
         expect(env[key]).toBeUndefined();
       }
-      // 网络配置不是凭证,照常下发。
       expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
-      // 本机 CLI 自己读取登录凭证,入口仍与 Desktop Code 对齐。
       expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('claude-desktop');
     });
 

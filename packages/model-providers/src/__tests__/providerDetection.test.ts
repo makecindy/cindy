@@ -2,8 +2,6 @@ import { providerProtocolCandidates } from '../providerProtocolProbe.js';
 import { describe, it, expect } from 'vitest';
 import { BUNDLED_CATALOG, sortPresetsForRegion } from '../index.js';
 import { bindDetectedProvider, classifyProviderAddress, detectDeploymentProviders, enrichDetectedModels, matchOfficialProviders, providerDeploymentRoot, type ProviderEvidence } from '../providerDetection.js';
-// Contract: scheme 2 identifies configurations from combined evidence, never a port/model name.
-// New production entry; previous catalog tests cover parsing, not identity/binding. Unit, no network.
 const presets = BUNDLED_CATALOG.presets ?? [];
 const models = { data: [{ id: 'alias', root: 'weights', owned_by: 'vllm', max_model_len: 8192 }] };
 const evidence: ProviderEvidence = {
@@ -56,8 +54,6 @@ describe('deployment evidence', () => {
 });
 
 describe('catalog mapping independent of desktop platform', () => {
-  // GUI acceptance 2026-10-21: these empty-key inputs stayed custom. Unit:
-  // exercise the real matcher and all harness bindings, not copied URL rules.
   it.each([
     ['https://ark.cn-beijing.volces.com/api/v3', 'volcengine-api'],
     ['https://api.siliconflow.cn/v1', 'siliconflow-cn'],
@@ -79,8 +75,6 @@ describe('catalog mapping independent of desktop platform', () => {
     expect(matchOfficialProviders(url + '/unregistered', presets)).toEqual([]);
     expect(matchOfficialProviders(url + '?token=fake', presets)).toEqual([]);
   });
-  // AI/ML API ships Chat Completions runtimes only. The portable expansion adds Claude
-  // Code over the same Bearer Chat bridge; lookalike hosts never match the preset.
   it('binds AI/ML API to the exact api.aimlapi.com Chat endpoint for every harness', () => {
     const url = 'https://api.aimlapi.com/v1';
     const preset = presets.find(p => p.id === 'aimlapi')!;
@@ -94,9 +88,6 @@ describe('catalog mapping independent of desktop platform', () => {
       expect(matchOfficialProviders(fake, presets)).toEqual([]);
     }
   });
-  // #9101: author only server-compatible Chat runtimes; the existing portable
-  // preset expansion adds Claude Code without assuming a native Messages API.
-  // This catches dropped presets and accidental native-protocol defaults.
   it('keeps Hinoki selectable through the existing Claude Chat bridge', () => {
     const url = 'https://inference.hinoki.security/v1';
     const preset = presets.find(p => p.id === 'hinoki')!;
@@ -149,7 +140,6 @@ describe('catalog mapping independent of desktop platform', () => {
   });
 });
 
-// Automatic protocol routes must be persistable, same-origin, and preserve deployment prefixes.
 describe('protocol probe candidates', () => {
   it.each([
     ['https://relay.example', 'openai-chat', 'https://relay.example/v1'],
@@ -175,7 +165,6 @@ describe('protocol probe candidates', () => {
   });
 });
 
-// Official resource identity must not redirect a custom-port service to port 443.
 describe('resource template port boundaries', () => {
   it.each([
     ['azure-openai-responses', 'https://reviewaccount.openai.azure.com/openai/v1'],
@@ -206,7 +195,6 @@ describe('resource template port boundaries', () => {
   });
 });
 
-// Each fingerprint field is an independent boundary: partial lookalikes must not jump.
 describe('fingerprint boundary mutations', () => {
   const checks = [
     ['sub2api', 'subPublic.code'], ['sub2api', 'subPublic.data.version'],

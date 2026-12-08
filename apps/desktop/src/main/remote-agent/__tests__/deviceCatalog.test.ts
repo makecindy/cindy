@@ -1,12 +1,13 @@
 import { remoteProviderDisableKey } from '@cindy/model-providers';
-/**
- * 运行 Agent 的另一台电脑的模型目录：经设备互联读取，只做最小校验。
- */
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
-import { readRemoteProviderRoute } from '../controller/deviceCatalog.desktop.js';
+import {
+  readRemotePluginEngines,
+  readRemoteProviderRoute,
+  readRemoteVisibleProviders,
+} from '../controller/deviceCatalog.desktop.js';
 
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
@@ -57,8 +58,6 @@ describe('parseDeviceProviderViews', () => {
 });
 
 describe('readDeviceProviderViews', () => {
-  // #11088: the recovery caller uses this existing production resolver. A null
-  // provider must select only a model route authorized by the target computer.
   it('resolves an implicit Claude source from the target catalog and rejects an unknown route', async () => {
     const model = 'claude-opus-5-5';
     deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [
@@ -72,8 +71,6 @@ describe('readDeviceProviderViews', () => {
       .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
   });
 
-  // Unit, PR #11352 review: a listed BYOK model is usable even when its
-  // 200K catalog entry is a display fallback. The route must not enlarge a replay.
   it.each([
     { label: 'missing flag', contextWindowVerified: undefined, expected: null },
     { label: 'inherited default', contextWindowVerified: false, expected: null },
@@ -118,9 +115,6 @@ describe('readDeviceProviderViews', () => {
     await expect(readDeviceProviderViews(invoke, 'device-b')).rejects.toMatchObject({ message: 'offline', code: 'DEVICE_OFFLINE' });
   });
 
-  // provider-sharing.md §5.1 / provider-groups.md §6 (2026-11-02): a directly chosen shared group is judged by the
-  // group, so Worker and plugin catalogs built on this read keep it. A guest's own group keeps the member's raw state
-  // because a group-assigned task runs on that computer directly and would fail on its signed-out copy.
   it.each([
     ['share:s1', {}, true],
     ['share:s1', { groupMember: true }, false],
@@ -162,3 +156,35 @@ it('rejects an explicitly selected stopped remote route instead of falling back'
   deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [provider({ remoteInvocationEnabled: true })] } });
   await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
+
+it.each(['builtin', 'acp'] as const)(
+  'forwards preSend to remoteBackgroundInvoke and aborts %s catalog read before sending when revoked mid-wait',
+  async (kind) => {
+    let authorized = true;
+    const preSend = () => {
+      if (!authorized) throw new Error('PLUGIN_REVOKED');
+    };
+    const waitLinkReady = Promise.withResolvers<void>();
+    const wireSend = vi.fn();
+
+    deviceLink.remoteBackgroundInvoke.mockImplementationOnce(
+      async (_deviceId: string, _channel: string, _args: unknown[], options?: { preSend?: () => void }) => {
+        options?.preSend?.();
+        await waitLinkReady.promise;
+        options?.preSend?.();
+        wireSend();
+        return { ok: true, result: kind === 'builtin' ? { providers: [] } : { engines: [] } };
+      },
+    );
+
+    const pending = kind === 'builtin'
+      ? readRemoteVisibleProviders('device-b', { live: true, preSend })
+      : readRemotePluginEngines('device-b', { live: true, preSend });
+
+    authorized = false;
+    waitLinkReady.resolve();
+
+    await expect(pending).rejects.toThrow('PLUGIN_REVOKED');
+    expect(wireSend).not.toHaveBeenCalled();
+  },
+);

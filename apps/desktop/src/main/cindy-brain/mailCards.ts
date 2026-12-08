@@ -4,11 +4,8 @@ import type { GhostCardService, GhostCardPush, GhostCardRow } from './cardServic
 
 const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** Only the host creates this marker. Plugin HTML cannot retain data-cindy-mail. */
 export function renderMailCard(mail: MailCardData): string {
   const active = !mail.supersededBy && ['draft', 'syncing', 'error'].includes(mail.state);
-  // The editable card offers one action in place of an empty disclosure.
-  // Keep the original field in the stored snapshot for read-only states.
   const form = active && mail.addQuoteLabel
     ? mail.fields.map(f => f.name === 'quote' ? { ...f, kind: 'hidden' as const } : f)
     : mail.fields;
@@ -33,8 +30,6 @@ export function renderMailCard(mail: MailCardData): string {
 }
 
 export class MailCardService {
-  // Publication is ordered; autosaves update one call, subsequent reads create a
-  // new view. Reuse card persistence, ownership and transport, no parallel DB.
   private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly deps: {
     cards: GhostCardService;
@@ -49,7 +44,6 @@ export class MailCardService {
     this.pending = task;
     return task;
   }
-  /** A link can reopen only this provider/account/draft's latest card in this task. */
   async resolveLink(sender: string, sessionId: string, sourceCallId: string, accountId: unknown, draftId: unknown, current: () => boolean): Promise<string | undefined> {
     if (typeof accountId !== 'string' || typeof draftId !== 'string' || !accountId || !draftId) return;
     await this.pending.catch(() => {});
@@ -62,8 +56,6 @@ export class MailCardService {
     });
     if (row && this.deps.cards.reopenForTool(sender, row.callId, sourceCallId, row) && current()) return row.callId;
   }
-  /** Recovery reads the existing host-owned row, under the same call/owner scope
-   * as updates. No mailbox bodies are copied into the plugin's small routing KV. */
   async restore(sender: string, payload: unknown, current: () => boolean): Promise<{ ok: boolean; draft?: MailCardData }> {
     if (!payload || typeof payload !== 'object') return { ok: false };
     const p = payload as Record<string, unknown>;
@@ -99,8 +91,6 @@ export class MailCardService {
     }
     if (!mail || mail.supersededBy || (priorMail && (priorMail.accountId !== mail.accountId || priorMail.draftId !== mail.draftId))) return { ok: false };
     if (priorMail && ['sent', 'deleted'].includes(priorMail.state) && mail.state !== priorMail.state) return { ok: false };
-    const rows = await this.deps.list(info.sessionId);
-    if (!current()) return { ok: false };
     const html = renderMailCard(mail);
     if (Buffer.byteLength(html) > MAIL_CARD_MAX_BYTES) return { ok: false };
     const result = this.deps.cards.handleCardUpdate(sender, {
@@ -109,15 +99,17 @@ export class MailCardService {
     }, true);
     if (!result.accepted) return { ok: false };
     await this.deps.cards.flushWrites();
-    for (const row of rows) {
-      if (!current()) return { ok: false };
-      if (row.callId === p.callId || row.ghostId !== sender) continue;
-      const old = readMailCard(row.html);
-      if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
-      // Snapshot stays intact, but can no longer submit. Always point at newest.
-      const html = renderMailCard({ ...old, supersededBy: p.callId });
-      await this.deps.persist({ ...row, html, updatedAt: Date.now() });
-      if (current()) this.deps.broadcast({ ...row, html, toolUseId: null, animatedHtml: null, state: 'done' });
+    if (!priorMail) {
+      const rows = await this.deps.list(info.sessionId);
+      for (const row of rows) {
+        if (!current()) return { ok: false };
+        if (row.callId === p.callId || row.ghostId !== sender) continue;
+        const old = readMailCard(row.html);
+        if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
+        const oldHtml = renderMailCard({ ...old, supersededBy: p.callId });
+        await this.deps.persist({ ...row, html: oldHtml, updatedAt: Date.now() });
+        if (current()) this.deps.broadcast({ ...row, html: oldHtml, toolUseId: null, animatedHtml: null, state: 'done' });
+      }
     }
     return { ok: current() };
   }

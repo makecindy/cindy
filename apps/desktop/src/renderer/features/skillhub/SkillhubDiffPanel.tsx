@@ -1,20 +1,3 @@
-/**
- * SkillhubDiffPanel — 原作者比较线上具体版本；其他本地修改保留安装快照 diff。
- *
- * 触发：DetailView 里点 mine-dirty banner → setOpen(true)。
- *
- * 复用：
- *   - DiffPanelShell:滑入容器 + 背景 + ESC + 标题栏(跟 SessionDiffPanel 共用)
- *   - DiffView: 单文件红绿行级 diff
- *   - computeDiffStats: 文件 +N/-N 计数
- *
- * 状态机:
- *   loading      → IPC 进行中
- *   no-snapshot  → 本地无快照(历史 publish 或换机器),给提示文案
- *   error        → IPC 失败,展示错误信息
- *   ready        → 渲染 changes;changes.length===0 时给"无差异"提示
- */
-
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileDiff as FileDiffIcon } from 'lucide-react';
@@ -27,9 +10,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 interface SkillhubDiffPanelProps {
   open: boolean;
   onClose: () => void;
-  /** Skill 名(不带 scope 前缀) — IPC 用它定位 snapshot 目录。 */
   skillName: string;
-  /** Skill 在本机的绝对路径 — IPC 用它读当前文件。 */
   absolutePath: string;
   skillId?: string;
   published?: boolean;
@@ -46,7 +27,6 @@ export function SkillhubDiffPanel({ open, onClose, skillName, absolutePath, skil
   const { t } = useTranslation();
   const [state, setState] = useState<LoadState>({ kind: 'idle' });
 
-  // 打开时拉 diff;关闭时清掉(下次打开重新拉,保证最新)
   useEffect(() => {
     if (!open) {
       setState({ kind: 'idle' });
@@ -98,7 +78,6 @@ export function SkillhubDiffPanel({ open, onClose, skillName, absolutePath, skil
     };
   }, [open, absolutePath, skillName, skillId, published, t]);
 
-  // 汇总 +/- 计数(只对 ready 状态算)
   const totals = useMemo(() => {
     if (state.kind !== 'ready') return null;
     let add = 0;
@@ -149,8 +128,6 @@ export function SkillhubDiffPanel({ open, onClose, skillName, absolutePath, skil
     </DiffPanelShell>
   );
 }
-
-// ── 各状态空态 ────────────────────────────────────────────────────────────
 
 function LoadingState() {
   const { t } = useTranslation();

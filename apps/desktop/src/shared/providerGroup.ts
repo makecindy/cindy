@@ -1,10 +1,3 @@
-/**
- * 供应商组的 Renderer ↔ Main 契约(只在本机进程之间)。
- *
- * 一台电脑上的某个供应商可以建一个供应商组，把这台电脑已经能用的同一个供应商(本机、同账号
- * 电脑上已开「允许被远程调用」的、别人分享给这个账号的)合成一组；之后这个供应商的使用按组策略
- * 选一台组内电脑运行 Agent。产品规则见 docs/product-rules/provider-groups.md。
- */
 import { isProviderShareAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from './providerShare.js';
 import type { ProviderManagementRequest, ProviderManagementResult } from './providerManagement';
 import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupMergeResult, OpenAiGroupProbeResult } from './openAiAccountGroup.js';
@@ -13,42 +6,26 @@ import { readProviderMetadataContinuity, type ProviderMetadataContinuity, type P
 import { legacyPoolStrategy, routeStrategyOf, type LegacyPoolStrategy, type RouteStrategy } from './routeStrategy.js';
 
 export const PROVIDER_GROUP_IPC = {
-  /** Renderer → Main：全部操作走同一个命令通道。 */
   COMMAND: 'provider-group:command',
-  /** 某个供应商的组设置变化。payload: { providerId: string } */
   CHANGED: 'provider-group:changed' satisfies typeof PROVIDER_GROUP_CHANGED_CHANNEL,
 } as const;
 
 
 export type ProviderGroupMemberKind = 'local' | 'device' | 'share';
 
-/**
- * 没设置过并发上限时存的值(旧版的默认上限)。2026-11-11 起没设置过 = 不限制并发；旧版写下的 4 也按没设置过处理，
- * 旧版读到的仍是原来的默认值。实际上限一律经 effectiveConcurrencyLimit 读取。
- */
 export const PROVIDER_GROUP_DEFAULT_LIMIT = 4;
-/** 远程 Agent 对每个控制端最多 16 个任务，组内电脑的并发上限不超过它。 */
 export const PROVIDER_GROUP_MAX_LIMIT = 16;
 
-/**
- * 组内电脑与供应商内订阅账号的实际并发上限(2026-11-11 用户裁决：达到上限就不再分新任务；没设置过的不限制)。
- * 设置过 = 新版写了 limitSet，或旧版存了默认 4 以外的值(旧版只能主动改出别的值)。没设置过返回 Infinity。
- */
 export function effectiveConcurrencyLimit(entry: { limit: number; limitSet?: boolean }): number {
   return entry.limitSet === true || entry.limit !== PROVIDER_GROUP_DEFAULT_LIMIT
     ? entry.limit
     : Number.POSITIVE_INFINITY;
 }
 
-/**
- * 设置页写回并发上限，覆盖到原设置上：null = 不限制(清除设置，存回旧版默认值，旧版读到的不变)。
- * limitSet 显式给 undefined，覆盖时清掉之前的标记；保存时丢弃。
- */
 export function concurrencyLimitPatch(limit: number | null): { limit: number; limitSet: true | undefined } {
   return limit === null ? { limit: PROVIDER_GROUP_DEFAULT_LIMIT, limitSet: undefined } : { limit, limitSet: true };
 }
 
-/** 设置页并发下拉的取值：「不限制」排第一，其后 1～16。 */
 export const CONCURRENCY_LIMIT_UNLIMITED = 'unlimited';
 export const CONCURRENCY_LIMIT_OPTIONS: readonly string[] = [
   CONCURRENCY_LIMIT_UNLIMITED,
@@ -62,50 +39,30 @@ export function concurrencyLimitFromOption(value: string): number | null {
 }
 export const PROVIDER_GROUP_DEFAULT_WEIGHT = 1;
 export const PROVIDER_GROUP_MAX_WEIGHT = 100;
-/**
- * 组内电脑数量不设产品上限；这里只是防止损坏的设置文件无限膨胀的存储边界，远高于实际用量。
- */
 export const PROVIDER_GROUP_STORAGE_MEMBER_CAP = 512;
 
 export const PROVIDER_GROUP_LOCAL_MEMBER_KEY = 'local';
 
 export interface ProviderGroupMember {
-  /** 稳定键：`local` / `device:<deviceId>:<providerId>` / `share:<shareId>:<providerId>`。 */
   key: string;
   kind: ProviderGroupMemberKind;
-  /** 运行 Agent 的电脑：null = 本机；同账号电脑的设备 id；分享来的为 `share:<shareId>`。 */
   agentDeviceId: string | null;
-  /** 那台电脑上这个供应商的 id(各电脑上可能不同，例如订阅账号带随机后缀)。 */
   providerId: string;
-  /** 加入时的显示名快照，那台电脑离线时展示。 */
   label?: string;
-  /** 加入时的供应商显示名快照；用于同一台电脑上的多个供应商账号区分。 */
   providerName?: string;
-  /**
-   * 分享来的电脑：分享者那台电脑的设备 id(本账号收到的分享里本来就有)。只用来把同一台电脑上的几个分享
-   * 按一台电脑展示与计数，不显示、不用于连接；不会发给受邀者。旧组没有时由组所在电脑对账补上(removedShares.ts)。
-   */
   hostDeviceId?: string;
-  /** 并发上限：只统计经本组分到这台的任务。实际上限见 effectiveConcurrencyLimit。 */
   limit: number;
-  /** 用户在新版设置过上限；缺省时按 effectiveConcurrencyLimit 推断，旧版会丢弃这个字段。 */
   limitSet?: true;
   weight: number;
-  /** 暂停组内新任务分配；本机成员只暂停接收外部新任务，不影响本机自用或已有任务。 */
   paused: boolean;
 }
 
 export interface ProviderGroupConfig {
-  /** Subscription-only speed policy. Absent preserves the existing allowed default. */
   allowFast?: boolean;
-  /** 选法与智能路由是同一套(shared/routeStrategy.ts)；旧版存下的四种分配方式读取时换成对应的选法。 */
   strategy: RouteStrategy;
-  /** 组内电脑失败时自动换一台继续，默认开启。 */
   autoSwitch: boolean;
   members: ProviderGroupMember[];
-  /** Additional local connections, never published in the remote group directory. */
   localAccountIds?: string[];
-  /** Local task allocation only. Never included in a public group view. */
   localAccountSettings?: { weights?: Record<string, number>; order?: string[];
     limits?: Record<string, number | null>; paused?: string[] };
 }
@@ -135,8 +92,6 @@ export function withLocalProviderGroupAccounts(config: ProviderGroupConfig, grou
   const order = (settings?.order ?? [...byId.keys()]).map(id => byId.get(id)!);
   const paused = new Set(settings?.paused);
   let index = 0;
-  // Reorder the local connections within their slots. The remote members keep
-  // their relative order and positions in the existing group configuration.
   return { ...config, members: members.map(member => {
     if (member.kind !== 'local') return member;
     const local = order[index++]!;
@@ -149,23 +104,15 @@ export function withLocalProviderGroupAccounts(config: ProviderGroupConfig, grou
 }
 
 export type ProviderGroupMemberState =
-  /** 可以接新任务。 */
   | 'available'
-  /** 已达到并发上限。 */
   | 'full'
-  /** 暂停分配。 */
   | 'paused'
-  /** 撞到用量上限后冷却中。 */
   | 'cooling'
-  /** 连不上(离线、未开远程控制、分享者电脑不在线)。 */
   | 'offline'
-  /** 连得上，但这个供应商现在不能用。 */
   | 'unavailable';
 
 export type ProviderGroupUnavailableReason =
-  /** 那台没对这个供应商打开「允许被远程调用」，或目录里已没有这个供应商。 */
   | 'provider-off'
-  /** 供应商未连接或已停用。 */
   | 'disconnected'
   | 'share-paused'
   | 'share-removed';
@@ -173,61 +120,32 @@ export type ProviderGroupUnavailableReason =
 export interface ProviderGroupMemberStatus {
   key: string;
   kind: ProviderGroupMemberKind;
-  /** 设备名(本机为本机设备名)。 */
   label: string;
-  /** 那台电脑上这个供应商的显示名；旧组或旧端未提供时省略。 */
   providerName?: string;
-  /** 分享来的电脑：分享者昵称。 */
   ownerName?: string;
-  /** Cindy 应用版本；缺失表示旧端或分享来源未提供，不是 remote-agent 协议版本。 */
   appVersion?: string;
-  /** 仅描述接收分享任务的能力，不改变主人自己的可用状态。 */
   guestSupport?: ProviderGroupGuestSupport;
   state: ProviderGroupMemberState;
   reason?: ProviderGroupUnavailableReason;
-  /** 经本组分到这台、正在运行的任务数。 */
   running: number;
-  /** 与组设置相同的存储值；实际上限经 effectiveConcurrencyLimit 读取。 */
   limit: number;
   limitSet?: true;
   weight: number;
   paused: boolean;
-  /** 冷却到何时(unix ms)。 */
   coolingUntil?: number;
-  /** 可信配额快照确认已耗尽；仅展示原因与配额重置时刻，不从普通冷却推断。只发给同账号电脑。 */
   usageLimit?: ProviderGroupUsageLimit;
-  /**
-   * 选电脑时排序用的那个配额窗口(provider-groups.md §5)：本机与同账号电脑的订阅才有，读不到时省略。
-   * 发给同账号电脑，用来提议任务进行中换号(§6.2)，界面不显示；不进受邀者的匿名状态。
-   */
   quota?: ProviderGroupMemberQuota;
-  /**
-   * 5 小时配额快满、离重置还早(provider-groups.md §5「配额先比」第 0 条)：任务进行中不提议换到这台。只在为真时出现，
-   * 规则同 `quota`。
-   */
   fiveHourTight?: true;
-  /**
-   * 另一台电脑上的组：组所在电脑那边看它能用，这台电脑却连不上(provider-groups.md §10)。只由这台电脑的主进程
-   * 按自己的连接情况补上，不来自组所在电脑的回包。
-   */
   unreachableHere?: boolean;
-  /**
-   * 分享来的电脑：这台的主人对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
-   * 组所在的供应商分享给了别人时有；不经设备互联发给其他电脑。
-   */
   reshare?: ProviderGroupReshareSummary;
 }
 
-/** 一个配额窗口此刻的用量：已用多少、何时重置、窗口多长，够算出这个账号的额度有多急着用。 */
 export interface ProviderGroupMemberQuota {
   usedPercent: number;
-  /** 重置时刻(unix ms)；null = 这个窗口还没开始计时。 */
   resetAtMs: number | null;
-  /** 窗口长度(ms)，周配额是 7 天。 */
   windowMs: number;
 }
 
-/** 最长按 31 天的窗口接收，超出或格式不对就当没有。 */
 const MAX_QUOTA_WINDOW_MS = 31 * 86_400_000;
 
 export function readProviderGroupMemberQuota(value: unknown): ProviderGroupMemberQuota | undefined {
@@ -239,20 +157,13 @@ export function readProviderGroupMemberQuota(value: unknown): ProviderGroupMembe
   return { usedPercent: Math.min(100, Math.max(0, usedPercent)), resetAtMs, windowMs };
 }
 
-/**
- * 任务进行中换号的提议(provider-groups.md §6.2「任务进行中换号」)：用户自己发下一条消息前问任务所在的电脑。
- * `ask` = 弹窗问；`auto` = 同账号先尝试原生接续，或任务已有自动换号偏好。原生失败由宿主单独确认摘要回退。
- * `label` 是要换去的那台(带账号名)。旧客户端已支持 auto，无需新增协议字段。
- */
 export type ProviderGroupRebalanceSuggestion =
   | { kind: 'ask' | 'auto'; memberKey: string; label: string; quota: ProviderGroupMemberQuota }
   | null;
 
 const REBALANCE_MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
-/** 电脑名与账号名各最多 128 个 UTF-16 单元，组合时另加分隔符。 */
 export const PROVIDER_GROUP_REBALANCE_LABEL_MAX_LENGTH = 128 * 2 + 3;
 
-/** 客户端读任务所在电脑回的提议；旧端不认识这个动作、格式不对都按没有提议处理(照常发送)。 */
 export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGroupRebalanceSuggestion {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
@@ -263,22 +174,18 @@ export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGro
   return label && quota ? { kind: value.kind, memberKey: value.memberKey, label, quota } : null;
 }
 
-/** 本机分享出去的一个人：分享来的那台电脑的主人是否同意他经组使用那台。 */
 export interface ProviderGroupReshareGuest {
   memberId: string;
   displayName: string;
   avatarUrl: string | null;
-  /** unknown = 还没问到(那台离线或刚加入)。 */
   state: 'approved' | 'pending' | 'rejected' | 'unknown';
 }
 
 export interface ProviderGroupReshareSummary {
-  /** needs-update = 那台的 Cindy 太旧，给不出同意；unknown = 还没问到。 */
   support: 'supported' | 'needs-update' | 'unknown';
   guests: ProviderGroupReshareGuest[];
 }
 
-/** Optional same-account settings read. Older owners ignore display and return the full view. */
 export type ProviderGroupDisplayRead = 'roster' | { memberKey: string; details?: true };
 
 export function parseProviderGroupDisplayRead(raw: unknown): ProviderGroupDisplayRead | undefined {
@@ -288,32 +195,25 @@ export function parseProviderGroupDisplayRead(raw: unknown): ProviderGroupDispla
 }
 
 export interface ProviderGroupView {
-  /** Acknowledges a roster-only read. Absent on old group owners. */
   rosterOnly?: true;
   providerContinuity?: ProviderMetadataContinuity;
-  /** Some executors have not confirmed this group's subscription speed policy yet. */
   fastPolicyPending?: boolean;
   providerId: string;
-  /** null = 还没有组。 */
   config: ProviderGroupConfig | null;
   members: ProviderGroupMemberStatus[];
-  /** 发送前按指定模型重新计算状态时由组所在电脑回显。 */
   model?: string;
 }
 
 export type ProviderGroupGuestSupport = 'supported' | 'needs-update' | 'unknown';
 
-/** 设备目录中的应用版本只用于展示，拒绝异常长字符串和非版本文本。 */
 export function readProviderGroupAppVersion(value: unknown): string | undefined {
   return typeof value === 'string' && value.length <= 64 && /^[0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?$/.test(value)
     ? value : undefined;
 }
 
 export type ProviderGroupCandidateBlock =
-  /** 已在组里。 */
   | 'member'
   | 'offline'
-  /** 不是同一个供应商。 */
   | 'mismatch';
 
 export interface ProviderGroupCandidate {
@@ -321,12 +221,9 @@ export interface ProviderGroupCandidate {
   kind: 'device' | 'share';
   agentDeviceId: string;
   providerId: string;
-  /** 设备名。 */
   label: string;
-  /** 那台电脑上这个供应商的显示名。 */
   providerName: string;
   ownerName?: string;
-  /** 分享来的：分享者那台电脑的设备 id(同一台电脑的几个分享收在一起)。 */
   hostDeviceId?: string;
   blocked?: ProviderGroupCandidateBlock;
 }
@@ -343,30 +240,29 @@ export type ProviderGroupLocalCommand =
   | { action: 'candidates'; providerId: string }
   | { action: 'save'; providerId: string; config: ProviderGroupConfig }
   | { action: 'delete'; providerId: string }
-  /** 设置页按编辑时的完整配置保存；null 表示当时尚未建组。独立动作让旧端明确拒绝。 */
   | { action: 'save-if-current'; providerId: string; config: ProviderGroupConfig; expectedConfig: ProviderGroupConfig | null }
   | { action: 'delete-if-current'; providerId: string; expectedConfig: ProviderGroupConfig | null }
-  /** 同账号另一台电脑上这个供应商的组与组内电脑状态(只读)。 */
   | { action: 'remote-view'; providerId: string; deviceId: string; display?: ProviderGroupDisplayRead }
-  /** 本机全部组的设置(不读远端)。 */
-  | { action: 'list' }
-  /** 这个任务此刻归哪个组(模型列表把它显示在组那一项下)。 */
+  | { action: 'list'; includeKeyChecks?: true }
   | { action: 'session-group'; sessionId: string }
-  /** 用户发下一条消息前：要不要提议换号(provider-groups.md §6.2「任务进行中换号」)。 */
   | { action: 'rebalance-suggestion'; sessionId: string }
-  /** 用户确认换号：这个任务的下一条消息先换到 `memberKey`；`remember` = 这个任务以后自动换。 */
   | { action: 'rebalance-decision'; sessionId: string; memberKey: string; remember: boolean; clientId?: string }
-  /** 独立动作使旧端明确拒绝，不能误记成一次换号确认。 */
   | { action: 'rebalance-preference'; sessionId: string; enabled: boolean };
 
 export type ProviderGroupCommand = ProviderGroupLocalCommand
   | { action: 'remote-manage'; deviceId: string; request: ProviderManagementRequest };
 
-/**
- * 任务此刻归的组：`groupDeviceId` 为组所在电脑，null = 这台电脑自己建的组；`providerId` 是组那一项在组所在电脑上的
- * 供应商 id。没归组(或位置与绑定对不上)为 null。
- */
 export type ProviderGroupSessionGroup = { groupDeviceId: string | null; providerId: string } | null;
+
+export interface LocalProviderKeyChecks {
+  providerId: string;
+  checks: { agent: OpenAiGroupApiAgent; hold?: 'QUOTA_EXCEEDED' | 'AUTH_INVALID' }[];
+}
+
+export interface LocalProviderGroupList {
+  groups: Record<string, ProviderGroupConfig>;
+  keyChecks: LocalProviderKeyChecks[];
+}
 
 export type ProviderGroupCommandResult<C extends ProviderGroupCommand> =
   C extends { action: 'remote-manage'; request: infer R extends ProviderManagementRequest } ? ProviderManagementResult<R>
@@ -376,6 +272,7 @@ export type ProviderGroupCommandResult<C extends ProviderGroupCommand> =
   : C extends { action: 'account-merge' } ? OpenAiGroupMergeResult
   : C extends { action: 'account-test' | 'account-remove' } ? OpenAiGroupProbeResult
   : C extends { action: 'account-allocation' } ? ProviderGroupConfig
+  : C extends { action: 'list'; includeKeyChecks: true } ? LocalProviderGroupList | Record<string, ProviderGroupConfig>
   : C extends { action: 'list' } ? Record<string, ProviderGroupConfig>
   : C extends { action: 'get' } ? ProviderGroupView
     : C extends { action: 'candidates' } ? ProviderGroupCandidate[]
@@ -395,7 +292,6 @@ export function isProviderGroupProviderId(value: unknown): value is string {
   return typeof value === 'string' && PROVIDER_ID_PATTERN.test(value);
 }
 
-/** 组内电脑的稳定键：同一台电脑上的同一个供应商只能在组里出现一次。 */
 export function providerGroupMemberKey(agentDeviceId: string | null, providerId: string): string {
   if (agentDeviceId === null) return PROVIDER_GROUP_LOCAL_MEMBER_KEY;
   if (isProviderShareAgentDeviceId(agentDeviceId)) {
@@ -434,7 +330,6 @@ function normalizeMember(raw: unknown, groupProviderId: string): ProviderGroupMe
   if (kind !== 'local' && kind !== 'device' && kind !== 'share') return null;
   const agentDeviceId = kind === 'local' ? null : value.agentDeviceId;
   if (!isAgentDeviceIdFor(kind, agentDeviceId)) return null;
-  // 本机组员就是组所属的这个供应商本身。
   const providerId = kind === 'local' ? groupProviderId : value.providerId;
   if (!isProviderGroupProviderId(providerId)) return null;
   const label = normalizeLabel(value.label);
@@ -456,9 +351,6 @@ function normalizeMember(raw: unknown, groupProviderId: string): ProviderGroupMe
 }
 
 function normalizeShareHostDeviceId(value: unknown): string | undefined {
-  // Provider-share host IDs use the shared-task device domain: any non-empty
-  // string up to 128 UTF-16 code units. They are opaque and never used as a
-  // connection address here, so do not apply the narrower local-device regex.
   return typeof value === 'string' && value.length > 0 && value.length <= 128
     ? value
     : undefined;
@@ -466,30 +358,20 @@ function normalizeShareHostDeviceId(value: unknown): string | undefined {
 
 export type ProviderGroupPhysicalMember = Pick<ProviderGroupMember, 'kind' | 'agentDeviceId' | 'hostDeviceId'>;
 
-/**
- * 供应商组展示与计数用的物理电脑键；账号仍由 member.key 独立区分。分享来的按分享者那台电脑：同一个人从同一台电脑
- * 分享的几个账号算一台；还不知道那台电脑时(旧组尚未对账)按分享各算一台。分享者的电脑一定属于别的账号，不会与自己的电脑重合。
- */
 export function providerGroupPhysicalDeviceKey(member: ProviderGroupPhysicalMember): string {
   if (member.kind === 'local') return PROVIDER_GROUP_LOCAL_MEMBER_KEY;
   if (member.kind === 'share' && member.hostDeviceId) return `share-host:${member.hostDeviceId}`;
   return `${member.kind}:${member.agentDeviceId ?? ''}`;
 }
 
-/** 组里实际的物理电脑数。同一台电脑上的多个供应商账号(含同一台分享来的几个)只算一台。 */
 export function providerGroupDeviceCount(members: readonly ProviderGroupPhysicalMember[]): number {
   return new Set(members.map(providerGroupPhysicalDeviceKey)).size;
 }
 
-/**
- * 校正一份组设置(存储读取与 IPC 写入共用)。没有组内电脑 = 没有组，返回 null：
- * 组里至少保留一台，移除最后一台即删除组。
- */
 export function normalizeProviderGroupConfig(raw: unknown, groupProviderId: string): ProviderGroupConfig | null {
   if (!isProviderGroupProviderId(groupProviderId)) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  // 新版电脑发来的摘要把真实选法放在 pick，strategy 留给旧版读(providerGroupSummaryForWire)。
   const strategy = routeStrategyOf(value.pick ?? value.strategy);
   const members: ProviderGroupMember[] = [];
   const seen = new Set<string>();
@@ -531,15 +413,8 @@ export function normalizeProviderGroupConfig(raw: unknown, groupProviderId: stri
     ...(typeof value.allowFast === 'boolean' ? { allowFast: value.allowFast } : {}) };
 }
 
-// ─── 同账号电脑之间(`maker:provider:list` 的 `group` 字段与 `provider-group:remote` 通道) ─────
-
-/**
- * 组所在电脑的目录里随组所属供应商带出的组摘要：只给同账号电脑，受邀者与共享任务访客看不到。
- * 组员的坐标是组所在电脑视角(`local` = 组所在电脑自己)。并发上限与权重只在组所在电脑上生效，不外发。
- */
 export interface ProviderGroupWireSummary {
   allowFast?: boolean;
-  /** 旧版电脑只认识原来的四种分配方式，这里写最接近的那一种；新版读 pick。 */
   strategy: LegacyPoolStrategy;
   pick?: RouteStrategy;
   autoSwitch: boolean;
@@ -558,17 +433,14 @@ export function providerGroupSummaryForWire(config: ProviderGroupConfig): Provid
       kind: m.kind,
       agentDeviceId: m.agentDeviceId,
       providerId: m.providerId,
-      // 分享来的电脑不带名字：旧版本存的快照是分享者的电脑名(provider-sharing.md §6)，界面按分享者昵称显示。
       ...(m.label && m.kind !== 'share' ? { label: m.label } : {}),
       ...(m.providerName ? { providerName: m.providerName } : {}),
-      // 同账号电脑据此把同一台分享来的几个账号算一台；组摘要不发给受邀者。
       ...(m.hostDeviceId ? { hostDeviceId: m.hostDeviceId } : {}),
       paused: m.paused,
     })),
   };
 }
 
-/** 读另一台电脑目录里的组摘要；格式不对返回 null(当作没有组)。 */
 export function readProviderGroupSummary(raw: unknown, groupProviderId: string): ProviderGroupConfig | null {
   const config = normalizeProviderGroupConfig(raw, groupProviderId);
   if (!config) return null;
@@ -583,7 +455,6 @@ export function publicProviderGroupConfig(config: ProviderGroupConfig): Provider
   return publicConfig;
 }
 
-/** 换电脑的原因里，会让组所在电脑冷却那台的几种(连不上只由发现它的电脑自己避开，不替全组判断)。 */
 export type ProviderGroupRemoteCoolCause = 'usage-limit' | 'auth' | 'overload';
 const REMOTE_COOL_CAUSES: readonly ProviderGroupRemoteCoolCause[] = ['usage-limit', 'auth', 'overload'];
 
@@ -593,10 +464,6 @@ export interface ProviderGroupRemoteLease {
   memberKey: string;
 }
 
-/**
- * 同账号电脑报告的一行用量：它经组所在电脑的组、在组里别的电脑上运行的部分(provider-groups.md §7)，
- * 供应商与组内电脑都是组所在电脑的坐标，按天、Agent、模型聚合。
- */
 export interface ProviderGroupRemoteUsageRow {
   day: string;
   providerId: string;
@@ -609,13 +476,10 @@ export interface ProviderGroupRemoteUsageRow {
   cacheReadTokens: number;
   cacheCreateTokens: number;
   sdkCostUsd: number;
-  /** 这一行最近一次记账的时间(unix ms)。 */
   lastAt: number;
 }
 
-/** 单次请求的行数上限；完整报告超过此值时用 usage-part 分批收齐后再替换。 */
 export const PROVIDER_GROUP_REMOTE_MAX_USAGE_ROWS = 3_000;
-/** 完整报告的上限，与按使用方账本的保留行数一致；不提高单帧上限。 */
 export const PROVIDER_GROUP_REMOTE_MAX_USAGE_REPORT_ROWS = 20_000;
 
 export interface ProviderGroupUsagePartAck {
@@ -625,51 +489,31 @@ export interface ProviderGroupUsagePartAck {
 }
 
 export type ProviderGroupRemoteRequest =
-  /** 新任务该用组里哪台；选中即给那台记一个短暂的占用，同时开的几个任务不会全落到同一台。 */
   | { action: 'pick'; sessionId: string; providerId: string; agentKind: 'claude-code' | 'codex' | 'pi'; model: string; exclude: string[]; quotaRebalance?: string }
-  /** 那台电脑出了问题(用量上限、登录失效、服务繁忙)：组所在电脑冷却它，不再分新任务。 */
   | { action: 'cool' | 'cool-model'; providerId: string; memberKey: string; cause: ProviderGroupRemoteCoolCause; resetAt?: number; model?: string }
-  /** 这台电脑经组运行、正在跑的任务(整体替换上一份；seq 只增，乱序到达的旧份丢弃)。 */
   | { action: 'leases'; seq: number; entries: ProviderGroupRemoteLease[] }
-  /** 组内电脑的状态(发送前检查、设置页展示)。 */
   | { action: 'view'; providerId: string; model?: string; agentKind?: 'claude-code' | 'codex' | 'pi'; includeGuestSupport?: true; display?: ProviderGroupDisplayRead }
-  /**
-   * 这台电脑经组、在组里别的电脑上运行的用量(组所在电脑经手不到)：整体替换这台从 sinceDay 起(含；null = 全部)
-   * 报过的行。seq 只增，乱序到达的旧份丢弃。
-   */
   | { action: 'usage'; seq: number; sinceDay: string | null; rows: ProviderGroupRemoteUsageRow[] }
-  /** 新动作防止旧端忽略分批字段后把半份报告当整份替换。offset 从 0 开始，收齐 total 才提交。 */
   | { action: 'usage-part'; seq: number; sinceDay: string | null; offset: number; total: number; rows: ProviderGroupRemoteUsageRow[] }
-  /**
-   * 只读：这台电脑上的某个任务此刻归哪个组(手机与远程控制的模型列表用，provider-groups.md §10)。
-   * 发给任务所在的电脑，不是组所在电脑。
-   */
   | { action: 'session-group'; sessionId: string }
-  /** 发给任务所在的电脑(手机、远程控制)：同本机命令的 `rebalance-suggestion` / `rebalance-decision`。 */
   | { action: 'rebalance-suggestion'; sessionId: string }
   | { action: 'rebalance-decision'; sessionId: string; memberKey: string; remember: boolean; clientId?: string }
   | { action: 'rebalance-preference'; sessionId: string; enabled: boolean };
 
-/** `session-group` 的回包：坐标是任务所在电脑视角(`groupDeviceId` 为 null = 那台自己建的组)。 */
 export interface ProviderGroupRemoteSessionGroup {
   group: ProviderGroupSessionGroup;
 }
 
-/** Only verified subscription exhaustion; never inferred from a generic cooldown. */
 export interface ProviderGroupUsageLimit {
-  /** Required quota reset; pick replies use the earliest eligible member's reset. Null when unknown. */
   resetAtMs: number | null;
 }
 
 export type ProviderGroupRemotePick =
-  /** 那个供应商现在没有组(组被删了或旧版本)：照常直接在组所在电脑上运行。 */
   | { kind: 'none' }
   | { kind: 'member'; member: Pick<ProviderGroupMember, 'key' | 'kind' | 'agentDeviceId' | 'providerId'>; label: string;
       continuity?: { id: string; remainingMs: number; config: ProviderGroupConfig } }
-  /** full：组里能接的电脑全部达到并发上限；旧版组所在电脑不带，按原「没有能用的电脑」提示。 */
   | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true };
 
-/** 一次最多报告的运行中任务数(每台电脑的任务上限远低于此)。 */
 export const PROVIDER_GROUP_REMOTE_MAX_LEASES = 512;
 const REMOTE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const REMOTE_MEMBER_KEY = /^[A-Za-z0-9_.:-]{1,300}$/;
@@ -702,7 +546,6 @@ function remoteSessionId(value: unknown): string {
 const REMOTE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const USAGE_NUMBER_FIELDS = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd', 'lastAt'] as const;
 
-/** 用量行按数组发送(省掉每行重复的字段名)：[day, providerId, memberKey, kind, model, ...USAGE_NUMBER_FIELDS]。 */
 export function providerGroupUsageRowsForWire(rows: readonly ProviderGroupRemoteUsageRow[]): unknown[][] {
   return rows.map((row) => [
     row.day, row.providerId, row.memberKey, row.kind, row.model, ...USAGE_NUMBER_FIELDS.map((field) => row[field]),
@@ -724,7 +567,6 @@ function remoteUsageRow(raw: unknown): ProviderGroupRemoteUsageRow {
   return row;
 }
 
-/** 组所在电脑解析同账号电脑发来的请求；不合法抛 `[INVALID_PARAMS]`。 */
 export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemoteRequest {
   const value = remoteRecord(raw);
   switch (value.action) {
@@ -829,7 +671,6 @@ export function parseProviderGroupRemoteRequest(raw: unknown): ProviderGroupRemo
   }
 }
 
-/** 同账号电脑读组所在电脑 `pick` 的回包；格式不对按「没有组」处理。 */
 export function parseProviderGroupRemotePick(raw: unknown, groupProviderId: string): ProviderGroupRemotePick {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { kind: 'none' };
   const value = raw as Record<string, unknown>;
@@ -860,7 +701,6 @@ export function parseProviderGroupRemotePick(raw: unknown, groupProviderId: stri
   };
 }
 
-/** 读任务所在电脑 `session-group` 的回包；格式不对按没归组处理。坐标仍是那台电脑视角。 */
 export function parseProviderGroupRemoteSessionGroup(raw: unknown): ProviderGroupSessionGroup {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const group = (raw as Record<string, unknown>).group;
@@ -879,7 +719,6 @@ export function parseProviderGroupRemoteSessionGroup(raw: unknown): ProviderGrou
 const MEMBER_STATES: readonly ProviderGroupMemberState[] = ['available', 'full', 'paused', 'cooling', 'offline', 'unavailable'];
 const UNAVAILABLE_REASONS: readonly ProviderGroupUnavailableReason[] = ['provider-off', 'disconnected', 'share-paused', 'share-removed'];
 
-/** 同账号电脑读组所在电脑 `view` 的回包(设置页只读展示、发送前检查)；坏条目丢弃。 */
 export function parseProviderGroupRemoteView(raw: unknown, groupProviderId: string): ProviderGroupView {
   const empty: ProviderGroupView = { providerId: groupProviderId, config: null, members: [] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return empty;
@@ -903,7 +742,6 @@ export function parseProviderGroupRemoteView(raw: unknown, groupProviderId: stri
       ? item.reason as ProviderGroupUnavailableReason
       : undefined;
     const ownerName = normalizeLabel(item.ownerName);
-    // 旧组所在电脑不回账号名：用组设置里的快照，都没有时界面按第几个账号称呼。
     const providerName = normalizeLabel(item.providerName) ?? member.providerName;
     const appVersion = readProviderGroupAppVersion(item.appVersion);
     const guestSupport = ['supported', 'needs-update', 'unknown'].includes(item.guestSupport as string)
@@ -914,7 +752,6 @@ export function parseProviderGroupRemoteView(raw: unknown, groupProviderId: stri
     const usageLimit = member.kind !== 'share' && state === 'cooling' && limit
       && (reset === null || (typeof reset === 'number' && Number.isSafeInteger(reset) && reset > 0))
       ? { resetAtMs: reset } as ProviderGroupUsageLimit : undefined;
-    // 分享来的电脑的额度只在组所在电脑内部排先后，不随组状态外传(provider-groups.md §5「分享边界」)：回包里有也不收。
     const quota = member.kind === 'share' ? undefined : readProviderGroupMemberQuota(item.quota);
     const fiveHourTight = quota !== undefined && item.fiveHourTight === true;
     return [{

@@ -57,7 +57,6 @@ export default {
       await page.getByTestId('speech-visible').filter({ hasText: 'true' }).waitFor({ state: 'attached' });
       assert.equal(await toggle.getAttribute('aria-checked'), 'true');
       await ui.capture('shown-speech');
-      // Function-type models have one enable switch: off is a disable write, not a visibility one.
       await toggle.click();
       await page.waitForFunction(() => window.speechDisableWrites?.some(write => write.kind === 'model' && write.disabled === true));
       assert.equal(await toggle.getAttribute('aria-checked'), 'false');
@@ -117,7 +116,6 @@ export default {
     if (ui.case.startsWith('token-plan'))
       assert.equal(await page.getByRole('checkbox', { name: /cosyvoice/ }).count(), 0);
     if (ui.case === 'bailian') {
-      // PR #6768: first-screen discoverability, before any test-induced scrolling.
       const box = await recommended.boundingBox();
       const height = await page.evaluate(() => globalThis.innerHeight);
       assert.ok(box && box.y >= 0 && box.y + box.height < height);
