@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Explicit opt-in: use the existing Cindy dev CDP bridge to exercise its real authenticated
-// Device Link and an unchanged second computer. No app install/restart, model call or auth export.
 import assert from "node:assert/strict";
 import { uploadCandidate } from "./remote-agent-upload-candidate.mjs";
 import { createRequire } from "node:module";
@@ -71,8 +69,6 @@ function stats(a) {
     n: s.length,
   };
 }
-// Embed data in evaluated source as an inert literal: JSON plus escapes for
-// characters that can end a script context or a JS string line.
 const literal = (value) =>
   JSON.stringify(value).replace(
     /[<>&\u2028\u2029]/g,
@@ -241,8 +237,6 @@ try {
     idleProbe.push(performance.now() - t);
   }
   for (const bytes of [3 * 1024 * 1024, 8 * 1024 * 1024]) {
-    // Valid transport payload, deliberately invalid open schema. The remote host consumes all
-    // chunks, verifies gzip CRC and parses JSON, then rejects before creating any Agent/task.
     const value = { benchmarkPadding: randomBytes(bytes).toString("base64") };
     for (let round = -1; round < rounds; round++) {
       const order = [...kinds];
@@ -284,7 +278,6 @@ try {
           {},
           randomUUID,
         );
-        // A small read and a no-op close on a fresh run id compete with the upload. Never stop a real task.
         const probe = async () => {
           for (const op of ["caps", "close"]) {
             const t = performance.now();

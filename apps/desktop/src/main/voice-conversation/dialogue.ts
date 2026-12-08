@@ -108,7 +108,6 @@ function computeLiveStateFingerprint(state: VoiceCallLiveSessionState): string {
           options: state.pendingInteraction.options ?? [],
         }
       : null,
-    // Strip volatile elapsedSec so passive ticks never churn context syncs.
     inFlightHandoffs: (state.inFlightHandoffs ?? []).map((item) => ({
       taskId: item.taskId,
       request: item.request,
@@ -143,10 +142,6 @@ const NETWORK_ERROR_RE =
 const UPSTREAM_5XX_RE =
   /\b(?:bad gateway|service unavailable|internal server error|server_error)\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}50[023]\b|\(\s*50[023]\s*\))|服务暂时不可用|上游服务异常/i;
 
-/**
- * Deterministically classify a persisted `role: 'error'` row into a safe,
- * sanitized failure category without ever returning raw stack traces or secrets.
- */
 export function classifyVoiceTaskErrorRow(
   rawContent: string,
   parsedMeta: Record<string, unknown> | null = null,
@@ -291,7 +286,6 @@ export type VoiceChatSyncUpdate = {
   sessionTitle?: string;
   messages: VoiceChatMessageSnapshot[];
   state: VoiceCallLiveSessionState | null;
-  /** Compact, fingerprint-gated cross-task live/attention summary or empty transition. */
   activeTasksUpdate?: {
     count: number;
     summary: string;
@@ -382,8 +376,6 @@ function formatMainChatTurnTime(
   }
 }
 
-/** Owner-bound call adapter. Transcript bytes live only in the call card's
- * metadata, not ordinary chat text, model handoff history or memory learning. */
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
   private readonly db = getCurrentDbClientSnapshot();
@@ -441,7 +433,6 @@ export class CompanionCallDialogue {
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
-      /** Return strictly `false` when the realtime transport could not accept the update. */
       nativeChatSync?(update: VoiceChatSyncUpdate): unknown;
       getLocale?(): string;
       getVoiceInputSettings?(): VoiceInputSettingsSnapshot;
@@ -615,7 +606,6 @@ export class CompanionCallDialogue {
         }
       }
     } catch {
-      /* Fall back to direct SQLite snapshot below. */
     }
     if (!this.db) return { ok: true, tasks: [] };
     try {
@@ -737,7 +727,6 @@ export class CompanionCallDialogue {
           }
         }
       } catch {
-        /* Identity still works with an old incomplete profile. */
       }
     } else {
       let sessionRow: {
@@ -879,10 +868,6 @@ export class CompanionCallDialogue {
       ...(liveSessionState ? { liveSessionState } : {}),
       ...(mainChat.length ? { mainChat } : {}),
     };
-    // Do NOT send comma-separated keyword lists in OpenAI Realtime
-    // `transcription.prompt`: Whisper/4o-transcribe treats `prompt` as prior
-    // transcript prefix and echoes the list verbatim on low-energy audio/noise.
-    // Rely on `transcription.language` + `noise_reduction: near_field` instead.
     this.transcriptionPromptText = '';
     const legacyMemory = [userMemory, botMemory].filter(Boolean).join('\n\n');
     const contextIdentity = isCompanion
@@ -957,8 +942,6 @@ export class CompanionCallDialogue {
       handoff: async ({ id, inputId, original, supplement, delivery }) => {
         this.assertCurrent();
         if (this.ended) return false;
-        // The owner said this in the call (2026-11-05): it is the owner's request, reviewed as
-        // their own words. The ids let the call find the background work it started.
         const source: ForwardedRequestSource = { sessionId: this.input.sessionId, clientId: inputId,
           plainBody: true, delegatedText: original };
         const authorizationGuard = this.createAuthorizationGuard();
@@ -977,8 +960,6 @@ export class CompanionCallDialogue {
           const payload = {
             targetSessionId: this.input.sessionId,
             clientId: id,
-            // Original stays the request; host-recorded prior call turns resolve spoken
-            // pronouns, and the voice model's supplement stays explicitly non-authoritative.
             message,
             persistedContent: original,
             autoReviewUserText: { kind: 'agent-request' as const, request: source },
@@ -1036,8 +1017,6 @@ export class CompanionCallDialogue {
       },
       changed: (record, persist) => {
         if (this.current()) this.input.emit(record);
-        // Serialize snapshots so an older streaming update cannot overwrite the
-        // terminal record. Save only complete turns / handoff changes.
         if (persist) this.save(record);
       },
       result: this.input.nativeResult,
@@ -1056,19 +1035,16 @@ export class CompanionCallDialogue {
     this.assertActive();
     return this.nativeReference;
   }
-  /** Build the concise localized opening greeting for this live call. */
   openingGreetingText(): string {
     this.assertActive();
     return buildVoiceOpeningGreeting(this.nativeReference);
   }
-  /** Record the speech-mode opening greeting in the call transcript without touching main chat. */
   recordOpeningGreeting(text: string): boolean {
     this.assertActive();
     const trimmed = text.trim();
     if (!trimmed) return false;
     return this.context?.recordNativeTurn(`opening-greeting:${this.input.callId}`, 'assistant', trimmed, true) ?? false;
   }
-  /** Context snapshot enriched with recent turns & live state for seamless auto-reconnect. */
   nativeReconnectContext(): NativeVoiceCallReference {
     this.assertActive();
     const callResumeTurns = (this.context?.record.turns ?? [])
@@ -1114,27 +1090,17 @@ export class CompanionCallDialogue {
     }
     return this.context?.recordNativeTurn(id, role, text, complete) ?? false;
   }
-  /**
-   * Record a user subtitle produced by the local ASR sidecar (e.g. Volcengine
-   * SAUC) when OpenAI Realtime runs without `input.transcription`. Splices into
-   * the oldest open native user turn slot so bubbles stay chronologically
-   * aligned with assistant replies without interfering with `handoff_task`.
-   */
   sidecarUserTurn(asrId: string, text: string): boolean {
     this.assertActive();
     const trimmed = text.trim();
     if (!trimmed || !this.context) return false;
     const now = (this.input.now ?? Date.now)();
-    // Drop stale open slots older than 30s so a long silent burst doesn't misalign.
     while (
       this.pendingNativeUserInputs.length > 0 &&
       now - this.pendingNativeUserInputs[0].at > 30_000
     ) {
       this.pendingNativeUserInputs.shift();
     }
-    // If `handoff_task` already seeded the user bubble from realtime's `request`
-    // moments ago and no newer user speech slot opened, absorb this trailing ASR
-    // final to avoid showing duplicate user bubbles for the same utterance.
     if (
       this.lastHandoffRequestInput &&
       now - this.lastHandoffRequestInput.at <= 5_000 &&
@@ -1452,7 +1418,6 @@ export class CompanionCallDialogue {
   }
   nativeInterrupt(id: string): void { if (!this.ended) this.context?.interruptNativeTurn(id); }
 
-  /** Trigger a debounced passive sync check (e.g. after realtime dial, reconnect, wake, or dictation resume). */
   requestChatSync(): void {
     this.forceActiveTasksCheck = true;
     this.scheduleChatSync();
@@ -1562,8 +1527,6 @@ export class CompanionCallDialogue {
       const pendingSyncRowIds: number[] = [];
       const locale = this.nativeReference.locale;
 
-      // The provider needs recent completed turns. Re-read this bounded window so
-      // a durable assistant row can enter it when its completion metadata arrives.
       for (const row of rows.reverse()) {
         let meta: Record<string, unknown> | null = null;
         try {
@@ -1673,8 +1636,6 @@ export class CompanionCallDialogue {
           state: resolvedState,
           ...(activeTasksUpdate ? { activeTasksUpdate } : {}),
         });
-        // Delivery receipt: only advance cursors/fingerprints when the realtime
-        // session actually accepted the passive sync update.
         if (delivered !== false) {
           for (const rowid of pendingSyncRowIds) {
             this.recordSyncedChatRowId(rowid);
@@ -1701,7 +1662,6 @@ export class CompanionCallDialogue {
         }
       }
     } catch {
-      /* Live chat sync is best-effort and must never interrupt the voice call. */
     } finally {
       this.syncingChat = false;
       if (activeTasksUnconfirmed && !this.ended && this.current()) this.forceActiveTasksCheck = true;
@@ -1739,10 +1699,6 @@ export class CompanionCallDialogue {
           {
             broadcastOwnerScope: this.broadcastScope,
             expectedClearBoundaryMs: this.clearBoundary,
-            // createMessage captures this owner's DbClient synchronously and
-            // checks /clear atomically in message.insert. Its staged publication
-            // callback cannot be combined with that guard. Fence broadcasts by
-            // both owner and DB generation, then recheck before the next write.
             shouldBroadcast: this.current,
           },
         );
@@ -1767,8 +1723,6 @@ export class CompanionCallDialogue {
         await broadcastMessageAgentMetaUpdate(this.input.sessionId, id, this.broadcastScope);
       })
       .catch((error: unknown) => {
-        // Only controlled classifications: database errors can contain SQL,
-        // transcript values or paths and must not enter diagnostics verbatim.
         const ownerCurrent = this.current();
         const cleared = typeof error === 'object' && error !== null &&
           'code' in error && error.code === 'REMOTE_OPTIMISTIC_INPUT_CLEARED';
@@ -1789,8 +1743,6 @@ export class CompanionCallDialogue {
     if (previous !== undefined && previous !== text) return false;
     this.knownInputs.set(id, text);
     const result = this.context.submit(id, text, forceHandoff);
-    // Ordinary input is accepted into the call immediately. Generation failure
-    // is reported through its owned transcript, never by holding the mic queue.
     return forceHandoff ? result : true;
   }
 
@@ -1866,8 +1818,6 @@ export class CompanionCallDialogue {
           this.observedMainChat.splice(0, this.observedMainChat.length - 16);
         }
       }
-      // The active client ID advances on each steer. Follow the receipt chain
-      // before settling earlier handoffs silently and announcing the latest one.
       const rootTurnId = this.handoffTurnRoot(taskId);
       const siblings = this.acceptedTurnSiblings(rootTurnId);
       const primary = siblings.at(-1) ?? { id: taskId };
@@ -1898,8 +1848,6 @@ export class CompanionCallDialogue {
       parsedMeta.assistantPhase === 'commentary'
     )
       return false;
-    // The message writer stores strings verbatim; older rows can be
-    // JSON-encoded strings. Use the existing text reader for both.
     const content = extractStoredMessageText(row.content, row.role);
     if (!content.trim()) return false;
     settleTurnResult(content.slice(0, 32_000));
@@ -1948,12 +1896,7 @@ export class CompanionCallDialogue {
         rows: Array<{ row: { role: string; content: string; meta: string | null }; meta: Record<string, unknown> | null }>;
       }> = [];
       for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
-        // Re-check in case an earlier sibling steered onto the same turn already settled this task.
         if (task.state !== 'accepted') continue;
-        // Prefer exact replyToClientId correlation so overlapping handoffs or
-        // later user turns never orphan an earlier in-flight task result; follow
-        // interrupted-turn autoResume chains linked via recoveryCheckpoint; fall
-        // back to scanning up to the next real user turn for legacy rows lacking it.
         const rows = await this.db.client.query<{
           rowid: number;
           clientId: string | null;
@@ -1978,8 +1921,6 @@ export class CompanionCallDialogue {
           return { row, meta };
         });
 
-        // Follow synthetic autoResume user rows belonging to this handoff so
-        // mid-turn failover/recovery does not break result delivery.
         const linkedClientIds = this.handoffTurnClientIds(task.id);
         let latestLinkedResumeIndex = -1;
         let seenUnrelatedUser = false;

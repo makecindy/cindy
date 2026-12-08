@@ -1,19 +1,15 @@
-/**
- * xdt-helper/list_workers.ts —— 列出当前 workflow 所有 worker。
- */
-
-import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
+import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, ControlWorkerEngine } from '../lizi_xdtHelperMcpServer.js';
+import { readWorkerCreationBatches, waitForWorkerCreationBatch, type WorkerBatchContext } from './create_workers.js';
 import { okPayload, errorPayload } from './_payload.js';
 
 export interface WorkerSummary {
   workerId: string;
   sessionId: string;
   role: string;
-  /** 'acp' = 插件引擎 Worker。 */
   agent: ControlWorkerEngine;
   model: string;
   effort: string | null;
@@ -23,7 +19,7 @@ export interface WorkerSummary {
   idleSince: string | null;
 }
 
-export interface ListWorkersDeps {
+export interface ListWorkersDeps extends Pick<WorkerBatchContext, 'getWorkerBatchStore'> {
   sessionId: string | undefined;
   getSessionContext?: () => {
     sessionId?: string;
@@ -34,7 +30,7 @@ export interface ListWorkersDeps {
 }
 
 const DESCRIPTION =
-  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。';
+  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。creation_batches 可找回本 Lead 的慢批次与各项首单回执，完成后保留一小时。';
 
 export function registerListWorkersTool(
   registry: XdtHelperToolRegistry,
@@ -44,12 +40,14 @@ export function registerListWorkersTool(
     name: 'list_workers',
     category: 'control',
     description: DESCRIPTION,
-    inputShape: {},
-    handler: async () => {
+    inputShape: { wait_for_batch: z.string().uuid().optional().describe('等待当前 Lead 的指定创建批次结算，最多 25 秒；仍为 in_progress 时继续用同一 ID 等待。') },
+    handler: async ({ wait_for_batch }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
       }
+      const store = deps.getWorkerBatchStore?.();
+      if (wait_for_batch) await waitForWorkerCreationBatch(store, ctx.sessionId, wait_for_batch);
       const result = await deps.listWorkers({ leadSessionId: ctx.sessionId });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {
@@ -57,7 +55,9 @@ export function registerListWorkersTool(
         }
         return errorPayload('INTERNAL', result.message);
       }
+      const batches = store === deps.getWorkerBatchStore?.() ? readWorkerCreationBatches(store, ctx.sessionId) : [];
       return okPayload({
+        ...(batches.length ? { creation_batches: batches } : {}),
         workers: result.workers,
         count: result.workers.length,
       });

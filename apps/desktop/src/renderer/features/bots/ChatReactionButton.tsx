@@ -17,7 +17,6 @@ export type ReactorReads = Map<string, { summary: string; request: Promise<ChatR
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const REACTION_AVATAR_LIMIT = 3;
 
-/** Self first, then current and former members by name. Actors without a member record are counted, never named. */
 function reactorOrder(reactors: ChatReactor[], language: string) {
   const collator = new Intl.Collator(language);
   return [...reactors].sort((a, b) => Number(b.isSelf) - Number(a.isSelf)
@@ -41,11 +40,9 @@ export function ChatReactionButton({ groupId, messageId, reaction, revision = 0,
 }) {
   const { t, i18n } = useTranslation();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  // The revision distinguishes two sets of reactors with the same count.
   const owner = getDataOwnerGeneration();
   const summary = JSON.stringify([owner, groupId, messageId, reaction.emoji, reaction.count, reaction.me, revision]);
   const wantsAvatars = !optimistic && !!groupId && reaction.count > 0 && reaction.count <= REACTION_AVATAR_LIMIT;
-  // Only badges near the viewport read, so opening a long history does not fire one read per badge.
   const badgeRef = useRef<HTMLButtonElement>(null);
   const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver === 'undefined');
   useEffect(() => {
@@ -92,7 +89,6 @@ export function ChatReactionButton({ groupId, messageId, reaction, revision = 0,
       onClick={onToggle}>
       <ReactionBadgeGlyph emoji={reaction.emoji} gesture={reaction.me ? gesture : undefined} onFinish={onFinishGesture} />
       {showAvatars ? (
-        // Fixed slots sized by the count, so loading and remote updates never shift the row.
         <span aria-hidden className="flex items-center -space-x-1.5" data-testid="reaction-avatars">
           {Array.from({ length: reaction.count }, (_, index) => {
             const reactor = reactors?.[index];

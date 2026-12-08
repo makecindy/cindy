@@ -1,8 +1,3 @@
-/**
- * #10568: move a workspace while preserving its logical path. Home/credentials stay put.
- * Requests only persist intent. Execution belongs to cold owner startup, before writers start;
- * never run this from an Agent turn or the bounded quit disposer chain.
- */
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -34,8 +29,6 @@ async function normalizeComparePath(value: string): Promise<string> {
 }
 
 const processToken = randomUUID();
-// Only a diagnostic for this startup, scoped to the exact owner and receipt.
-// Durable recovery still depends on filesystem identities, never this map.
 const startupWarnings = new Map<string, { id: string; code: string }>();
 type Phase =
   | 'pending'
@@ -53,7 +46,6 @@ interface Receipt {
   target: string;
   parentIdentity: string;
   sourceIdentity: string;
-  /** Last committed physical location, if the logical workspace was already a link. */
   previousTarget?: string;
   processToken: string;
   processIdentity?: DesktopProcessIdentity;
@@ -100,7 +92,7 @@ function locations(ownerRoot: string, botId: string, receipt?: Receipt) {
 }
 
 async function syncDirectory(dir: string): Promise<void> {
-  if (process.platform === 'win32') return; // Windows cannot open directory handles with Node fs.
+  if (process.platform === 'win32') return;
   const handle = await fs.open(dir, 'r');
   try {
     await handle.sync();
@@ -130,8 +122,6 @@ async function save(
     await syncDirectory(path.dirname(journal));
     startupWarnings.delete(journal);
   } finally {
-    // A partial receipt is disposable; cleanup must not hide the actual write
-    // error or turn a committed intent into a spurious failure.
     await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
 }
@@ -201,9 +191,6 @@ function isAlive(pid: number): boolean {
 async function requesterIsActive(receipt: Receipt): Promise<boolean> {
   if (receipt.processToken === processToken) return true;
   if (!isAlive(receipt.pid)) return false;
-  // A live PID can belong to another host after restart. Only an OS identity
-  // proving a later birth permits recovery; unknown/legacy evidence protects
-  // the possible original writer, including when probing is unavailable.
   if (!receipt.processIdentity) return true;
   const identity = await readDesktopProcessIdentity(receipt.pid);
   return !identity || !isLaterProcessThan(receipt, identity);
@@ -240,7 +227,6 @@ async function validateTarget(
 
 async function assertBotHome(ownerRoot: string, botId: string) {
   const { source } = locations(ownerRoot, botId);
-  // A manually redirected Home/workspace is outside this operation's deletion authority.
   if (
     (await fs.realpath(path.dirname(source))) !==
     path.join(await fs.realpath(ownerRoot), 'bots', botSegment(botId))
@@ -289,7 +275,6 @@ async function preflight(
   };
 }
 
-/** Only metadata is scanned while the workspace may have live writers. */
 export async function previewWorkspaceMove(
   ownerRoot: string,
   botId: string,
@@ -345,7 +330,6 @@ export async function workspaceMoveStatus(ownerRoot: string, botId: string) {
   };
 }
 
-/** assertCurrent closes the account/task change window immediately before intent is committed. */
 export async function requestWorkspaceMove(
   ownerRoot: string,
   botId: string,
@@ -377,7 +361,6 @@ async function requestMove(
   const identity = await readDesktopProcessIdentity(process.pid);
   assertCurrent();
   if (existing) {
-    // Retain previous copy/recovery paths when a failed attempt is replaced.
     const history = path.join(
       ownerRoot,
       'workspace-migrations',
@@ -435,8 +418,6 @@ export async function cancelWorkspaceMove(
   return locked(ownerRoot, async () => {
     const receipt = await read(ownerRoot, botId);
     if (receipt && !['pending', 'failed', 'cancelled'].includes(receipt.phase)) {
-      // The mutation lock excludes an active transfer. A stale intermediate
-      // receipt can be withdrawn once its original directory is proved live.
       if (receipt.phase === 'completed' || !(await usableWorkspace(ownerRoot, receipt)))
         throw new Error('MIGRATION_CANNOT_CANCEL');
     }
@@ -477,9 +458,6 @@ async function matchesLocation(
   return (await linkedTo(logical, physical)) && (await sameDirectory(physical, identity));
 }
 
-/** An intact original or a proved committed link can admit this owner's startup
- * even when recording the outcome failed. Never choose an old copy after commit.
- */
 async function usableWorkspace(ownerRoot: string, receipt: Receipt): Promise<boolean> {
   const { source } = locations(ownerRoot, receipt.botId, receipt);
   return receipt.phase === 'completed'
@@ -487,11 +465,8 @@ async function usableWorkspace(ownerRoot: string, receipt: Receipt): Promise<boo
     : matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity);
 }
 
-/** A failed cutover restores the previous directory or link without writing to its contents. */
 async function restoreOriginal(ownerRoot: string, receipt: Receipt): Promise<void> {
   const { source, backup, staging } = locations(ownerRoot, receipt.botId, receipt);
-  // Even if the previous disk is offline, restore its link and let the
-  // per-buddy availability guard protect it until the disk returns.
   const oldLink = receipt.previousTarget;
   const hasPreviousEntry = (where: string) =>
     oldLink ? linkedTo(where, oldLink) : sameDirectory(where, receipt.sourceIdentity);
@@ -502,7 +477,6 @@ async function restoreOriginal(ownerRoot: string, receipt: Receipt): Promise<voi
     if (receipt.target === source) {
       if (!(await sameDirectory(source, receipt.targetIdentity)) || (await entry(staging)))
         throw new Error('SOURCE_PATH_CHANGED');
-      // Keep the return copy if the cutover could not be committed.
       await fs.rename(source, staging);
     } else {
       if (!(await linkedTo(source, receipt.target))) throw new Error('SOURCE_PATH_CHANGED');
@@ -524,8 +498,6 @@ async function cleanupBackup(
     if (await entry(backup)) {
       await assertBotHome(ownerRoot, receipt.botId);
       if (receipt.previousTarget) {
-        // The same external path boundary applies to removing a previous
-        // location as to creating a new one.
         await validateTarget(ownerRoot, source, receipt.previousTarget, receipt.target);
       }
       if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
@@ -546,8 +518,6 @@ async function cleanupBackup(
         await save(ownerRoot, receipt);
         return;
       }
-      // A repeat move's backup entry is a link; remove only the verified old
-      // directory and the link the transaction itself renamed.
       if (!(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)))
         throw new Error('SOURCE_PATH_CHANGED');
       await fs.rm(oldDirectory, { recursive: true });
@@ -580,8 +550,6 @@ async function execute(
   await assertBotHome(ownerRoot, receipt.botId);
   try {
     if (receipt.phase === 'switching' || receipt.phase === 'linked') {
-      // A crash can leave a verified link without a committed receipt. Finish
-      // recording the cutover before allowing any writes through the link.
       if (await matchesLocation(source, receipt.target, receipt.targetIdentity)) {
         progressJob?.update({ phase: 'cleaning', progress: 92 });
         receipt.backupRemaining = !!(await entry(backup));
@@ -611,9 +579,6 @@ async function execute(
       throw new Error('TARGET_EXISTS');
     if (await entry(backup)) throw new Error('BACKUP_EXISTS');
     if (!targetExists) {
-      // mkdir is the atomic no-replace operation on both Windows and POSIX.
-      // A crash before identity publication leaves only an empty, unclaimed
-      // directory, which is retained rather than assumed to be ours.
       await fs.mkdir(staging, { mode: 0o700 });
       await syncDirectory(path.dirname(staging));
       receipt.targetIdentity = await directoryIdentity(staging);
@@ -658,8 +623,6 @@ async function execute(
     if (before.digest !== copied.digest) throw new Error('WORKSPACE_CHANGED');
     receipt.digest = copied.digest;
     await persist('prepared');
-    // Test link creation on the SOURCE filesystem (NTFS junction privileges),
-    // before renaming the original. Link targets need not be on that filesystem.
     if (receipt.target !== source) {
       const probe = path.join(path.dirname(source), `.workspace-link-probe-${receipt.id}`);
       await fs.symlink(receipt.target, probe, process.platform === 'win32' ? 'junction' : 'dir');
@@ -675,8 +638,6 @@ async function execute(
     await persist('switching');
     await fs.rename(source, backup);
     await syncDirectory(path.dirname(source));
-    // Verify the moved-aside source once after rename, confirming nothing
-    // changed during copy or right before cutover.
     if (
       !(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)) ||
       (await inspectTree(receipt.previousTarget ?? backup, source)).digest !== receipt.digest
@@ -692,8 +653,6 @@ async function execute(
     if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
       throw new Error('LINK_VERIFICATION_FAILED');
     await persist('linked');
-    // Commit BEFORE cleanup. An interrupted removal must never cause a later
-    // startup to replace the now authoritative destination with a partial backup.
     receipt.backupRemaining = true;
     await persist('completed');
     progressJob?.update({ phase: 'cleaning', progress: 96 });
@@ -705,16 +664,12 @@ async function execute(
       await restoreOriginal(ownerRoot, receipt);
       delete receipt.backupRemaining;
     }
-    if (phase === 'completed') throw error; // committed target stays authoritative.
+    if (phase === 'completed') throw error;
     receipt.error = error instanceof Error ? error.message : 'MIGRATION_FAILED';
     await persist('failed');
   }
 }
 
-/**
- * Caller holds the owner's exclusive startup lease and has not exposed DB/services.
- * Same-process account switches and live requesters are deferred, never "paused" here.
- */
 export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
@@ -797,9 +752,6 @@ export async function recoverWorkspaceMovesAtStartup(
             ].includes(error.message)
           )
             throw error;
-          // Once committed, backup cleanup is maintenance and cannot block the
-          // account even if the target disk is currently offline. The affected
-          // buddy's guard still rejects an unavailable target, without mkdir.
           if (
             receipt.phase !== 'completed' &&
             !(await canStartWithPreviousLocation(ownerRoot, receipt))
@@ -817,14 +769,11 @@ export async function recoverWorkspaceMovesAtStartup(
 async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt): Promise<boolean> {
   await assertBotHome(ownerRoot, receipt.botId);
   if (receipt.previousTarget) {
-    // Like a completed move with its disk disconnected, leave this buddy
-    // unavailable but allow the rest of the owner to start.
     return linkedTo(locations(ownerRoot, receipt.botId).source, receipt.previousTarget);
   }
   return usableWorkspace(ownerRoot, receipt);
 }
 
-/** Do not let mkdir self-healing replace a removed link with a fresh empty workspace. */
 export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string): Promise<void> {
   const receipt = await read(ownerRoot, botId);
   if (!receipt || (!receipt.previousTarget && ['cancelled', 'pending'].includes(receipt.phase))) return;
@@ -836,11 +785,6 @@ export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string)
   );
 }
 
-/**
- * Provision a brand-new buddy's workspace directly under a configured custom root
- * (decoupled from %APPDATA%), linking the canonical logical path `<ownerRoot>/bots/<bot>/workspace`
- * to the physical folder and recording a completed receipt so offline-drive guards apply immediately.
- */
 export async function provisionDecoupledWorkspace(
   ownerRoot: string,
   botId: string,

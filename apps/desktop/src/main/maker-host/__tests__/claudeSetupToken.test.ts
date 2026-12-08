@@ -1,13 +1,3 @@
-/**
- * 测试价值(2026-11-24 Claude 长期令牌,docs/dev-rules/credentials-and-local-storage.md)
- * - 生产入口与可观察结果:runClaudeSetupToken(代跑官方 `claude setup-token`)交回的令牌与失败原因;
- *   saveClaudeLongLivedToken / removeClaudeLongLivedToken 落在账号目录里的文件。
- * - Bug／规则依据:2026-11-24 实测,官方命令的界面增量刷新,去掉控制序列直接读会漏字,读出的令牌
- *   少两位、被服务端以 401 拒绝;令牌文件只能本人可读,Windows 上要并入用户设置且不得破坏原有设置。
- * - 现有覆盖缺口:此前没有任何代码读取终端屏幕或写这份令牌。
- * - 最小失败输入:先画一行、再用「光标右移」跳过未变字符重画的同一行。
- * - tier:unit(内存里的假终端、临时目录,不拉起 CLI)。
- */
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +19,6 @@ import { createClaudeNativeCli } from '../claude-native-cli.js';
 import { runClaudeSetupToken, type SetupTokenTerminal } from '../claude-setup-token.js';
 import { TerminalScreen } from '../terminal-screen.js';
 
-// Obviously not a credential: the shape the official command prints, filled with one letter.
 const TOKEN = `sk-ant-oat01-${'A'.repeat(95)}`;
 const ESC = '\x1b';
 
@@ -54,7 +43,6 @@ function start(signal = new AbortController().signal) {
   return { ...fake, spawn, result };
 }
 
-/** The success screen as the CLI draws it: status lines first, then the token line redrawn in place. */
 function successScreen(token: string): string[] {
   return [
     ' Browser didn\'t open? Use the url below to sign in\r\n',
@@ -73,12 +61,9 @@ afterEach(() => { vi.useRealTimers(); });
 describe('reading the terminal screen', () => {
   it('keeps characters an incremental redraw skips with a cursor move', () => {
     const screen = new TerminalScreen(80, 4);
-    // First frame, then the same row redrawn: only changed cells are written, unchanged ones are
-    // stepped over with "cursor forward". Stripping the sequences would read "sk-ant-at01".
     screen.write('xx-xxx-oxxxx\r');
     screen.write(`sk${ESC}[1Cant${ESC}[2Cat01`);
     expect(screen.lines()[0]).toBe('sk-ant-oat01');
-    // A sequence cut in half by a chunk boundary is completed by the next chunk.
     screen.write(`\r\n${ESC}[`);
     screen.write('3Cdone');
     expect(screen.lines()[1]).toBe('   done');
@@ -94,7 +79,6 @@ describe('creating a long-lived token through the official command', () => {
     const chunks = successScreen(TOKEN);
     let settled = false;
     void run.result.then(() => { settled = true; });
-    // Everything up to half of the token: the line already looks like a token prefix.
     for (const chunk of chunks.slice(0, 5)) run.emit(chunk);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(settled).toBe(false);
@@ -207,7 +191,6 @@ describe('moving an account onto a long-lived token', () => {
   const tokenStored = () => posix
     ? existsSync(path.join(profile, 'cindy-long-lived-token'))
     : existsSync(path.join(profile, 'settings.json')) && readFileSync(path.join(profile, 'settings.json'), 'utf8').includes(TOKEN);
-  /** Authorize in the "browser": the command shows its success screen. */
   const authorize = async () => {
     await vi.waitFor(() => expect(spawnTerminal).toHaveBeenCalled());
     for (const chunk of successScreen(TOKEN)) terminal.emit(chunk);
@@ -233,11 +216,9 @@ describe('moving an account onto a long-lived token', () => {
     expect(spawnTerminal).toHaveBeenCalledExactlyOnceWith('/test/claude', ['setup-token'],
       expect.objectContaining({ env: expect.objectContaining({ CLAUDE_CONFIG_DIR: profile }) }));
     expect(tokenStored()).toBe(true);
-    // Before: the ordinary login alone. After: the token file goes along with the status read.
     expect(readStatus.mock.calls[0][0].oauthTokenFile).toBeUndefined();
     expect(readStatus.mock.calls[1][0].oauthTokenFile)
       .toBe(posix ? path.join(profile, 'cindy-long-lived-token') : undefined);
-    // The token never rides in the environment of any CLI process this module starts.
     expect(JSON.stringify(readStatus.mock.calls.map(call => call[0].env))).not.toContain(TOKEN);
   });
 
@@ -305,8 +286,6 @@ describe('moving an account onto a long-lived token', () => {
   });
 
   it('reads plan usage through the ordinary login, and not at all once that login has ended', async () => {
-    // A token in user settings would answer the usage read itself (and has no profile scope),
-    // so the read leaves user settings out; with the ordinary login gone there is nothing to ask.
     const child = Object.assign(new EventEmitter(), {
       stdout: new EventEmitter(), stdin: { write: vi.fn(), end: vi.fn(), on: vi.fn() }, kill: vi.fn(),
     });

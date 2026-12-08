@@ -76,8 +76,6 @@ it('allows clearing an error without retry content', async () => {
   await show({ projection: { ...projection, errorRetryText: null } });
   expect(button('retry').disabled).toBe(true); expect(button('clearError').disabled).toBe(false);
 });
-// Scheduler failures release the original recovery record. The real error UI
-// must activate the manual continuation callback while retaining its busy gate.
 it('continues a settled error without replaying its old scheduled input', async () => {
   const onContinueAfterError = vi.fn();
   const props = { projection: { ...projection, errorRetryText: null }, onContinueAfterError };
@@ -106,9 +104,6 @@ it('explains a legacy compact failure without its discarded details and retains 
   expect(onContinueAfterError).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 });
-// #7119 review: a host-confirmed scheduler failure without a retry token must
-// obey the existing history-error exclusions. Unit: render the real component;
-// previously these three minimal errors exposed a continuation action.
 it.each([
   'codex not authenticated: no_credentials',
   'thread not found',
@@ -120,9 +115,6 @@ it.each([
   expect(button('clearError').disabled).toBe(false);
   expect(onContinueAfterError).not.toHaveBeenCalled();
 });
-// Review #6347: the real error actions must announce in-flight work, separately
-// from read-only disabling. Existing tests only checked activation, not VoiceOver
-// state. Minimal input: busy=true with a recovery action; unit (RN props -> DOM).
 it('announces busy recovery actions without treating read-only as busy', async () => {
   const onRecoverHistory = vi.fn();
   const recovery = () => host.querySelector<HTMLButtonElement>('[data-testid="session.readableHistoryRecovery"]')!;
@@ -209,4 +201,39 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, steerUnsupported: false }, isRunning: true });
   expect(notice()).toBeNull();
+});
+
+it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1' }],
+    steerUnsupported: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: ['execution-pause'],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+
+  await show({ projection: base, isRunning: true });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.steerUnsupportedNotice"]')).toBeNull();
+  expect(button('resume').disabled).toBe(false);
+  await act(async () => button('resume').click());
+  expect(resume).toHaveBeenCalledOnce();
+
+  await show({
+    projection: { ...base, queueInteractionLocks: ['execution-pause', 'profile-coexistence'] },
+    isRunning: false,
+  });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(button('resume').disabled).toBe(true);
+  expect(button('resume').title).toBe('message.queuePresentation.row.interactionLocked');
+
+  await show({ projection: { ...base, pendingQueue: [] }, isRunning: false });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
 });

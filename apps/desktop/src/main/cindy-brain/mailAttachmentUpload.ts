@@ -10,7 +10,6 @@ interface MailAttachmentHost {
   materializeDirectSendOssAttachments: typeof materializeDirectSendOssAttachments;
 }
 let attachmentHost: MailAttachmentHost | undefined;
-/** Main bootstrap owns assembly; importing the plugin runtime must not load maker-ipc. */
 export function configureMailAttachmentHost(host: MailAttachmentHost): void { attachmentHost = host; }
 function requireAttachmentHost(): MailAttachmentHost {
   if (!attachmentHost) throw new Error('MAIL_ATTACHMENT_HOST_NOT_READY');
@@ -20,15 +19,12 @@ function requireAttachmentHost(): MailAttachmentHost {
 const parseUploadRef = (url: string) => parsePeerAttachmentRef(url) || parseAttachmentOssRef(url);
 
 export interface MailAttachmentUpload { url: string; name: string }
-/** Both local selection and phone uploads share the dispatch acceptance lifecycle. */
 export interface PreparedMailAttachment {
   attachment: { path: string; filename: string; bytes: number; sha256: string; contentId?: string };
   accepted(): void;
   discard(): Promise<void>;
 }
 
-/** Snapshot the selected bytes into the existing session-owned temporary store.
- * The sandbox/Node adapter never receives the user's source path or rereads it. */
 export async function prepareMailAttachmentSelection(filePath: string, sessionId: string, inline: boolean, writeSnapshot = requireAttachmentHost().writeTempFile): Promise<PreparedMailAttachment> {
   const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   let bytes: Buffer;
@@ -43,7 +39,7 @@ export async function prepareMailAttachmentSelection(filePath: string, sessionId
     attachment: { path: stagedPath, filename: path.basename(filePath), bytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       ...(inline ? { contentId: randomUUID() + '@cindy.local' } : {}) },
-    accepted: () => {}, // Session/orphan cleanup already owns accepted files.
+    accepted: () => {},
     discard: async () => { await fs.rm(stagedPath, { force: true }); },
   };
 }
@@ -58,8 +54,6 @@ export function parseMailAttachmentUpload(value: unknown): MailAttachmentUpload 
   return { url: p.url, name: p.name };
 }
 
-/** Reuse task attachment materialization and its owner/session cleanup. Never
- * accept a phone-supplied desktop path, or create a second upload store. */
 export async function prepareMailAttachmentUpload(input: MailAttachmentUpload, sessionId: string, materialize = requireAttachmentHost().materializeDirectSendOssAttachments): Promise<PreparedMailAttachment> {
   const upload = parseMailAttachmentUpload(input);
   if (!upload) throw new Error('INVALID_MAIL_ATTACHMENT');

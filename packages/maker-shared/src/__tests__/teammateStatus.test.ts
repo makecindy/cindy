@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { aggregateTeammateStatus, resolveTeammateStatus, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
 
-// Unit: production roster projection used on all three clients. Previously the strip
-// only showed unread and mobile hid waiting while generation remained set. Existing
-// session tests do not cover teammate read receipts, connectivity or group plans.
 describe('teammate avatar status', () => {
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
     for (const unread of [true, false]) expect(resolveTeammateStatus({ unread, working: true, failed: true,
@@ -46,8 +43,6 @@ it('uses server executions instead of unread messages and ignores stale terminal
   expect(teammateChatActivity(input).phase).toBe('completed');
   expect(teammateChatActivity({ ...input, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('idle');
   expect(teammateChatActivity({ ...input, executions: [{ status: 'failed', updated_at: '2026-10-29T01:00:00Z' }] }).phase).toBe('error');
-  // Unit regression: a concurrent topic must not hide a recent main-chat failure,
-  // and in-progress runs stay inside the group instead of projecting running outside.
   const failedAndRunning = { ...input, executions: [
     { status: 'failed', updated_at: '2026-10-29T01:00:00Z' }, { status: 'running' },
   ] };
@@ -58,9 +53,6 @@ it('uses server executions instead of unread messages and ignores stale terminal
   expect(teammateChatActivity({ ...input, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
 });
 
-// #10822 / unit: the shared Desktop/Mobile projection must retire a stopped
-// plan's failed attempt, without changing its history or silencing another run.
-// Existing tests cover age and priority, but not an execution's owning plan.
 it('retires only failures belonging to a known closed plan', () => {
   const failed = { status: 'failed', plan_id: 'stopped-plan', updated_at: '2026-10-29T01:00:00Z' };
   const input = { executions: [failed], plans: [{ id: 'stopped-plan', status: 'stopped' }], lastMessageAt: 0 };

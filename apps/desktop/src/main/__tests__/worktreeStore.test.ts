@@ -12,7 +12,6 @@ vi.mock('../localDb/ipc/sessions', () => ({
   setWorktreePathInDb: (...args: unknown[]) => setWorktreePathInDbMock(...args),
 }));
 
-// Queue read/modify/write locking is covered separately; these tests focus on persistence semantics.
 vi.mock('../device-link/crossProcessLock', () => ({
   withCrossProcessLock: (
     _lockPath: string,
@@ -176,9 +175,6 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
-  // #15530: cleanup captures an alias before Git removes its directory. Compare
-  // that captured identity under the registry lock, not before waiting for it.
-  // Unit tier: production conditional del + profile JSON, controlled lock admission.
   it.each(['path', 'generation', 'unchanged'] as const)('rechecks %s after waiting for the deletion lock', async (change) => {
     const store = await import('../worktree/worktreeStore');
     const previous: WorktreeMeta = {

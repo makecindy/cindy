@@ -166,11 +166,6 @@ describe('resolveContextSheetMediaAssetForUpload', () => {
   });
 });
 
-// Regression: recent photos strip only converted HEIC inside resolveContextSheetMediaAssetForUpload
-// and dropped buildMobileImageAttachmentCandidate's resolve hook for other non-whitelisted formats
-// (TIFF / DNG / AVIF / BMP), passing raw files with non-whitelisted extensions downstream.
-// Gap: earlier tests only covered resolveContextSheetMediaAssetForUpload or mocked candidate build.
-// Minimal failing input: a recent photo asset with filename scan.tiff; unit tier via real entry.
 describe('contextSheetMediaUploadCandidates', () => {
   function mockManipulatorResult(savedUri: string, savedSize = { width: 2048, height: 1536 }) {
     const resize = vi.fn();
@@ -315,7 +310,6 @@ describe('contextSheetMediaUploadCandidates', () => {
     await dngCandidate.cleanupLocalUris!(['ph://dng-1', 'file:///photos/RAW_001.dng', 'file:///cache/converted-dng.jpg']);
     await heicCandidate.cleanupLocalUris!(['ph://heic-1', 'file:///photos/IMG_001.HEIC', 'file:///cache/converted-heic.jpg']);
     await pngCandidate.cleanupLocalUris!(['file:///photos/Screenshot.png']);
-    // 幂等:二次调用不再重复删除已回收文件。
     await dngCandidate.cleanupLocalUris!(['file:///cache/converted-dng.jpg']);
 
     expect(fileSystem.deleteAsync).toHaveBeenCalledTimes(2);

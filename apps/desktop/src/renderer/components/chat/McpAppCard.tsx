@@ -31,8 +31,6 @@ import { getDraft } from '@/lib/composerDraftStore';
 import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
-// Local diagnostics only: renderer logs remain excluded from log uploads. Never
-// log the original exception; it may contain HTML, tool data or credential URLs.
 const appFailureCodes = new Set([
   'MCP_APP_FILES_LOCAL_ONLY', 'MCP_APP_REQUEST_FAILED', 'MCP_APP_SANDBOX_FAILED',
   'MCP_APP_INITIALIZATION_FAILED', 'MCP_APP_INITIALIZE_FAILED', 'MCP_APP_INITIALIZATION_TIMEOUT',
@@ -52,8 +50,6 @@ const MCP_APP_LOADING_INDICATOR_DELAY_MS = 400;
 const MCP_APP_HEIGHT_FALLBACK_DELAY_MS = 500;
 const MCP_APP_RESTORED_SHRINK_GRACE_MS = 2_000;
 const MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS = 15_000;
-// A history page can mount several cards in one React commit. Read all settled
-// column widths before React commits any of their restored heights.
 const pendingHeightRestores = new Set<() => void>();
 function afterCardLayout(restore: () => void): () => void {
   if (!pendingHeightRestores.size) queueMicrotask(() => {
@@ -68,7 +64,6 @@ function afterCardLayout(restore: () => void): () => void {
 
 const MCP_APP_OFFSCREEN_KEEP_MS = 5_000;
 const MCP_APP_OFFSCREEN_KEEP_LIMIT = 2;
-// §8.7: one renderer-wide expiry timer, at most two five-second local leases.
 const retainedLocalViews = new Map<object, { expiresAt: number; release(): void }>();
 let retainedLocalViewsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRetainedLocalViews(): void {
@@ -88,7 +83,7 @@ function forgetRetainedLocalView(key: object): void {
   if (retainedLocalViews.delete(key)) scheduleRetainedLocalViews();
 }
 function retainLocalView(key: object, release: () => void): void {
-  if (retainedLocalViews.has(key)) return; // Repeated observer events never renew the lease.
+  if (retainedLocalViews.has(key)) return;
   retainedLocalViews.set(key, { expiresAt: Date.now() + MCP_APP_OFFSCREEN_KEEP_MS, release });
   while (retainedLocalViews.size > MCP_APP_OFFSCREEN_KEEP_LIMIT) {
     const [oldest, item] = retainedLocalViews.entries().next().value!;
@@ -108,7 +103,6 @@ function logAppFailure(error: unknown, phase: 'open' | 'sandbox' | 'initialize' 
   const stage = code.endsWith('_TIMEOUT') ? 'timeout' : code === 'MCP_APP_SANDBOX_FAILED' ? 'sandbox' : phase;
   const event = phase === 'exit-fullscreen' ? 'App fullscreen exit not delivered' : 'App View failed';
   const write = (card: string) => createLogger('mcp-apps').warn(event, { code, stage, card });
-  // A stable digest supports correlation without writing task/card identifiers.
   void (async () => {
     try {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([sessionId, clientId])));
@@ -201,7 +195,6 @@ interface McpAppCardProps {
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
   source?: McpAppResourceSource | 'session';
-  /** Explicit origin for a Session page. null is the local provider. */
   pageSessionDeviceId?: string | null;
   onPageReady?(ready: boolean): void;
   onManagePlugin?(): void;
@@ -227,7 +220,6 @@ export function McpAppCard(props: McpAppCardProps) {
       : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
   );
-  // Shared-task peers can read history, but must not create an interactive View.
   if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
     return (
@@ -245,7 +237,6 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-/** Untrusted HTML always sits across an origin boundary, without Cindy's preload. */
 function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
@@ -292,15 +283,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (fixed) return;
     if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
-    // The session sets its column width in a parent layout effect, after the
-    // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
   }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
 
   useEffect(() => {
-    // A failed View collapses; observe the card so its retry stays visible.
     const element = card.current;
     if (!element) return;
     let intersecting = !!composerActionId;
@@ -321,8 +309,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       setVisible(next);
     };
-    // The native button already passed the visible composer gate. Its inert
-    // action frame has no viewport share to observe and can never be retained.
     const observer = composerActionId ? undefined : new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
       update();
@@ -332,8 +318,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     document.addEventListener('visibilitychange', update);
     const stopWindowHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => { windowHidden = hidden; update(); });
     const stopRegions = subscribePluginUiRegions(() => {
-      // Sidebar/panel visibility updates the document data attribute rather than
-      // the theme class. Repaint this card without observing the whole document.
       backdropPaintRef.current?.();
       update();
     });
@@ -387,8 +371,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const scheduleRestoredShrink = () => {
       if (restoredHeight === undefined || revealedAt === undefined) return;
       const limit = revealedAt + MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS;
-      // The reply goes to the guest first. Give its promise handler and the SDK's
-      // layout observer time to report. If nothing changes, use the last report.
       const deadline = initialToolActive ? limit : Math.min(limit, Math.max(
         revealedAt + MCP_APP_RESTORED_SHRINK_GRACE_MS,
         (toolSettledAt ?? -Infinity) + MCP_APP_HEIGHT_FALLBACK_DELAY_MS,
@@ -417,15 +399,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         `cindy-mcp-app://${localViewId}`,
       );
     };
-    // The same declared View may be placed on multiple messages in one task.
     const draftResourceKey = (key: string) => composerPlacement ? JSON.stringify([composerPlacement, key]) : key;
-    // Drafts are stored per data owner. A delivery that arrives after an account
-    // switch belongs to the previous owner and must not enter the new one's draft.
     const draftOwner = getDataOwnerGeneration();
     const stopComposerAttachment = !isPageSession && deviceId === undefined && sessionId !== null
       ? window.electronAPI?.maker?.onMcpAppComposerAttachment?.((payload) => {
-          // Accept a delivery that crosses teardown: the listener lives until close()
-          // settles, after which Main can no longer send for this View.
           if (payload.sessionId !== sessionId || payload.viewId !== localViewId) return;
           const sameOwner = isDataOwnerIdCurrent(draftOwner);
           if ('requestId' in payload) {
@@ -471,8 +448,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (message.method === 'ui/notifications/sandbox-result-delivered') resultDelivered = true;
         if (message.method === 'ui/notifications/initialized') { phase = 'active'; initialized = true; }
         if (message.method === 'ui/notifications/size-changed') {
-          // Only a size observed after both readiness gates is allowed to reveal
-          // the page; the automatic pre-result size can still show the old frame.
           if (initialized && resultDelivered) sizeDelivered = true;
           const value = message.params?.height;
           if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -541,9 +516,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer);
       clearTimeout(loadingTimer);
       if (frame) { frame.style.opacity = '1'; frame.style.pointerEvents = 'auto'; }
-      // Result delivery can precede an SDK page's first content render. Give a
-      // restored frame one fixed window from reveal before accepting a shrink.
-      // Repeated spinner sizes update latestHeight but never restart the timer.
       if (!initialized || fixedRef.current ||
           (restoredHeight !== undefined && latestHeight !== undefined && latestHeight >= restoredHeight)) {
         restoredHeight = undefined;
@@ -553,8 +525,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       else if (!fixedRef.current && initialized && !sizeDelivered && latestHeight !== undefined) {
         heightFallbackTimer = setTimeout(finishHeightFallback, MCP_APP_HEIGHT_FALLBACK_DELAY_MS);
       }
-      // A sidebar already waiting on a reported size keeps its compact footprint.
-      // Give pages with no size notification the standard viewport once visible.
       if (sidebarSection && latestHeight === undefined) {
         setHeight(current => current ?? MCP_APP_DEFAULT_HEIGHT);
       }
@@ -578,7 +548,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           pendingContext = undefined;
           await controller.context(latest);
         }
-      } catch { /* Optional state cannot break the original content. */ }
+      } catch { }
       finally { sending = false; }
     };
     const update = () => {
@@ -602,15 +572,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const initialContext = readContext();
     lastContext = JSON.stringify(initialContext);
     let opened = false;
-    // Keep the existing preload margin for ordinary opens. A quota waiter needs a real
-    // viewport intersection so a nearby offscreen card cannot take the available slot.
     let waitingObserver: IntersectionObserver | undefined;
     let reopenOnEntry = false;
     let firstIntersection: ((visible: boolean) => void) | undefined;
     const checkWaitingCard = () => new Promise<boolean>(resolve => {
       firstIntersection = resolve;
-      // Ask Chromium for a fresh intersection on admission too. A scroll can
-      // precede the last observer notification in the frame that freed a slot.
       waitingObserver?.disconnect();
       const observer = new IntersectionObserver(([entry]) => {
         if (disposed || observer !== waitingObserver) return;
@@ -633,7 +599,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (disposed || !visibleRef.current) return false;
         clearTimeout(loadingTimer);
         if (!waiting) {
-          // Measure the compact waiting card before expanding the loading placeholder.
           if (!await checkWaitingCard() || disposed || !visibleRef.current) return false;
           const latest = readContext();
           lastContext = JSON.stringify(latest);
@@ -652,18 +617,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         phase = 'sandbox';
         localViewId = document.viewId;
         setBorder(document.prefersBorder);
-        // Compute backdrop BEFORE inserting the iframe so getComputedStyle reads
-        // the clean pre-mutation tree rather than forcing a synchronous style
-        // recalculation right after appendChild(frame).
         const initialBackdrop = findMcpAppBackdropColor(element);
         frame = window.document.createElement('iframe');
         frame.title = appTitle;
         frame.addEventListener('load', () => {
           if (disposed) return;
-          // A theme change during navigation can precede the wrapper's message listener.
           syncSandboxScheme();
           if (phase === 'sandbox') phase = 'initialize';
-          // This fallback only renders the frame. The controller owns Session readiness.
           staticTimer = setTimeout(() => { if (!handshakeStarted) reveal(); }, 150);
         }, { once: true });
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
@@ -680,8 +640,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       .catch((error) => {
         fail(error);
       });
-    // Same-mode theme switches change only data-theme and the token stylesheet,
-    // so watch the full host theme surface, as plugin panels do.
     const stopThemeObserver = observeHostTheme(() => {
       invalidateHostStyleVariablesCache();
       syncSandboxScheme();
@@ -701,19 +659,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer); clearTimeout(heightFallbackTimer);
       clearTimeout(loadingTimer);
       controllerRef.current = undefined;
-      // Notify before hiding the frame; close() retains the View until the
-      // teardown response arrives or the bounded wait expires.
       controller.prepareNativeClose();
       unsubscribeContext?.();
       pendingContext = undefined;
       stopThemeObserver();
       sizeObserver.disconnect();
       if (backdropPaintRef.current === paintFrameBackdrop) backdropPaintRef.current = undefined;
-      // Layout cleanup runs before React removes the ancestor message tree.
-      // Keep a live frame connected for the bounded teardown, including on failure.
       if (frame) {
-        // Keep the outgoing iframe at its current size so the App can receive
-        // ui/resource-teardown and reply while the task is unmounting.
         const { top, left, width, height } = frame.getBoundingClientRect();
         Object.assign(frame.style, {
           position: 'fixed', top: `${top}px`, left: `${left}px`,
@@ -728,8 +680,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           try {
             body.moveBefore?.(frame, null);
           } catch {
-            // A rejected atomic move must not prevent close/listener cleanup.
-            // Never reinsert a disconnected frame: that would reload the App.
           }
         }
       }
@@ -766,9 +716,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const dialog = card.current;
     if (!dialog) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    // The same native dialog stays mounted inline and fullscreen. Its modal
-    // top layer supplies inert background and cross-frame Tab containment
-    // without moving or remounting the live, cross-origin App document.
     dialog.close();
     dialog.showModal();
     dialog.querySelector<HTMLButtonElement>('button[data-exit-fullscreen]')?.focus();
@@ -779,11 +726,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [mode]);
-  // The card keeps one live iframe while switching between inline and fullscreen.
-  // Repaint its fallback only after those layout-driving props change.
   useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixed, mode, chrome, sizing]);
   useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode]);
-  // Exit locally; the modal blocks the window.
   const exitFullscreen = () => {
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
@@ -809,7 +753,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           ? 'mcp-app-fullscreen fixed inset-4 z-float m-0 flex h-auto max-h-none w-auto max-w-none flex-col rounded-xl border border-border bg-[var(--surface-elevated)] p-0 text-inherit'
           : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixed ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
       }
-      // The modal's top layer still shares the macOS window controls and drag geometry.
       style={mode === 'fullscreen' && window.electronAPI?.platform === 'darwin'
         ? { marginTop: CONTENT_HEADER_HEIGHT_PX }
         : undefined}
@@ -853,7 +796,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         </p>
       )}
       {sidebarSection ? (
-        // Clip the frame during the transition so the guest receives only the final viewport size.
         <div
           className={fixed ? 'flex min-h-0 flex-1' : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
           style={{ height: error ? 0 : fixed ? undefined : sidebarHeight }}

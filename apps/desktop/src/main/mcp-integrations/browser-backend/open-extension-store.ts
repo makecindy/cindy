@@ -8,20 +8,9 @@ import {
 import type { ChromiumKind, InstalledChromium } from '../browser-real-profile/types.js';
 
 export interface UserBrowserProcessState {
-  /** Whether a main browser process using the normal/default user profile is running. */
   normalRunning: boolean;
-  /** Whether a main browser process of the same browser is running with a different --user-data-dir (e.g. Cindy dedicated browser). */
   customProfileRunning: boolean;
-  /** macOS-only: PIDs of running normal-profile main browser processes. */
   normalPids?: number[];
-  /**
-   * Whether the running normal-profile browser currently has at least one real browser window.
-   * - `true`: at least one window exists (visible or minimized).
-   * - `false`: macOS 0-window Dock shell whose Profile was unloaded by Chromium's
-   *   DestroyProfileOnBrowserClose; reopening via `open -g -a` without `-n` wakes the Profile safely.
-   * - `undefined`: not determined (non-macOS, browser stopped, or window probe unavailable);
-   *   callers treat `undefined` conservatively as having windows.
-   */
   hasWindow?: boolean;
 }
 
@@ -32,25 +21,20 @@ export interface ProcessCommandEntry {
 
 export interface OpenExtensionStoreDeps {
   platform?: NodeJS.Platform;
-  /** The user's default Chromium browser, else the first installed one; throws when none. */
   resolveBrowser: () => InstalledChromium;
   launch?: (file: string, args: string[]) => Promise<void>;
-  /** Override process-table inspection for tests. */
   inspectProcesses?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<UserBrowserProcessState>;
-  /** Override raw command-line listing for tests. */
   listProcessCommandLines?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<string[] | null>;
-  /** Override PID + command-line listing for tests. */
   listProcesses?: (
     browser: InstalledChromium,
     platform: NodeJS.Platform,
   ) => Promise<ProcessCommandEntry[] | null>;
-  /** Override macOS CoreGraphics window-existence probe for tests. */
   hasBrowserWindow?: (
     pids: readonly number[],
     browser: InstalledChromium,
@@ -85,8 +69,6 @@ function extractUserDataDir(commandLine: string): string | null {
     const end = rest.indexOf(first, 1);
     return end > 1 ? rest.slice(1, end) : rest.slice(1);
   }
-  // On POSIX `ps -axo args=`, spaces inside paths (e.g. "Application Support") are unquoted;
-  // consume until the next `--flag` token or end of line.
   const nextFlag = rest.search(/\s+--/);
   return (nextFlag === -1 ? rest : rest.slice(0, nextFlag)).trim() || null;
 }
@@ -116,8 +98,6 @@ function matchesBrowserMainExecutable(
   const execPath = browser.executablePath;
 
   if (platform === 'darwin') {
-    // macOS `ps -axo args=` prints unquoted executable paths with spaces
-    // (e.g. `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag`).
     const unquoted =
       trimmed.startsWith(`"${execPath}"`)
         ? { matched: true, rest: trimmed.slice(execPath.length + 2) }
@@ -136,7 +116,6 @@ function matchesBrowserMainExecutable(
     const normalizedExec = execPath.toLowerCase();
     const expectedBase = path.win32.basename(execPath).toLowerCase();
     const tokenBase = path.win32.basename(token).toLowerCase();
-    // Unquoted paths with spaces (e.g. C:\Program Files\Google\Chrome\Application\chrome.exe --flag)
     if (
       trimmed.toLowerCase() === normalizedExec ||
       trimmed.toLowerCase().startsWith(`${normalizedExec} `)
@@ -149,8 +128,6 @@ function matchesBrowserMainExecutable(
     return { matched: false, rest: '' };
   }
 
-  // Linux: match either exact executablePath or the known unwrapped binary basename
-  // (e.g. `/usr/bin/google-chrome-stable` execs `/opt/google/chrome/chrome`).
   if (trimmed === execPath || trimmed.startsWith(`${execPath} `)) {
     return { matched: true, rest: trimmed.slice(execPath.length) };
   }
@@ -163,12 +140,6 @@ function matchesBrowserMainExecutable(
   return { matched: false, rest: '' };
 }
 
-/**
- * Pure classifier over OS process entries: distinguishes a running normal-profile
- * user browser from a dedicated-profile instance (e.g. Cindy's `external` Chrome launched
- * with `--user-data-dir=<cindy-runtime>`). Helper/renderer/GPU/crashpad child processes
- * (`--type=...`) are ignored.
- */
 export function classifyChromiumProcessEntries(
   entries: readonly ProcessCommandEntry[],
   browser: InstalledChromium,
@@ -267,12 +238,6 @@ function defaultListProcesses(
   });
 }
 
-/**
- * macOS zero-TCC window-existence probe via CoreGraphics (`CGWindowListCopyWindowInfo`).
- * Distinguishes a real browser window (visible or minimized: layer 0, alpha > 0, >= 100x100)
- * from Chromium's 1x1 sentinel and menu-bar overlay strips, without invoking AppleScript/TCC
- * Automation prompts. Returns `undefined` when indeterminate so callers fail conservatively.
- */
 function defaultHasBrowserWindow(
   pids: readonly number[],
   _browser: InstalledChromium,
@@ -350,7 +315,6 @@ export async function inspectUserBrowserProcesses(
   return state;
 }
 
-/** Whether the user's normal-profile Chromium browser is currently running. */
 export async function isUserBrowserRunning(
   deps: Pick<
     OpenExtensionStoreDeps,
@@ -377,11 +341,6 @@ function defaultLaunch(file: string, args: string[]): Promise<void> {
   });
 }
 
-/**
- * Open the official Cindy extension's store page in the browser the user actually uses, so
- * "My browser" can be finished from Settings. The store still asks the user to confirm Add;
- * Settings notices the connection on its own once the extension is in.
- */
 export async function openExtensionStoreInUserBrowser(
   deps: OpenExtensionStoreDeps,
 ): Promise<BrowserExtensionStoreOpenResult> {
@@ -394,7 +353,6 @@ export async function openExtensionStoreInUserBrowser(
   const platform = deps.platform ?? process.platform;
   const launch = deps.launch ?? defaultLaunch;
   const url = RECOMMENDED_PAGE_CONTROL_EXTENSION_STORE_URL;
-  // On macOS hand the URL to the app bundle so an already running browser opens it as a tab.
   const appBundle = platform === 'darwin' ? /^(.*?\.app)\//.exec(browser.executablePath)?.[1] : undefined;
   try {
     if (appBundle) await launch('/usr/bin/open', ['-a', appBundle, url]);
@@ -405,21 +363,6 @@ export async function openExtensionStoreInUserBrowser(
   }
 }
 
-/** Start the normal browser without navigating or changing its profile.
- * Use normal profile startup so extensions initialize too. Never use --user-data-dir or a debugging port here.
- *
- * macOS nuances:
- * - If the normal-profile browser is already running with an open window (or window state is unknown),
- *   do NOT spawn a duplicate instance (using `-n` causes ProcessSingleton conflicts, Dock flashing, and crashes).
- * - If the normal-profile browser is running with 0 windows (`hasWindow === false`), macOS kept the
- *   process in the Dock while Chromium's DestroyProfileOnBrowserClose unloaded the Profile and all
- *   extensions. Sending `open -g -a <appBundle>` WITHOUT `-n` safely reopens the existing instance in
- *   the background so it creates a window and reloads the Profile + extensions without a duplicate process.
- * - Only pass `-n` on macOS when a dedicated-profile instance of the same `.app` bundle (e.g. Cindy's
- *   external browser) is running while the normal-profile browser is NOT running, so LaunchServices
- *   cannot swallow the launch into the dedicated profile.
- * - Never pass `--start-minimized` on macOS (it is a Windows Chromium flag).
- */
 export async function startUserBrowser(deps: OpenExtensionStoreDeps): Promise<void> {
   let browser: InstalledChromium;
   try { browser = deps.resolveBrowser(); }

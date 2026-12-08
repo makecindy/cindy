@@ -1,0 +1,157 @@
+import '../boot-settings.ts';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { HOST_IPC_ENTRIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { KEY_MEMBER, MINI, MINI_KEY, LOCAL, providerGroupFixture as fixture } from '../test-support/provider-group-fixture.ts';
+import { PROVIDER_GROUP_COMMAND_CHANNEL, PROVIDER_GROUP_COMMAND_IPC, PROVIDER_GROUP_HOST_READ_ACTIONS } from './provider-group.ts';
+
+test('provider-group:command stays out of the production Host registry: 读写须在同一个切换包里一起切换（写入包之后）', () => {
+  assert.equal(findHostIpcEntry(PROVIDER_GROUP_COMMAND_CHANNEL), undefined);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
+  const hostSrc = path.join(import.meta.dirname, '..');
+  const production = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
+      && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts'));
+  const users = production.filter(file => /provider-group(-runtime)?\.(js|ts)['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime/
+    .test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(users, [], 'a production Host module wires the provider-group binding or runtime before the switch package');
+});
+
+test('every Host read action answers during a profile hold and writes nothing', async t => {
+  const f = await fixture(t);
+  const before = f.snapshot();
+  assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object).sort(), ['anthropic', 'work-key']);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-local' }), { groupDeviceId: null, providerId: 'anthropic' });
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-account' }), { groupDeviceId: null, providerId: 'work-key' });
+  for (const sessionId of ['s-moved', 's-review', 's-unbound']) {
+    assert.equal(await f.command({ action: 'session-group', sessionId }), null, sessionId);
+  }
+  assert.equal(await f.command({ action: 'rebalance-suggestion', sessionId: 's-local' }), null);
+  const accounts = await f.command({ action: 'account-list', providerId: 'work-key' }) as { id: string; included: boolean }[];
+  assert.deepEqual(accounts.map(({ id, included }) => [id, included]), [['work-key', true], ['lab-key', true]]);
+  const detail = await f.command({ action: 'account-detail', providerId: 'lab-key' }) as { group?: { providerId: string } };
+  assert.equal(detail.group?.providerId, 'work-key');
+  assert.ok(f.statuses.length === 10 && f.statuses.every(status => status === 200), String(f.statuses));
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
+  assert.equal(before.apiKeyMembers, null);
+});
+
+test('a corrupt group or binding file reads as nothing and stays on disk', async t => {
+  const f = await fixture(t);
+  f.desktopReplace(f.files.groups, '{ not json');
+  f.desktopReplace(f.files.bindings, '[]');
+  f.desktopReplace(f.files.remoteBindings, '{ not json');
+  const before = f.snapshot();
+  assert.deepEqual(await f.command({ action: 'list' }), {});
+  for (const sessionId of ['s-local', 's-remote']) {
+    assert.equal(await f.command({ action: 'session-group', sessionId }), null, sessionId);
+  }
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test('a warmed remote binding file replaced by a temporarily unreadable copy stays on disk and reads back', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  const file = f.files.remoteBindings;
+  const json = fs.readFileSync(file, 'utf8');
+  f.desktopReplace(file, json);
+  const originalRead = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === file) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+    return originalRead(...args);
+  });
+  try {
+    assert.equal(await f.command({ action: 'session-group', sessionId: 's-remote' }), null);
+    assert.equal(fs.existsSync(file), true);
+  } finally {
+    read.mock.restore();
+  }
+  const stat = fs.statSync(file);
+  fs.utimesSync(file, stat.atime, new Date(stat.mtimeMs + 2000));
+  assert.equal(fs.readFileSync(file, 'utf8'), json);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  assert.deepEqual(f.writes, []);
+});
+
+test('groups migrated to the account pool read like on the desktop, before and after the migration', async t => {
+  const f = await fixture(t);
+  f.desktopReplace(f.files.groups, { groups: {
+    anthropic: { members: [LOCAL, MINI], localAccountIds: ['lab-key'] },
+    'work-key': { members: [KEY_MEMBER], localAccountIds: ['lab-key'] },
+  } });
+  const before = await f.command({ action: 'list' }) as Record<string, { localAccountIds?: string[] }>;
+  assert.deepEqual(Object.keys(before).sort(), ['anthropic', 'work-key']);
+  assert.deepEqual(before.anthropic.localAccountIds, ['lab-key']);
+  assert.deepEqual(before['work-key'].localAccountIds, ['lab-key']);
+  f.desktopReplace(f.files.apiKeyMembers, { members: {}, order: {}, migrated: ['anthropic', 'work-key'] });
+  const after = await f.command({ action: 'list' }) as Record<string, { localAccountIds?: string[]; members: { key: string }[] }>;
+  assert.deepEqual(Object.keys(after), ['anthropic']);
+  assert.equal('localAccountIds' in after.anthropic, false);
+  assert.equal('localAccountSettings' in after.anthropic, false);
+  assert.deepEqual(after.anthropic.members.map(member => member.key), ['local', MINI_KEY]);
+  assert.deepEqual(f.writes, []);
+});
+
+test('the next read sees group and binding files the desktop replaced atomically', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object).sort(), ['anthropic', 'work-key']);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'desk', providerId: 'openai' });
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-local' }), { groupDeviceId: null, providerId: 'anthropic' });
+  const remote = fs.statSync(f.files.remoteBindings);
+  f.desktopReplace(f.files.remoteBindings, fs.readFileSync(f.files.remoteBindings, 'utf8').replace('"desk"', '"dusk"'));
+  fs.utimesSync(f.files.remoteBindings, remote.atime, remote.mtime);
+  f.desktopReplace(f.files.groups, { groups: { anthropic: { members: [MINI] } } });
+  f.desktopReplace(f.files.bindings, { sessions: {} });
+  assert.deepEqual(Object.keys(await f.command({ action: 'list' }) as object), ['anthropic']);
+  assert.deepEqual(await f.command({ action: 'session-group', sessionId: 's-remote' }), { groupDeviceId: 'dusk', providerId: 'openai' });
+  assert.equal(await f.command({ action: 'session-group', sessionId: 's-local' }), null);
+  assert.deepEqual(f.writes, []);
+});
+
+test('write and unknown actions are refused: by the hold first, then as unsupported, never written', async t => {
+  const f = await fixture(t);
+  const before = f.snapshot();
+  const refused = [
+    { action: 'put', providerId: 'anthropic', config: { members: [LOCAL] } },
+    { action: 'delete', providerId: 'anthropic' },
+    { action: 'rebalance-decision', sessionId: 's-local', memberKey: MINI_KEY, remember: false },
+    { action: 'rebalance-preference', sessionId: 's-local', enabled: false },
+    { action: 'account-merge', providerId: 'work-key', targetProviderId: 'lab-key' },
+    { action: 'frobnicate', providerId: 'anthropic' },
+    { action: 'LIST' },
+  ];
+  assert.deepEqual([...PROVIDER_GROUP_HOST_READ_ACTIONS].sort(), PROVIDER_GROUP_COMMAND_IPC.readActions!.slice().sort());
+  for (const command of refused) {
+    await assert.rejects(f.command(command), { code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Fixture profile is held' }, command.action);
+  }
+  assert.deepEqual(f.statuses, refused.map(() => 409));
+  assert.deepEqual(f.invokes, [], 'a refused action never reaches another computer');
+  f.release();
+  for (const command of refused) {
+    await assert.rejects(f.command(command), { code: 'UNSUPPORTED_CAPABILITY' }, command.action);
+  }
+  assert.equal(f.listProviderViews.mock.callCount(), 0);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test('get, candidates and remote-view are reads: answered during a hold, nothing written', async t => {
+  const f = await fixture(t);
+  for (const action of ['get', 'candidates', 'remote-view']) assert.ok(PROVIDER_GROUP_COMMAND_IPC.readActions!.includes(action), action);
+  f.hold();
+  const before = f.snapshot();
+  const view = await f.command({ action: 'get', providerId: 'anthropic' }) as { members: { key: string; state: string }[] };
+  assert.deepEqual(view.members.map(({ key, state }) => [key, state]), [['local', 'available'], [MINI_KEY, 'available']]);
+  await assert.rejects(f.command({ action: 'candidates', providerId: 'anthropic' }), { code: 'UNSUPPORTED_CAPABILITY' });
+  f.peers.set('desk', (channel: string, args: unknown[]) => channel === 'provider-group:remote' && (args[0] as { action?: string }).action === 'view'
+    ? { ok: true, result: { providerId: 'openai', config: null, members: [] } } : { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'no' } });
+  assert.deepEqual(await f.command({ action: 'remote-view', deviceId: 'desk', providerId: 'openai' }), { providerId: 'openai', config: null, members: [] });
+  assert.deepEqual(f.statuses, [200, 501, 200]);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.snapshot(), before);
+});

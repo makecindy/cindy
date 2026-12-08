@@ -1,15 +1,8 @@
-// Media IO is a platform port; authorization tests use the real dispatcher and projections.
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async value => value) }));
 vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn() }));
-/**
- * device-link 被控端 dispatch 单测:runInvoke 的双层校验(被控开关 + allowlist)
- * 与 invoke-registry 的 dispatchLocalInvoke。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
-// This dispatch suite runs without an Electron profile. The dedicated GLM
-// dispatch tests supply the per-provider permission and exercise both verdicts.
 vi.mock('../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => false }));
 let remoteControlEnabled = true;
 let revokedControllers: string[] = [];
@@ -23,20 +16,16 @@ vi.mock('electron', () => ({
   app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test' },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
-// Ordinary same-account dispatch has no delegated share lease. Keep the host account
-// boundary isolated; delegated guest admission is exercised in providerShareRuntime.test.ts.
 vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
   delegatedProviderShareGuestAccess: () => null,
   locallyProvenProviderShareDelegation: () => false,
   delegatedProviderShareLeases: () => [], invalidateProviderShareDelegation: vi.fn(),
 }));
-// This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
 vi.mock('../remote-desktop/iceConfig', () => ({
   loadDesktopIceServers: vi.fn(async () => []),
   loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
 }));
-// media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
 const transcribeRemoteVoiceInputMock = vi.hoisted(() => vi.fn());
@@ -45,7 +34,6 @@ const adviseAndRecordVoiceInputDictionaryLearningMock = vi.hoisted(() => vi.fn()
 vi.mock('../voice-input/index.js', () => ({
   adviseAndRecordVoiceInputDictionaryLearning: adviseAndRecordVoiceInputDictionaryLearningMock,
 }));
-// Admission of file blocks only: a test may hold the file peer's answer open; every other test reaches the real one.
 const filePeerOverride = vi.hoisted(() => ({ request: null as null | ((...args: unknown[]) => Promise<unknown>) }));
 vi.mock('../device-link/filePeer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../device-link/filePeer')>();
@@ -83,8 +71,8 @@ beforeEach(() => {
   remoteControlEnabled = true;
   revokedControllers = [];
   registry.reset();
-  dispatchTesting.reset(); // 清订阅 registry / tap / onControllersChanged / activeClient
-  setRemoteWorkingDirGuard(null); // 默认不注入,行为同生产未就绪态(放行)
+  dispatchTesting.reset();
+  setRemoteWorkingDirGuard(null);
   setRemoteReviewInputGuard(null);
   setRemoteSettingsPersist(null);
   fetchLocalMediaToOssMock.mockReset();
@@ -131,7 +119,7 @@ describe('runInvoke 双层校验', () => {
 
   it('已撤销访问权限的控制端 → ACCESS_REVOKED(早于 allowlist 判定)', async () => {
     revokedControllers = ['ctrl'];
-    registry.register('maker:list-active', () => ['s']); // 即便 channel 合法也被挡
+    registry.register('maker:list-active', () => ['s']);
     const r = await runInvoke('ctrl', { channel: 'maker:list-active', args: [] });
     expect(r).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
   });
@@ -506,7 +494,6 @@ describe('dispatchLocalInvoke', () => {
     registry.register('maker:set-model', handler as never);
     const result = await dispatchLocalInvoke('maker:set-model', [2, 3]);
     expect(result).toBe(5);
-    // 合成 event 作为首参
     expect(handler).toHaveBeenCalledWith(expect.anything(), 2, 3);
   });
 
@@ -514,8 +501,6 @@ describe('dispatchLocalInvoke', () => {
     await expect(dispatchLocalInvoke('nope:channel', [])).rejects.toThrowError(/\[NOT_FOUND\]/);
   });
 });
-
-// ─── 被控端控制链路生命周期(M5)──────────────────────────────────────────────
 
 import {
   wireInboundDispatch,
@@ -558,7 +543,6 @@ import { createGroupContinuityExecutor } from '../provider-group/continuityExecu
 import { deviceAccessGeneration, isControllerAccessAllowed, remoteControlAccessGeneration,
   syncRemoteControlAccessGeneration } from '../device-link/remoteControlAccess';
 
-/** 最小 fake client:捕获 onFrame handler,记录出站调用 */
 function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'online') {
   let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
   let status = initialStatus;
@@ -608,8 +592,6 @@ function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'on
 }
 
 describe('被控端控制链路生命周期', () => {
-  // Restart recovery must not turn the provider owner's explicit disconnect into
-  // an automatic reconnect. Exercise the production dropAll entry for each cause.
   it.each(['user', 'toggle-off', 'shutdown'] as const)('passes the teardown intent to the Agent host: %s', reason => {
     const { client } = makeFakeClient();
     const abortAll = vi.fn();
@@ -622,7 +604,6 @@ describe('被控端控制链路生命周期', () => {
 
   beforeEach(() => {
     setControllersChangedListener(null);
-    // 清掉可能残留的 controllers:dropAll 需要 client,改用重置 listener 后逐个 close
   });
 
   it('link-open(开关开)→ 回 link-accept + 记录控制端名 + 激活 broadcast-tap', () => {
@@ -632,8 +613,6 @@ describe('被控端控制链路生命周期', () => {
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
 
-    // #6572: inbound subscription recovery must observe a successfully sent
-    // accept, never merely receipt of an unverified link-open.
     const onAccepted = vi.fn(() => expect(calls.linkAccept).toHaveLength(1));
     setOrdinaryPeerLinkAcceptedListener(onAccepted);
 
@@ -672,7 +651,6 @@ describe('被控端控制链路生命周期', () => {
       });
     };
 
-    // 目录先于 link 到达时先预存名称，之后的控制帧仍以数据库名展示。
     applyDirectoryName('MacBook-Pro-2');
     feed(subFrame('ctrl-a', SUB, ['session:s1'], 'Chriss-MacBook-Pro-2.local'));
     expect(getActiveControllers()).toEqual([
@@ -761,8 +739,6 @@ describe('被控端控制链路生命周期', () => {
     expect(rememberName).not.toHaveBeenCalled();
     expect(forgetName).not.toHaveBeenCalled();
 
-    // 旧协议 presence 只改过当前 metadata，没有写入权威 map；空目录名仍必须
-    // 强制重算回退，不能因 delete(false) 留下旧主机名。
     setControllerDisplayName(deviceId, '');
     expect(getActiveControllers()).toEqual([{ deviceId, name: '12345678' }]);
 
@@ -923,8 +899,6 @@ describe('被控端控制链路生命周期', () => {
     expect(hasBroadcastTapListener()).toBe(false);
   });
 
-  // 2026-11-18 user decision (Dash): 「允许被远程调用」 is the only switch. Every own computer reads the same
-  // marks, and an old connection merged into a pool stays behind it, as in this computer's Settings.
   it('gives every own computer the provider switches as they are, with merged connections behind their pool', async () => {
     const { client, feed } = makeFakeClient();
     wireInboundDispatch(client);
@@ -995,7 +969,6 @@ describe('被控端控制链路生命周期', () => {
       .not.toHaveProperty('logoKind');
   });
 
-  // Unit: host membership must survive the real projection; controllers cannot infer it.
   it.each(['xd', 'cindy'] as const)('preserves the host Cindy AI identity: %s', async (logoKind) => {
     registry.register('maker:provider:list', () => ({ providers: [{ id: 'xd', name: 'Cindy AI', logoKind, routing: {} }] }));
     const result = await runInvoke('ctrl-list-only', { channel: 'maker:provider:list', args: [{ capabilities: ['provider-logo-kinds-v2'] }] });
@@ -1047,8 +1020,6 @@ describe('被控端控制链路生命周期', () => {
     )).toBe(false);
   });
 
-  // 2026-11-17：Agent-Net 会话断了以后，控制端在重开的链路上比对这个标记再决定能不能用原请求号再发（agentNetSessionLinks.ts）。
-  // 普通断开（对方离线）时这里还记得它的请求，标记不变；永久关链、整体清空以后不记得了，标记必须变，否则再发会重复执行。
   it('keeps the invoke memory marker across a disconnect and changes it once the memory is cleared', () => {
     remoteControlEnabled = true;
     const { client, feed } = makeFakeClient();
@@ -1064,7 +1035,6 @@ describe('被控端控制链路生命周期', () => {
     expect(remoteInvokeEpoch('ctrl-epoch')).not.toBe(afterClose);
   });
 
-  // A bounded reply cache may evict the original write during an ordinary network interruption.
   it('responds to a replay after cache eviction without running the accepted write again', async () => {
     remoteControlEnabled = true;
     const handler = vi.fn(() => ({ accepted: true }));
@@ -1227,7 +1197,6 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // presence offline 是弱网瞬断信号，不能把已执行但未发出的结果清掉。
     handleControllerOffline('ctrl-a');
     blocked = false;
     dispatchTesting.flushRemoteInvokeResultOutbox();
@@ -1383,16 +1352,6 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证 per-controller (16) 与 global (64)
-  //   执行队列打满时，加入已有 listing 单飞（maker:get-capabilities / maker:provider:list）的同 src 同参请求
-  //   不再被误拒 BACKPRESSURE，而不同 src、不同 args 或非合并请求仍受配额与跨控制端隔离约束。
-  // - Bug／规则依据：2026-11-30 供应商组多机并发击满 16/64 队列时，dispatch.ts 在 joiningExisting 分支前
-  //   先检查执行上限，导致本不新增执行的合并只读请求被无谓打回 BACKPRESSURE。
-  // - 现有覆盖缺口：此前仅测试未满队时 2 条请求合并与单飞 17 条超限，未覆盖满执行队列下的 joiningExisting。
-  // - 最小失败输入：15 条在途非合并调用 + 1 条 maker:get-capabilities 占满 per-controller 16 槽（或 4 控制端×16 占满全局 64 槽），
-  //   再发 1 条同 src 同参 maker:get-capabilities。
-  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
   it('满执行队列下（per-controller 16 与 global 64），加入已有 listing 单飞不再误拒 BACKPRESSURE 且严格按 src 隔离', async () => {
     remoteControlEnabled = true;
     const activeReleases: Array<() => void> = [];
@@ -1412,8 +1371,6 @@ describe('被控端控制链路生命周期', () => {
     const globalLimit = dispatchTesting.remoteInvokeInFlightLimit;
     const controllersToFill = Math.floor(globalLimit / perCtrl);
 
-    // Fill ctrl-0 with 1 maker:get-capabilities leader + (perCtrl - 1) non-coalescible executions (= perCtrl),
-    // and fill the remaining controllers to hit the exact global execution cap (64).
     feed({
       v: 1, kind: 'invoke', id: 'ctrl0-cap-leader', src: 'ctrl-0',
       payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
@@ -1437,18 +1394,14 @@ describe('被控端控制链路生命周期', () => {
       expect(listActive).toHaveBeenCalledTimes(globalLimit - 1);
     });
 
-    // Both per-controller (16) and global (64) execution queues are now full.
-    // 1) Same src + same args joining the existing flight must succeed without adding a new execution.
     feed({
       v: 1, kind: 'invoke', id: 'ctrl0-cap-join-1', src: 'ctrl-0',
       payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
     });
-    // 2) Same src + DIFFERENT args cannot join existing flight -> still rejected with BACKPRESSURE.
     feed({
       v: 1, kind: 'invoke', id: 'ctrl0-cap-other-arg', src: 'ctrl-0',
       payload: { channel: 'maker:get-capabilities', args: ['codex'] },
     });
-    // 3) DIFFERENT src + same args must NOT share ctrl-0's flight -> rejected by global cap.
     feed({
       v: 1, kind: 'invoke', id: 'ctrl-other-cap', src: 'ctrl-other',
       payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
@@ -1479,14 +1432,6 @@ describe('被控端控制链路生命周期', () => {
     expect(getCaps).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证合并 waiter 仍受 per-controller (16) /
-  //   global (64) 防 DoS 上限约束，且 waiter 不挤占其它控制端的真实执行名额。
-  // - Bug／规则依据：将 joiningExisting 提前到执行队列检查前，必须确保 waiter 不能无限挂载或挤占执行槽位。
-  // - 现有覆盖缺口：此前无跨多 flight 的 per-controller waiter 上限、全局 waiter 上限及 waiter 不阻塞执行槽位测试。
-  // - 最小失败输入：单控制端跨 2 条单飞挂满 16 个 waiter 后第 17 个被拒；多控制端挂满 64 个全局 waiter 后第 65 个被拒，
-  //   同时新控制端发起非合并执行仍正常放行。
-  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
   it('合并 waiter 受 per-controller 与 global 防 DoS 上限约束，且不挤占其它控制端的执行槽位', async () => {
     remoteControlEnabled = true;
     const capReleases: Array<() => void> = [];
@@ -1506,7 +1451,6 @@ describe('被控端控制链路生命周期', () => {
     const globalWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersGlobalLimit;
     const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
 
-    // 1) Per-controller waiter cap across 2 distinct flights on ctrl-0 (10 + 6 = 16 waiters; 17th rejected).
     feed({ v: 1, kind: 'invoke', id: 'c0-cap-leader', src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
     feed({ v: 1, kind: 'invoke', id: 'c0-prov-leader', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
     const firstSplit = 10;
@@ -1522,7 +1466,6 @@ describe('被控端控制链路生命周期', () => {
       expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'c0-prov-w-over', payload: busy });
     });
 
-    // 2) Fill remaining global waiter budget across additional controllers (total 64 waiters), then 65th is rejected.
     const extraControllers = Math.floor(globalWaiterLimit / perCtrlWaiterLimit) - 1;
     for (let c = 1; c <= extraControllers; c += 1) {
       const src = `ctrl-${c}`;
@@ -1541,7 +1484,6 @@ describe('被控端控制链路生命周期', () => {
       expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-over', requestId: 'c-over-w-global', payload: busy });
     });
 
-    // 3) Even with 64 global coalesced waiters active, another controller's real execution is still admitted.
     feed({ v: 1, kind: 'invoke', id: 'c-fresh-exec', src: 'ctrl-fresh', payload: { channel: 'maker:list-active', args: [] } });
     await vi.waitFor(() => {
       expect(calls.invokeResult).toContainEqual({
@@ -1557,7 +1499,6 @@ describe('被控端控制链路生命周期', () => {
         .toBeGreaterThanOrEqual(globalWaiterLimit + 2);
     });
 
-    // 4) Revoking a controller mid-flight blocks result delivery for both leader and coalesced waiter.
     let resolveRevoked!: (value: unknown) => void;
     registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => { resolveRevoked = resolve; })));
     feed({ v: 1, kind: 'invoke', id: 'rev-leader', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
@@ -1571,18 +1512,6 @@ describe('被控端控制链路生命周期', () => {
     expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-rev')).toEqual([]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke -> sendAuthorizedInvokeResultSafe ->
-  //   enqueueRemoteInvokeResult / flushRemoteInvokeResultOutbox，验证控制端在 16 条普通执行与多条合并等待者同时
-  //   完成后遭遇本地发送背压时，所有已准入合并等待者的回包均能保留在独立的 coalesced-waiter outbox 配额内，
-  //   恢复后完整补发，且不会侵占普通执行配额或突破 per-controller / global 等待者回包上限。
-  // - Bug／规则依据：Greptile PR #14213 P1 指出，合并等待者不再占执行槽后，若回包仍与普通执行共用 16/64
-  //   outbox 条数上限，背压期间已完成的合并等待者回包会被丢弃并迫使控制端干等超时。
-  // - 现有覆盖缺口：此前仅测试了交互类请求在 outbox 满后的预留槽位，未覆盖合并等待者在满执行队列 + 发送背压下
-  //   的 outbox 保留、恢复补发与两池互相隔离。
-  // - 最小失败输入：单控制端 1 条 maker:get-capabilities leader + 15 条 maker:list-active 占满 16 执行槽，
-  //   另加 15 条同参合并等待者，在 sendInvokeResult 抛 BACKPRESSURE 时全部完成。
-  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
   it('发送背压期间，已准入的合并等待者回包拥有对称 outbox 槽位，恢复后完整补发且不挤占普通执行配额', async () => {
     remoteControlEnabled = true;
     const activeReleases: Array<() => void> = [];
@@ -1612,7 +1541,6 @@ describe('被控端控制链路生命周期', () => {
     const perFlightWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerFlightLimit;
     const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
 
-    // 1) Fill ctrl-a's 16 execution slots (1 leader + 15 non-coalescible) + 15 coalesced waiters.
     feed({ v: 1, kind: 'invoke', id: 'cap-leader', src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
     for (let i = 1; i < perCtrlExecLimit; i += 1) {
       feed({ v: 1, kind: 'invoke', id: `exec-${i}`, src: 'ctrl-a', payload: { channel: 'maker:list-active', args: [] } });
@@ -1625,7 +1553,6 @@ describe('被控端控制链路生命周期', () => {
       expect(activeReleases).toHaveLength(perCtrlExecLimit - 1);
     });
 
-    // 2) Complete all 16 executions + 15 coalesced waiters while ctrl-a send path is backpressured.
     activeReleases.forEach((release) => release());
     capReleases.forEach((release) => release());
     const expectedQueued = perCtrlExecLimit + perFlightWaiterLimit;
@@ -1634,12 +1561,9 @@ describe('被控端控制链路生命周期', () => {
     });
     expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-a')).toEqual([]);
 
-    // 3) Outbox pools remain strictly bounded and isolated:
-    //    - A 17th normal execution reply for ctrl-a is still rejected.
     expect(dispatchTesting.sendInvokeResultSafe(
       client, 'ctrl-a', 'exec-overflow', { ok: true, result: [] }, 'maker:list-active',
     )).toBe(false);
-    //    - Filling the final (16th) coalesced-waiter outbox slot succeeds, and the 17th is rejected.
     const remainingWaiterSlots = perCtrlWaiterLimit - perFlightWaiterLimit;
     for (let i = 0; i < remainingWaiterSlots; i += 1) {
       expect(dispatchTesting.sendInvokeResultSafe(
@@ -1652,7 +1576,6 @@ describe('被控端控制链路生命周期', () => {
       'maker:get-capabilities', ['claude-code'], undefined, true,
     )).toBe(false);
 
-    // 4) Another controller's normal execution is unaffected while ctrl-a's outbox holds 16 exec + 16 waiters.
     feed({ v: 1, kind: 'invoke', id: 'ctrl-b-exec', src: 'ctrl-b', payload: { channel: 'maker:list-active', args: [] } });
     await vi.waitFor(() => expect(activeReleases).toHaveLength(perCtrlExecLimit));
     activeReleases[perCtrlExecLimit - 1]!();
@@ -1662,7 +1585,6 @@ describe('被控端控制链路生命周期', () => {
       });
     });
 
-    // 5) Lift send backpressure and flush: every admitted execution and coalesced waiter reply is delivered.
     blockedForCtrlA = false;
     dispatchTesting.flushRemoteInvokeResultOutbox();
     expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(0);
@@ -1682,8 +1604,6 @@ describe('被控端控制链路生命周期', () => {
     }
   });
 
-  // 控制端把 16 个名额填满历史 / 列表读取后,用户正在等的发送以前会被 BACKPRESSURE 打回、
-  // 再等 ≥2s 重试;交互类写入另有少量名额,读取仍按原上限拒绝。
   it.each([false, true])('交互类 invoke 在 per-controller 名额用满后仍被执行,读取照旧 BACKPRESSURE (remoteAgent=%s)', async remoteAgent => {
     remoteControlEnabled = true;
     const releaseLists: Array<() => void> = [];
@@ -1725,8 +1645,6 @@ describe('被控端控制链路生命周期', () => {
     if (remoteAgent) setRemoteAgentHandler(null);
   });
 
-  // 2026-11-17 review：经 Agent-Net 会话上传附件时一次在途 3 块、每块 1 MiB（base64 约 1.4 MB），第三块单独就超过每个控制端
-  // 4 MiB 的在途字节，整个上传因 BACKPRESSURE 失败。文件块另有一份字节额度；普通请求的字节上限不变。
   it('会话上的文件块整窗在途时都被执行，不因每个控制端的字节上限被打回', async () => {
     remoteControlEnabled = true;
     const held: Array<() => void> = [];
@@ -1734,7 +1652,7 @@ describe('被控端控制链路生命周期', () => {
     try {
       const { client, calls, feed } = makeFakeClient();
       wireInboundDispatch(client);
-      const body = 'A'.repeat(Math.ceil((1024 * 1024) / 3) * 4); // one 1 MiB block as base64
+      const body = 'A'.repeat(Math.ceil((1024 * 1024) / 3) * 4);
       for (let index = 0; index < 3; index += 1) {
         feed({ v: 1, kind: 'invoke', id: `block-${index}`, src: 'ctrl-a', payload: { channel: 'device-link:file-peer',
           args: [{ action: 'stream-rpc', connection: '00000000-0000-4000-8000-000000000000', payload: `{"offset":${index}}`, body }] } });
@@ -1777,13 +1695,6 @@ describe('被控端控制链路生命周期', () => {
     ]));
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke('local-db:sessions:list')。
-  //   等价默认参数与携带 tagCatalog:1 的请求共享同一次本地 DB 单飞并各自按请求者的 tagCatalog 格式回包，不同 includePinned 保持独立查询。
-  // - Bug／规则依据：64 帧可靠窗口积压事故；engineering-conventions.md §8 客户端读取性能与参数语义隔离。
-  // - 现有覆盖缺口：旧测试仅覆盖完全相同 JSON 参数串的单飞，未覆盖默认参数规范化及 tagCatalog 异构回包。
-  // - 最小失败输入：[null,null,{tagCatalog:1}]、[20,'all',{includePinned:false}] 与 [20,'all',{includePinned:true}] 并发到达。
-  // - tier：unit（内存 fake client，<20ms）。
   it('sessions:list 等价默认参数与 tagCatalog 共享被控端单飞，不同过滤参数保持隔离', async () => {
     remoteControlEnabled = true;
     const resolvers: Array<(value: unknown[]) => void> = [];
@@ -1923,7 +1834,6 @@ describe('被控端控制链路生命周期', () => {
     feed(queuedInvoke);
     await vi.waitFor(() => expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(1));
 
-    // 用不同 requestId 推进 completed cache，确保最早的 original 已被容量淘汰。
     let sent = 0;
     for (const batchSize of [50, 50, 30]) {
       for (let offset = 0; offset < batchSize; offset++) {
@@ -2004,8 +1914,6 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  // 准入给交互类请求多放了名额,它们的回包也得有位置:否则已生效的发送因回包入不了 outbox
-  // 而让控制端超时、用户重试。
   it.each([
     ['maker:input:enqueue', undefined],
     ['maker:remote-agent:v1', [{ op: 'reply', runId: 'run', requestId: 'answer', payload: { json: { type: 'interaction', result: {} } } }]],
@@ -2598,12 +2506,9 @@ describe('被控端控制链路生命周期', () => {
   });
 });
 
-// ─── 订阅 registry + topic-scoped fan-out + set-* 持久化回流(push 驱动重构)──────
-
 const SUB = 'device-link:subscribe';
 const UNSUB = 'device-link:unsubscribe';
 
-/** feed 一个 subscribe/unsubscribe 控制帧(走 invoke 帧承载)。 */
 function subFrame(
   src: string,
   channel: string,
@@ -2656,13 +2561,9 @@ describe('被控端订阅 registry + topic 转发', () => {
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
 
-    // 对端(另一台桌面)作为控制端订阅本机 sessions
     feed(subFrame('ctrl-desktop', SUB, ['sessions'], 'OtherMac'));
     calls.push.length = 0;
 
-    // 对端作为**被控端**对另一条方向的 link 做瞬时重置 → 发来 transport-timeout。
-    // 互控场景下这不得清掉它作为控制端的订阅/记忆路由——否则反向实时推送
-    // 静默断流而对端毫不知情。
     feed({
       v: 1,
       kind: 'link-close',
@@ -2674,7 +2575,6 @@ describe('被控端订阅 registry + topic 转发', () => {
       { dst: 'ctrl-desktop', channel: 'local-db:sessions:created', payload: { sessionId: 's1' } },
     ]);
 
-    // 永久关闭(user)仍完整清理
     calls.push.length = 0;
     feed({ v: 1, kind: 'link-close', src: 'ctrl-desktop', payload: { reason: 'user' } });
     tapWindowBroadcast('local-db:sessions:created', { sessionId: 's2' });
@@ -2712,7 +2612,6 @@ describe('被控端订阅 registry + topic 转发', () => {
       },
     ]);
 
-    // 只订阅了 sessions → maker:event(session:s1)不转发(bandwidth scoping)
     calls.push.length = 0;
     tapWindowBroadcast('maker:event', { sessionId: 's1', event: {} });
     expect(calls.push).toEqual([]);
@@ -2760,7 +2659,6 @@ describe('被控端订阅 registry + topic 转发', () => {
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'step 2' });
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's2', phase: 'running', compactDetail: 'other' });
         expect(calls.push).toEqual([]);
-        // 同一会话只保留最新值 → 暂存里只有 s1 + s2 两个键
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(2);
 
         setReliableSendQueueDepth(0);
@@ -2806,7 +2704,6 @@ describe('被控端订阅 registry + topic 转发', () => {
           },
         ]);
 
-        // 非背压错误(如 PAYLOAD_TOO_LARGE)丢弃该条,后续帧不受影响
         calls.push.length = 0;
         failNextPush(new DeviceLinkError('PAYLOAD_TOO_LARGE', 'too large'));
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's3', phase: 'running', compactDetail: 'x' });
@@ -2824,8 +2721,6 @@ describe('被控端订阅 registry + topic 转发', () => {
       }
     });
 
-    // Unit: an opted-in iPhone receives the whole-host change through the real sessions
-    // delivery queue. Older subscriptions never receive it, and a now-hidden title is removed.
     it('delivers authorized task summaries only to capable subscribers', async () => {
       vi.useFakeTimers();
       remoteControlEnabled = true;
@@ -2870,7 +2765,6 @@ describe('被控端订阅 registry + topic 转发', () => {
         },
       ]);
 
-      // 未订阅 sessions 的控制端:不投递、不暂存
       calls.push.length = 0;
       pushSessionActivityToController('ctrl-unknown', { sessionId: 's1', phase: 'running', compactDetail: 'replay' });
       expect(calls.push).toEqual([]);
@@ -2886,19 +2780,16 @@ describe('被控端订阅 registry + topic 转发', () => {
         feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
         calls.push.length = 0;
 
-        // 背压下暂存 → 随后 relay 离线
         setReliableSendQueueDepth(dispatchTesting.sessionActivityWindowSoftCap);
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false });
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(1);
         setStatus('connecting');
         setReliableSendQueueDepth(0);
 
-        // 离线期间定时器照常触发:不投递、不丢暂存、继续自我调度
         await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs * 3);
         expect(calls.push).toEqual([]);
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(1);
 
-        // 恢复在线:无需新活动事件/重订阅,下一轮重试自动投递
         setStatus('online');
         await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
         expect(calls.push).toEqual([
@@ -2947,10 +2838,10 @@ describe('被控端订阅 registry + topic 转发', () => {
     wireInboundDispatch(client);
 
     feed(subFrame('ctrl-a', SUB, ['sessions']));
-    expect(changes.at(-1)).toEqual([]); // 纯 sessions → 无横幅
+    expect(changes.at(-1)).toEqual([]);
 
     feed(subFrame('ctrl-a', SUB, ['session:s1'], 'MacA'));
-    expect(changes.at(-1)).toEqual([{ deviceId: 'ctrl-a', name: 'MacA' }]); // 横幅亮
+    expect(changes.at(-1)).toEqual([{ deviceId: 'ctrl-a', name: 'MacA' }]);
 
     tapWindowBroadcast('maker:event', { sessionId: 's1', event: { t: 1 } });
     expect(calls.push).toContainEqual({
@@ -3286,10 +3177,6 @@ describe('被控端订阅 registry + topic 转发', () => {
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
   });
 
-  // Basis: Same-account controllers must share one ghost-grant-* ID across request and dismissal; desktop/web receive bounded inline previews while mobile and unclassified controllers omit previewDataUrl thumbnails.
-  // Coverage gap: deviceLinkDispatch tests did not assert preview omission across desktop, web, mobile, and unclassified controllers alongside uniform dismissal IDs.
-  // Minimal failing input: tapWindowBroadcast(INTERACTION_REQUEST, { sessionId: 's1', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,...' }] } }) with desktop, web, mobile, and unknown controllers subscribed.
-  // Tier: unit
   it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
     remoteControlEnabled = true;
     clearControllerPlatforms();
@@ -3325,7 +3212,6 @@ describe('被控端订阅 registry + topic 转发', () => {
     expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
     expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
 
-    // Every same-account controller receives the same live dismissal ID regardless of platform.
     calls.push.length = 0;
     tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
       sessionId: 's1',
@@ -3536,9 +3422,6 @@ describe('远程 set-* 持久化回流', () => {
     expect(persist).not.toHaveBeenCalled();
   });
 
-  // Integration: exercise the real set-model handler's landing result through
-  // the allowed controller dispatch. A missing in-lock mark would write it
-  // through the ordinary Device Link settings fallback after the lock releases.
   it('does not write back a deferred credential route after Device Link dispatch', async () => {
     type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
     const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
@@ -3575,7 +3458,6 @@ describe('远程 set-* 持久化回流', () => {
       persistSessionFields, markRemoteSettingPersistedInsideHandler, log: diagnosticLog,
     } as unknown as SelectionPorts));
     setRemoteSettingsPersist(writeBack);
-    // This is the shared landing mode, after a task pick has already been staged.
     const assertTrustedSender = vi.fn();
     registerSessionSetModelHandler({ handle: registry.register }, {
       isDeviceLinkInvoke, assertTrustedSender,
@@ -3598,8 +3480,6 @@ describe('远程 set-* 持久化回流', () => {
     }
   });
 
-  // #11791 (unit): the existing dispatch cases do not cover a staged Pi pick
-  // whose send-time gate cannot verify either window or the task's usage.
   it('lists all missing Pi window checks and stops the remote send before changing the model', async () => {
     const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
     const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
@@ -3675,10 +3555,6 @@ describe('远程 set-* 持久化回流', () => {
     }
   });
 
-  // 2026-12-03 regression: staging a same-engine local pick while an un-restored
-  // scheduledModelBaseline projects a remote agentDeviceId must emit targetAgentDeviceId=null
-  // so the renderer switches its effective catalog/device back to the task computer.
-  // Production entry: createSelectSameAgentModel. Tier: unit.
   it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
     const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
     const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
@@ -3881,8 +3757,6 @@ describe('remote subscription data reads', () => {
   });
 });
 
-// ─── F2-3: dispatch permission observation must end retained continuity ─────────
-
 type F23Grant = {
   id: string; group: string; controller: string; providerId: string;
   agentKind: 'codex'; model: string; fastPolicyRequired: boolean; remainingMs: number;
@@ -3905,7 +3779,6 @@ function f23ContinuityRequest(
     args: [{ action, id, ownerDeviceId: owner, sessionId }] };
 }
 
-/** Same capture binding as createGroupContinuityRuntime's executor: real helpers, no local map. */
 function f23Executor() {
   return createGroupContinuityExecutor({
     capture: (origin, controller) => {
@@ -3932,8 +3805,6 @@ function f23SetHandler(executor: ReturnType<typeof createGroupContinuityExecutor
   });
 }
 
-// F2-3: real dispatch gate; an observed off/revoke ends continuity, and a later restore must not revive the old grant.
-// Tier: unit; real Main dispatch entry + real executor. Only settings and provider/load I/O are replaced.
 describe('F2-3 dispatch permission observation', () => {
   beforeEach(() => {
     remoteControlEnabled = true;
@@ -3951,11 +3822,11 @@ describe('F2-3 dispatch permission observation', () => {
       await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
         .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
 
-      remoteControlEnabled = false; // external instance write, owner poll has not run
+      remoteControlEnabled = false;
       await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'while-off')))
         .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
 
-      remoteControlEnabled = true; // external restore, still before the owner poll
+      remoteControlEnabled = true;
       const replay = await runInvoke(controller,
         f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore'));
       expect(replay.ok).toBe(false);
@@ -3989,7 +3860,7 @@ describe('F2-3 dispatch permission observation', () => {
         .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
 
       const generationBefore = deviceAccessGeneration(controller);
-      revokedControllers = [controller]; // external write, no poll/sync
+      revokedControllers = [controller];
       const { client, calls, feed } = makeFakeClient();
       wireInboundDispatch(client);
       feed({ v: 1, kind: 'invoke', id: 'f23-revoked-denied-1', src: controller,
@@ -4006,7 +3877,7 @@ describe('F2-3 dispatch permission observation', () => {
         payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }),
       })));
 
-      revokedControllers = []; // external restore, still before the owner poll
+      revokedControllers = [];
       feed({ v: 1, kind: 'invoke', id: 'f23-revoked-replay', src: controller,
         payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore') });
       await vi.waitFor(() => expect(calls.invokeResult.some(row => row.requestId === 'f23-revoked-replay')).toBe(true));

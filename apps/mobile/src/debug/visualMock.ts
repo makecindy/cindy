@@ -1,13 +1,17 @@
 import { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL, type MobileUsageWidgetSnapshotResult } from '@cindy/maker-shared/device-link-contract';
 import {
   visualPickerAccountPool,
+  visualPickerBindRoute,
   visualPickerClaudeUsage,
   visualPickerModelGroups,
   visualPickerPluginEngines,
   visualPickerPluginEngineUsage,
   visualPickerProviders,
+  visualPickerRouteBinding,
   visualPickerRouteResolve,
   visualPickerSessionOverlay,
+  visualPickerSetPendingRouteEffort,
+  visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
@@ -89,6 +93,7 @@ import type {
   RemoteTextFilePreviewResult,
 } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { pluginVisualFixture } from '@/debug/pluginVisualFixture';
 import { PLUGIN_MARKET_VISUAL_SECOND_DEVICE_ID, pluginMarketVisualDeviceScenario, withPluginManagementManifest } from '@/debug/pluginMarketVisualFixture';
@@ -126,8 +131,6 @@ interface VisualRealDataSnapshot {
   projectionsBySession?: Record<string, InputProjection>;
 }
 
-// Explicit DEV mock replay: empty history first, then a delayed first row.
-// Changing the suffix varies delivery around the native transition/reveal window.
 const entryReplayCounts = new Map<string, number>();
 function entryReplayMessages(sessionId: string): RemoteMessage[] {
   if (!entryReplayCounts.has(sessionId)) {
@@ -141,9 +144,8 @@ function entryReplayMessages(sessionId: string): RemoteMessage[] {
       }, at);
     }
     if (index >= 20) setTimeout(() => {
-      // Explicit test-only CPU stall overlaps initial reveal. Never runs for regular mock tasks.
       const until = performance.now() + 900;
-      while (performance.now() < until) { /* simulate a busy JS thread */ }
+      while (performance.now() < until) { }
     }, delay + 550);
     return [];
   }
@@ -153,8 +155,6 @@ function entryReplayMessages(sessionId: string): RemoteMessage[] {
     message(sessionId, 'replay-result', 'assistant', `Completed replay ${sessionId.split('-').at(-1)}. This result must be visible.`, -1000),
   ].slice(0, entryReplayCounts.get(sessionId));
 }
-// Synthetic Codex interaction replay for the native mobile acceptance loop.
-// Uses real cards/stores; only the remote host receipt is supplied by this fixture.
 const codexQuestionSession = 'visual-codex-questions';
 const codexUrlSession = 'visual-codex-url';
 const codexFormSession = 'visual-codex-form';
@@ -167,17 +167,11 @@ const codexFormQuestions = () => [
 const codexQuestionIds = [0, 1].map((i) => JSON.stringify(['request_user_input_async', 'visual-codex', i]));
 let codexQuestionAnswers: Record<string, string> | null = null;
 let codexUrlCompleted = false;
-// Agent-initiated plugin install from a custom market (Host-owned confirmation task card, cindy.plugin.install).
 const pluginInstallCardSession = 'visual-plugin-install-card';
-// The same card from a custom market without a source (older Host, or a Git market not refreshed since the Host was
-// updated): only Reject is offered, with the line that says how to continue on the computer.
 const pluginInstallCardUnverifiedSession = 'visual-plugin-install-card-unverified';
 const pluginInstallCardSessions = [pluginInstallCardSession, pluginInstallCardUnverifiedSession];
 const pluginInstallCardsAnswered = new Set<string>();
 const codexQuestions = () => codexQuestionIds.map((id) => ({ id, question: '验收结果？', options: [{ label: 'A' }, { label: 'B' }] }));
-// Explicit mock task: the old peer accepts an input, but only the second
-// confirmation page contains its saved row. The normal task screen and outbox
-// own the transition, queue and retry button.
 const outboxConfirmationSession = 'visual-outbox-confirmation';
 const outboxFailureSession = 'visual-outbox-failure';
 const outboxRetrySession = 'visual-outbox-retry';
@@ -189,7 +183,6 @@ let missedOutboxClientId: string | undefined;
 let outboxRetryHostUpgraded = false;
 const NOW = Date.parse('2026-07-18T08:00:00.000Z');
 const ISO_NOW = new Date(NOW).toISOString();
-// Built on first use: this module is imported by production code, and only the dev mock reads it.
 let uiMockRows: ReturnType<typeof buildUiMockRows> | null = null;
 const getUiMockRows = () =>
   (uiMockRows ??= buildUiMockRows({ now: NOW, projectRoot: '/Users/demo/Projects' }));
@@ -214,14 +207,11 @@ let realDataLoadPromise: Promise<VisualRealDataSnapshot | null> | null = null;
 let preparedContextPromise: Promise<DeviceLinkContextValue> | null = null;
 let didWarnRealDataLoad = false;
 const deletedDeviceIds = new Set<string>();
-// Synthetic task edits last only for this mock process; never touch real-data snapshots.
 const taskMetaOverrides = new Map<string, Partial<RemoteSession>>();
 const renamedDevices = new Map<string, string>();
-// 模拟电脑上的协同角色清单：最近使用在前，增删只在本次进程内生效。
 let workerRoles: Array<{ role: string; [key: string]: unknown }> = [
   { role: 'reviewer' }, { role: 'developer' }, { role: 'tester' },
 ];
-// 模拟电脑上的 Worktree / 分支同步 / Checkout / 最近目录状态，用于 --mock 验收。
 let mockCurrentBranch = 'main';
 let mockBranchBehind = 2;
 let mockCheckoutDirtyFiles = [
@@ -238,7 +228,6 @@ let mockRecentWorkdirs: Array<{ path: string; lastUsedAt: string; exists: boolea
   { path: '/Users/demo/Projects/archived-prototype', lastUsedAt: ISO_NOW, exists: false },
 ];
 
-// Extra computers belong to the management screen and its detail route only.
 const managementSamples = [
   { deviceId: 'visual-manage-linux', name: 'Build Station', platform: 'linux', route: { path: 'relay', transport: 'udp', rttMs: 72 } },
   { deviceId: 'visual-manage-windows', name: 'Windows Studio', platform: 'win32', route: { path: 'direct', transport: 'webrtc', rttMs: 156 } },
@@ -485,7 +474,6 @@ export function visualMockDevices(includeManagementSamples = false): DeviceView[
       deviceId, name, platform, appVersion: '0.0.0-visual-mock', lastSeenAt: ISO_NOW,
       online: true, busy: false, remoteControlEnabled: true, isSelf: false,
     })) : []),
-    // Opt-in six-computer glance scene; regular mocks and imported data stay unchanged.
     ...(!realData && !awaitingRealData && process.env.EXPO_PUBLIC_CINDY_GLANCE_MULTI_DEVICE_DEMO === '1'
       ? ['Studio', 'MacBook Pro', 'Windows PC', 'Mac mini', 'Linux Desktop'].map((name, index) => ({
         deviceId: `visual-glance-computer-${index}`, name: `Demo ${name}`,
@@ -500,11 +488,9 @@ export function visualMockDevices(includeManagementSamples = false): DeviceView[
       lastSeenAt: ISO_NOW,
       online: false,
       busy: false,
-      // cindy://plugins?market=offline makes this computer selectable so its offline market state shows.
       remoteControlEnabled: !realData && pluginMarketVisualDeviceScenario() === 'offline',
       isSelf: false,
     },
-    // cindy://plugins?market=twoComputers adds a second online computer for the market's computer picker.
     ...(!realData && pluginMarketVisualDeviceScenario() === 'twoComputers' ? [{
       deviceId: PLUGIN_MARKET_VISUAL_SECOND_DEVICE_ID, name: 'CINDY Second Mock Mac', platform: 'darwin',
       appVersion: '0.0.0-visual-mock', lastSeenAt: ISO_NOW, online: true, busy: false, remoteControlEnabled: true, isSelf: false,
@@ -635,15 +621,12 @@ function visualProjectInfo() {
 }
 
 export function seedVisualMockStore(): void {
-  // The startup/home-entry gate needs the same owner as the mock AuthProvider.
   setMobileAuthOwner(visualMockUser.id);
   const seededRealData = seedRealDataStore(realDataSnapshot);
   if (seededRealData) return;
   setRemoteProjectAliasesAccount(visualMockUser.id, getMobileAuthOwner().generation);
   void refreshRemoteProjectAliases(VISUAL_MOCK_DEVICE_ID, async () => visualProjectInfo());
 
-  // The mock auth owner is generation zero. Establish its empty in-memory roster cache
-  // before the six-host scene's ordinary roster replies populate it.
   if (process.env.EXPO_PUBLIC_CINDY_GLANCE_MULTI_DEVICE_DEMO === '1')
     readRemoteCollectionCache(`${visualMockUser.id}:0`, 'teammates');
   const sessions = visualMockSessions();
@@ -652,6 +635,7 @@ export function seedVisualMockStore(): void {
     name: device.name,
   })));
   remoteSessionStore.setDeviceSessions(VISUAL_MOCK_DEVICE_ID, VISUAL_MOCK_DEVICE_NAME, sessions);
+  remoteSessionStore.setOrcaWorkerActivityHost(VISUAL_MOCK_DEVICE_ID, true);
   for (const session of sessions) {
     remoteSessionStore.setMessages(session.id, visualMockMessages(session.id));
     remoteSessionStore.setInputProjection(session.id, visualMockProjection(session.id));
@@ -667,9 +651,6 @@ export function seedVisualMockStore(): void {
   });
 }
 
-/** Import before mounting Home: otherwise its cached list races the default
- * eight demo tasks and a presence snapshot with the placeholder device name.
- * Sharing the preparation also avoids double seeding under StrictMode. */
 export function prepareVisualMockDeviceLinkContext(): Promise<DeviceLinkContextValue> {
   preparedContextPromise ??= loadVisualRealDataSnapshot().then(() => {
     seedVisualMockStore();
@@ -734,20 +715,33 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   };
 }
 
+const visualAgentSwitchIntents = new Map<string, Record<string, unknown>>();
+
+function setVisualAgentSwitchIntent(sessionId: string, intent: Record<string, unknown> | null): void {
+  if (!sessionId) return;
+  if (intent) visualAgentSwitchIntents.set(sessionId, intent);
+  else visualAgentSwitchIntents.delete(sessionId);
+  taskMetaOverrides.set(sessionId, { ...taskMetaOverrides.get(sessionId), ...sessionAgentSwitchIntentPatch(intent) });
+}
+
+function pushVisualModelChoice(deviceId: string, sessionId: string): void {
+  if (!sessionId) return;
+  remoteSessionStore.applySessionPatch(deviceId, sessionId, {
+    modelGroupBinding: visualPickerRouteBinding(sessionId),
+    ...sessionAgentSwitchIntentPatch(visualAgentSwitchIntents.get(sessionId) ?? null),
+  } as Partial<RemoteSession>);
+}
+
 async function visualMockInvoke<T = unknown>(
   _deviceId: string,
   channel: string,
   args: unknown[] = [],
   opts?: DeviceLinkInvokeOptions,
 ): Promise<T> {
-  // The offline mock computer never answers, including in the market's offline scenario: refused before sending, as
-  // DeviceLinkContext.invoke refuses an unavailable computer.
   if (_deviceId === VISUAL_MOCK_OFFLINE_DEVICE_ID && pluginMarketVisualDeviceScenario() === 'offline') {
     opts?.onNotSent?.();
     throw Object.assign(new Error('DEVICE_OFFLINE'), { code: 'DEVICE_OFFLINE' });
   }
-  // Same order as DeviceLinkContext.invoke: the caller's last check, then the request is written (its write receipt),
-  // then the mock computer answers (dispatcher N-1: without the receipt a lost reply looked like a refused request).
   try { opts?.preSend?.(); } catch (error) { opts?.onNotSent?.(); throw error; }
   opts?.onRequestWritten?.();
   if (channel === MACHINE_STATUS_CHANNEL) {
@@ -767,7 +761,6 @@ async function visualMockInvoke<T = unknown>(
     }
     return visualMockPeerUpdateStatus(_deviceId) as T;
   }
-  // 「我分享的供应商」演示(另加开关才启用)：只接分享管理与组视图，其余 provider-group 请求照旧。
   if (channel === 'provider-group:remote') {
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
@@ -808,7 +801,6 @@ async function visualMockInvoke<T = unknown>(
         updatedHours: '{{n}} 小时前更新', updatedDays: '{{n}} 天前更新' },
     } } satisfies MobileUsageWidgetSnapshotResult as T;
   }
-  // The extra computers have no recent work; sample tasks belong to their original host.
   if (_deviceId.startsWith('visual-glance-computer-')) {
     if (channel === 'local-db:sessions:list') return [] as T;
     if (channel === 'local-db:history:query') return { ok: true, sessions: [], hasMore: false } as T;
@@ -826,8 +818,6 @@ async function visualMockInvoke<T = unknown>(
       { clientId: 'qa-final', role: 'assistant', content: 'Final answer', agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },
     ] as T;
   }
-  // Keep the real remote viewer in its initial waiting state for UI screenshots.
-  // Only the __DEV__ mock provider reaches this; no computer is contacted.
   if (channel === 'device-link:remote-desktop:v1') return new Promise<T>(() => {});
   const execution = groupExecutionVisualFixture(channel, args);
   if (execution !== undefined) return execution as T;
@@ -854,8 +844,6 @@ async function visualMockInvoke<T = unknown>(
       } satisfies RemoteResource as T;
     }
   }
-  // #6713 native regression: open /companions/groups/table-qa?deviceId=cindy-visual-mock-mac.
-  // Only reachable through the existing __DEV__ visual-mock provider; no real account or server.
   if (process.env.EXPO_PUBLIC_CINDY_GROUP_TABLE_DEMO === '1'
     && channel === 'maker:remote-resources:get'
     && (args[0] as { ref?: { collectionId?: string; id?: string } })?.ref?.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID
@@ -968,7 +956,6 @@ async function visualMockInvoke<T = unknown>(
       switch (channel) {
         case 'maker:input:enqueue': {
           const input = args[1] as QueuedRemoteMessage;
-          // Lose the first input, then require the original ID at the retry.
           if (!missedOutboxClientId) {
             missedOutboxClientId = input.clientId;
             throw new DeviceLinkError('INVOKE_TIMEOUT', 'Visual fixture: first reply lost');
@@ -1070,7 +1057,6 @@ async function visualMockInvoke<T = unknown>(
       if ('icon' in changes) {
         if (isProjectImageDraft(changes.icon)) {
           visualProjectImages.set(projectKey, changes.icon);
-          // Valid content address; bytes live only in this mock instance.
           visualProjectIcons.set(projectKey, `cindy-media://blobs/${(++visualProjectImageRevision).toString(16).padStart(64, '0')}.png`);
         } else if (changes.icon === null || validProjectIcon(changes.icon)) {
           if (changes.icon) visualProjectIcons.set(projectKey, changes.icon); else visualProjectIcons.delete(projectKey);
@@ -1232,7 +1218,15 @@ async function visualMockInvoke<T = unknown>(
       return visualMockMessages(String(args[0] ?? VISUAL_MOCK_SESSION_ID)) as T;
     case 'local-db:messages:view': {
       const sessionId = String(args[0] ?? VISUAL_MOCK_SESSION_ID);
-      return { version: 1, items: projectHistoryView(visualMockMessages(sessionId),
+      const rows = visualMockMessages(sessionId);
+      if (sessionId === 'ui-mock-my-questions') {
+        const before = (args[1] as { before?: string } | undefined)?.before;
+        const end = before ? rows.findIndex(row => row.id === before) : rows.length;
+        const start = Math.max(0, end - 34);
+        return { version: 1, items: projectHistoryView(rows.slice(start, end), false),
+          hasMore: start > 0, nextCursor: start > 0 ? rows[start].id : null } as T;
+      }
+      return { version: 1, items: projectHistoryView(rows,
         sessionId.includes('running')), hasMore: false, nextCursor: null } as T;
     }
     case 'maker:get-pending-interactions':
@@ -1246,13 +1240,10 @@ async function visualMockInvoke<T = unknown>(
       ] as T;
     case 'maker:get-capabilities':
       return visualMockCapabilities() as T;
-    // 示例电脑上三种引擎都装着：选择器里列出各家供应商的模型(否则只看得到 Claude Code 那几家)。
     case 'maker:list-available-agents':
       return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
       {
-        // 「我分享的供应商」演示(另加开关才启用)：用它建了组、允许被远程调用的 Anthropic 顶替示例里的同名供应商；
-        // 不开演示时与原来相同(真实数据快照下不放示例供应商)。
         const listed = realDataSnapshot ? [] : visualPickerProviders();
         const shared = providerShareVisualProviders() as Array<{ id: string }>;
         return { providers: [
@@ -1264,6 +1255,64 @@ async function visualMockInvoke<T = unknown>(
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
       return visualPickerRouteResolve(args[0]) as T;
+    case 'model-groups:bind-session': {
+      const sessionId = String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '');
+      const bound = visualPickerBindRoute(args[0]);
+      if (bound.changed) {
+        setVisualAgentSwitchIntent(sessionId, null);
+        pushVisualModelChoice(_deviceId, sessionId);
+      }
+      return bound.response as T;
+    }
+    case 'model-groups:get-session-binding':
+      return visualPickerRouteBinding(String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '')) as T;
+    case 'model-groups:unbind-session': {
+      const sessionId = String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '');
+      const unbound = visualPickerUnbindRoute(sessionId);
+      if (unbound) pushVisualModelChoice(_deviceId, sessionId);
+      return { ok: true, unbound } as T;
+    }
+    case 'maker:set-model': {
+      const sessionId = String(args[0] ?? '');
+      visualPickerUnbindRoute(sessionId);
+      setVisualAgentSwitchIntent(sessionId, null);
+      pushVisualModelChoice(_deviceId, sessionId);
+      return {} as T;
+    }
+    case 'maker:switch-session-agent': {
+      const sessionId = String(args[0] ?? '');
+      const [, targetAgentKind, model, providerId, effort, fastMode, options] = args as [
+        unknown, string, string, string | null | undefined, string | null | undefined,
+        boolean | 'ultrafast' | null | undefined, { agentDeviceId?: string | null } | undefined,
+      ];
+      const current = visualMockSessions('all').find((session) => session.id === sessionId);
+      const sameAsRunning = !!current
+        && (current.agentKind === 'cc' ? 'claude-code' : current.agentKind) === targetAgentKind
+        && current.model === model
+        && (current.providerId ?? null) === (providerId ?? null)
+        && (options?.agentDeviceId === undefined || (current.agentDeviceId ?? null) === options.agentDeviceId);
+      visualPickerUnbindRoute(sessionId);
+      setVisualAgentSwitchIntent(sessionId, sameAsRunning ? null : {
+        targetAgentKind,
+        model,
+        providerId: providerId ?? null,
+        ...(typeof effort === 'string' && effort ? { effort } : {}),
+        ...(fastMode === true || fastMode === 'ultrafast' ? { fastMode } : {}),
+        ...(options?.agentDeviceId !== undefined ? { agentDeviceId: options.agentDeviceId } : {}),
+      });
+      pushVisualModelChoice(_deviceId, sessionId);
+      return (sameAsRunning ? {} : { deferred: true }) as T;
+    }
+    case 'maker:get-session-agent-switch-intent':
+      return (visualAgentSwitchIntents.get(String(args[0] ?? '')) ?? null) as T;
+    case 'maker:set-effort': {
+      const sessionId = String(args[0] ?? '');
+      if ((args[2] as { taskChoice?: unknown } | undefined)?.taskChoice === true
+        && visualPickerSetPendingRouteEffort(sessionId, String(args[1] ?? ''))) {
+        pushVisualModelChoice(_deviceId, sessionId);
+      }
+      return {} as T;
+    }
     case 'maker:set-plan-mode': {
       const id = String(args[0] ?? '');
       const enabled = args[1] === true;
@@ -1556,7 +1605,6 @@ async function visualMockInvoke<T = unknown>(
     case 'maker:goal:get-status':
       return null as T;
     case 'maker:plugins:get-state':
-      // 协同插件在模拟电脑上是开着的(项目与对话任务都可用)。
       return (args[0] === 'collab' ? { effectiveEnabled: true, collabWorkspaceKind: args[2] } : {}) as T;
     case ORCA_WORKER_PERMISSION_PREFERENCE:
       if (args.length > 0) throw new Error(`[PRECONDITION_FAILED] ${ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE}`);
@@ -1862,8 +1910,6 @@ async function loadVisualRealDataSnapshot(): Promise<VisualRealDataSnapshot | nu
         controller.abort();
       }, VISUAL_REALDATA_TIMEOUT_MS);
     });
-    // Bound both fetch and body reading, even if the transport ignores abort.
-    // Publish only the race winner so late responses cannot replace the fallback.
     const request = (async () => {
       const response = await fetch(MOBILE_VISUAL_MOCK_REALDATA_URL, {
         cache: 'no-store', signal: controller.signal,
@@ -1983,7 +2029,6 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
   return allSessions.filter((session) => session.status === 'active');
 }
 
-/** Shared UI mock catalog (`@cindy/maker-shared/ui-mock`), shown as tasks on the mock Mac. */
 function catalogSession(row: UiMockSessionRow): RemoteSession {
   const iso = (ms: number) => new Date(ms).toISOString();
   return {
@@ -1999,8 +2044,6 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
     status: row.status,
     agentKind: row.agentKind,
     source: row.source,
-    // Overlay existing catalog tasks with exact ownership, just as the mock host's
-    // runtime overlays running/queued state. No extra task titles or private data.
     ...(row.id === 'visual-automation-running' ? { source: 'bot', companion: { id: 'cindy-default', role: 'routine' } } : {}),
     ...(row.id === 'ui-mock-long-title' ? { source: 'bot', companion: { id: 'visual-bot-lizi', role: 'channel', channel: 'telegram' } } : {}),
     ...(row.id === 'ui-mock-showcase-review-zh' ? { worktreePath: '/Users/demo/Projects/orbit-garden-zh/.cindy-worktrees/review-branch' } : {}),
@@ -2282,7 +2325,6 @@ function message(
 }
 
 function visualMockPendingInteractions(sessionId: string): PendingInteraction[] {
-  // 代输入 in English: a Mac app asks for an account; long purpose and note exercise wrapping.
   if (sessionId === 'visual-input-handoff') return [{ request: {
     kind: 'input_handoff', requestId: 'visual-input-handoff-request', revision: 1, phase: 'ready',
     purpose: 'Sign in to your mail account so the app can finish syncing your inbox',
@@ -2309,7 +2351,6 @@ function visualMockPendingInteractions(sessionId: string): PendingInteraction[] 
   if (sessionId === codexQuestionSession) return codexQuestionAnswers === null ? [{ persistId: 'codex-ask', request: {
     kind: 'ask_user_question', requestId: 'visual-codex-question-request', delivery: 'async', questions: codexQuestions(),
   } }] : [];
-  // Same input shape as the Host's buildGhostInstallConsentInteraction (origin and the Host-generated source).
   if (sessionId === pluginInstallCardUnverifiedSession) return pluginInstallCardsAnswered.has(sessionId) ? [] : [{ request: {
     kind: 'permission', requestId: `${pluginInstallCardUnverifiedSession}-request`, toolName: 'cindy.plugin.install',
     metadata: { hostOwnedConfirmation: 'plugin_install' },
@@ -2435,8 +2476,6 @@ function visualMockCapabilities(): unknown {
       { id: 'auto', displayName: 'Auto Approval' },
       { id: 'bypassPermissions', displayName: 'Full Access' },
     ],
-    // 对齐 apps/desktop/src/main/maker-ipc/register.ts (maker:get-capabilities) 当前桌面端能力位，
-    // 避免 --mock 模拟器落入旧桌面降级路径。
     supportsSessionAgentSwitch: true,
     supportsModelWindowSwitchGuard: true,
     supportsSessionAgentSwitchCas: true,
@@ -2655,7 +2694,6 @@ function handleVisualMockFileBrowser(input: unknown): unknown {
   const shared = sharedUiMockFiles(input);
   if (shared !== undefined) return shared;
   if (op === 'caps') return { ...VISUAL_MOCK_FILE_BROWSER_CAPS };
-  // Reuse the synthetic PDF bytes so the multi-file browser can exercise the real reader.
   if (op === 'fileUrl' && (input as { relPath?: string }).relPath === 'quarterly-report.pdf')
     return { ok: true, url: 'xdt-file://open?path=%2Fattachment-preview%2Fsample.pdf' };
   if (op === 'listDir') return visualMockFileBrowserEntries();
@@ -2692,14 +2730,13 @@ function handleVisualMockFileBrowser(input: unknown): unknown {
   return visualMockFileBrowserEntries();
 }
 
-/** Serve only the showcase project files Desktop seeds, without touching a real filesystem. */
 function sharedUiMockFiles(input: unknown): unknown {
   if (!input || typeof input !== 'object') return undefined;
   const request = input as Record<string, unknown>;
   const workdir = String(request.workdir ?? '').replace(/\\/g, '/').replace(/\/$/, '');
   const project = UI_MOCK_SHOWCASE_PROJECTS.find(
     (item) => workdir === `/Users/demo/Projects/${item.name}`);
-  if (!project) return undefined; // Keep the existing media/Markdown regression fixtures.
+  if (!project) return undefined;
   const relPath = String(request.relPath ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
   const paths = Object.keys(project.files).sort();
   if (request.op === 'caps') return { ...VISUAL_MOCK_FILE_BROWSER_CAPS };

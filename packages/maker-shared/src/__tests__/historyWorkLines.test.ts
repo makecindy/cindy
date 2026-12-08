@@ -26,8 +26,6 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
-  // #15870 review: kind can arrive without any structured target. A readable
-  // title is display text only; no edit artifact or command can be inferred from it.
   it('keeps opaque ACP titles and beat levels without inventing file paths or command input', () => {
     const title = 'File ../../fixtures/example.js';
     const kinds = ['read', 'edit', 'search', 'execute'];
@@ -40,8 +38,6 @@ describe('projectHistoryWorkLines', () => {
     expect(lines[3]).toMatchObject({ descriptor: { kind: 'command', command: '' } });
   });
 
-  // #15870: opaque ACP titles used to turn every step into a command and a read
-  // containing a nonzero exit code into a failure. Compare live rows with stored history.
   it('classifies ACP steps and outcomes consistently while running and after reopening', () => {
     const title = 'File ../../fixtures/example.js';
     const uses = [
@@ -117,7 +113,6 @@ describe('projectHistoryWorkLines', () => {
     const readA = tool('Read', { file_path: '/repo/a.ts' });
     const readAAgain = tool('Read', { file_path: '/repo/a.ts' });
     const lines = projectHistoryWorkLines([codex, result(codex, 'ok'), readA, result(readA, 'x'), readAAgain], true);
-    // `cat a.ts` in /repo and both later reads open the same file: only the newest read stays.
     expect(lines.map((line) => line.key)).toEqual([
       `${codex.clientId}:action:1`, `${codex.clientId}:action:2`, readAAgain.clientId,
     ]);
@@ -128,10 +123,6 @@ describe('projectHistoryWorkLines', () => {
     expect(summarizeWorkPhase(failed).firstFailure?.stepId).toBe(codex.clientId);
   });
 
-  // Basis: both renderers use the same nodes for full tool rows and compact Host lines, and the
-  // same slow-call rule (P4-1, xdanger/cindy#118): an older call still running keeps the first row.
-  // Gap: a settled tail used to lose all activity feedback, or push the slower tool out.
-  // Minimum: one executing tool followed by three settled results. Tier: unit.
   it('keeps outcome and current position consistent across Host previews and expanded activities', () => {
     const slow = tool('Bash', {}), read = tool('Read', { file_path: '/README.md' }), empty = tool('Bash', {}), failed = tool('Bash', {});
     const uses = [slow, read, empty, failed];
@@ -151,7 +142,6 @@ describe('projectHistoryWorkLines', () => {
       return [...nodes.values()].map(node => [node.state, node.live, node.last]);
     };
 
-    // The slow call takes the oldest of the three rows; the newest settled ones follow it.
     expect(remote().map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
     expect(timeline()).toEqual([
       ['running', true, false], ['empty', false, false], ['error', false, true],
@@ -161,13 +151,11 @@ describe('projectHistoryWorkLines', () => {
     expect(timeline()).toEqual([
       ['completed', false, false], ['empty', false, false], ['error', true, true],
     ]);
-    // A controller applies the same rule to the five lines an older Host sends.
     const legacyWindow = [slow, read, empty, failed].map(use => ({ kind: 'tool' as const, key: use.clientId,
       status: use === slow ? 'running' as const : 'done' as const }));
     expect(pickLiveWorkPreview(legacyWindow).map(line => line.key)).toEqual([slow.clientId, empty.clientId, failed.clientId]);
     const settled = remote();
     expect([...projectWorkTimeline(settled, false).values()].some(node => node.live)).toBe(false);
-    // An older Host has no emptyResult fact; missing bytes do not imply an empty result.
     const legacy = settled.map(line => line.kind === 'tool' ? { ...line, emptyResult: undefined } : line);
     expect(projectWorkTimeline(legacy, true).get(empty.clientId)?.state).toBe('completed');
   });
@@ -212,22 +200,16 @@ describe('projectHistoryWorkLines', () => {
     for (const line of lines) expect(Buffer.byteLength(JSON.stringify(line), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINE_MAX_BYTES);
     const newest = lines.at(-1)!;
     if (newest.kind !== 'tool') throw new Error('expected a tool line');
-    // The count a multi-file row shows survives the reduction.
     expect(newest.descriptor.kind === 'fileChange' ? newest.descriptor.changes.length : newest.descriptor.kind).toBe(15);
   });
 
   it('lets a line spend its whole byte share without dropping the oldest of a full window', () => {
-    // The id length is the 1-byte knob: a path character costs 4 bytes, so sweeping only
-    // the path cannot land on the budget and the fixture would miss the failing byte.
     const id = (length: number) => `cw${'0'.repeat(length)}`;
-    // Two renamed files: one path no longer fills the wider three-line share once cut.
     const wideRow = (pathLength: number, idLength: number, index = 1) => tool('file_change', {
       changes: ['a', 'c'].map((letter) => ({ path: letter.repeat(pathLength), kind: { type: 'update', move_path: 'b'.repeat(pathLength) }, diff: '+x\n'.repeat(400) })),
     }, { clientId: id(idLength) + String(index) });
     const lineBytes = (pathLength: number, idLength: number) =>
       Buffer.byteLength(JSON.stringify(projectHistoryWorkLines([wideRow(pathLength, idLength)], true)[0]), 'utf8');
-    // Sweep for a line that spends its whole share: only the cut form of a long path fills
-    // it, so a shorter input cannot stand in for a maximal line.
     let widest = { pathLength: 1, idLength: 1, bytes: 0 };
     for (let pathLength = 1; pathLength <= 400; pathLength += 1) {
       for (let idLength = 1; idLength <= 8; idLength += 1) {
@@ -235,12 +217,9 @@ describe('projectHistoryWorkLines', () => {
         if (bytes <= HISTORY_WORK_LINE_MAX_BYTES && bytes > widest.bytes) widest = { pathLength, idLength, bytes };
       }
     }
-    // The fixture spends the share exactly, so the old share (one byte more) overflows the
-    // window and the guard drops the oldest line.
     expect(widest.bytes).toBe(HISTORY_WORK_LINE_MAX_BYTES);
     const rows = Array.from({ length: HISTORY_WORK_LINE_LIMIT }, (_entry, index) => wideRow(widest.pathLength, widest.idLength, index + 1));
     const lines = projectHistoryWorkLines(rows, true);
-    // A full window of lines that each spend the whole share still fits, so none is dropped.
     expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     expect(lines.at(-1)?.key).toBe(rows.at(-1)?.clientId);
@@ -264,7 +243,6 @@ describe('projectHistoryWorkLines', () => {
       repeatCount: 3,
     });
 
-    // A failed wait breaks collapsing so failures stay visible.
     const failedWait = tool('collab:wait', { targets: ['scout'], targetCount: 1 });
     const afterFailure = tool('collab:wait', { targets: ['scout'], targetCount: 1 });
     const withFailure = projectHistoryWorkLines(
@@ -278,7 +256,6 @@ describe('projectHistoryWorkLines', () => {
     ]);
     expect(withFailure[1]).toMatchObject({ kind: 'tool', hasError: true });
 
-    // Consecutive waits targeting different subagents (named or legacy raw thread IDs) never merge.
     const waitReviewer = tool('collab:wait', { targets: ['reviewer'], targetCount: 1 });
     const distinctTargets = projectHistoryWorkLines(
       [wait1, result(wait1, 'scout: completed'), waitReviewer, result(waitReviewer, 'reviewer: completed')],
@@ -298,8 +275,6 @@ describe('projectHistoryWorkLines', () => {
   });
 });
 
-// P4-2 rhythm bar: the tick heights and error marks a fold header draws for its steps. The same
-// classification serves expanded projections and Host-projected running lines.
 describe('work rhythm bar', () => {
   it('grades thinking, looking, acting and editing, and marks failed Host steps', () => {
     const thought = row('thinking', 'plan the change');
@@ -323,15 +298,10 @@ describe('work rhythm bar', () => {
     expect(rhythm.flat()).toHaveLength(WORK_RHYTHM_MAX_BEATS);
     expect(rhythm.map((cluster) => cluster.length)).toEqual([38, 2]);
     expect(rhythm[0].filter((beat) => beat.error)).toEqual([{ level: 3, error: true }]);
-    // At or under the cap every step keeps its own tick; empty groups draw nothing.
     expect(buildWorkRhythm([[ok], [], [ok, ok]]).map((cluster) => cluster.length)).toEqual([1, 2]);
-    // More groups than ticks: neighbouring steps share ticks in one cluster.
     expect(buildWorkRhythm(Array.from({ length: 50 }, () => [ok]))).toEqual([Array.from({ length: 40 }, () => ok)]);
   });
 
-  // 测试价值：summarizeWorkPhase / mergeWorkPhaseSummaries 是节奏条悬停卡片与展开后总览行的数据来源（Desktop、Mobile 共用）。
-  // 依据：卡片与总览必须和竖条出自同一批步骤、同一条失败判定，否则数字与竖条互相矛盾；现有用例只覆盖竖条分级。
-  // 最小输入：一段含思考、读取、失败命令、同一文件两次编辑和一次失败编辑的步骤。unit tier。
   it('summarises a phase from the same steps as its ticks: counts, edited files and the first failure', () => {
     const call = (clientId: string, toolName: string, toolInput: unknown): WorkActivityMessageLike => ({ clientId, content: '', toolName, toolInput });
     const editOf = (clientId: string, file_path: string) => call(clientId, 'Edit', { file_path, old_string: 'a', new_string: 'b' });
@@ -350,7 +320,6 @@ describe('work rhythm bar', () => {
       failedCount: 2,
       firstFailure: { stepId: 'build', descriptor: { kind: 'command', command: 'pnpm build' } },
       firstStepId: 'th',
-      // One name per file, and the edit that failed changed nothing.
       editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }],
       firstThought: 'plan the change',
     });

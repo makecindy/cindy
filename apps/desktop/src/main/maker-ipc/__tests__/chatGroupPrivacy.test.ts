@@ -29,8 +29,6 @@ it('keeps different group grants and guest policies in distinct model histories'
 });
 
 describe('chat-only group runtime', () => {
-  // A Thread's own lane of a chat-only grant is just as restricted as the group lane,
-  // while preserving the companion's own SOUL persona and workspace AGENTS.md rules.
   it.each([
     'group:test:access:chat:2',
     'group:test:access:chat:2:plan:one',
@@ -268,8 +266,6 @@ describe('group project lane companion continuity', () => {
     expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_OWNER_NAME');
   });
 
-  // 「允许群成员读取伙伴记忆」对所有群成员档位都显示;带工具的群成员通道(最高自动审批 /
-  // 和我一样)在开关关闭时也不得拿到伙伴记忆(索引快照、记忆工具作用域、记忆引用)。
   it.each(['auto', 'full'] as const)('keeps teammate memory off a :policy:%s guest lane unless allowGuestMemory is on', async guestPolicy => {
     const run = async (allowGuestMemory: boolean) => {
       state.rows = [

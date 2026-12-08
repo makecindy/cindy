@@ -1,17 +1,3 @@
-/**
- * Settings reader — reads user-default and project-level plugin preferences from disk,
- * with simple mtime+size-based in-memory caching.
- *
- * Project settings: <workingDir>/.claude/settings.json → xdtMaker.builtinTools.{id}
- * User defaults: <userData>/builtin-tools-settings.json → builtinTools.{id}
- *
- * Sync path (readProjectPluginSetting) is used by the MCP provider isEnabled
- * gate during session start. Async path is used by IPC handlers.
- *
- * All read errors (missing file, bad JSON, wrong shape) are logged as warnings
- * and treated as "no override" — the caller falls through to the next priority tier.
- */
-
 import * as fs from 'node:fs';
 import path from 'node:path';
 import type { PluginId, XdtMakerSettings } from './types.js';
@@ -33,11 +19,6 @@ interface ProjectCacheEntry {
 
 const settingsPathQueues = new Map<string, Promise<void>>();
 
-/**
- * Serialize in-process writers per canonical settings file path on top of the
- * cross-process lock, so concurrent toggles in the same process never race or
- * drop each other's updates.
- */
 async function withSettingsPathQueue<T>(filePath: string, run: () => Promise<T>): Promise<T> {
   const key = path.resolve(filePath);
   const previous = settingsPathQueues.get(key) ?? Promise.resolve();
@@ -58,11 +39,9 @@ export class SettingsReader {
   private log: SettingsReaderDeps['logger'];
   private userDataPath?: string;
 
-  /** project-settings cache keyed by workingDir. Invalidated on mtime OR size change. */
   private projectCache = new Map<string, ProjectCacheEntry>();
   private globalCache: ProjectCacheEntry | null = null;
 
-  /** Shared locked store for user-default settings (both cloud commits and local toggles). */
   private globalStore = createOverrideSettingsFile<Record<string, unknown>>({
     filePath: () => this.getGlobalSettingsPath(), defaults: {},
     normalize: raw => ({ ...raw as Record<string, unknown> }),
@@ -122,7 +101,6 @@ export class SettingsReader {
         for (const [key, enabled] of Object.entries(change.set ?? {})) {
           values[key] = { ...(isSettingsRecord(values[key]) ? values[key] : {}), enabled };
         }
-        // Copy all legacy entries before retiring the legacy alias; preserve unrelated root keys.
         return { set: Object.keys(values).length ? { builtinTools: values } : {},
           clear: Object.keys(values).length ? ['plugins'] : ['builtinTools', 'plugins'] };
       }, options);
@@ -136,13 +114,11 @@ export class SettingsReader {
     this.userDataPath = deps.userDataPath;
   }
 
-  /** Fresh, non-caching inspection of only explicitly admitted built-in ids. */
   inspectGlobal(knownIds: readonly string[]) {
     if (!this.userDataPath) return { status: 'unavailable' as const };
     return this.inspectKnownFile(path.join(this.userDataPath, 'builtin-tools-settings.json'), knownIds, false);
   }
 
-  /** Caller supplies already-known workspaces; this method never discovers directories. */
   inspectProject(workingDir: string, knownIds: readonly string[]) {
     if (!path.isAbsolute(workingDir)) return { status: 'unavailable' as const };
     return this.inspectKnownFile(path.join(workingDir, '.claude', 'settings.json'), knownIds, true);
@@ -166,8 +142,6 @@ export class SettingsReader {
       return result;
     });
   }
-
-  // ── Global settings ───────────────────────────────────────────────────────
 
   readGlobalPluginSetting(pluginId: PluginId): boolean | null {
     const entry = this.loadGlobalSettingsSync();
@@ -237,12 +211,6 @@ export class SettingsReader {
     });
   }
 
-  // ── Project settings ──────────────────────────────────────────────────────
-
-  /**
-   * Synchronous read of a single project-level plugin override.
-   * Uses mtime-based caching; first read for a workingDir does sync file IO.
-   */
   readProjectPluginSetting(workingDir: string, pluginId: PluginId): boolean | null {
     const entry = this.loadProjectSettingsSync(workingDir);
     if (!entry) return null;
@@ -250,18 +218,15 @@ export class SettingsReader {
     return val !== undefined ? val : null;
   }
 
-  /** Sync read of ALL project plugin overrides for a working dir. */
   readAllProjectOverrides(workingDir: string): Map<PluginId, boolean> {
     const entry = this.loadProjectSettingsSync(workingDir);
     return entry ? new Map(entry.settings) : new Map();
   }
 
-  /** Same as readProjectPluginSetting but async (for IPC handlers). */
   async readProjectPluginSettingAsync(workingDir: string, pluginId: PluginId): Promise<boolean | null> {
     return this.readProjectPluginSetting(workingDir, pluginId);
   }
 
-  /** Write a project-level plugin override to .claude/settings.json. */
   async writeProjectPluginSetting(
     workingDir: string,
     pluginId: PluginId,
@@ -281,12 +246,10 @@ export class SettingsReader {
         xdtMaker.builtinTools = builtinTools;
         return { set: { xdtMaker } };
       }, { assertWritable: options?.assertWritable });
-      // Invalidate cache for this workingDir
       this.projectCache.delete(workingDir);
     });
   }
 
-  /** Remove a project-level override so the plugin follows the user/product default again. */
   async clearProjectPluginSetting(
     workingDir: string,
     pluginId: PluginId,
@@ -352,10 +315,6 @@ export class SettingsReader {
       return null;
     }
 
-    // mtime alone is not enough: two writes within the same filesystem mtime tick
-    // (sub-ms edits by an external editor / agent, or coarse-resolution FS) share an
-    // mtimeMs, which would otherwise return a stale cache entry. Compare size too —
-    // both come from the same statSync, so this stays IO-free on the hot path.
     const cached = cacheKey === 'global' ? this.globalCache : this.projectCache.get(cacheKey);
     if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
       return cached;
@@ -368,7 +327,6 @@ export class SettingsReader {
 
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const xdtMaker = cacheKey === 'global' ? parsed : (parsed as XdtMakerSettings).xdtMaker;
-        // Prefer new key, fall back to old Phase 1 key (xdtMaker.plugins).
         const rawMaker = xdtMaker as Record<string, unknown> | undefined;
         const tools = rawMaker?.builtinTools ?? rawMaker?.plugins;
         if (tools && typeof tools === 'object') {

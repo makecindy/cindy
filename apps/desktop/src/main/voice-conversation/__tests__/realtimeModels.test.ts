@@ -255,7 +255,6 @@ it('keeps Flash on a runtime whose own key was confirmed when another chat route
   expect(realtimeModels(deps)).toMatchObject([{ id, agent: 'codex', protocol: 'glm-realtime' }]);
   expect(resolveRealtimeConnection(deps, { ...selected, modelId: id }).url).toBe('wss://open.bigmodel.cn/api/paas/v4/realtime');
   expect(() => resolveRealtimeConnection(deps, { ...selected, agent: 'claude-code', modelId: id })).toThrow('realtime_model_unavailable');
-  // A recovered sibling route must not invalidate the composer's saved runtime key.
   const provider = deps.catalog.providers[0];
   provider.models['claude-code']![0].userModelConfig!.discoveredMetadata = models[0].discoveredMetadata;
   deps.readKey = (_provider, agent) => 'fixture-' + agent;
@@ -391,7 +390,6 @@ it('provides official BYOK realtime reference models and excludes non-conversati
   expect(isRealtimeModel({ id: 'custom-rt', mode: 'realtime', modalities: { input: ['audio', 'text'], output: ['audio', 'text'] } })).toBe(true);
 });
 
-// Unit: both picker and dialer trust the same explicit V5 rows, not registry names.
 it('admits a new Gateway model ID without a client update and excludes ineligible directory rows', () => {
   const { deps } = gatewayRealtimeFixture([gatewayRow('provider-only')]);
   deps.gatewayModels = [
@@ -415,9 +413,6 @@ it('admits a new Gateway model ID without a client update and excludes ineligibl
     })).toThrow('realtime_model_unavailable');
   }
 
-  // Backward compatibility: pre-#1894 model-access servers emit cindy/realtime*
-  // without modalities or realtimeVoiceDefaults; admit them without admitting
-  // arbitrary missing-modalities realtime rows (such as ASR models).
   deps.gatewayModels = [
     { ...gatewayRow(CINDY_REALTIME_MODEL_ID, 'Cindy Realtime'), modalities: undefined },
     { ...gatewayRow(CINDY_REALTIME_PRO_MODEL_ID, 'Cindy Realtime Pro'), modalities: undefined },
@@ -429,8 +424,6 @@ it('admits a new Gateway model ID without a client update and excludes ineligibl
   ]);
 });
 
-// Unit: the V5 catalog, single-guide fetch and dial resolver must keep the
-// full ID. Two variants of the same prefix expose truncation or double escaping.
 it('keeps distinct colon-qualified routes through V5, guide reads and WebSocket URLs', async () => {
   const ids = ['example/realtime:one', 'example/realtime:two'];
   const parsed = parseModelsSyncPayload({

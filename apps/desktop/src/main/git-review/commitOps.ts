@@ -1,10 +1,3 @@
-/**
- * Explicit user commit operation for git-review.
- *
- * Commits use the repository's normal hooks and GPG settings. The caller must
- * hold gitRepoWriteQueue for the repo root before invoking this module.
- */
-
 import { GitRunError, runGit } from './gitRunner.js';
 import type { ReviewScope, ReviewStatus } from './types.js';
 
