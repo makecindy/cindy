@@ -4,7 +4,7 @@ import {
 } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
-import { SshDirectoryWriteUnavailableError, withSshDirectoryWriteLease } from './directory-write-lease.js';
+import { checkSshDirectoryLocation, SshDirectoryWriteUnavailableError, withSshDirectoryWriteLease } from './directory-write-lease.js';
 import { captureHostSshReplyIdentity, createHostSshAdmission, type HostSshTrustPorts } from './host-key-store.js';
 import type { createHostSshPool } from './pool.js';
 
@@ -31,7 +31,19 @@ export function createHostSshPreferences(ports: SshPreferencePorts) {
     };
   };
 
-  const readSnapshot = () => readSshHostPrefsSnapshot(ports.profileDir, quiet, true);
+  const readSnapshot = () => {
+    try {
+      const location = checkSshDirectoryLocation(ports);
+      const snapshot = readSshHostPrefsSnapshot(ports.profileDir, quiet, true);
+      location.assertCurrent();
+      return snapshot;
+    } catch (error) {
+      if (error instanceof SshDirectoryWriteUnavailableError) {
+        throw createIpcError('PRECONDITION_FAILED', 'Cannot verify the SSH preferences location');
+      }
+      throw error;
+    }
+  };
 
   async function save(id: string, patch: SshHostPrefsPatch, signal: AbortSignal) {
     const assertOwner = captureOwnerScope();

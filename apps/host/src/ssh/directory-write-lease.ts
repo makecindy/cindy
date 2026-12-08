@@ -7,6 +7,7 @@ import {
 } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.js';
 import { cindyKnownHostsPath } from '../../../desktop/src/main/ssh-access/knownHostsFile.js';
 import { createDesktopScanner, nodeProfileScanPorts } from '../agent/profile-coexistence.js';
+import { directoryChainsAreLocal, type LocalDirectoryIdentity } from './directory-local-filesystem.js';
 
 export function sshDirectoryPaths(profileDir: string, homeDir: string) {
   return {
@@ -55,23 +56,63 @@ async function refuseLegacyWriters(profileDirs: readonly string[]): Promise<void
   }
 }
 
-function readDirectoryIdentity(directory: string) {
-  const stat = fs.statSync(directory, { bigint: true });
-  if (!stat.isDirectory() || stat.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
-  return stat;
+function readPhysicalDirectoryChain(directory: string): [LocalDirectoryIdentity, ...LocalDirectoryIdentity[]] {
+  const readDirectory = (name: string): LocalDirectoryIdentity => {
+    const stat = fs.statSync(name, { bigint: true });
+    if (!stat.isDirectory() || stat.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
+    return { path: name, dev: stat.dev, ino: stat.ino };
+  };
+  const physical = fs.realpathSync(directory);
+  const chain: [LocalDirectoryIdentity, ...LocalDirectoryIdentity[]] = [readDirectory(physical)];
+  for (let current = physical; path.dirname(current) !== current;) {
+    current = path.dirname(current);
+    chain.push(readDirectory(current));
+  }
+  return chain;
 }
 
-type DirectoryIdentity = Pick<ReturnType<typeof readDirectoryIdentity>, 'dev' | 'ino'>;
-
-function sameDirectory(left: DirectoryIdentity, right: DirectoryIdentity): boolean {
+function sameDirectory(left: LocalDirectoryIdentity, right: LocalDirectoryIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function insidePhysicalDirectory(directory: string, ancestor: DirectoryIdentity): boolean {
-  for (let current = directory; ; current = path.dirname(current)) {
-    if (sameDirectory(readDirectoryIdentity(current), ancestor)) return true;
-    if (path.dirname(current) === current) return false;
+function inspectLocation(sshPath: string, profileDir: string, stateDir: string) {
+  try {
+    const ssh = readPhysicalDirectoryChain(sshPath);
+    const profile = readPhysicalDirectoryChain(profileDir);
+    const state = readPhysicalDirectoryChain(stateDir);
+    if (!directoryChainsAreLocal([ssh, profile, state])
+        || state[0].dev !== profile[0].dev
+        || state.some(directory => sameDirectory(directory, ssh[0]))
+        || profile.some(directory => sameDirectory(directory, ssh[0]))) {
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    }
+    return { ssh: ssh[0], profile: profile[0], state: state[0] };
+  } catch {
+    throw new SshDirectoryWriteUnavailableError('unavailable');
   }
+}
+
+export function checkSshDirectoryLocation(
+  { homeDir, profileDir, captureLaunchFence }: Pick<TakeoverOptions, 'homeDir' | 'profileDir' | 'captureLaunchFence'>,
+) {
+  const sshPath = path.dirname(defaultSshConfigPath(homeDir));
+  let sshDir: string;
+  try {
+    sshDir = fs.realpathSync(sshPath);
+  } catch {
+    throw new SshDirectoryWriteUnavailableError('unavailable');
+  }
+  const fence = captureLaunchFence?.(sshDir);
+  if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
+  const expected = inspectLocation(sshPath, profileDir, fence.stateDir);
+  return { fence, expected, assertCurrent() {
+    const current = inspectLocation(sshPath, profileDir, fence.stateDir);
+    if (!sameDirectory(current.ssh, expected.ssh)
+        || !sameDirectory(current.state, expected.state) || current.state.path !== expected.state.path
+        || !sameDirectory(current.profile, expected.profile)) {
+      throw new SshDirectoryWriteUnavailableError('expired');
+    }
+  } };
 }
 
 export async function withSshDirectoryWriteLease<T>(
@@ -79,34 +120,16 @@ export async function withSshDirectoryWriteLease<T>(
   run: (lease: DirectoryWriteLease) => Promise<T>,
 ): Promise<T> {
   if (!options.captureLaunchFence) throw new SshDirectoryWriteUnavailableError('disabled');
-  const { homeDir, profileDir } = options;
+  const { profileDir } = options;
   const assertWritable = options.captureWriteAdmission();
   assertWritable();
-  const sshPath = path.dirname(defaultSshConfigPath(homeDir));
-  const sshDir = fs.realpathSync(sshPath);
-  const root = readDirectoryIdentity(sshDir);
-  const fence = options.captureLaunchFence(sshDir);
-  if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
-  const stateDir = fs.realpathSync(fence.stateDir);
-  const profilePath = fs.realpathSync(profileDir);
-  if (insidePhysicalDirectory(stateDir, root) || insidePhysicalDirectory(profilePath, root)) {
-    throw new SshDirectoryWriteUnavailableError('unavailable');
-  }
-  const state = readDirectoryIdentity(stateDir);
-  const profile = readDirectoryIdentity(profilePath);
+  const { fence, expected, assertCurrent } = checkSshDirectoryLocation(options);
   const profiles = [...new Set([profileDir, ...fence.profileDirs])];
-  const lock = path.join(stateDir, `ssh-directory-writer-${root.dev}-${root.ino}.lock`);
+  const lock = path.join(expected.state.path, `ssh-directory-writer-${expected.ssh.dev}-${expected.ssh.ino}.lock`);
   const assertFence = () => {
     assertWritable();
     fence.assertCurrent();
-    const currentState = fs.realpathSync(fence.stateDir);
-    const currentProfile = fs.realpathSync(profileDir);
-    if (!sameDirectory(readDirectoryIdentity(sshPath), root)
-        || !sameDirectory(readDirectoryIdentity(currentState), state)
-        || !sameDirectory(readDirectoryIdentity(currentProfile), profile)
-        || insidePhysicalDirectory(currentState, root) || insidePhysicalDirectory(currentProfile, root)) {
-      throw new SshDirectoryWriteUnavailableError('expired');
-    }
+    assertCurrent();
   };
 
   return withSecurityBoundaryLock(lock, {
