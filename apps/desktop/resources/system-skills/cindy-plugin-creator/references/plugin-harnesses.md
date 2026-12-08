@@ -82,6 +82,12 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
   - `CINDY_HOST_MODEL_CONTEXT_WINDOW`、`CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`：可选，分别是已确认的上下文窗口和最大输出，十进制 token 数。没有已确认值时不设置，不要猜测。
 - **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
 
+### 模型请求插件的授权
+
+本机 ACP 宿主模型代理的 `payload` 路由使用 `agentKind: "acp"`，并带有 `harnessId`（引擎的完整注册键）。请求仍只发送到本次会话获准的模型。企业 BYOK 转发沿用其单独的授权入口。
+
+伙伴设置提供「主对话插件」和「委派任务插件」两个独立的授权范围。委派授权只适用于该伙伴发起、由 Cindy 登记的本机委派任务。宿主按实际任务查验来源，每次投递和应用改写时重验授权。旧的主对话授权不会开启委派任务授权。
+
 ### 自有模型连接的请求处理
 
 本机 ACP 引擎通过自身公开的推理扩展点接入时，可以复用 `will-model-request`。Cindy 在 `initialize` 请求的 `_meta.cindy.prepareModelRequest` 中公布协议版本 `1`。入口进程可提前读取环境变量 `CINDY_ACP_PREPARE_MODEL_REQUEST=1` 来加载适配模块。引擎以握手字段为准，没有收到该版本时直接使用原请求。
