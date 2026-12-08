@@ -125,6 +125,7 @@ function bot(fixture: BotFixture) {
 }
 
 let messageListeners: Array<(payload: unknown) => void> = [];
+let companionCloudListeners: Array<(payload: unknown, stamp?: unknown) => void> = [];
 
 async function renderSidebar() {
   const view = render(<TeammatesSection />);
@@ -134,6 +135,7 @@ async function renderSidebar() {
 
 beforeEach(() => {
   messageListeners = [];
+  companionCloudListeners = [];
   window.localStorage.clear();
   resetBotReadStateForTests();
   mocks.navigate.mockReset();
@@ -158,6 +160,14 @@ beforeEach(() => {
     configurable: true,
     writable: true,
     value: {
+      maker: {
+        onCompanionCloudChanged: (cb: (payload: unknown, stamp?: unknown) => void) => {
+          companionCloudListeners.push(cb);
+          return () => {
+            companionCloudListeners = companionCloudListeners.filter((entry) => entry !== cb);
+          };
+        },
+      },
       localDb: {
         messages: {
           list: vi.fn(async (sessionId: string) => mocks.groupMessages.get(sessionId) ?? []),
@@ -814,6 +824,20 @@ describe('TeammatesSection rows', () => {
       vi.advanceTimersByTime(2000);
     });
     // Debounced the same way as the message feed: one refresh per burst.
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes profiles when the companion cloud shadow roster changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    render(<UnreadSync />);
+    await vi.waitFor(() => expect(companionCloudListeners.length).toBe(1));
+    mocks.refreshBotProfiles.mockClear();
+
+    act(() => {
+      companionCloudListeners[0]?.(null);
+      vi.advanceTimersByTime(2_000);
+    });
     expect(mocks.refreshBotProfiles).toHaveBeenCalledTimes(1);
   });
 
