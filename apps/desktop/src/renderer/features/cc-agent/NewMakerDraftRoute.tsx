@@ -1826,7 +1826,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     skipQuery: collabEntry.skipProjectQuery,
     deviceId: collabEntry.policyDeviceId ?? null,
   });
-  const projectPickerOptions = useProjectPickerOptions();
+  const recentProjectOptions = useProjectPickerOptions();
+  const projectPickerOptions = useMemo(
+    () => recentProjectOptions.filter((project) => visibleWorkingDir(project.path, null) !== null),
+    [recentProjectOptions, visibleWorkingDir],
+  );
   const {
     projects: deviceLinkProjects,
     status: deviceLinkProjectsStatus,

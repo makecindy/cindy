@@ -66,7 +66,7 @@ describe('Shared create project picker', () => {
     expect(projectPickerOptionsHookSource).toContain('extractDisplayName(');
     expect(projectPickerOptionsHookSource).toContain('getProjectPickerEmptyLabelKey');
     expect(newMakerDraftRouteSource).toContain(
-      'const projectPickerOptions = useProjectPickerOptions()',
+      'const recentProjectOptions = useProjectPickerOptions()',
     );
     expect(newMakerDraftRouteSource).not.toContain('groupSessions(projectCandidates).projects');
     expect(newMakerDraftRouteSource).not.toContain('sortProjectsForSidebar(');
