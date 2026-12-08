@@ -14,7 +14,7 @@ export default {
     'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
-    'task-status': { about: 'Task status is chosen in place; viewing archived tasks no longer marks the menu or its button' },
+    'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
     if (ui.case === 'inbox-hidden') {
@@ -69,11 +69,19 @@ export default {
       return;
     }
     if (ui.case === 'task-status') {
-      const statusRow = page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.taskStatusHeading')}`) });
+      const statusRow = page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.taskStatusHeading')}`) }).first();
+      await statusRow.press('ArrowRight');
+      await page.waitForFunction(() => document.querySelectorAll('[role="menu"]').length === 2);
+      const submenu = page.getByRole('menu').nth(1);
       for (const value of ['archived', 'all', 'active']) {
-        const choice = statusRow.getByRole('radio', { name: await ui.t(`ccAgent.sidebar.taskStatus.${value}`), exact: true });
-        await choice.click();
-        assert.equal(await choice.getAttribute('aria-checked'), 'true');
+        const label = await ui.t(`ccAgent.sidebar.taskStatus.${value}`);
+        await submenu.getByRole('menuitem', { name: label, exact: true }).click();
+        await page.waitForFunction(
+          ({ heading, label }) => [...document.querySelectorAll('[role="menuitem"]')]
+            .some((row) => row.textContent?.startsWith(heading) && row.textContent.includes(label)),
+          { heading: await ui.t('ccAgent.sidebar.taskStatusHeading'), label },
+        );
+        assert.equal(await page.getByRole('menu').count(), 2, 'the status submenu stays open');
         assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
         if (value === 'archived') await ui.capture('archived');
       }
