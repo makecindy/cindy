@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTaskResponsibility } from '../botTaskResponsibility.js';
 import { beginTeammateTaskCreation, deliverTeammateRefusalReceipt } from '../teammateRefusalReceipt.js';
+import { admitTaskAction, assertTaskActionCurrent, TaskActionAuthorizationError } from '../taskActionAuthorization.js';
 import { buildSessionDeepLink } from '../../sessionDeepLink.js';
 
 const owner = { sessionId: 'tiles', instanceId: 'fixture', generation: 1 };
@@ -92,4 +93,30 @@ it('requires recorded creation and rechecks identity before queue acceptance', a
     return { ok: true };
   });
   await expect(deliver()).rejects.toThrow('CREATOR_CHANGED');
+});
+
+it('delivers the host receipt after the creator action expires and keeps the creator action expired', async () => {
+  await setTaskResponsibility(root, 'teammate', 'tiles', true, () => {}, { created: true });
+  let creatorTurnActive = true;
+  const action = await admitTaskAction({
+    sessionId: 'opener', server: 'cindy_helper', tool: 'send_to_session', args: { message: 'Count two tiles' },
+  }, {
+    key: 'creator-turn', ownerInput: true, delegated: false,
+    assertCurrent: async () => { if (!creatorTurnActive) throw new TaskActionAuthorizationError(); },
+  });
+  if (!action.ok || !action.run) throw new Error('Expected a scoped creator action');
+  const enqueue = vi.fn();
+  send.mockImplementation(async input => {
+    await assertTaskActionCurrent();
+    await input.authorizationGuard.validate();
+    enqueue(input.targetSessionId);
+    return { ok: true };
+  });
+  await action.run(async () => {
+    creatorTurnActive = false;
+    await expect(assertTaskActionCurrent()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await deliver();
+    await expect(assertTaskActionCurrent()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith('private');
 });

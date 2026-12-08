@@ -3,6 +3,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { buildSessionDeepLink } from '../sessionDeepLink.js';
 import type { BotAuthorizationInputGuard } from './botAuthorizationService.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { runTaskActionRequest } from './taskActionAuthorization.js';
 import { readTaskResponsibilities } from './botTaskResponsibility.js';
 
 const pendingCreations = new Map<string, Promise<void>>();
@@ -80,11 +81,11 @@ export async function deliverTeammateRefusalReceipt(
     deps.assertCurrent();
   };
   const link = buildSessionDeepLink(owner.sessionId, { deviceId: deps.deviceId });
-  const result = await deps.send({
+  const result = await runTaskActionRequest(() => deps.send({
     targetSessionId,
     clientId: refusalReceiptClientId(owner.sessionId, owner.instanceId, owner.generation),
     message: `你创建的任务已停止。模型供应商的安全策略拦截了本次回复。此回执仅供知悉。\n${link}`,
     authorizationGuard: { validate, assertCurrent: deps.assertCurrent },
-  });
+  }));
   if (!result.ok) throw new Error('RECEIPT_UNAVAILABLE');
 }
