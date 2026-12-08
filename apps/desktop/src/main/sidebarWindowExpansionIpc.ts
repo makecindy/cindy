@@ -39,7 +39,6 @@ export function registerSidebarWindowExpansionIpc(): void {
     }
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return 0;
-    // The renderer speaks CSS pixels; native bounds scale with the page zoom factor.
     const zoom = win.webContents.getZoomFactor();
     const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     const nativeShrink = typeof shrink === 'number' ? shrink * scale : undefined;

@@ -4,7 +4,6 @@ export interface SidebarPresentation {
   collapsed: boolean;
   instant: boolean;
   frozenWidth?: number;
-  /** Initial expanded content width; native resizing is absorbed by the right pane. */
   expandedWidth?: number;
 }
 export const SidebarPresentationContext = createContext<SidebarPresentation | null>(null);
@@ -196,7 +195,6 @@ export function useSidebarPresentation(
   const frame = useRef<number | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
-  /** Viewport width added by the last expansion — the delta a collapse retracts. */
   const lastExpansionGrowth = useRef<number | null>(null);
 
   useLayoutEffect(() => {
@@ -223,7 +221,6 @@ export function useSidebarPresentation(
     frame.current = null;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
-    // Saved native bounds are standalone; a restored-open sidebar expands normally.
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     // 路由离开（设置页接管等）前侧栏是程序打开的，窗口本来就没变宽；回来后也不能
     // 把它当成用户开栏去拉宽窗口——否则一次设置页往返就把自动展示变成手点开栏。
@@ -273,7 +270,6 @@ export function useSidebarPresentation(
       });
       return;
     }
-    // The sidebar consumes this same snapshot, so it cannot begin its own animation yet.
     setPresentation({ ...latest.current, ...(openingFromMount ? { collapsed: true } : {}), frozenWidth: width });
     // 收起本来就是交还宽度；只有展开才占用窗口。
     ownsWidth.current = !collapsed;
@@ -309,10 +305,6 @@ export function useSidebarPresentation(
       });
     };
     const atViewport = (candidate: number): boolean => Math.abs(window.innerWidth - candidate) <= 1;
-    // On Linux/Wayland setBounds is synchronous and its reply outlives the viewport
-    // landing, so a reply-gated unfreeze keeps the frozen layout up an extra frame.
-    // Settle the moment the viewport reaches the expected size instead; only trust a
-    // change that matches the resize we asked for, so an unrelated resize is ignored.
     const tryViewport = (): void => {
       if (!active) return;
       if (id !== generation.current) {
@@ -335,11 +327,9 @@ export function useSidebarPresentation(
       if (!active) return;
       tryViewport();
       if (!active) return;
-      // Once the reply arrives, bound the wait for a missing viewport update.
       if (replyAt !== null && performance.now() - replyAt >= 1000) { settle(growth ?? 0); return; }
       pollFrame = requestAnimationFrame(poll);
     };
-    // Arm before the IPC call: the native bounds can land before the reply returns.
     window.addEventListener('resize', tryViewport, { signal: listener.signal });
     pollFrame = requestAnimationFrame(poll);
     void resize(requested).then((delta) => {
@@ -350,7 +340,6 @@ export function useSidebarPresentation(
       }
       replyAt = performance.now();
       growth = typeof delta === 'number' ? delta : 0;
-      // No native change → nothing to wait for; run the ordinary animation now.
       if (growth === 0) { settle(0); return; }
       tryViewport();
     }).catch(() => {
@@ -365,7 +354,6 @@ export function useSidebarPresentation(
   }, [collapsed, ready, root, sessionKey, userToggle, retractOnUnready, tasklessRoute]);
 
   useLayoutEffect(() => () => {
-    // StrictMode's second mount must establish a fresh baseline.
     previous.current = null;
     previousUserToggle.current = userToggle;
     everReady.current = false;

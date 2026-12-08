@@ -87,7 +87,6 @@ function WorkersFixture() {
     </main>
   );
 }
-/** 真实 store 驱动提醒，Worker 运行状态始终 idle，以覆盖原来的漏报。 */
 function AttentionFixture({ kind, narrow }: { kind: 'error' | 'awaiting' | 'done'; narrow: boolean }) {
   const [selected, setSelected] = useState('frontend');
   useEffect(() => {
@@ -161,8 +160,6 @@ const identityRows: WorkerInfo[] = [
   { ...baseWorker, workerId: 'plugin', sessionId: 'plugin', role: 'Plugin worker',
     label: null, agent: 'acp', providerId: 'acp-plugin:fixture:agy', model: 'gemini-pro', effort: null, status: 'idle' },
 ];
-// Isolated catalogue: the same model with a built-in spectrum, an uploaded
-// SVG with two palettes, and an ordinary monochrome mark.
 const paletteProviders = [
   { ...identityProvider, id: 'spectrum', name: 'Spectrum', logoKind: 'openai-spectrum',
     models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },

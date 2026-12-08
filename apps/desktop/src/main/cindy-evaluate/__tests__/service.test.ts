@@ -30,10 +30,6 @@ vi.mock('../../usage/gatewayMediaBilling.js', () => ({ prepareGatewayMediaBillin
 import * as evaluationService from '../service.js';
 import { listEvaluationModels } from '../models.js';
 import { callEvaluate, installEvaluationRuntime } from '../runtime.js';
-// Unit contract: the new paid entry point must use local model membership, distinguish
-// known HTTP rejection from an unknown submission, and omit caller document text.
-// Existing media tests do not cover these synchronous endpoints or their token usage shape.
-// Minimal failures: empty-agent reranker, HTTP 403, transport rejection, missing price.
 const context = { assertCurrent: () => {}, readImage: vi.fn() };
 beforeEach(() => {
   setModelVisibilityMirror({});
@@ -52,7 +48,6 @@ describe('evaluate', () => {
     expect(await callEvaluate({ action: 'list_models', api: 'rerank' }, context)).toMatchObject({ models: [] });
     expect(mocks.fetch).not.toHaveBeenCalled(); expect(mocks.pricing).not.toHaveBeenCalled();
   });
-  // Unit: the settings switch must affect both discovery and explicitly named paid calls.
   it.each(['decisions', 'rerank'] as const)('rejects a hidden %s model before dispatch', async api => {
     const id = api === 'decisions' ? 'example-decision' : 'example-rerank';
     setModelVisibilityMirror({ [`claude-code:xd:${id}`]: false });
@@ -78,8 +73,6 @@ describe('evaluate', () => {
     expect(JSON.stringify(result)).not.toContain('private text');
     expect(mocks.billing).toHaveBeenCalledWith({ amount: 0.00005, currency: 'CNY' });
   });
-  // Unit: a successful response with both usage and a confirmed bill must settle
-  // once. Keep the recorder mock non-idempotent to expose duplicate service calls.
   it('settles a successful header bill once instead of the token estimate', async () => {
     mocks.pricing.mockResolvedValue({ xd: { 'example-rerank': { providerId: 'xd', modelId: 'example-rerank', currency: 'CNY', source: 'gateway', approximate: false, inputPerMtok: 1, outputPerMtok: 0 } } });
     mocks.fetch.mockResolvedValue(Response.json({ results: [{ index: 0, relevance_score: 0.9 }], usage: { total_tokens: 100 } }, {
@@ -112,8 +105,6 @@ describe('evaluate', () => {
   });
 });
 
-// Unit: a caller-authorized file must be decoded before submission; image format and
-// minimum size must follow the selected model's contract.
 it('normalizes authorized WebP images and limits the minimum size to typesafe models', async () => {
   const state = [{ type: 'image_url', image_url: { url: '/example/image.webp' } }];
   const request = { action: 'decisions' as const, questions: { q: { type: 'noul', instructions: 'Check' } }, state };
@@ -140,8 +131,6 @@ it('bounds successful response bodies and does not retry when the result cannot 
   expect(mocks.fetch).toHaveBeenCalledTimes(1);
 });
 
-// Unit: retain confirmed charges even when no body can be delivered; do not encourage
-// replay when an account boundary hides an already submitted result.
 it('settles a confirmed header charge even if the successful body is malformed', async () => {
   mocks.fetch.mockResolvedValue(new Response('invalid json', { headers: { 'X-Nova-AIGateway-Billing': Buffer.from(JSON.stringify({ cost: 0.1 })).toString('base64url') } }));
   expect(await callEvaluate({ action: 'rerank', query: 'q', documents: ['d'] }, context)).toMatchObject({ outcomeKnown: false });

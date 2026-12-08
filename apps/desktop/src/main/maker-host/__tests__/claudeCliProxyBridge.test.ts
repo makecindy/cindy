@@ -1,7 +1,3 @@
-/**
- * cli-proxy-bridge —— 本机 CONNECT 端口,每条隧道按目标重新解析出口(直连 / HTTP 代理 /
- * SOCKS5);只做 TCP 转发、只接受 CONNECT。
- */
 import http from 'node:http';
 import { connect as netConnect, createServer, type Server, type Socket } from 'node:net';
 import { Worker } from 'node:worker_threads';
@@ -34,7 +30,6 @@ function startEchoServer(): Promise<number> {
   return listen(createServer((socket) => socket.pipe(socket)));
 }
 
-/** 最小 HTTP CONNECT 代理:记录目标,一律接到 tunnelToPort。 */
 async function startHttpConnectProxy(tunnelToPort: number): Promise<{ port: number; targets: string[] }> {
   const targets: string[] = [];
   const server = http.createServer((_req, res) => res.writeHead(405).end());
@@ -61,7 +56,6 @@ function bridgePort(url: string): number {
   return Number(new URL(url).port);
 }
 
-/** 向桥发一段原始请求;收到响应头后可再发数据,读到 `until` 出现(或连接关闭)为止。 */
 function exchange(port: number, request: string, until: string, followUp?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const socket = netConnect(port, '127.0.0.1');
@@ -167,15 +161,6 @@ describe('cli-proxy-bridge', () => {
     expect(second.requests).toEqual([expect.objectContaining({ host: 'claude.ai', port: 443 })]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ensureCliProxyBridge + 真实 TCP CONNECT；验证主进程事件循环卡顿、
-  //   resolver 悬挂及带认证 SOCKS5 出口下隧道是否仍能建立并转发数据，而非误超时返回 502。
-  // - Bug／规则依据：2026-12-02 实测大仓 I/O 期间 Electron 主进程卡顿 11–26s，同线程桥撞 15s
-  //   超时向 Antigravity ACP 返回 502 Bad Gateway。
-  // - 现有覆盖缺口：原有 7 条用例均在主线程畅通且无缓存/无主线程阻塞条件下运行，未覆盖 Worker
-  //   事件循环隔离、stale-while-revalidate、冷查超时 fail-open 及 SOCKS5 用户名/密码握手。
-  // - 最小失败输入：主线程同步阻塞超过 upstreamConnectTimeoutMs；resolver 永不 resolve。
-  // - tier：unit（本地 loopback + 独立 Worker，无外网）。
   it('主线程同步阻塞期间，已缓存目标仍能建立 CONNECT 并完成来回转发', async () => {
     const forwarded = new Int32Array(new SharedArrayBuffer(4));
     const peer = new Worker(`
@@ -267,7 +252,6 @@ describe('cli-proxy-bridge', () => {
       resolveStaleWaitMs: 60,
     });
 
-    // 首次解析走 first 并入缓存。
     expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'a', 'a')).toContain('a');
     expect(first.requests).toHaveLength(1);
 
@@ -277,7 +261,6 @@ describe('cli-proxy-bridge', () => {
     expect(first.requests).toHaveLength(2);
     expect(second.requests).toHaveLength(0);
 
-    // 后台刷新完成返回 second，后续请求应命中新缓存走 second。
     releaseRefresh!(`socks5://127.0.0.1:${second.port}`);
     expect(await exchange(bridgePort(url), connectTo('api.anthropic.com:443'), 'c', 'c')).toContain('c');
     expect(second.requests).toHaveLength(1);

@@ -41,33 +41,23 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
   ): Promise<boolean>;
-  /** @deprecated Alias kept for existing callers/tests; prefer createMissingSession. */
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
   afterHostSessionReady?(
     record: DurableOutboxRecord,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
   ): Promise<void>;
-  /** Reconcile cancellation of an uncreated session whose host create or worktree create may have started. */
   cancelUncreatedSession?(
     record: DurableOutboxRecord,
     updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
   ): Promise<boolean>;
-  /** Release local recovery ledgers after an uncreated session retires to an edit draft on host deletion. */
   onDeletedSessionRetired?(record: DurableOutboxRecord): Promise<void> | void;
   classifyCreationFailure?(error: unknown): OutboxCreationFailureKind;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
   connectionEpoch?(deviceId: string): number;
   projection(record: DurableOutboxRecord, fresh?: boolean): Promise<DeliveryProjection>;
-  /**
-   * A never-sent record may skip the pre-enqueue projection RPC when this host
-   * is already known to support durable delivery and the task's clear boundary
-   * is known. Return undefined to use the projection RPC.
-   */
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
-  /** Host rejected a clear-boundary precondition that came from `knownProjection`. */
   staleClearBoundary?(error: unknown): boolean;
-  /** Phone-local timing diagnostics only; never receives message content. */
   trace?(event: string, fields: Record<string, number | string | boolean>): void;
   session(record: DurableOutboxRecord): Promise<{ id: string; status: string } | null>;
   readSessionForPreparation?(record: DurableOutboxRecord): Promise<RemoteSession> | undefined;
@@ -77,18 +67,13 @@ export interface DurableOutboxDeliveryDeps {
     upload: DurableUpload,
   ): Promise<RemoteSerializedAttachment>;
   enqueue(record: DurableOutboxRecord, preSend?: () => void, onRequestWritten?: () => void): Promise<InputProjection>;
-  /** Recheck resource ownership before recording that an external write has started. */
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
   onHandedOff?(record: DurableOutboxRecord): void;
   cancel(record: DurableOutboxRecord, unsentGeneration?: string): Promise<boolean>;
-  /** A live view can trigger a read for a locally unconfirmed input. */
   retainedInView?(record: DurableOutboxRecord): boolean;
   history(record: DurableOutboxRecord, fresh?: boolean): Promise<boolean | DurableHistoryAnchor>;
-  /** Positive, in-memory user row for this task and original client ID. Never treats absence as a miss. */
   observedHistory?(record: DurableOutboxRecord): boolean | DurableHistoryAnchor;
-  /** One compatible page read after an explicit denial of the exact-ID read. */
   legacyHistory?(record: DurableOutboxRecord): Promise<boolean | DurableHistoryAnchor>;
-  /** A remote row alone cannot release the local bubble before offline history owns it. */
   cacheHistory?(record: DurableOutboxRecord, anchor?: DurableHistoryAnchor): Promise<boolean>;
   bindProjection(record: DurableOutboxRecord): (projection: InputProjection) => void;
   cleanup(record: DurableOutboxRecord, cancelled: boolean): Promise<void>;
@@ -97,7 +82,6 @@ export interface DurableOutboxDeliveryDeps {
   mediaFailed?(error: unknown): boolean;
   retryable(error: unknown): boolean;
   describe(error: unknown): string;
-  /** This rejection is known to precede acceptance of the enqueue RPC. */
   isEnqueueRefusal?(error: unknown): boolean;
   confirmationMessage: string;
   clearedMessage: string;
@@ -107,7 +91,6 @@ type OutboxProjectionStore = Pick<typeof remoteSessionStore,
   "captureInputProjectionAuthorityEpoch" | "captureInputProjectionRemoteEpoch" | "setInputProjectionIfCurrent"
 >;
 
-/** Return the source connection epoch only when the reply is still authoritative. */
 export function bindOutboxProjection(
   store: OutboxProjectionStore,
   sessionId: string,
@@ -126,7 +109,6 @@ function hasRemoteCode(error: unknown, code: string): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === code;
 }
 
-/** One owner for writes; pages only add records or request retry/cancellation. */
 export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let scanning = false;
   let rescan = false;
@@ -134,9 +116,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   let cursor = 0;
   const due = new Map<string, number>();
   const attempts = new Map<string, number>();
-  /** Records currently inside `deliver`; a later run never starts the same record twice. */
   const inFlight = new Set<string>();
-  /** A stale known boundary was rejected once; this record must ask the host instead. */
   const requireProjection = new Set<string>();
   const id = (r: DurableOutboxRecord) =>
     JSON.stringify([r.deviceId, r.item.sessionId, r.item.clientId]);
@@ -144,7 +124,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     !stopped && deps.isCurrent() && deps.store.getSnapshot().includes(r);
   const hasDurableOwnership = (r: DurableOutboxRecord) =>
     r.state === "host-owned" && isDurableOutboxHandedOff(r);
-  /** Nothing has been sent or prepared, so no host receipt can matter yet. */
   const neverSent = (r: DurableOutboxRecord) =>
     r.state === "queued" && isDurableOutboxUnsent(r) && !r.prepared
     && !r.cancelRequested && !r.refreshUploads && !requireProjection.has(id(r));
@@ -152,7 +131,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     try {
       deps.trace?.(event, fields);
     } catch {
-      /* diagnostics never affect delivery */
     }
   };
   const readHistory = async (
@@ -175,7 +153,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let retryWithDurableDelivery = false;
-    // The upload in progress when an attempt throws is the image that did not get through.
     let uploadingSlot: number | undefined;
     let preparation: Partial<DurableOutboxRecord> | undefined;
     due.set(id(record), Date.now() + 5_000);
@@ -217,8 +194,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     const settleRetained = async (projection: DeliveryProjection) => {
       const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);
       if (!retained || !current(record)) return false;
-      // The host has the original body and attachments. Leave a single failed
-      // row in the timeline and release the phone's outbox slot.
       const cancelled = record.cancelRequested && await deps.cancel(record, retained.generation);
       await deps.accepted?.(record);
       await finish(cancelled === true);
@@ -232,8 +207,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         clickToHistoryMs: Date.now() - record.createdAt,
       });
       if (!alreadyCached && deps.cacheHistory && !await deps.cacheHistory(record, nextAnchor)) {
-        // Even a legacy host has durably accepted this row. Retaining its local
-        // bubble must not block later sends or make the old message retryable.
         if (current(record) && (!record.historyConfirmed || (nextAnchor && !record.historyAnchor)))
           await update({ state: 'host-owned', historyConfirmed: true,
             ...(nextAnchor ? { historyAnchor: nextAnchor } : {}),
@@ -254,8 +227,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       try {
         history = await readHistory(record, fresh);
       } catch (error) {
-        // The explicit wire code says this peer lacks the exact read. A timeout,
-        // refusal for another reason, or error text alone cannot select a new read.
         if (!deps.legacyHistory || !hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED')) {
           if (tolerateUnknown) return 'unknown';
           throw error;
@@ -315,16 +286,12 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       let justCreatedHostSession = false;
       const recreateDialogue = needsHostCreation(record);
       if (recreateDialogue || isInterruptedCreationDraft(record)) {
-        // Only a submitted, unclaimed first send can create a missing host task.
-        // Probe first: a previous create may have committed before the process died.
         let found;
         try {
           found = await deps.session(record);
-          // Only the row-specific IPC error proves absence for editor recovery.
           if (!recreateDialogue && !found) return;
         } catch (error) {
           if (!isExplicitRemoteNotFoundError(error)) throw error;
-          // Other NOT_FOUND replies may hide a resource or an unavailable handler.
           if (!recreateDialogue && !isMissingRemoteSessionRow(error)) throw error;
           found = null;
         }
@@ -360,7 +327,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           error: undefined,
           ...(archived ? { state: 'failed' } : {}),
         });
-        // Preserve the unsent input for explicit retry in its archived task.
         if (archived) return;
         justCreatedHostSession = true;
       }
@@ -390,19 +356,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       stage('draftHandoff');
       if (record.historyConfirmation === 'unconfirmed' && !deps.retainedInView?.(record)) {
-        // An uncertain write must never be replayed by the background runner.
-        // A later history push may nevertheless prove that the original ID was
-        // accepted. Persist the history view when possible; otherwise mark
-        // host ownership so a lagging local disk view cannot block FIFO.
         const observed = deps.observedHistory?.(record);
         if (observed) await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return;
       }
-      // Persisted completion never re-enters delivery, even after missing files or lost host history.
       if (isDurableOutboxSettled(record)) return await finish();
       if (record.retryAfterConfirmedMiss && record.state === 'sending') return await holdForHistoryConfirmation();
       if (record.historyConfirmation === 'requested') {
-        // A recheck stays read-only, including when both reads permit a later retry.
         try {
           if (await confirmMissing()) {
             await update({ state: 'failed', historyConfirmation: undefined, retryAfterConfirmedMiss: true, error: undefined });
@@ -415,47 +375,27 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return;
       }
       resending = record.retryAfterConfirmedMiss === true && record.state === 'queued' && !record.cancelRequested;
-      // Reentry may restore history without restoring the raw message window.
-      // Its persisted user row is already sufficient proof for a host-owned
-      // send; do not keep its pending bubble behind projection/history RPCs.
       if (hasDurableOwnership(record) && !record.cancelRequested && deps.cacheHistory
         && await deps.cacheHistory(record)) {
         await finishHistory(true);
         return;
       }
-      // When the view has not caught up, keep the already-confirmed local bubble.
-      // A legacy peer still cannot answer exact reads or delivery receipts, so stop here.
-      // Durable v1 peers continue below so pre-fix aged-out records recover their
-      // historyAnchor and rows deleted/rewound/cleared on the host still retire.
       if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
       if (!current(record)) return;
-      // A first attempt has no receipt to reconcile. When the host's durable
-      // delivery support and the task's clear boundary are already known, the
-      // enqueue itself is the only round trip; the host still enforces the
-      // boundary and a stale one is retried once through the projection below.
       const clearBoundaryAtSend = record.clearBoundaryMs;
       const firstAttempt = !resending && neverSent(record);
       let knownProjection = firstAttempt ? deps.knownProjection?.(record) : undefined;
-      // A cached boundary can be behind the session metadata seen at send time.
       if (clearBoundaryAtSend !== undefined && knownProjection?.clearBoundaryMs !== clearBoundaryAtSend) {
         knownProjection = undefined;
       }
       const applyFetchedProjection = knownProjection ? undefined : deps.bindProjection(record);
-      // A fresh input with no staged files or resource binding will need both
-      // reads. Overlap them, then apply the projection and check ownership
-      // before using the session row. Recovery and uploads keep their order.
       const sessionRead = firstAttempt && !knownProjection && record.uploads.length === 0 && !record.resourceRef
         ? deps.readSessionForPreparation?.(record)
         : undefined;
-      // The projection may end the attempt before preparation consumes the read.
       void sessionRead?.catch(() => undefined);
       let projection: DeliveryProjection;
       if (resending) {
-        // Verify again on the current connection, including after app restart
-        // or peer replacement between the user's two taps.
         confirmationEpoch = deps.connectionEpoch?.(record.deviceId);
-        // A v1 host reconciles known and persisted IDs atomically with enqueue.
-        // An older Desktop may report its exact history miss as IPC_ERROR.
         const fresh = record.retrySafe ? await deps.projection(record, true) : undefined;
         if (record.retrySafe && !confirmationIsCurrent()) return;
         retryWithDurableDelivery = fresh?.sessionId === record.item.sessionId
@@ -476,13 +416,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       } catch (error) {
         if (!current(record)) return;
         if (isExplicitRemoteNotFoundError(error)) {
-          // NOT_FOUND also covers hidden tasks and tasks not created yet. Only a
-          // positive tombstone for this exact task authorizes terminal cleanup.
           const session = await deps.session(record);
           if (!current(record)) return;
           if (session?.id === record.item.sessionId && session.status === "deleted") {
-            // Local preparation is not a send. Older prepared rows remain
-            // uncertain; only an explicit pre-enqueue record proves ownership.
             return await retireDeletedSession();
           }
         }
@@ -503,7 +439,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         )
           ? "pending"
           : "unknown");
-      // A legacy queue projection or enqueue response only proves in-memory acceptance.
       const durableOwnership =
         hasDurableOwnership(record) ||
         (projection.inputDeliveryVersion === 1 &&
@@ -527,7 +462,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === 'removed') {
           await finish();
         } else if (state === "pending") {
-          // Legacy hosts cannot seal a not-yet-arrived enqueue. Keep uncertain cancellation visible.
           await update({ state: "failed", error: deps.confirmationMessage });
         } else {
           const history = await readHistory(record);
@@ -553,8 +487,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (durableOwnership) {
         if (record.state !== "host-owned") await deps.accepted?.(record);
         if (!current(record)) return;
-        // The receipt may release the last background connection. Save host
-        // ownership now and read history when the bridge can run again.
         if (!hasDurableOwnership(record) || record.error)
           await update({ state: "host-owned", retrySafe: true, retryAfterConfirmedMiss: undefined, error: undefined });
         resending = false;
@@ -572,7 +504,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         due.set(id(record), Date.now() + 5_000);
         return;
       }
-      // Even old hosts may already have persisted a user row after the enqueue receipt was lost.
       const needsHistory = (record.prepared && !isDurableOutboxUnsent(record))
         || state === "pending" || state === "accepted";
       if (!resending && needsHistory && await confirmHistory() === 'handled') return;
@@ -605,7 +536,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           },
         });
         if (!current(record)) return;
-        // Commit the replacement boundary first: a failed ledger write still owns the old references.
         deps.discardUploads(record, superseded);
       }
       if (!record.prepared) {
@@ -634,7 +564,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             });
             retained = true;
           } finally {
-            // Until the ledger owns it, this attempt owns the remote object, including late completion.
             if (!retained) deps.discardUploads(record, [attachment]);
           }
         }
@@ -645,7 +574,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         preparation = {
           prepared: {
             ...prepared,
-            // Snapshot Plan on this input, never arm the session during preparation.
             ...(record.creation ? {
               createOpts: { ...prepared.createOpts, planMode: record.creation.planModeArm },
             } : {}),
@@ -659,7 +587,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             ? projection.clearBoundaryMs : record.clearBoundaryMs,
           sendAtMs: record.sendAtMs ?? Date.now(),
         };
-        // A resource check can fail independently; keep its prepared input cancellable.
         if (record.resourceRef) {
           await update(preparation);
           preparation = undefined;
@@ -680,7 +607,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       };
       if (resending) assertResendCurrent();
       const hadNeverEnqueued = isDurableOutboxUnsent(record);
-      // This write precedes every external enqueue. Crash recovery therefore knows it must reconcile.
       const preparedForDelivery = preparation?.prepared ?? record.prepared;
       await update({ ...preparation, state: "sending", enqueueStarted: true, error: undefined,
         ...(retryWithDurableDelivery ? {
@@ -707,21 +633,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
       } catch (error) {
         if (blockedByStatus && current(record)) {
-          // This attempt never left the phone. Leave its input available for an explicit retry.
           if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
           await update({ state: 'failed', enqueueStarted: false, error: undefined });
           return;
         }
-        // The host refused the known boundary before accepting anything. Undo
-        // only that local preparation and ask the host once, like the first send
-        // would have; a second refusal follows the ordinary cleared-task path.
         if (knownProjection && current(record) && deps.staleClearBoundary?.(error)) {
           requireProjection.add(id(record));
           await update({
             state: "queued",
             prepared: undefined,
             retrySafe: undefined,
-            // Keep the original fence; only the cached preparation is stale.
             clearBoundaryMs: clearBoundaryAtSend,
             enqueueStarted: false,
             error: undefined,
@@ -732,8 +653,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           return;
         }
         if (current(record) && deps.isEnqueueRefusal?.(error)) {
-          // A fresh refusal only describes its own attempt. If an earlier
-          // attempt may have landed, retain the original confirmation.
           if (!hadNeverEnqueued && !resending) return await holdForHistoryConfirmation();
           due.delete(id(record));
           await update({
@@ -806,7 +725,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             failureKind: deps.classifyCreationFailure?.(error) ?? 'other',
           }
         : undefined;
-      // If the pre-enqueue write failed, its preparation is still explicitly unsent.
       await update({
         ...preparation,
         ...(nextCreation ? { creation: nextCreation } : {}),
@@ -821,15 +739,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (isDurableOutboxHandedOff(record)) deps.onHandedOff?.(record);
     }
   }
-  // Bound aggregate replay as well as concurrency; reconnecting many tasks must not
-  // recreate a relay backpressure burst.
   const MAX_IN_FLIGHT = 2;
   async function run(): Promise<void> {
     if (stopped || !deps.isCurrent()) return;
-    // A request that arrives while another run is choosing work, or while every
-    // delivery slot is busy, is remembered and replayed as soon as a slot frees.
-    // A new message therefore never waits for the periodic tick behind an
-    // unrelated reconciliation.
     if (scanning || inFlight.size >= MAX_IN_FLIGHT) {
       rescan = true;
       return;
@@ -847,8 +759,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         group.push(record);
         groups.set(key, group);
       }
-      // Session FIFO, while one unavailable computer never blocks a different task.
-      // A head already being delivered still holds its session's place in line.
       const candidates = [...groups.values()]
         .flatMap((group) => {
           const head = group.find((r) => !isDurableOutboxHandedOff(r));
@@ -862,7 +772,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           && !(r.state === 'failed' && !r.cancelRequested && (r.retryAfterConfirmedMiss || isDurableOutboxUnsent(r)))
           && (r.historyConfirmation === 'requested' || (r.retryAfterConfirmedMiss && r.state === 'queued')
             || (due.get(id(r)) ?? 0) <= Date.now()));
-      // Round robin prevents one failed head starving peers.
       const capacity = Math.min(MAX_IN_FLIGHT - inFlight.size, candidates.length);
       for (let n = 0; n < capacity; n++) {
         work.push(candidates[(cursor + n) % candidates.length]!);
@@ -874,8 +783,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     } finally {
       scanning = false;
     }
-    // Each delivery frees its own slot as soon as it settles, so a message added
-    // while a slow peer is still replying can use that slot immediately.
     await Promise.all(
       work.map((record) =>
         deliver(record).finally(() => {

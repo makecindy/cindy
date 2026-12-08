@@ -1,20 +1,3 @@
-/**
- * prPublishFallback.ts — Turn-end fallback for missed `cindy-github` `pr_card(published: true)`.
- *
- * When a long desktop user turn runs `gh pr create` via a shell tool and succeeds
- * (emitting a new GitHub PR URL), but the model finishes the turn without calling
- * `cindy-github`'s `pr_card`, saved post-publication preferences (`auto_follow`)
- * would silently never run.
- *
- * This module observes tool events within a user turn and, on normal completion,
- * invokes `cindy-github` / `pr_card({ repo, pr, published: true })` ONLY for PRs
- * confirmed created by `gh pr create` in that same turn and not already handled by
- * `pr_card`. Ordinary PR links in chat or `gh pr view` / `gh pr list` never trigger it.
- *
- * Pure tracker + dependency-injected orchestrator; desktop wiring lives in
- * `cindy-brain/index.ts`.
- */
-
 import { randomUUID } from 'node:crypto';
 import type { GhostSessionContextSnapshotInput } from '@cindy/plugin-protocol';
 import { extractPrRefs, type PrRef } from '../git-context/prRefExtractor.js';
@@ -254,12 +237,6 @@ function commandBasename(cmd: string): string {
   return (slash === -1 ? normalized : normalized.slice(slash + 1)).toLowerCase();
 }
 
-/**
- * Determine whether a command segment invokes a POSIX shell that executes
- * commands from stdin (so an attached stdin heredoc like `bash -euo pipefail <<'BASH'`
- * should be recursively parsed as executable script, unlike `cat <<'EOF'`,
- * `bash -n <<'EOF'`, `bash -c ... <<'EOF'`, or `bash script.sh <<'EOF'`).
- */
 function isShellStdinHeredocSegment(segment: string): boolean {
   const tokens = stripShellRedirections(tokenizeShellSegment(segment));
   const start = skipShellPrefixTokens(tokens);
@@ -316,12 +293,6 @@ interface PendingHeredoc {
   lines: string[];
 }
 
-/**
- * Split a shell script into executable command segments while ignoring inert
- * quotes, comments, and data heredoc bodies, and recursively descending into
- * executable shell stdin heredocs (`bash -euo pipefail <<'BASH'`) and command
- * substitutions (`$(...)` / `"$(...)"`).
- */
 function parseExecutableSegments(
   script: string,
   startIndex = 0,
@@ -426,7 +397,6 @@ function parseExecutableSegments(
       continue;
     }
 
-    // Outside quotes
     if (ch === '\\' && i + 1 < script.length) {
       if (script[i + 1] === '\n') {
         i += 2;
@@ -562,7 +532,6 @@ function parseExecutableSegments(
     return { segments, nextIndex: i, closed: false };
   }
 
-  // Unclosed quote or unterminated heredoc: treat conservatively by not flushing partial quoted tail.
   if (quote === null && !activeHeredoc) {
     flush();
   }
@@ -575,7 +544,6 @@ function extractExecutableSegments(script: string): string[] {
 
 function parseGhPrCreateSegment(segment: string): { targetRepo: string | null } | null {
   if (!segment.includes('gh')) return null;
-  // Strip simple PowerShell assignment like `$pr = gh pr create --fill`
   const cleaned = segment.replace(/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*/, '');
   const tokens = stripShellRedirections(tokenizeShellSegment(cleaned));
   const start = skipShellPrefixTokens(tokens);
@@ -623,10 +591,6 @@ function parseGhPrCreateSegment(segment: string): { targetRepo: string | null } 
   return { targetRepo };
 }
 
-/**
- * Determine whether a shell command executes `gh pr create` (excluding `--help`,
- * `--dry-run`, and inert text inside quotes, comments, or data heredoc bodies).
- */
 function parseGhPrCreateCommand(command: string): { targetRepo: string | null } | null {
   if (!command || !command.includes('gh')) return null;
   const script = unwrapShellCommand(command);
@@ -679,7 +643,6 @@ function isShellToolName(toolName: string): boolean {
   return SHELL_TOOL_NAMES.has(tail);
 }
 
-/** Turn origins allowed to trigger PR publish fallback. */
 export function isPrPublishFallbackTurnOrigin(kind: string | undefined): boolean {
   return kind === undefined || kind === 'user' || kind === 'orca' || kind === 'session';
 }
@@ -900,11 +863,6 @@ function isGhostToolErrorPayload(text: string): boolean {
   return parsed?.ok === false;
 }
 
-/**
- * Returns true when a succeeding non-`published: true` `pr_card` receipt shows an open,
- * non-draft PR with `auto_follow: true` where neither card-managed follow-up, decoupling
- * handoff, existing ownership, nor a follow-up claim/todo was produced.
- */
 function isUnhandledAutoFollowPrCardPayload(text: string): boolean {
   const parsed = parseJsonToolPayload(text);
   if (!parsed || parsed.ok !== true) return false;
@@ -943,14 +901,6 @@ function parseRepoPrKey(repo: string | null, pr: string | null): string | null {
   return null;
 }
 
-/**
- * Per-session, per-turn tracker that records GitHub PRs created via `gh pr create`
- * and suppresses fallback whenever `cindy-github` `pr_card` already handled them.
- *
- * Authoritative `tool_result_full` outcomes always take precedence over summary
- * `tool_result` events regardless of arrival order (e.g. Codex emitting
- * `tool_result_full(isError: true)` followed by a plain `tool_result` summary).
- */
 export class TurnPrPublishTracker {
   private readonly createCalls = new Map<string, TrackedCreateCall>();
   private readonly prCardCalls = new Map<string, TrackedPrCardCall>();
@@ -1082,7 +1032,6 @@ export class TurnPrPublishTracker {
     for (const id of info.ids) {
       const createCall = this.createCalls.get(id);
       if (createCall) {
-        // Never let a follow-up summary overwrite an authoritative full result.
         if (!isFull && createCall.settledFull) continue;
         if (isFull) createCall.settledFull = true;
         createCall.settled = true;
@@ -1112,7 +1061,6 @@ export class TurnPrPublishTracker {
 
       const prCardCall = this.prCardCalls.get(id);
       if (prCardCall) {
-        // Never let a follow-up summary overwrite an authoritative full result.
         if (!isFull && prCardCall.settledFull) continue;
         if (isFull) prCardCall.settledFull = true;
         const failed = info.isError || isGhostToolErrorPayload(info.text);
@@ -1154,7 +1102,6 @@ export class TurnPrPublishTracker {
     }
   }
 
-  /** Complete the current turn, reset state, and return PRs that still need a `pr_card(published: true)` handoff. */
   finishTurn(completed: boolean): PrRef[] {
     if (!completed) {
       this.beginTurn();
@@ -1206,9 +1153,6 @@ export class TurnPrPublishTracker {
       if (!call.succeeded || call.failed) continue;
       if (call.handledKeys.size > 0) {
         for (const key of call.handledKeys) {
-          // A non-`published: true` pr_card that returned `auto_follow: true` without starting
-          // follow-up or decoupling only counts as handled when that exact PR was handed off
-          // to a dedicated session or schedule in the same turn.
           if (call.unhandledAutoFollow && !handedOffPrKeys.has(key)) continue;
           handledKeys.add(key);
         }
@@ -1272,11 +1216,6 @@ export interface PrPublishFallbackDeps {
   };
 }
 
-/**
- * Invoke `cindy-github` `pr_card(published: true)` for PRs newly created via `gh pr create`
- * or `cindy-github` `create_pull_request` when the turn ended without calling `pr_card`.
- * Always fail-open and owner-fenced.
- */
 export async function runPublishedPrCardFallback(
   deps: PrPublishFallbackDeps,
   sessionId: string,
@@ -1287,7 +1226,6 @@ export async function runPublishedPrCardFallback(
     if (!deps.isCurrent()) return;
     const snapshot = await deps.getSessionSnapshot(sessionId);
     if (!deps.isCurrent()) return;
-    // Local desktop tasks only; remote SSH sessions do not bind local cindy-github schedules.
     if (!snapshot || snapshot.remoteHostId !== null) return;
 
     const target = await deps.resolveGithubTarget(snapshot.workingDir);

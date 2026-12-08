@@ -1,6 +1,5 @@
 import type { GhostPermissionItem } from './ghost.js';
 
-/** Translate the existing approval projection at the presentation boundary only. */
 export function permissionItemDetail(item: GhostPermissionItem, t: (key: string, args?: Record<string, unknown>) => string, summary = false): string | undefined {
   if (item.detailKey !== 'uiHostAccess') {
     return item.detailKey ? t(`settings.ghosts.perm.${item.detailKey}`, item.detailArgs) : undefined;

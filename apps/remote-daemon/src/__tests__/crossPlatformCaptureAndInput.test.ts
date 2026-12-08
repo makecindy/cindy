@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证独立守护进程在 Windows 与 Linux（X11 / GNOME Wayland / Hyprland）上的
- *   真实显示器边界探测、视频源与快照帧采集（`resolveVideoSource` / `readFrame` / `startVideoPump` 静止帧去重与
- *   光标增量更新、`viewerHidden` 暂停/恢复关键帧）、以及零 Electron 原生输入坐标映射（Windows 物理虚拟屏负原点、
- *   Linux 归一化 `[0, 1]` 坐标 + `--x11`/`--gnome`/`--check` 契约）。
- * - Bug／规则依据：PR #15119 review threads `PRRT_kwDOTgdRUs6_A6-O`、`PRRT_kwDOTgdRUs6_BBZg`、`PRRT_kwDOTgdRUs6_BBaL`。
- * - 现有覆盖缺口：此前 Windows/Linux 缺少显示器解析、采集源/快照和归一化输入契约单测。
- * - 最小失败输入：Windows 负原点副屏或 Linux X11 输入若传错像素坐标/缺帧源即导致点击漂移或远桌黑屏。
- *   #15119 的输入助手异常退出必须将同一观看租约降为只看，并允许用户重新接管。
- * - tier：unit（本地纯解析断言 + POSIX 轻量 mock helper 子进程，无固定 sleep，运行 < 1s）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,7 +70,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
           scaleFactor: 1,
           primary: false,
         },
-        // Invalid entries must be dropped (zero width, NaN, oversized).
         { id: 'bad:0', name: 'Zero', x: 0, y: 0, width: 0, height: 1080, scaleFactor: 1 },
         { id: 'bad:huge', name: 'Huge', x: 0, y: 0, width: 99999, height: 1080, scaleFactor: 1 },
       ]),
@@ -127,7 +114,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
     ).toBe('hyprland');
     expect(detectLinuxSessionKind({})).toBe('unsupported');
 
-    // Multi-monitor X11 with negative offset normalizes relative to screen top-left.
     const x11Displays = parseXrandrOutputs([
       'Screen 0: minimum 320 x 200, current 3840 x 1080, maximum 8192 x 8192',
       'DP-1 connected primary 1920x1080+0+0 (normal) 527mm x 296mm',
@@ -159,7 +145,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
       },
     ]);
 
-    // Headless Xvfb fallback (`Screen 0: ... current 1280 x 720`).
     const xvfb = parseXrandrOutputs('Screen 0: minimum 1 x 1, current 1280 x 720, maximum 8192 x 8192\n');
     expect(xvfb).toHaveLength(1);
     expect(xvfb[0]).toMatchObject({
@@ -171,7 +156,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
       captureOutput: 'x11:0,0,1280,720',
     });
 
-    // GNOME Mutter logical monitors
     const gnome = parseLinuxGnomeMonitorsJson(
       JSON.stringify([{ id: 'DP-2', name: 'Studio', x: 0, y: 0, width: 2560, height: 1440, scale: 2 }]),
     );
@@ -185,7 +169,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
     expect(buildLinuxInputCheckArgs('gnome-wayland')).toEqual(['--gnome', '--check']);
     expect(buildLinuxInputServeArgs(gnome[0])).toEqual(['--gnome', 'DP-2']);
 
-    // Hyprland rotated + scaled multi-monitor coordinate mapping across negative origin
     const hypr = parseHyprlandMonitorsJson(
       JSON.stringify([
         { name: 'DP-1', x: -1080, y: 0, width: 1920, height: 1080, scale: 1, transform: 1 },
@@ -195,7 +178,6 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
     expect(hypr).toHaveLength(2);
     expect(hypr[0]).toMatchObject({ id: 'hyprland:DP-1', width: 1080, height: 1920 });
     expect(hypr[1]).toMatchObject({ id: 'hyprland:HDMI-A-1', width: 1920, height: 1080 });
-    // Center of right monitor (x: 0..1920) inside total width 1080 + 1920 = 3000
     const mapped = computeHyprlandInputPoint(hypr, 'hyprland:HDMI-A-1', 0.5, 0.5);
     expect(mapped).not.toBeNull();
     expect(mapped!.x).toBeCloseTo((1080 + 0.5 * 1919) / 3000, 4);
@@ -570,7 +552,6 @@ process.stdin.on('data', (chunk) => {
       shape: 'pointer',
     });
 
-    // Linux NativeInputBridge must pass `--x11 --check`, `--x11 <x> <y> <w> <h>`, and NORMALIZED [0, 1] coords!
     const linuxInputLog = path.join(tmpRoot, 'linux-input.jsonl');
     const linuxInputScript = path.join(tmpRoot, 'fake-linux-input');
     await fs.writeFile(
@@ -613,7 +594,6 @@ rl.on('line', (line) => {
 
     const lines = (await fs.readFile(linuxInputLog, 'utf8')).trim().split('\n');
     expect(JSON.parse(lines[0])).toEqual({ argv: ['--x11', '1920', '0', '1920', '1080'] });
-    // Normalized coordinates preserved (NOT multiplied by 1920/1080)!
     expect(JSON.parse(lines[1])).toEqual([{ kind: 'move', x: 0.25, y: 0.75 }]);
   });
 });

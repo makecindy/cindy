@@ -25,10 +25,7 @@ function responses() {
   ].map((event, sequence_number) => 'event: ' + event.type + '\ndata: ' + JSON.stringify({ ...event, sequence_number }) + '\n\n').join('');
 }
 
-// Integration tier: public PiAgent -> generated bridge -> official Pi -> loopback
-// HTTP, covering #5878/#6570/#6649/#9785, both adapters, one transcript input and TTL.
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
-  // #15963: exercise native read and replay the same persisted image after restarting Pi.
   const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
   const thresholdPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
   it.each([
@@ -98,7 +95,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       expect(files).toHaveLength(1);
       const transcript = path.join(sessions, files[0]);
       expect(readFileSync(transcript, 'utf8')).toContain(image);
-      // An old failed turn after read must keep its original parent (including the icon).
       const entries = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       const timestamp = new Date().toISOString();
       const failed = [
@@ -110,7 +106,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       handle = await agent.startSession({ ...config, resumeSessionId: transcript });
       await send('Continue', 'retry-user');
       expect(requests[2]).toContain(expected);
-      // Pi retains recent messages. Give it enough later history to summarize the read.
       await send('recent context '.repeat(12000));
       const beforeCompact = requests.length;
       expect(await handle.compactSession!()).not.toMatchObject({ noop: true });
@@ -122,11 +117,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       rmSync(root, { recursive: true, force: true });
     }
   }, 30000);
-  // #14305, integration: previous cache-only requests could not expose mixed
-  // strict serialization. Real Pi + generated MCP bridge, platform-native tools plus MCP
-  // tools, actual read and follow-up; not the reporter's original 15-tool gateway.
-  // Also cover exact 400 -> strict-free 502 -> Pi native retry: the previous
-  // contrast-only case could not expose restoration of rejected strict flags.
   it.each([
     { rejectsMixed: true, retry502: false },
     { rejectsMixed: false, retry502: false },
@@ -206,8 +196,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       expect(JSON.stringify(received.at(-1).messages)).toContain('STRICT_FIXTURE_READ');
       expect(received[0].tools.some((tool: any) => tool.function.strict === true)).toBe(true);
       expect(received[0].tools.some((tool: any) => tool.function.strict === false)).toBe(true);
-      // #15419: Windows also exposes powershell. Preserve the entire first
-      // catalog across retries and follow-ups, including fixture-provided tools.
       const toolNames = (payload: any) => payload.tools.map((tool: any) => tool.function.name);
       const initialNames = toolNames(received[0]);
       expect(initialNames).toEqual(expect.arrayContaining([
@@ -234,8 +222,6 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
     }
   }, 30000);
 
-  // #7561: real Pi registry, not a mock of its registration semantics. The
-  // former object wrapper destroyed name/config registrations even without 400.
   it('preserves both registration forms, model headers, class receivers and later owners', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-registration-'));
     const output = path.join(root, 'result.json');
@@ -328,8 +314,6 @@ export default function(pi) {
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 30000);
 
-  // #12924, integration: previous unit fixtures simulated a dropped frame, but
-  // could not prove real navigation and exactly one dispatch past the RPC limit.
   it('retries a failed input in a native transcript larger than 16 MiB', async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-pi-retry-'));
     const transcript = path.join(root, 'retry.jsonl');
@@ -381,8 +365,6 @@ export default function(pi) {
       const history = readFileSync(transcript, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       const users = history.filter(entry => entry.message?.role === 'user');
       expect(users).toHaveLength(2);
-      // Pi may append native settings or extension entries between navigation
-      // and prompt acceptance. Verify the actual ancestry of the new input.
       const ancestors: string[] = [];
       let parent = users[1].parentId;
       for (const entry of history.slice().reverse()) {
@@ -420,8 +402,6 @@ export default function(pi) {
         res.end(JSON.stringify({ error: { message: 'opaque refusal', type: 'invalid_request_error' } }));
         return;
       }
-      // Both native processes finish the contrast together, before either can
-      // learn from the other's file. This complements the exact rename barrier.
       successful.push(() => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(responses()); });
       if (successful.length === 2) for (const finish of successful) finish();
     });
@@ -471,8 +451,6 @@ export default function(pi) {
     { api, mode: 'always-fails', rejection: { message: 'Validation: Unsupported parameter(s): prompt_cache_key', type: 'invalid_request_error' } },
     { api, mode: 'always-fails-empty', rejection: { message: 'Validation: Unsupported parameter(s): `prompt_cache_retention`', type: 'invalid_request_error', param: '', code: 'invalid_request_error' } },
     { api, mode: 'supported', rejection: {} },
-    // #7561: actual followUp start has no second agent_start. Exercise the
-    // public send queue and outgoing HTTP, beyond the unit lifecycle fixture.
     { api, mode: 'queued', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'steer', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
     { api, mode: 'mixed', rejection: { error: { message: 'opaque refusal', type: 'invalid_request_error' } } },
@@ -569,7 +547,6 @@ export default function(pi) {
       await handle.close(); handle = await agent.startSession({ ...opts, sessionId: 'learned' });
       await run(); expect(received).toHaveLength(3); expect(received[2]).not.toHaveProperty('prompt_cache_key');
       expect(received[2]).not.toHaveProperty('prompt_cache_retention');
-      // The same running Pi must restore real fields when its rule expires.
       records[0].expiresAt = Date.now() - 1;
       writeFileSync(storeFile, JSON.stringify(store)); rejectCache = false;
       await run(); expect(received).toHaveLength(4); expect(received[3]).toHaveProperty('prompt_cache_key');

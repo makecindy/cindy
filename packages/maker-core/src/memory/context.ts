@@ -7,7 +7,6 @@ import { CORE_MEMORY_INDEX_MAX_BYTES } from './types.js';
 
 const LEGACY_EMPTY_INDEX_MARKER = '_(empty — no memories saved yet for this workdir)_';
 
-/** Read a teammate project's compact always-loaded MEMORY.md without opening SQLite or following symlinks. */
 export async function readProjectCoreMemoryIndex(
   projectDirectory: string,
   maxBytes = CORE_MEMORY_INDEX_MAX_BYTES,
@@ -44,7 +43,6 @@ export async function readProjectCoreMemoryIndex(
   }
 }
 
-/** The same contract for all engines, including a provider running on another computer. */
 export async function loadMemoryContext(input: {
   manager?: MakerMemoryManager;
   scopeKey: string;
@@ -59,8 +57,6 @@ export async function loadMemoryContext(input: {
       ? (input.snapshot ?? '')
       : await readProjectCoreMemoryIndex(projectDirectory);
     return {
-      // Minimal location + two-layer taste contract: MEMORY.md is the compact always-loaded core
-      // entry; detailed notes are freeform Markdown files beside it.
       rules:
         `Durable memory lives in ${JSON.stringify(projectDirectory)} as plain Markdown files (use native file tools). ` +
         `Keep MEMORY.md concise (under ~2 KB) for always-loaded key preferences, hard corrections, and brief topic pointers; ` +

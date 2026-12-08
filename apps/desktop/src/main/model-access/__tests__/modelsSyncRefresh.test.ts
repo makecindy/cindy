@@ -17,7 +17,6 @@ import {
 } from '../modelsSyncRefresh.js';
 
 describe('parseModelsSyncPayload', () => {
-  // 协议契约：声明 exchange_rate 后服务端回的参考汇率要交给调用方保存；旧服务端不带时结果不变。
   it('hands the negotiated USD→CNY rate to the caller', () => {
     const exchangeRate = { base: 'USD', quote: 'CNY', rate: '7.2', publishedAt: '2026-12-05T00:00:00Z' };
     expect(parseModelsSyncPayload({ schemaVersion: 5, accountTier: 'paid', models: [], exchangeRate }))
@@ -64,7 +63,6 @@ describe('parseModelsSyncPayload', () => {
       id: 'example-video', name: 'Example Video', mode: 'video_generation',
       currency: 'USD', agents: [], availability: 'available',
     };
-    // Unit contract: refresh must preserve an optional summary, not only the existing table.
     const quote = { items: [{ label: 'Output', price: 0.5, unit: 'second', quantity: 1 }], summary: {
       output: [{ price: 6, maxPrice: 10, unit: 'token', quantity: 1000000, tier: '480P/720P', component: 'video' }],
     } };
@@ -326,8 +324,6 @@ describe('waitForModelsSyncRefresh', () => {
       await vi.advanceTimersByTimeAsync(25);
       await rejection;
 
-      // Token rotation is deliberately non-abortable; it may settle safely after the
-      // model single-flight has already been released for a later retry.
       resolveOperation('late-safe-result');
       await expect(operation).resolves.toBe('late-safe-result');
     } finally {

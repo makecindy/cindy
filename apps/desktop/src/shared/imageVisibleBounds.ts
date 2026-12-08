@@ -1,11 +1,3 @@
-/**
- * Alpha-visible image bounds shared by the local-theme loader and tests.
- *
- * Electron NativeImage exposes decoded pixels as 4-byte bitmap pixels. RGB
- * channel order is platform-specific, but alpha is consistently byte 3, so
- * transparent-margin detection can stay independent of BGRA/RGBA ordering.
- */
-
 export interface ImageVisibleBounds {
   x: number;
   y: number;

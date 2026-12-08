@@ -23,7 +23,6 @@ interface Dependencies {
 }
 const fontRoles = ['uiFont', 'codeFont', 'bodyFont'] as const;
 
-/** Thin adapter to the existing profile settings owner. No plugin preference store. */
 export class PluginAppearanceService {
   private mutations = 0;
   constructor(private readonly deps: Dependencies) {}
@@ -67,7 +66,6 @@ export class PluginAppearanceService {
       if (raw.kind === 'read') return { ok: true, data: this.read(id, assertCaller) };
       if (raw.kind !== 'set' && raw.kind !== 'reset') throw new Error('INVALID_PARAMS');
       if (raw.ifRevision !== undefined && (typeof raw.ifRevision !== 'string' || !/^[a-f0-9]{64}$/.test(raw.ifRevision))) throw new Error('INVALID_PARAMS');
-      // Bound resource preparation as well as receipt waiting. Never queue or replay writes.
       if (this.mutations >= 2) throw new Error('APPEARANCE_BUSY');
       this.mutations++;
       try {

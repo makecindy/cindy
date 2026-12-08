@@ -17,7 +17,6 @@ import { applyPluginAppearanceInWindow } from './usePluginAppearance';
 import type { AppearanceSettings } from '../../shared/appearanceSettings';
 import { DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegions } from '../../shared/pluginUi';
 
-/** Main routes editor/layout commands here, including those from detached Views. */
 export function PluginUiHost() {
   const commands = usePluginUiLaunchers();
   const { t } = useTranslation();

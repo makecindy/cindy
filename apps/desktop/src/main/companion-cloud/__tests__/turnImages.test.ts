@@ -35,7 +35,6 @@ describe('readTurnImageUrls', () => {
     add('u0', 'user', JSON.stringify({ text: '更早' }), 10);
     add('t0', 'tool_result', JSON.stringify({ xdt_image_url: HASH('z') }), 20);
     expect(await readTurnImageUrls(orm, 's1', { id: 'a3', createdAt: 130 })).toEqual([HASH('a')]);
-    // A reply that is itself mirrored ends the earlier turn: its images are not taken again.
     add('a4', 'assistant', JSON.stringify({ text: '再来' }), 200);
     expect(await readTurnImageUrls(orm, 's1', { id: 'a4', createdAt: 200 })).toEqual([]);
   });

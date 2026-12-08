@@ -22,7 +22,6 @@ interface PendingOutcome {
 
 export interface PluginUsageServiceDeps {
   client: DbClient;
-  /** Must recheck the owner AND client epoch before every database operation. */
   isCurrent(): boolean;
   deviceName: string;
   now?: () => number;
@@ -30,7 +29,6 @@ export interface PluginUsageServiceDeps {
   warn(): void;
 }
 
-/** One short write queue per owner/database epoch; it never waits for tool or HTTP results. */
 export class PluginUsageService {
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
@@ -91,7 +89,6 @@ export class PluginUsageService {
     });
   }
 
-  /** Bind once per installed revision; concurrent first calls share one write. */
   ensure(identity: PluginUsageIdentity): Promise<PluginUsageHandle | null> {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId))
       return Promise.resolve(null);
@@ -122,7 +119,6 @@ export class PluginUsageService {
     return flight;
   }
 
-  /** Freeze the generation/version before dispatch. An unready binding is never replayed. */
   capture(identity: PluginUsageIdentity): PluginUsageHandle | null {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId)) return null;
     const handle = this.handles.get(identity.ghostId);
@@ -137,7 +133,6 @@ export class PluginUsageService {
     return this.freeze(handle, identity);
   }
 
-  /** Install/startup binding owns source verification; dispatch never rereads package files. */
   captureBound(ghostId: string, revision: string): PluginUsageHandle | null {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(ghostId)) return null;
     const handle = this.handles.get(ghostId);
@@ -185,7 +180,6 @@ export class PluginUsageService {
         occurredAt,
         entryKind,
       });
-      // Refresh only future captures after a cross-instance clear. Never replay this call.
       this.assertCurrent();
       if (
         refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
@@ -193,7 +187,6 @@ export class PluginUsageService {
       ) {
         const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
           this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
-        // Reserve the original batch now. Late outcomes still update local history.
         const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
           entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); });
         if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
@@ -242,7 +235,6 @@ export class PluginUsageService {
   }
 
   async clear(subjectId: string | null): Promise<void> {
-    // A detached installation can still have an accepted call awaiting its SQLite receipt.
     this.pendingClears.set(subjectId, (this.pendingClears.get(subjectId) ?? 0) + 1);
     this.dropAwaitingOutcomes(subjectId);
     if (subjectId === null) this.reporter?.invalidate();
@@ -333,7 +325,6 @@ export class PluginUsageService {
     return rows;
   }
 
-  /** Stop admission first; worker close is not a drain. No cross-owner retry on timeout. */
   async close(budgetMs = 2_000): Promise<void> {
     this.stopped = true;
     this.reporter?.stop();

@@ -1,19 +1,13 @@
-/**
- * 测试价值
- * - 生产入口与结果：Desktop 的 resolver.resolve 预览应挑空闲来源，并说明「其他来源正在运行任务」。
- * - 回归依据：PR #13648 移除展示优先级端口时误删并发计数接线。
- * - 现有缺口：picker 与 resolver 单测直接注入负载，覆盖不到桌面装配。
- * - 拆平回归：同供应商下首个订阅账号正在运行、另一个闲置，夹有按量账号。预览与正式解析都选空闲订阅账号。
- * - #14321：插件返回分模型及共享窗口。经实际额度采集转换和 Desktop resolver 检查候选的额度与跳过原因。
- * - 最小输入：两个同分候选，首个来源有一个运行中的任务。tier: unit，替换宿主边界，无数据库或网络。
- */
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
+import type { ProviderShareInsights } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
 import { pluginEngineSource } from '../../menubar/collect.js';
+import { sharedSubscription } from '../../menubar/sharedSubscriptions.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
@@ -240,8 +234,6 @@ afterEach(() => {
   desktopModelGroupRuntime.dispose();
 });
 
-// Production Desktop resolver: a full display-only quota is not evidence that
-// the model key is exhausted (#14976), through either overview snapshot path.
 it.each([
   ['bailian-personal', 'routing'], ['bailian-personal', 'display'],
   ['qianfan-personal', 'routing'], ['qianfan-personal', 'display'],
@@ -312,9 +304,6 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { accountId: 'default' } });
 });
 
-// 2026-12-01 回归：自动路由展开的本机订阅账号须遵守账号池实时冷却；自定义路由查内层订阅池余量须以
-// excludeCreditsFallback: true 调用 readSubscriptionPoolScheduling，避免把只剩 credits 的耗尽池当健康免费额度。
-// 生产入口：desktopResolver.resolver.resolve；最小输入：冷却中的拆平账号 + 仅剩 credits 的双号 OpenAI 池；tier: unit。
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {
   host.accounts = [
     { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
@@ -335,7 +324,6 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
   expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
 
-  // Custom routes without accountId exclude the inner pool's Credits fallback.
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
@@ -395,11 +383,6 @@ it('routes by the plugin window model IDs and applies shared windows to every mo
   expect(shared.trace.slice(0, 3).map(row => row.why)).toEqual(['limited', 'limited', 'limited']);
 });
 
-// 测试价值：
-// 1. 生产入口与结果：readModelGroupRecoveryOffer 计算撞限后的「换到 X 继续」提议，不得推荐无余量、冷却中、已暂停或未登录的远端电脑账号池。
-// 2. 回归依据：2026-12-03 用户反馈智能路由横幅推荐了已经没量/不可用的跨电脑 Anthropic 订阅（根因：去重丢弃同号远端读数、远端账号池丢弃 paused/signed-out/limited/coolingScopes、多账号覆盖写、远端缓存 10 分钟陈旧）。
-// 3. 现有缺口：switchOffer.test.ts 直接注入 candidateFacts，覆盖不到 desktopResolver 与 quota-overview routing 的完整装配。
-// 4. 最小输入与分层：本机 + 远端 mac-mini 两个 Anthropic 候选的恢复路由，覆盖健康双号正向基准、全暂停/未登录、耗尽+暂停、coolingScopes、无窗口 limited、去重后仅保留在 routing.subscriptions 的耗尽远端读数；tier: unit。
 it('skips exhausted, cooling, paused, or signed-out remote pools in recovery switchOffer and refreshes stale remote quota', async () => {
   const now = Date.now();
   const resetsAtMs = now + 86_400_000;
@@ -432,8 +415,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     model: 'claude-fable-5-2',
   };
 
-  // Positive baseline: 2-account remote pool where account 1 is exhausted and account 2 is healthy;
-  // stale remote cache (>60s) must force a fresh(2000, { maxRemoteAgeMs: 60_000 }) read.
   host.quotaLatest = { builtAtMs: now - 10_000, stale: false, input: { sources: [] } };
   host.remoteStale = true;
   host.quotaRouting = {
@@ -451,7 +432,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   expect(positive).toMatchObject({ agentDeviceId: 'mac-mini', providerId: 'anthropic', model: 'claude-fable-5-2' });
   expect(host.quotaFreshSpy).toHaveBeenCalledWith(2_000, { maxRemoteAgeMs: 60_000, maxBuildAgeMs: 5_000 });
 
-  // All paused / signed-out -> unavailable -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -465,7 +445,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // One exhausted + one paused -> limited -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -479,7 +458,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // Active coolingScopes (even with empty windows) -> limited -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -492,7 +470,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // status: 'limited' with empty windows -> limited -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -517,7 +494,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: 'anthropic' });
 
-  // Deduplicated non-pool remote reading: absent from input.sources, present in pre-dedup routing.subscriptions -> limited -> no offer.
   host.quotaSources = [];
   host.quotaRouting = {
     subscriptions: [{
@@ -540,7 +516,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
-  // A remote pool explicitly set to fallback reports paygReserve when its API key is the only available account.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -565,7 +540,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   expect(paygResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'first-source' } });
   expect(paygResolved.trace[0]).toMatchObject({ agentDeviceId: 'mac-mini', state: 'standby', why: 'paygReserve' });
 
-  // Remote plugin-engine pool: respects model-scoped windows, coolingScopes, and paused/signed-out in recovery offer.
   const remoteAgy: PluginEngineView = {
     key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
     availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
@@ -587,7 +561,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     pickedKey: modelGroupCandidateKey({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-fable-5-2' }),
     at: now,
   };
-  // Positive baseline: model-scoped window on remote ACP pool still has headroom for `claude`.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -602,7 +575,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({
     agentDeviceId: 'mac-mini', providerId: remoteAgy.providerId, model: 'claude',
   });
-  // Model-scoped window 100% used -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -615,7 +587,6 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     }],
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
-  // Active coolingScopes on remote ACP pool -> no offer.
   host.quotaRouting = {
     subscriptions: [],
     pools: [{
@@ -633,6 +604,68 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
     pools: [{ ...remotePool, accounts: [{ ...remotePool.accounts[0], coolingScopes: { '': now - 1_000 } }] }],
   };
   expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: remoteAgy.providerId });
+});
+
+it.each([
+  { name: 'legacy Antigravity pools', antigravity: true, windows: [
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['picked', 'skipped'] },
+  { name: 'ordinary plugin account-wide caps', antigravity: false, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Tokens · 5h', remainingPercent: 80, windowMinutes: 300 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'Antigravity with a true account-wide cap', antigravity: true, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes and unexplained account-wide limit', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes with ready account', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'ready', expected: ['picked', 'skipped'] },
+] as const)('honors per-model remote quota and account health: $name', async ({ antigravity, windows, status, expected }) => {
+  const engine: PluginEngineView = {
+    key: 'test-plugin:engine', providerId: 'acp-plugin:test-plugin:engine', ghostId: 'test-plugin', harnessId: 'engine',
+    name: antigravity ? 'Antigravity' : 'Test engine',
+    availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+    models: [{ id: 'gemini', displayName: 'Gemini' }, { id: 'claude', displayName: 'Claude' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const deviceId = 'mac-mini';
+  const now = Date.now();
+  const projected = pluginEngineSource(engine, {
+    updatedAt: now,
+    windows: windows.map(window => ({
+      label: window.label,
+      remainingPercent: window.remainingPercent,
+      windowMinutes: window.windowMinutes,
+      resetsAt: now + 86_400_000,
+      ...('models' in window ? { models: [...window.models] } : {}),
+    })),
+  }, now, deviceId);
+  host.locations = [{ agentDeviceId: deviceId }];
+  host.remotePluginEngines.set(deviceId, [engine]);
+  host.quotaRouting = {
+    subscriptions: [],
+    pools: [{
+      deviceId, providerId: engine.providerId,
+      accounts: [{ id: 'p1', paused: false, status, windows: projected.windows }],
+    }],
+  };
+  for (const [index, model] of ['gemini', 'claude'].entries()) {
+    host.route = {
+      ...route, strategy: 'order',
+      candidates: [{ agentKind: 'acp', providerId: engine.providerId, model, agentDeviceId: deviceId }, route.candidates[0]],
+    };
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(resolved.trace[0]).toMatchObject(expected[index] === 'skipped'
+      ? { state: 'skipped', why: 'limited' }
+      : { state: 'picked' });
+  }
 });
 
 it('routes to a provider computer group with a healthy remote member even when the local subscription is paused', async () => {
@@ -654,11 +687,6 @@ it('routes to a provider computer group with a healthy remote member even when t
     .toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
 });
 
-// 测试价值：
-// 1. 生产入口与结果：desktopResolver.resolver.resolve 与 readModelGroupRecoveryOffer 面对本机单账号订阅池冷却、陈旧总览 vs 实时缓存 100%、空池以及单账号插件引擎池限额/不可用时，准确区分 limited 与 unavailable 并绝不推荐无量候选。
-// 2. 回归依据：2026-12-03 排查发现单号本机池此前绕过冷却/可用性、陈旧 5 分钟总览会盖过实时内存额度或已删账号，且插件池满额不应被误判成 unavailable 破坏 soonest 等恢复语义。
-// 3. 现有缺口：已有单测仅测双号拆平账号或双号 readSubscriptionPoolScheduling，未测单号未拆平本机池、实时缓存覆盖陈旧快照、空池与插件池 limited/unavailable 区分。
-// 4. 最小输入与分层：本机单号 openai 订阅池（冷却 / 实时缓存 100% 覆盖陈旧 20% 快照 / 空池）与单号 ACP 插件引擎池（满额 limited vs 不可用 unavailable），外加兜底 second-source；tier: unit。
 it('skips single-account local pools when cooling, live-cached exhausted, empty, or plugin pool limited/unavailable', async () => {
   const now = Date.now();
   const resetsAtSec = Math.floor((now + 86_400_000) / 1000);
@@ -674,14 +702,12 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
     ],
   };
 
-  // Single-account local subscription pool in runtime cooling -> skipped as `limited` (preserving soonest recovery) and excluded by switchOffer.
   host.coolingAccounts.add('openai:default');
   host.coolingAccountScopes.set('openai:default', { '': now + 3_600_000 });
   const coolingResolved = await resolver.resolve({ selection: { type: 'route', id: 'single-local-pool' }, dryRun: true });
   expect(coolingResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
   expect(coolingResolved.trace[0]).toMatchObject({ providerId: 'openai', state: 'skipped', why: 'limited', limitedUntilMs: now + 3_600_000 });
 
-  // Live in-memory usage cache (100% used) must override a stale overview snapshot (20% used) AND work on cold start (fresh returns null).
   host.coolingAccounts.clear();
   host.coolingAccountScopes.clear();
   host.quotaRouting = {
@@ -714,7 +740,6 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
   expect(coldResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
   expect(coldResolved.trace[0]).toMatchObject({ providerId: 'openai', state: 'skipped', why: 'limited' });
 
-  // Removed local account still present in a stale overview build must NOT keep an empty pool available.
   host.quotaColdNull = false;
   host.cachedPoolUsage.clear();
   host.accounts = [];
@@ -722,8 +747,6 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
   expect(emptyPoolResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
   expect(emptyPoolResolved.trace[0]).toMatchObject({ providerId: 'openai', state: 'skipped', why: 'unavailable' });
 
-  // Single-account local plugin-engine pool: quota-exhausted (`admissible: true, usable: false`) yields `why: 'limited'`;
-  // structurally unusable (`admissible: false, usable: false`) yields `why: 'unavailable'`.
   const engine: PluginEngineView = {
     key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
     availability: { state: 'available' }, models: [{ id: 'claude', displayName: 'Claude' }],
@@ -753,15 +776,6 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
   expect(pluginUnavailable.trace[0]).toMatchObject({ providerId: engine.providerId, state: 'skipped', why: 'unavailable' });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：desktopResolver.resolver.resolve 对未拆平的本机插件引擎候选(自定义按模型路由、单账号池、
- *   移出后空根池、无账号池旧插件)按实时账号池可用性跳过不可用来源并落到备用来源，同一次解析内对同一 provider+model 复用快照。
- * - Bug／规则依据：2026-12-02 用户反馈(本机 Antigravity-HH 唯一账号已暂停/不可用时智能路由仍命中它触发 AGENT_NOT_READY)；
- *   subscription-account-pools.md「插件引擎的账号」。
- * - 现有覆盖缺口：此前 resolver 只对拆平的 candidate.accountId 读 localAccount，未覆盖无 accountId 的本机 ACP 候选。
- * - 最小失败输入：自定义路由首候选为本机 ACP 引擎(单账号 paused/usable: false 或空池 [])，次候选为备用源。tier: unit。
- */
 it('skips unflattened local plugin engines whose account pool has no usable account while keeping non-pooled engines', async () => {
   const pooledEngine: PluginEngineView = {
     key: 'agy:agy',
@@ -800,7 +814,6 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
   };
   const selection = { type: 'route', id: 'unflattened-plugin-pool' } as const;
 
-  // 1. 单账号暂停或冷却(usable: false)：跳过两个同 provider+model 候选，落到无池 legacyEngine，且同一轮只读一次池状态。
   host.pluginPoolSources.set(pooledEngine.providerId, [
     { id: 'default', label: 'hh@example.test', paused: true, usable: false, running: 0 },
   ]);
@@ -815,10 +828,8 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     { providerId: pooledEngine.providerId, state: 'skipped', why: 'unavailable' },
     { providerId: pooledEngine.providerId, state: 'skipped', why: 'unavailable' },
   ]);
-  // 2 次读取：pooledEngine 缓存复用 1 次 + legacyEngine 1 次。
   expect(host.pluginPoolReads).toBe(2);
 
-  // 2. 移出全部账号后的已知空池([])：同样不可用，不误当无池放行。
   host.pluginPoolSources.set(pooledEngine.providerId, []);
   const skippedEmpty = await resolver.resolve({ selection, dryRun: true });
   expect(skippedEmpty).toMatchObject({
@@ -826,9 +837,6 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     route: { providerId: legacyEngine.providerId },
   });
 
-  // 3. #15533: a usable account can have no label. Resolve the same preview
-  // through real main i18n so an interpolation object passed as locale fails.
-  // Named accounts above did not exercise that fallback (unit, no live account).
   host.pluginPoolSources.set(pooledEngine.providerId, [
     { id: 'default', label: '', paused: false, usable: true, running: 0 },
   ]);
@@ -863,7 +871,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     return new Promise((resolve) => { finishSlowWait = resolve; });
   };
   try {
-    // 1) 快首选 + 慢末尾（order 策略）：首选已可用时直接命中首选，完全不触发末尾慢 ACP 的 budget/wait 等待。
     host.route = {
       ...route,
       id: 'fast-first-slow-tail',
@@ -880,7 +887,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     });
     expect(probeCalls).toEqual([{ mode: 'cached', accountId: undefined }]);
 
-    // 2) 指定冷却账号排第一 + 备用源排第二：跳过冷却指定账号落到备用源。
     probeCalls.length = 0;
     host.route = {
       ...route,
@@ -897,7 +903,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
       route: { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
     });
 
-    // 3) 全组只有慢冷账号：budget 超时仍 pending 时进入 wait（且复用 budget 阶段的 wait 闭包，不二次发起 probe），慢探测返回后正常命中该账号。
     probeCalls.length = 0;
     host.pluginProbeOverride = async (_providerId, _model, accountId, options) => {
       probeCalls.push({ mode: options?.mode, accountId });
@@ -930,8 +935,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     });
     expect(probeCalls.map((c) => c.mode)).toEqual(['cached', 'budget']);
 
-    // 4) weighted 3:1 策略：热首选 A(权重 3) + 冷独立插件 B(权重 1) 首轮不能走零 RPC 捷径跳过 B，
-    //    连续 4 次 resolve + commit 必须推进 B 的平滑权重并在周期内实际选中 B。
     let bWarm = false;
     probeCalls.length = 0;
     host.pluginProbeOverride = async (_providerId, _model, accountId, options) => {
@@ -964,8 +967,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     expect(pickedProviders.filter((id) => id === sources[0])).toHaveLength(3);
     expect(pickedProviders.filter((id) => id === slowEngine.providerId)).toHaveLength(1);
 
-    // 5) candidateFacts（发送前轮次选路）：排在前面的慢冷 ACP 仍在 pending、但组内已有健康候选时，
-    //    在 2s budget 结束后立即返回而不再进入 26s wait，不拖慢保留当前健康来源的已有任务。
     let waitCalled = false;
     host.pluginProbeOverride = async (_providerId, _model, _accountId, options) => {
       if (options?.mode === 'cached') return { available: false, pending: true };
@@ -998,8 +999,6 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
   }
 });
 
-// 测试价值：desktopResolver.innerQuota 不应把供应商组的 unavailable/limited 结果缓存 60 秒，
-// 且供应商组发生变更(onProviderGroupChanged)时须立即清空缓存，避免恢复后长达 1 分钟仍误判不可用。tier: unit。
 it('does not pin unavailable inner provider-group probes and invalidates cache on provider-group changes', async () => {
   host.providerGroups.add(sources[0]);
   const member: ProviderGroupMember = {
@@ -1017,7 +1016,6 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   };
   const selection = { type: 'route', id: 'inner-group-cache-recovery' } as const;
 
-  // 1) Unavailable probe is evicted once settled so recovery is observed immediately on next resolve.
   host.providerGroupPick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [] });
   const whileUnavailable = await resolver.resolve({ selection, dryRun: true });
   expect(whileUnavailable).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] } });
@@ -1028,7 +1026,6 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   expect(afterRecovery).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(2);
 
-  // 2) Healthy probe is cached until onProviderGroupChanged invalidates that providerId.
   const cachedHealthy = await resolver.resolve({ selection, dryRun: true });
   expect(cachedHealthy).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(host.providerGroupPick).toHaveBeenCalledTimes(2);
@@ -1040,8 +1037,6 @@ it('does not pin unavailable inner provider-group probes and invalidates cache o
   expect(host.providerGroupPick).toHaveBeenCalledTimes(3);
 });
 
-// 测试价值：desktopResolver 必须通过 listPluginEngineViewsWithDetails 读取本机 ACP 实报能力，
-// 否则运行中会话上报的 promptCapabilities.image 会被 listPluginEngineViews 剥离导致解析器误判视觉能力。tier: unit。
 it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in desktopResolver', async () => {
   const providerId = 'acp-plugin:custom-acp:custom';
   host.engines = [
@@ -1066,4 +1061,228 @@ it('reads live ACP reportedModelDetails via listPluginEngineViewsWithDetails in 
     candidates: [{ agentKind: 'acp', providerId, model: 'custom-acp-model' }],
   });
   expect(factsResult[0]?.acceptsImage).toBe(true);
+});
+
+it('does not skip shared Antigravity Gemini in auto routing when only Claude & GPT quota is exhausted', async () => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const shareId = 'agy-share-1';
+  const shareDeviceId = `share:${shareId}`;
+  const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const sharedEngine: PluginEngineView = {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId,
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Google Gemini',
+    availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true },
+    models: [
+      { id: 'gemini-3.1-pro', displayName: 'Gemini 3.1 Pro' },
+      { id: 'MODEL_PLACEHOLDER_M37', displayName: 'Gemini 3.1 Pro (High)' },
+      { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' },
+    ],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const receivedShare: ProviderShareReceived = {
+    shareId,
+    memberId: 'member-1',
+    providerId,
+    providerLabel: 'Google Gemini',
+    deviceName: 'Host Mac',
+    hostDeviceId: 'not-disclosed',
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+    status: 'active',
+    hostOnline: true,
+    hostCapable: true,
+  };
+  host.locations = [{ agentDeviceId: shareDeviceId }];
+  host.remotePluginEngines.set(shareDeviceId, [sharedEngine]);
+
+  const geminiRoute: ModelGroupRoute = {
+    id: 'auto-shared-agy-gemini',
+    name: 'Auto Gemini',
+    strategy: 'expiring',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const selection = { type: 'route', id: geminiRoute.id } as const;
+
+  const legacyInsights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300 },
+          { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 95, resetsAt: now + 5 * day, windowMinutes: 10_080 },
+          { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3 * hour, windowMinutes: 300 },
+          { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080 },
+        ],
+      }],
+    },
+  };
+  const legacySub = sharedSubscription(receivedShare, legacyInsights, now);
+  expect(legacySub).not.toBeNull();
+  host.route = geminiRoute;
+  host.quotaSources = [legacySub!];
+  const routedGemini = await resolver.resolve({ selection });
+  expect(routedGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+  });
+  expect(routedGemini.trace[0]).toMatchObject({
+    providerId,
+    model: 'gemini-3.1-pro',
+    state: 'picked',
+    quota: { usedPercent: 5 },
+  });
+
+  const claudeRoute: ModelGroupRoute = {
+    id: 'auto-shared-agy-claude',
+    name: 'Auto Claude',
+    strategy: 'expiring',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'claude-sonnet-4-6', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  host.route = claudeRoute;
+  const routedClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
+  expect(routedClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedClaude.trace[0]).toMatchObject({
+    providerId,
+    model: 'claude-sonnet-4-6',
+    state: 'skipped',
+    why: 'limited',
+  });
+
+  const zhInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Gemini Models · 周限', remainingPercent: 80, resetsAt: now + 4 * day, windowMinutes: 10_080 },
+          { kind: 'session', label: 'Claude and GPT models · 5 小时', remainingPercent: 0, resetsAt: now + 2 * hour, windowMinutes: 300 },
+        ],
+      }],
+    },
+  };
+  const zhSub = sharedSubscription(receivedShare, zhInsights, now);
+  expect(zhSub).not.toBeNull();
+  host.quotaSources = [zhSub!];
+  host.route = {
+    ...geminiRoute,
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const routedZh = await resolver.resolve({ selection });
+  expect(routedZh).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+  });
+  expect(routedZh.trace[0]).toMatchObject({ state: 'picked', quota: { usedPercent: 20 } });
+
+  const claudeOnlyInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080 },
+        ],
+      }],
+    },
+  };
+  const claudeOnlySub = sharedSubscription(receivedShare, claudeOnlyInsights, now);
+  expect(claudeOnlySub).not.toBeNull();
+  host.quotaSources = [claudeOnlySub!];
+  host.route = geminiRoute;
+  const routedUnknownGemini = await resolver.resolve({ selection });
+  expect(routedUnknownGemini.trace[0]).not.toMatchObject({ why: 'limited' });
+  expect(routedUnknownGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'gemini-3.1-pro', agentDeviceId: shareDeviceId },
+  });
+
+  const explicitModelsInsights: ProviderShareInsights = {
+    ...legacyInsights,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 30_000,
+        balance: null,
+        windows: [
+          { kind: 'week', label: 'Weekly', remainingPercent: 88, resetsAt: now + 5 * day, windowMinutes: 10_080, models: ['MODEL_PLACEHOLDER_M37', 'gemini-3.1-pro'] },
+          { kind: 'week', label: 'Weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+        ],
+      }],
+    },
+  };
+  const explicitSub = sharedSubscription(receivedShare, explicitModelsInsights, now);
+  expect(explicitSub).not.toBeNull();
+  host.quotaSources = [explicitSub!];
+  host.route = {
+    ...geminiRoute,
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+      { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    ],
+  };
+  const routedExplicitGemini = await resolver.resolve({ selection });
+  expect(routedExplicitGemini).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'acp', providerId, model: 'MODEL_PLACEHOLDER_M37', agentDeviceId: shareDeviceId },
+  });
+  expect(routedExplicitGemini.trace[0]).toMatchObject({ state: 'picked', quota: { usedPercent: 12 } });
+
+  const dailyInsights: ProviderShareInsights = {
+    ...explicitModelsInsights,
+    quota: {
+      ...explicitModelsInsights.quota!,
+      accounts: explicitModelsInsights.quota!.accounts.map(account => ({
+        ...account,
+        windows: [...account.windows, {
+          kind: 'scoped', label: 'Daily', remainingPercent: 0, resetsAt: now + day,
+          windowMinutes: 1_440, models: ['MODEL_PLACEHOLDER_M37'],
+        }],
+      })),
+    },
+  };
+  const dailySub = sharedSubscription(receivedShare, dailyInsights, now);
+  expect(dailySub).not.toBeNull();
+  host.quotaSources = [dailySub!];
+  const routedDaily = await resolver.resolve({ selection });
+  expect(routedDaily).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedDaily.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+
+  host.quotaSources = [explicitSub!];
+  host.route = claudeRoute;
+  const routedExplicitClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
+  expect(routedExplicitClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedExplicitClaude.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
 });

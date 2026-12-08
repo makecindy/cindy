@@ -1,4 +1,3 @@
-/** 七分钟内的审批弹窗归属；只存电脑、供应商、非秘密链接标识与截止时刻，不存口令、申请或身份。 */
 import { PROVIDER_SHARE_LINK_TTL_MS } from '@cindy/device-link';
 
 import { createLogger } from '../logger.js';
@@ -7,7 +6,6 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const log = createLogger('provider-share:approval-windows');
 
-/** 两侧共用：链接五分钟有效，再给申请拉取留两分钟；过期不重建、不延长。 */
 export const PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS = PROVIDER_SHARE_LINK_TTL_MS + 2 * 60_000;
 
 export interface ProviderShareApprovalQuietLink {
@@ -25,7 +23,6 @@ export interface ProviderShareApprovalWatch {
 
 export interface ProviderShareApprovalWindows {
   quietUntil: Record<string, number>;
-  /** Exact-link ownership for servers that return linkId; legacy watches omit it. */
   quietLinks?: ProviderShareApprovalQuietLink[];
   watches: ProviderShareApprovalWatch[];
 }
@@ -78,7 +75,6 @@ function createStore(options: { filePath: () => string; scopeKey: () => string }
 
 let store: ReturnType<typeof createStore> | null = null;
 
-/** 启动接线注入当前账号路径；没有配置的测试仍只用内存，不在 import 时读写磁盘。 */
 export function configureProviderShareApprovalWindows(options: { filePath: () => string; scopeKey: () => string } | null): void {
   store = options ? createStore(options) : null;
 }
@@ -86,7 +82,6 @@ export function configureProviderShareApprovalWindows(options: { filePath: () =>
 export function readProviderShareApprovalWindows(): ProviderShareApprovalWindows | null {
   if (!store) return null;
   store.invalidateIfChanged();
-  // 缓存命中时也重新过滤已经过期的记录。
   return normalize(store.read());
 }
 
@@ -102,7 +97,6 @@ export async function updateProviderShareApprovalWindows(
         return update(normalize(value));
       }, { preserveDefaults: true });
     } catch (error) {
-      // 不把文件路径或底层错误原文交给 Renderer / 另一台电脑。
       const code = (error as NodeJS.ErrnoException | null)?.code;
       log.warn('approval window save failed', { code: typeof code === 'string' ? code : 'UNKNOWN' });
       throwIpcError('PRECONDITION_FAILED', 'Could not save provider share approval ownership');

@@ -1,4 +1,3 @@
-// Runs the real staging script on copies of the client files it changes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

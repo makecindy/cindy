@@ -1,18 +1,5 @@
 import { buildUserProvider } from '../user-provider.js';
 import { expandedRegistryEntries } from "../modelMetadataLayers.js";
-/**
- * 目录校验 + 内置供应商契约(2026-07-19 模型列表统一重构后的新契约)。
- *
- * **清单来源唯一化**——
- *   - anthropic / openai 的 Claude/Codex 清单动态注入，Pi 使用随包原生目录；
- *   - xd 是动态清单供应商:bundled 目录只有身份卡,models 恒为空;
- *   - xai 的静态段是离线 fallback/元数据层；登录后的成员由账号发现决定;
- *   - presets 是自定义供应商模板,随目录 OSS 热更。
- *
- * 本测试守:(a) bundled 结构合法且符合上述形态;(b) parseCatalog 校验规则
- * (含动态供应商的 titleModel 豁免);(c) registry 的来源/fast 解析逻辑在
- * 「运行时注入后的目录」上行为正确(用注入 fixture 模拟生产形态)。
- */
 
 import { describe, it, expect } from "vitest";
 
@@ -25,10 +12,8 @@ import {
 } from "../registry.js";
 import type { AgentKind, Catalog, CatalogModel } from "../types.js";
 
-/** Claude/Codex 动态清单供应商；Anthropic/OpenAI 的 Pi 目录是独立静态快照。 */
 const DYNAMIC_PROVIDER_IDS = ["anthropic", "openai", "xd"] as const;
 
-/** xAI 随包 fallback 元数据清单。 */
 const EXPECTED_XAI_IDS = [
   "xai/grok-4.7",
   "xai/grok-4.6",
@@ -68,7 +53,6 @@ function registryEntryForRoute(providerId: string, modelId: string) {
   return entry;
 }
 
-/** 造一个最小 CatalogModel(注入 fixture 用)。 */
 function model(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
   return {
     id,
@@ -80,7 +64,6 @@ function model(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
   };
 }
 
-/** 模拟生产形态:把动态清单注入 bundled 副本(anthropic SDK 发现 / codex 注册表 / 网关下发)。 */
 function runtimeCatalog(): Catalog {
   const clone = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   for (const p of clone.providers) {
@@ -140,8 +123,6 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
         const efforts = override?.efforts ?? entry.efforts ?? [];
         const defaultEffort = override?.defaultEffort ?? entry.defaultEffort;
         if (efforts.length === 0) continue;
-        // Disabled legacy entries may rely on discovery for a default, but must
-        // never declare a default that the target engine does not support.
         if (entry.defaultEnabled === false && defaultEffort === undefined)
           continue;
         expect(defaultEffort, `${entry.id}/${agent}`).toBeTruthy();
@@ -156,15 +137,12 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
       efforts: ["low", "medium", "high", "xhigh"],
       defaultEnabled: false,
     });
-    // Corrections must forward-fix: same updatedAt + different content is a
-    // conflict, so cached clients would keep the entries without defaultEffort.
     expect(Date.parse(registry!.updatedAt)).toBeGreaterThan(
       Date.parse("2026-08-05T00:00:00.000Z"),
     );
   });
 
   it("has exactly the built-in providers in stable order", () => {
-    // 顺序契约:决定选择器分段顺序与 deriveAvailableModels first-wins 优先级。
     expect(BUNDLED_CATALOG.providers.map((p) => p.id)).toEqual([
       "anthropic",
       "openai",
@@ -216,7 +194,6 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
         (model) => model.id === "chatgpt/gpt-6",
       ),
     ).toBe(false);
-    // Claude 订阅只供 Claude Code(CLI 自己的登录),不向 Pi / Codex 提供。
     expect(provider("anthropic").agents).toEqual(["claude-code"]);
     expect(provider("anthropic").models.pi).toBeUndefined();
     expect(provider("anthropic").models.codex).toBeUndefined();
@@ -408,9 +385,6 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
   });
 
   it("DeepSeek 预设携带厂商文档确认的 1M contextWindow (#735)", () => {
-    // 官方 Codex 目录的 context_window 为 1,048,576;预设不带时 buildUserProvider
-    // 回落 200K 保守默认,长上下文模型被错误降级。deepseek-v4-flash 已是临时别名,
-    // 推荐改用官方的 deepseek-flash(V4.1-Flash)。
     const presets = BUNDLED_CATALOG.presets ?? [];
     const deepseek = presets.find((p) => p.id === "deepseek");
     expect(deepseek).toBeDefined();
@@ -420,14 +394,12 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
         expect(m?.contextWindow, `${agent}/${id}`).toBe(1_048_576);
       }
     }
-    // OpenRouter 模型接口标注 1,048,576。
     const openrouter = presets.find((p) => p.id === "openrouter");
     expect(
       openrouter?.runtimes["claude-code"]?.models.find(
         (m) => m.id === "deepseek/deepseek-v4-pro",
       )?.contextWindow,
     ).toBe(1_048_576);
-    // 推荐清单三个引擎共用；vision-exp 只由 Pi 模型资料补入且默认隐藏。
     expect(deepseek?.runtimes.pi?.wireProtocol).toBe("openai-chat");
     expect(
       deepseek?.runtimes.pi?.models
@@ -451,7 +423,6 @@ describe("bundled catalog validity (dynamic-first contract)", () => {
       expect(
         rt!.models.find((m) => m.id === "k3")?.contextWindow,
         `${agent}/k3`,
-        // 官方：K3 的 1,048,576 只对高档位开放，取所有档位都成立的 262,144。
       ).toBe(262_144);
     }
   });
@@ -597,7 +568,6 @@ describe("titleModel 契约(动态供应商豁免静态存在性校验)", () => 
   });
 
   it("parseCatalog allows titleModel on a dynamic-list provider (all models empty)", () => {
-    // bundled 的 anthropic/openai/xd 正是这种形态,上面的 parse 测试已覆盖;这里显式守语义。
     expect(() => parseCatalog(BUNDLED_CATALOG)).not.toThrow();
   });
 
@@ -609,11 +579,6 @@ describe("titleModel 契约(动态供应商豁免静态存在性校验)", () => 
   });
 });
 
-/**
- * 路由服务范围(modelPrefixes)契约 —— issue #886 的长期防线。
- * 详注见 git 历史;要点:模型清单整体活在 `<ns>/` 命名空间的 (provider, agent)
- * 必须声明 modelPrefixes,否则会话内 claude-* 辅助请求会被误路由。
- */
 describe("routing modelPrefixes 服务范围契约 (issue #886)", () => {
   it("模型清单整体带命名空间前缀的 (provider, agent) 必须声明 modelPrefixes,且覆盖全部模型 id", () => {
     for (const p of BUNDLED_CATALOG.providers) {
@@ -638,8 +603,6 @@ describe("routing modelPrefixes 服务范围契约 (issue #886)", () => {
   });
 
   it("桥接型动态供应商(openai cc)的 modelPrefixes 保持声明(清单为空时范围门依然生效)", () => {
-    // openai claude-code 的动态清单全部落在 chatgpt/ 命名空间;静态清单虽空,
-    // 路由范围门必须常驻——否则 cc 会话的 claude-* 辅助请求会被误送 chatgpt 后端。
     expect(provider("openai").routing["claude-code"]?.modelPrefixes).toEqual([
       "chatgpt/",
     ]);
@@ -761,7 +724,6 @@ describe("fast-mode per-provider resolution (model-level SSoT)", () => {
     const views = buildRegistry(runtimeCatalog(), {});
     const anthropic = views.find((p) => p.id === "anthropic");
     const xd = views.find((p) => p.id === "xd");
-    // opus per-provider 分叉:anthropic(直连,SDK 声明支持)=true,xd(网关下发 false)=false。
     expect(
       modelSupportsFastMode(anthropic, "claude-opus-4-8", "claude-code"),
     ).toBe(true);
@@ -781,7 +743,6 @@ describe("fast-mode per-provider resolution (model-level SSoT)", () => {
 
   it("sessionModelSupportsFastMode resolves the effective source then reads its entry", () => {
     const both = buildRegistry(runtimeCatalog(), { xd: true, anthropic: true });
-    // 未显式选源 → cc 原生默认 xd;xd 的 opus supportsFastMode=false ⇒ false。
     expect(
       sessionModelSupportsFastMode(
         both,
@@ -873,8 +834,6 @@ describe("vendor grouping metadata (xai fallback metadata)", () => {
     }
   });
 
-  // 静态目录里的窗口是产品侧逐条写定的真实上限 —— 必须标记为已核实,否则运行期收敛不掉
-  // 上游报的虚高窗口(例:256K 的 xai/grok-code-fast 被报成基础模型的更大值)。
   it("静态清单的 contextWindow 标记为已核实(可用于收敛上报值)", () => {
     const xai = provider("xai");
     for (const agent of xai.agents) {
@@ -887,7 +846,6 @@ describe("vendor grouping metadata (xai fallback metadata)", () => {
     }
   });
 
-  // 远端下发目录与 bundled 同格式,同样要在解析时标记;条目自己表过态时尊重原值。
   it("parseCatalog 给远端下发的静态条目补标记,但不覆盖显式表态", () => {
     const parsed = parseCatalog({
       version: "2",
@@ -1097,7 +1055,6 @@ describe("buildRegistry 的清单发现失败投影", () => {
       at: failure.at,
     });
     expect(anthropic?.modelDiscoveryFailure).not.toHaveProperty("detail");
-    // 原对象不被就地改坏:host 侧还要拿 detail 写日志。
     expect(failure.detail).toContain("unsupported_country_region_territory");
   });
 
@@ -1118,10 +1075,6 @@ describe("buildRegistry 的清单发现失败投影", () => {
 });
 
 describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
-  // deriveCindyMediaConfig(desktop 侧)按目录序 first-wins 选默认与归属:
-  // BUILTIN 顺序里 openai/xai 排在 xd 前面,任何非 xd 供应商声明 imageDefaults
-  // 都会把 xd 的出厂默认顶掉;同 id 撞车会把 xd 条目的归属抢走(派发错通道)。
-  // 这两条是数据契约,在目录层锁死,不等运行时踩雷。
   it("声明 imageDefaults / videoDefaults 的内置供应商只能是 xd(防 first-wins 顶默认)", () => {
     for (const p of BUNDLED_CATALOG.providers) {
       if (p.id === "xd") continue;
@@ -1131,9 +1084,6 @@ describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
   });
 
   it("embeddingModels / embeddingDefaults 与 image/video 同一套入口校验", () => {
-    // 不校验的话坏数据能通过 parseCatalog,随后在 deriveCindyMediaConfig 的
-    // for...of 里抛错、被上层降级成空清单 —— 表现是所有插件向量请求变
-    // NO_CANDIDATE,而真正的原因在目录里,排查时毫无线索(PR #1707 review)。
     const withXd = (mutate: (xd: Record<string, unknown>) => void): Catalog => {
       const bad = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
       mutate(
@@ -1145,7 +1095,6 @@ describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
       return bad;
     };
 
-    // 写成对象而不是数组(远端手写目录最常见的形态错误)。
     expect(() =>
       parseCatalog(
         withXd((xd) => {
@@ -1153,7 +1102,6 @@ describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
         }),
       ),
     ).toThrow(/embeddingModels/);
-    // 条目缺 id / name。
     expect(() =>
       parseCatalog(
         withXd((xd) => {
@@ -1168,7 +1116,6 @@ describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
         }),
       ),
     ).toThrow(/embeddingModels/);
-    // id 重复(first-wins 去重会静默吃掉后一条)。
     expect(() =>
       parseCatalog(
         withXd((xd) => {
@@ -1180,7 +1127,6 @@ describe("媒体清单跨供应商契约(2026-07 图像多来源)", () => {
         }),
       ),
     ).toThrow(/duplicate/);
-    // 默认指向清单外型号(型号下架、默认没跟着改)。
     expect(() =>
       parseCatalog(
         withXd((xd) => {

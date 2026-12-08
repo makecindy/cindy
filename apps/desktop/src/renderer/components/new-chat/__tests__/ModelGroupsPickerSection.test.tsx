@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 产品试用反馈：模式不能收藏、也不在「全部」里。现在「全部」整段列出模式，行尾 ☆ 收藏后出现在「收藏」，
-// 点 ☆ 只收藏不选中。真实入口：ModelGroupsPickerSection + 跨端同步的收藏存储(modelFavorites)。Tier: unit。
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -49,12 +47,10 @@ describe('ModelGroupsPickerSection', () => {
     expect(onSelect).toHaveBeenCalledWith({ type: 'route', id: 'cheap' });
     favorites.unmount();
 
-    // 路由收藏走跨端同步的收藏通道，手机端也能看到。
     expect(listModelFavorites()).toEqual([
       expect.objectContaining({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: 'cheap' }),
     ]);
 
-    // 选择器都关着时，同账号的另一个窗口(或手机)取消了收藏：再打开要看到最新的。
     const stored = JSON.parse(localStorage.getItem(__STORAGE_KEY)!) as { items: unknown[] };
     localStorage.setItem(__STORAGE_KEY, JSON.stringify({ ...stored, items: [] }));
     window.dispatchEvent(new StorageEvent('storage', { key: __STORAGE_KEY, storageArea: localStorage }));
@@ -63,7 +59,6 @@ describe('ModelGroupsPickerSection', () => {
     reopened.unmount();
   });
 
-  // 升级前收藏只存在本机 localStorage：打开选择器时搬进同步通道并删掉旧键，之后在别处取消不会被旧记录顶回来。
   it('migrates legacy local route favorites into the synced favorites once', () => {
     localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
     const picker = { config, active: null, onSelect: vi.fn(), onManage: vi.fn() };
@@ -78,8 +73,6 @@ describe('ModelGroupsPickerSection', () => {
     view.unmount();
   });
 
-  // 回归(2026-12-01 PR 设置跟进模型选模型组无反应): 异步 onSelect 解析前不得提前调 onPicked 关闭弹窗，
-  // 否则像 GhostCardModelSelect / PluginModelPickerPopover 这类关闭即结算的选择器会吞掉选择。Tier: unit。
   it('waits for async onSelect before calling onPicked and stays open when selection returns false or rejects', async () => {
     let settle!: (applied: boolean) => void;
     const onSelect = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
@@ -91,14 +84,12 @@ describe('ModelGroupsPickerSection', () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: 'dev' });
     expect(onPicked).not.toHaveBeenCalled();
 
-    // 解析期间重复点击不并发触发第二次解析。
     fireEvent.click(screen.getByText('Cheap'));
     expect(onSelect).toHaveBeenCalledTimes(1);
 
     await act(async () => { settle(false); });
     expect(onPicked).not.toHaveBeenCalled();
 
-    // 失败后释放锁，再次点击成功时才收起。
     onSelect.mockImplementationOnce(() => Promise.reject(new Error('network')));
     await act(async () => { fireEvent.click(screen.getByText('Cheap')); });
     expect(onPicked).not.toHaveBeenCalled();
@@ -109,7 +100,6 @@ describe('ModelGroupsPickerSection', () => {
     view.unmount();
   });
 
-  // 2026-12-02 回归：自定义路由 note 在选择器行内展示，且输入 note 关键词时可匹配到对应路由。
   it('displays route note and matches search queries against note text', () => {
     const notedConfig = {
       routes: [
@@ -130,8 +120,6 @@ describe('ModelGroupsPickerSection', () => {
     filtered.unmount();
   });
 
-  // PR #15216: the mounted managed picker must not detach during an async route choice,
-  // even though earlier coverage only checked a second choice. Select, try detach, then reject. Tier: unit.
   it('keeps the existing binding during selection and allows detach after a failed selection', async () => {
     let settle!: (applied: boolean) => void;
     const onDetach = vi.fn();
@@ -154,7 +142,6 @@ describe('ModelGroupsPickerSection', () => {
     expect(onPicked).toHaveBeenCalledOnce();
   });
 
-  // 回归(PR #14880 review): 插件表单 / 选模弹窗传入临时 favoritesOverride 时，点星标只改草稿副本，不写全局收藏。Tier: unit。
   it('routes star toggles to favoritesOverride without mutating the global favorites', () => {
     addModelFavorite({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: 'dev', agent: 'cc' });
     const globalRouteFavorites = () => listModelFavorites()
@@ -193,7 +180,6 @@ describe('ModelGroupsPickerSection', () => {
     view.unmount();
   });
 
-  // 回归：localStorage 写满抛错时，migrateLegacy 不得误删旧本机收藏键，避免静默丢收藏。Tier: unit。
   it('keeps the legacy localStorage key intact when persisting migrated favorites fails', () => {
     localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -210,8 +196,6 @@ describe('ModelGroupsPickerSection', () => {
     }
   });
 
-  // 回归：已有同步收藏记录 + 两个旧本机收藏 + 写满时，每次失败的写仍会通知订阅者；迁移不得被自己的写通知重入，
-  // 否则 dev / cheap 轮流顶掉对方、递归到爆栈，选择器卡死。Tier: unit。
   it('does not re-enter the legacy migration on its own failed writes', () => {
     localStorage.setItem(__STORAGE_KEY, JSON.stringify({ uidSeq: 1, items: [] }));
     localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev', 'cheap']));
@@ -221,7 +205,6 @@ describe('ModelGroupsPickerSection', () => {
     try {
       const picker = { config, active: null, onSelect: vi.fn() };
       const view = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
-      // 每个旧收藏最多尝试写一次。
       expect(setItemSpy.mock.calls.filter(([key]) => key === __STORAGE_KEY).length).toBeLessThanOrEqual(2);
       expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(view.container.querySelector('[data-model-group-favorite="cheap"]')?.getAttribute('aria-pressed')).toBe('true');

@@ -9,17 +9,17 @@ import { linuxCredentialFailureFields } from '../linuxPasswordStore.js';
 import { mapLoginProvidersLoadFailure } from '../authStartupGate';
 import { buildSafeStorageIssueMeta } from '../safeStorageIssueLog';
 
-// Execute the production login action and eligibility predicate without loading
-// Electron or opening a real credential store (same boundary as the wiring tests).
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const actionSource = source.slice(
   source.indexOf('async function runLoginAction('),
   source.indexOf('export async function dispatchLoginAction('),
 );
-const eligibilitySource = source.slice(
-  source.indexOf('export function needsCredentialProcessRecovery('),
-  source.indexOf('/** Prevent automatic process recovery'),
-);
+const eligibilityStart = source.indexOf('export function needsCredentialProcessRecovery(');
+const eligibilityEnd = source.indexOf('export function isAuthFlowBusy(', eligibilityStart);
+if (eligibilityStart < 0 || eligibilityEnd <= eligibilityStart) {
+  throw new Error('needsCredentialProcessRecovery source block not found');
+}
+const eligibilitySource = source.slice(eligibilityStart, eligibilityEnd);
 
 function setup({
   backendUnavailable = true,
@@ -111,7 +111,7 @@ function setup({
       safeStorageIssueLogged.add(issueKey);
       log.warn('safeStorage ' + reason, buildSafeStorageIssueMeta(key, err, extra));
     }
-    ${source.slice(source.indexOf('function noteCredentialBackendOperational('), source.indexOf('/** Main-process recovery signal'))}
+    ${source.slice(source.indexOf('function noteCredentialBackendOperational('), eligibilityStart)}
     const originalAccept = acceptLoginOutcome;
     acceptLoginOutcome = async (...args) => {
       if (code === 'CREDENTIAL_STORE_UNAVAILABLE') isCredentialEncryptionAvailable();
@@ -145,10 +145,6 @@ function setup({
 }
 
 describe('credential failure during fresh sign-in', () => {
-  // 测试价值：真实凭证失败诊断入口应区分未传开关与显式空值；原有 helper 测试
-  // 只覆盖脱敏函数，未覆盖 Electron getSwitchValue 在两种情形都返回空串的接线。
-  // 最小输入为不可用的凭证后端 + 空 getSwitchValue；unit 不读真实凭证。
-  // 本文件单独运行实测 0.573s。
   it.each([
     { passwordStoreSwitchPresent: false, expected: 'unset' },
     { passwordStoreSwitchPresent: true, expected: 'empty' },
@@ -256,9 +252,6 @@ describe('credential failure during fresh sign-in', () => {
     expect(harness.needsRecovery()).toBe(false);
   });
 
-  // #9356: the failure line must say whether the server named its own code, gave a
-  // wait, and a correlation id. The old line only had action/status/code, so two
-  // different 429s looked identical. Missing fields stay the literal "none"/"no".
   it.each([
     {
       label: 'names the server code, the wait and the request id',
@@ -402,8 +395,6 @@ describe('credential failure during fresh sign-in', () => {
       { key: AUTH_ACCOUNT_VAULT_KEY, error: 'Error', stage: 'backend', probeOk: false },
     );
 
-    // Calling isCredentialEncryptionAvailable() (e.g. during reset) must not
-    // erase an observed round-trip failure while isEncryptionAvailable() stays true.
     expect(harness.observeBackend()).toBe(true);
     expect(harness.needsRecovery()).toBe(true);
 
@@ -416,7 +407,6 @@ describe('credential failure during fresh sign-in', () => {
     expect(harness.verifyCode).not.toHaveBeenCalled();
     expect(verifyResult.code).toBe('CREDENTIAL_STORE_UNAVAILABLE');
 
-    // Once the backend can encrypt/decrypt again, recovery eligibility clears.
     harness.backend.roundTripFails = false;
     expect(harness.probeBackend()).toEqual({ ok: true });
     expect(harness.needsRecovery()).toBe(false);

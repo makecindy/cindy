@@ -1,9 +1,3 @@
-/**
- * Keeps scheduler-held session references synchronized with their main-process
- * lifecycle classification. Existing results stay visible while a new batch is
- * fetched, matching the scheduler page's no-empty-frame data policy.
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
@@ -30,7 +24,6 @@ export function useSessionReferences(
     () => new Map(),
   );
 
-  // 远程设备会话引用从 remoteProjectsStore 镜像解析，不误查本机 SQLite。
   const remoteSnapshotVersion = useSyncExternalStore(
     remoteProjectsStore.subscribe,
     () => (deviceId ? remoteProjectsStore.getDeviceSessions(deviceId) : null),
@@ -77,8 +70,6 @@ export function useSessionReferences(
       if (requestRevisionRef.current !== revision) return;
       setLocalReferences(new Map(resolved.map((reference) => [reference.sessionId, reference])));
     } catch {
-      // Keep the previous snapshot. Navigation performs its own final preflight,
-      // so a transient read failure cannot open a known-deleted session.
     }
   }, [deviceId, key]);
 
