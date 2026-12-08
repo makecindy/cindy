@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
@@ -37,7 +38,7 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxA
 const patchMeta = vi.hoisted(() => vi.fn(async (
   _id: string,
   meta: { snoozedUntil: string | null },
-): Promise<Pick<Session, 'snoozedUntil' | 'snoozedAt'> & Partial<Pick<Session, 'status'>>> => meta));
+): Promise<Pick<Session, 'snoozedUntil' | 'snoozedAt'> & Partial<Pick<Session, 'status' | 'archivedAt' | 'pinnedAt' | 'summary'>>> => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
@@ -709,14 +710,18 @@ describe('clearing Pending', () => {
   });
 
   it.each([
-    { response: 'row', pushFirst: false },
-    { response: 'omission', pushFirst: false },
-    { response: 'row', pushFirst: true },
-  ])('keeps a confirmed snooze through an older list ($response, earlier push: $pushFirst)', async ({ response, pushFirst }) => {
-    const at = new Date().toISOString();
+    { response: 'row', pushFirst: false, sendAfterAck: false },
+    { response: 'omission', pushFirst: false, sendAfterAck: false },
+    { response: 'row', pushFirst: true, sendAfterAck: false },
+    { response: 'row', pushFirst: false, sendAfterAck: true },
+  ])('keeps a confirmed snooze through an older list ($response, earlier push: $pushFirst, newer send: $sendAfterAck)', async ({ response, pushFirst, sendAfterAck }) => {
+    const now = Date.now();
+    const at = new Date(now).toISOString();
+    const earlierSend = new Date(now - 60_000).toISOString();
+    const laterSend = new Date(now + 60_000).toISOString();
     const listFields = { workingDir: null, model: 'model', agentKind: 'cc' as const, createdAt: at, updatedAt: at };
-    const row = task('remote-list', { ...listFields, snoozedUntil: null, snoozedAt: null });
-    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const row = task('remote-list', { ...listFields, snoozedUntil: null, snoozedAt: null, userSendAt: earlierSend });
+    const until = new Date(now + 3_600_000).toISOString();
     const saved = { snoozedUntil: until, snoozedAt: at };
     const other = task('other-row', listFields);
     const freshOther = { ...other, title: 'Fresh title' };
@@ -736,10 +741,13 @@ describe('clearing Pending', () => {
         if (pushFirst) remoteProjectsStore.applyPatch('studio', row.id, saved);
       });
       await act(async () => { reply.resolve(saved); await write; });
+      if (sendAfterAck) remoteProjectsStore.applyPatch('studio', row.id, { userSendAt: laterSend });
       olderList.resolve(response === 'row' ? [row, freshOther] : [freshOther]);
       expect(await refresh).toBe('ok');
       const mirror = (id: string) => remoteProjectsStore.getDeviceSessions('studio').find(item => item.id === id);
-      expect(mirror(row.id)?.snoozedUntil).toBe(until);
+      const confirmed = mirror(row.id)!;
+      expect(confirmed).toMatchObject({ ...saved, userSendAt: sendAfterAck ? laterSend : earlierSend });
+      expect(taskSnoozeUntil(confirmed)).toBe(sendAfterAck ? 0 : Date.parse(until));
       expect(mirror(other.id)?.title).toBe(freshOther.title);
       expect(await refreshRemoteDeviceSessions('studio', 'Studio')).toBe('ok');
       expect(mirror(row.id)?.snoozedUntil).toBe(response === 'row' ? null : undefined);
@@ -800,9 +808,11 @@ describe('clearing Pending', () => {
   });
 
   it.each(['archived', 'deleted'] as const)('applies a terminal status returned by a snooze acknowledgement (%s)', async (status) => {
-    const row = task('terminal-ack', { snoozedUntil: null, snoozedAt: null });
+    const oldArchive = { archivedAt: null, pinnedAt: '2026-12-07T08:00:00.000Z', summary: 'Old summary' };
+    const row = task('terminal-ack', { ...oldArchive, snoozedUntil: null, snoozedAt: null });
     const until = '2026-12-08T10:00:00.000Z';
-    const saved = { status, snoozedUntil: until, snoozedAt: '2026-12-08T09:00:00.000Z' };
+    const saved = { status, snoozedUntil: until, snoozedAt: '2026-12-08T09:00:00.000Z',
+      archivedAt: '2026-12-08T08:00:00.000Z', pinnedAt: null, summary: null };
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
     const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
     const reply = Promise.withResolvers<typeof saved>();
@@ -812,7 +822,7 @@ describe('clearing Pending', () => {
     await act(async () => { reply.resolve(saved); await write; });
     const mirrored = remoteProjectsStore.getDeviceSessions('studio')[0];
     if (status === 'deleted') expect(mirrored).toBeUndefined();
-    else expect(mirrored).toMatchObject({ status, snoozedUntil: until, snoozedAt: saved.snoozedAt });
+    else expect(mirrored).toMatchObject(saved);
   });
 
   it.each(['older', 'newer'] as const)('keeps the later snooze choice when the %s reply comes first', async (first) => {

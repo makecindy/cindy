@@ -111,8 +111,8 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
   for (const fn of patchSubs) fn(deviceId, sessionId, patch);
 }
 
-type SnoozeFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'>;
-type SnoozeReceiptFields = SnoozeFields & Partial<Pick<Session, 'status'>>;
+type SnoozeReceiptFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'> &
+  Partial<Pick<Session, 'status' | 'archivedAt' | 'pinnedAt' | 'summary'>>;
 const pendingSnoozeReceipts = new Set<{ deviceId: string; sessionId: string }>();
 const pendingSessionLists = new Set<{ deviceId: string; protectedIds: Set<string> }>();
 
@@ -707,7 +707,10 @@ const actions = {
       const current = protectedRows.get(session.id);
       if (protectedIds?.has(session.id) && current?.status !== status) continue;
       const snooze = current && { snoozedUntil: current.snoozedUntil, snoozedAt: current.snoozedAt };
-      const userSendAt = session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
+      const userSendAt = current?.userSendAt &&
+        (session.userSendAt == null || Date.parse(current.userSendAt) > Date.parse(session.userSendAt))
+        ? current.userSendAt
+        : session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
       stamped.push(stamp({ ...session, ...snooze, status, userSendAt }, deviceId, deviceName, connectionStatus));
     }
     const loadingStateCleared =

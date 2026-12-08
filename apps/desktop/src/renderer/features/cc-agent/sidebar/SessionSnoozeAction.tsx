@@ -68,6 +68,11 @@ export function useSessionSnooze(session: Session) {
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
       receipt?.apply({
         ...(updated.status !== undefined ? { status: updated.status } : {}),
+        ...(updated.status === 'archived' ? {
+          archivedAt: updated.archivedAt ?? null,
+          pinnedAt: updated.pinnedAt ?? null,
+          summary: updated.summary ?? null,
+        } : {}),
         snoozedUntil: updated.snoozedUntil,
         snoozedAt: updated.snoozedAt ?? null,
       });
