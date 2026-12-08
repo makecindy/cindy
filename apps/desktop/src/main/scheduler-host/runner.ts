@@ -2482,13 +2482,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
         await this.deps.waitForStartupPromptSweep?.();
         const refreshedPromptPatch = await this.readStartupPromptPatch();
-        session = await this.deps.maker.createSession({
+        session = await this.createSession({
           ...createSessionOpts,
           ...refreshedPromptPatch,
           ...(typeof refreshedPromptPatch.userPrompt !== 'string'
             ? { userPrompt: undefined, startupUserPromptGeneration: undefined }
             : {}),
-        });
+        }, ctx.signal, holder.assertOwner);
         this.runtime.wireSessionToIpc(session);
       }
     }

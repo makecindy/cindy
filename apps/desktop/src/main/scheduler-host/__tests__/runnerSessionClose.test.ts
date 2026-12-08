@@ -764,4 +764,30 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       vi.useRealTimers();
     }
   });
+
+  it('rebuilds through bootstrapSession so project-context injection survives startup-prompt retirement', async () => {
+    const h = createSessionHarness();
+    (h.session as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    const rebuilt = createSessionHarness();
+    const bootstrapSession = vi
+      .fn()
+      .mockResolvedValueOnce(h.session)
+      .mockResolvedValueOnce(rebuilt.session);
+    const { runner } = createRunnerHarness(h.session, {
+      bootstrapSession: bootstrapSession as unknown as MakerScheduleRunnerDeps['bootstrapSession'],
+      readCurrentUserPrompt: vi.fn(async () => 'stale prompt'),
+      waitForStartupPromptSweep: vi.fn(async () => undefined),
+    });
+    (runner as unknown as { deps: { maker: { readLatestStartupUserPrompt: unknown } } }).deps.maker.readLatestStartupUserPrompt =
+      vi.fn(async () => ({ status: 'ok', userPrompt: 'fresh prompt', generation: 5 }));
+
+    await fireToCompletion(runner, baseSchedule(), rebuilt);
+
+    expect(bootstrapSession).toHaveBeenCalledTimes(2);
+    const rebuildOpts = bootstrapSession.mock.calls[1]?.[0] as
+      | { userPrompt?: string; startupUserPromptGeneration?: number }
+      | undefined;
+    expect(rebuildOpts?.userPrompt).toBe('fresh prompt');
+    expect(rebuildOpts?.startupUserPromptGeneration).toBe(5);
+  });
 });

@@ -296,7 +296,23 @@ describe('Goal restore fresh startup prompt', () => {
     await restoreSessionForGoal('session-1', baseDeps({ maker }));
     const call = createSession.mock.calls[0]?.[0];
     expect(call?.userPrompt).toBeUndefined();
-    expect(call?.startupUserPromptGeneration).toBeUndefined();
+    expect(call?.startupUserPromptGeneration).toBe(7);
+  });
+
+  it('pins the read generation on never-set reads so later saves sweep this runtime', async () => {
+    const createSession = vi.fn().mockResolvedValue(fakeSession());
+    const maker = {
+      getSession: vi.fn(),
+      getSessionMeta: vi.fn().mockResolvedValue(META),
+      createSession,
+      readLatestStartupUserPrompt: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', userPrompt: undefined, generation: 9 }),
+    };
+    await restoreSessionForGoal('session-1', baseDeps({ maker }));
+    const call = createSession.mock.calls[0]?.[0];
+    expect(call?.userPrompt).toBeUndefined();
+    expect(call?.startupUserPromptGeneration).toBe(9);
   });
 
   it('fails closed without creating a session when the window preference read rejects', async () => {

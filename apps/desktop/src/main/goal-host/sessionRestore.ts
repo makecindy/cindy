@@ -96,7 +96,11 @@ export async function restoreSessionForGoal(
           `GOAL_STARTUP_PROMPT_READ_FAILED: preference read rejected; deferring restore`,
         );
       }
-      if (typeof fresh.userPrompt !== 'string') return;
+      if (typeof fresh.userPrompt !== 'string') {
+        // Never-set preference: still pin the read generation so a later save sweeps this runtime.
+        (opts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = fresh.generation;
+        return;
+      }
       const mutable = opts as {
         userPrompt?: string;
         hostStartupPreferences?: { userPrompt?: string };
