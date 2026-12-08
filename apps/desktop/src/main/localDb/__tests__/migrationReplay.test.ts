@@ -1401,7 +1401,31 @@ describeMigrationReplay('migration replay', () => {
       }
     }
   });
-  it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
+  
+  it.each([
+    ['neither', ''],
+    ['lifecycle only', ', lifecycle TEXT'],
+    ['resident_config only', ', resident_config TEXT'],
+  ])('adds the resident columns 0177 is missing (preexisting: %s)', (_label, columns) => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT${columns});
+        INSERT INTO schedules (id, prompt) VALUES ('saved', 'retain this prompt');`);
+      const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 176 });
+      expect(result.applied.map(migration => migration.seq)).toContain(177);
+      expect(db.prepare('SELECT prompt, lifecycle, resident_config FROM schedules WHERE id = ?').get('saved')).toEqual({
+        prompt: 'retain this prompt',
+        lifecycle: columns === ', lifecycle TEXT' ? null : 'oneshot',
+        resident_config: null,
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
     const { db, cleanup } = createTempDb();
     try {
       db.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
