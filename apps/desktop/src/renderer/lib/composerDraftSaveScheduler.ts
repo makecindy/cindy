@@ -12,11 +12,6 @@ export interface ComposerDraftSaveSchedulerOptions {
 
 const DEFAULT_DELAY_MS = 120;
 
-/**
- * Coalesces draft writes while the user is typing. The latest task is retained
- * and can be synchronously flushed at lifecycle boundaries (blur, send,
- * session switch, and unmount).
- */
 export function createComposerDraftSaveScheduler(
   options: ComposerDraftSaveSchedulerOptions = {},
 ): ComposerDraftSaveScheduler {

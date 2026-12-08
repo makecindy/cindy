@@ -16,11 +16,6 @@ export class CodexCredentialModeSwitchBusyError extends CredentialModeSwitchBusy
     sessionIds: string[],
     modes?: { fromMode?: string; fromModeEffective?: string; toMode?: string },
   ) {
-    // 方向必须进 message:排查"为什么要切"时日志里只有这一条现场证据
-    // (2026-07-03 排队假死实报中因缺方向信息多绕了一轮)。fromMode 是原始登记值,
-    // 隐式来源会显示成 fallback、掩盖 host 实际钥匙形态 —— 归一化形态可用且与原始
-    // 值不同时以它为主、原始值括注(2026-07-04 实排:"fallback -> gateway-key"还得
-    // 靠 ps 看进程参数才能确认 host 实际是 OAuth)。
     const fromRaw = modes?.fromMode ?? 'fallback';
     const fromDisplay =
       modes?.fromModeEffective && modes.fromModeEffective !== modes?.fromMode

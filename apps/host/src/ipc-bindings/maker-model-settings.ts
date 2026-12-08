@@ -1,16 +1,3 @@
-/**
- * Host IPC bindings for the `maker-model-settings` registry family:
- * - `maker:model-disable:set`
- * - `maker:model-image-input:get` / `:set`
- * - `maker:model-price-override:get` / `:reset` / `:set`
- * - `maker:model-visibility:sync`
- * - `maker:provider:order:set` / `:presentation:set` / `:remote-access:set` / `:run-location:set`
- * - `maker:subagent-model-settings:get` / `:reset` / `:set`
- *
- * Reuses the exact zero-Electron Desktop stores and shared pure validators so
- * client mode and embedded Desktop stay single-source with zero drift.
- */
-
 import type { AgentKind, Catalog, ProviderView } from '@cindy/model-providers';
 import {
   isOrganizationManagedProvider,
@@ -111,7 +98,6 @@ export interface MakerModelSettingsDeps {
   isProfileHeld(): boolean;
   getSelectableCatalog(): Catalog;
   listProviderViews(): Promise<ProviderView[]>;
-  /** The settings queues shared with the custom provider family. */
   providerSettingsQueues?: ProviderSettingsQueues;
   listProviderIds(): string[];
   listRemoteProviders?(deviceId: string): Promise<ProviderView[]>;
@@ -399,7 +385,6 @@ function assertRequestedOwner(
 
 function subagentSettingsWire(passive: boolean): SubagentModelSettingsState {
   if (passive) {
-    // Passive read under profileHold: never trigger auto-heal disk writes on read.
     const store = getSubagentModelSettingsStore();
     store.invalidateIfChanged();
     const state = store.readState();
@@ -427,11 +412,7 @@ function subagentSettingsWire(passive: boolean): SubagentModelSettingsState {
 export function makerModelSettingsIpcBindings(
   deps: MakerModelSettingsDeps,
 ): Record<string, HostIpcBinding> {
-  // Shared with the custom provider family (main.ts hostProviderSettings): a deletion holds the
-  // disable queue until its catalog refresh. Bindings built without it keep a queue of their own.
   const { enqueueDisableWrite } = deps.providerSettingsQueues ?? createProviderSettingsQueues();
-  // Serial queues matching Desktop providerHandlers.ts so concurrent disable/order/price/image
-  // writes never overtake each other across async catalog checks.
 
   let priceMutationTail: Promise<unknown> = Promise.resolve();
   const enqueuePriceMutation = <T>(run: () => T | Promise<T>): Promise<T> => {

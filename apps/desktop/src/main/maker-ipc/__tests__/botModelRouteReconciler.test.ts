@@ -26,7 +26,6 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
-  // #16039: home changes while a group resolves the configured provider.
   it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
     const h = harness();
     const saved = vi.fn();
@@ -47,9 +46,6 @@ describe('permanent Bot model selection', () => {
     expect(saved).toHaveBeenCalledOnce();
   });
 
-  // #15423, unit: reconcile is the production admission before pending apply.
-  // Existing tests only lost a previously nonempty chain. A fresh empty chain
-  // must admit an explicit task pick without granting the stale row/fallback.
   it('keeps an empty-chain task choice retryable without accepting an old route after cancellation', async () => {
     const h = harness();
     h.state.chain = [];
@@ -66,14 +62,12 @@ describe('permanent Bot model selection', () => {
     state.next = undefined;
     state.hasTaskChoice = false;
     await expect(reconcile('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
-    // Only successful ordinary task selection records ownership across restart.
     await reconcile.acceptTaskChoice('canonical');
     await createBotModelRouteReconciler(deps)('canonical');
     expect(h.apply).not.toHaveBeenCalled();
     state.chain = [{ harness: 'codex', model: 'recovered-default', providerId: 'xd', effort: '', fastMode: false }];
     await createBotModelRouteReconciler(deps)('canonical');
     expect(h.apply).not.toHaveBeenCalled();
-    // An explicit companion save supersedes that task ownership.
     state.chain = [];
     await expect(reconcile.profileChanged('canonical')).rejects.toThrow('请先选择已开启的伙伴模型');
   });
@@ -87,7 +81,6 @@ describe('permanent Bot model selection', () => {
       { agentKind: 'acp', providerId: plugin.providerId, model: 'chosen', effort: 'high', fastMode: false }, h.state.current);
   });
 
-  // Saving a model during a plugin reply must keep the current prompt and apply the latest choice before the next one.
   it('waits for a running plugin reply before applying the saved model on the next send', async () => {
     const providerId = 'acp-plugin:sample:engine';
     let model = 'first';
@@ -116,9 +109,6 @@ describe('permanent Bot model selection', () => {
     expect(accepted).toHaveBeenCalledOnce();
   });
 
-  // 依据：用户反馈（2026-11-20）「模型组设置好，伙伴还是不能用」；model-groups.md §6.2。
-  // 生产入口：reconcile / preview。可观察结果：首选是模型组时套用的是组挑出的来源，套用成功后才记一次选择；
-  // 预览只看不记；组用不了时按存下的具体模型。最小失败输入：首选带 modelGroup 的链。tier：unit。
   it.each([
     { name: 'applies the group pick and commits it once applied', pick: true },
     { name: 'keeps the saved route when the group has nothing usable', pick: false },
@@ -138,12 +128,10 @@ describe('permanent Bot model selection', () => {
       expect.objectContaining(pick ? { agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' } : { agentKind: 'codex', model: 'luna' }),
       h.state.current);
     expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
-    // Already applied: the next send neither re-picks nor commits again.
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
   });
-  // PR #11683 评审：改了组的选法 / 时段例外，已有对话下一轮要按新规则重选（链本身没变）。tier：unit。
   it('re-picks when the rules of a model group it uses change', async () => {
     const h = harness();
     const state = { ...h.state, chain: [{ harness: 'codex' as const, model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }],
@@ -161,8 +149,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current);
     expect(h.apply).toHaveBeenCalledTimes(2);
   });
-  // PR #11683 评审：设置页选组先存组、预览回来再存组挑出的模型；第二次保存若算新配置，轮流组会被推进两次。
-  // 最小失败输入：同一组项只换存下的具体模型。tier：unit。
   it('does not pick again when only the saved model of a group entry is filled in', async () => {
     const h = harness();
     const state = { ...h.state, chain: [{ harness: 'codex', model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }] as BotModelRoute[],
@@ -177,8 +163,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).toHaveBeenCalledOnce();
     expect(commit).toHaveBeenCalledOnce();
   });
-  // Unit regression: ordinary sends/reopen must keep a verified group member
-  // after failover; the old fallback tests only covered runtime overrides.
   it('keeps the selected group member across sends and reopen, but applies an explicit profile save', async () => {
     const h = harness();
     h.state.current = { agentKind: 'codex', model: 'luna', providerId: 'member-account',
@@ -197,8 +181,6 @@ describe('permanent Bot model selection', () => {
       agentDeviceId: 'group-owner', providerId: 'xd',
     }), h.state.current);
   });
-  // 依据：Slack 反馈（2026-11-06）——例行任务里手动换的模型每跑一次就被改回伙伴的模型；
-  // 实测确认重开任务后内存记录丢失。最小失败输入：已套用配置后任务里换了模型，再发送 / 重启再发送。tier：unit。
   it('keeps a model picked in the task across sends and restart until the configuration changes', async () => {
     const h = harness();
     const saved = new Map<string, string>();
@@ -216,7 +198,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('lane');
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('lane', expect.objectContaining({ model: 'sol' }), h.state.current);
   });
-  // 实测（2026-11-07）：例行任务跑过一次后留下自动化临时路由，之后在任务里换模型，下次运行仍被改回。tier：unit。
   it('keeps a task choice made after an automation ran on the task', async () => {
     const h = harness();
     const state = { ...h.state, scheduledModelBaseline: JSON.stringify({ ...h.state.current, scopeId: 'automation' }) as string | null };
@@ -237,9 +218,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical', expect.objectContaining({ model: 'luna', providerId: 'xd' }), h.state.current);
   });
-  // Real companion automation failed before queued dispatch because its ordinary
-  // send reconciler switched back to the profile. Cover that consumer's decision,
-  // including cold startup and companions following the global default (unit tier).
   it.each([false, true])('preserves an automation route across repeated sends and restart (default=%s)', async (followsCindyDefault) => {
     const h = harness();
     const state = { ...h.state, followsCindyDefault, scheduledModelBaseline: JSON.stringify({ ...h.state.current, scopeId: 'automation' }) as string | null };
@@ -249,8 +227,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     await createBotModelRouteReconciler(deps)('canonical');
     expect(h.apply).not.toHaveBeenCalled();
-    // The automation scope restores the task's own route itself; the unchanged
-    // configuration is not applied over it, but a changed one is.
     state.scheduledModelBaseline = null;
     await reconcile('canonical');
     expect(h.apply).not.toHaveBeenCalled();
@@ -258,8 +234,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledWith('canonical', expect.objectContaining({ model: 'sol' }), state.current);
   });
-  // Capability grants apply to the next ordinary turn, including after restart.
-  // The temporary automation route must not choose a different Harness catalog.
   it('previews the saved route without restoring or consuming it', async () => {
     const h = harness();
     const baseline = { ...h.state.current, agentKind: 'claude-code' as const, model: 'saved-model' };
@@ -280,8 +254,6 @@ describe('permanent Bot model selection', () => {
     await reconcile('canonical');
     state.chain = [{ harness: 'pi', model: 'glm', providerId: 'xd', effort: 'high', fastMode: false }];
     await reconcile.profileChanged('canonical');
-    // The landing callback must retire the old saved preference even for a no-op
-    // runtime switch, so the next ordinary message cannot resurrect the old model.
     expect(h.apply).not.toHaveBeenCalled();
     expect(h.onSelectionAccepted).toHaveBeenCalledExactlyOnceWith('canonical', state.scheduledModelBaseline);
   });
@@ -292,9 +264,6 @@ describe('permanent Bot model selection', () => {
     expect(h.apply).not.toHaveBeenCalled();
     expect(await h.reconcile.preview('canonical')).toBeNull();
   });
-  // Regression: unchanged Cindy defaults used to undo a successful fallback at
-  // each send. Exercise the real reconciler/preview in the unit tier; the old
-  // explicit-chain tests did not cover companions following the app default.
   it('preserves an effective fallback across repeated sends when Cindy default is unchanged', async () => {
     const h = harness();
     const state = { ...h.state, hasRuntimeOverride: true, followsCindyDefault: true };
@@ -326,8 +295,6 @@ describe('permanent Bot model selection', () => {
     if (pending) h.state.next = { ...h.state.current, model: 'pending-fallback' };
     await h.reconcile('canonical');
     expect(h.apply).not.toHaveBeenCalled();
-    // Global Restore defaults changes this flag even when the recommended chain
-    // equals the saved custom chain; no per-profile invalidation is emitted.
     h.state.followsCindyDefault = followsCindyDefault;
     const expected = expect.objectContaining({ agentKind: 'codex', model: 'luna' });
     await expect(h.reconcile.preview('canonical')).resolves.toEqual(expected);
@@ -346,7 +313,6 @@ describe('permanent Bot model selection', () => {
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     const waiting = reconcile('queued-model');
     h.state.chain[0]!.model = 'updated-default';
-    // The lock holder can reconcile without waiting for the request behind it.
     await inside();
     expect(h.apply).toHaveBeenCalledWith('queued-model', expect.objectContaining({ model: 'updated-default' }), h.state.current);
     release();
@@ -434,7 +400,6 @@ describe('permanent Bot model selection', () => {
     h.state.hasRuntimeOverride = true;
     await h.reconcile('canonical');
     const draft: BotModelRoute[] = [...h.state.chain, { ...h.state.chain[0]!, harness: 'pi', model: 'secondary' }];
-    // 2026-11-26 单模型决定：多出的后备候选被裁掉，等同没有变化。
     expect(await h.reconcile.preview('canonical', draft)).toEqual(h.state.current);
     expect(h.apply).not.toHaveBeenCalled();
   });
@@ -553,7 +518,6 @@ it('does not retry a superseded failed switch after the account owner changes', 
   expect(h.onSelectionAccepted).not.toHaveBeenCalled();
 });
 
-// Regression: changing only the account location must still move the runtime.
 it('reconciles shared-to-local and local-to-shared selections of the same model', async () => {
   const h = harness();
   const local = { agentKind: 'codex' as const, model: 'luna', providerId: 'xd', effort: 'medium' as const, fastMode: false };
@@ -567,9 +531,6 @@ it('reconciles shared-to-local and local-to-shared selections of the same model'
   expect(h.apply).toHaveBeenLastCalledWith('canonical', local, h.state.current);
 });
 
-// #6759: exercise the production reconciler before scope.restore, as IM sends do.
-// A restart can lose the override marker while retaining a fallback baseline.
-// Existing save tests did not cover ordinary reconciliation that applies a route.
 function automationHarness() {
   const h = harness();
   const original = { ...h.state.current, model: 'runtime-fallback' };
@@ -612,8 +573,6 @@ it.each(['restart', 'changed-chain', 'pending-route', 'follow-default'] as const
     }
     const baseline = h.baseline();
     await h.reconcile('canonical');
-    // Unchanged defaults now preserve the runtime override; scope.restore must
-    // still restore the saved fallback without needing an intermediate switch.
     expect(h.apply).toHaveBeenCalledTimes(scenario === 'follow-default' ? 0 : 1);
     expect(h.onSelectionAccepted).not.toHaveBeenCalled();
     expect(h.baseline()).toBe(baseline);
@@ -686,9 +645,6 @@ it('keeps the baseline when a newer explicit save fails after an ordinary reconc
   expect(h.state.current.model).toBe('new-permanent');
 });
 
-// A paused Bot is absent from the production apply reader, but its settings
-// can still save a permanent selection. Resume must accept that selection
-// before the next IM restores a surviving automation baseline.
 it.each([true, false])('retains a paused save until resume (already current: %s)', async alreadyCurrent => {
   const h = automationHarness();
   let paused = true;
@@ -729,8 +685,6 @@ it('retries a paused save after its first resumed route fails without losing the
   expect(h.baseline()).toBeNull();
 });
 
-// A profile commit may precede its in-process refresh callback. A failed
-// compare-and-set must reread the durable save, even without profileChanged.
 it('rereads a newer durable save when acceptance loses its database compare-and-set', async () => {
   const h = harness();
   let baseline = JSON.stringify({ ...h.state.current, scopeId: 'automation', pendingBotProfileVersion: 2 });
@@ -757,9 +711,6 @@ it('rereads a newer durable save when acceptance loses its database compare-and-
   expect(baseline).toBe('');
 });
 
-// #7241 / #7177, unit tier: the real runtime control queues a same-Harness
-// selection outside the Harness-switch registry. Earlier tests only rejected
-// staging itself; they did not exercise successful staging that remains pending.
 it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until a deferred %s choice lands', async kind => {
   const sessionId = `pending-bot-route-${kind}`;
   const current: SessionRuntimeProfile = { agentKind: 'codex', model: 'old', providerId: 'xd', effort: 'medium', fastMode: false };
@@ -790,8 +741,6 @@ it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until
   try {
     await expect(reconcile(sessionId)).rejects.toThrow('Saved companion route is still pending');
     expect(baseline).toBe(original);
-    // A failed safe-boundary apply cancels its pending mutation, not the saved
-    // permanent choice. The next reconciliation must still be able to retry.
     const pending = getSessionRuntimeControlSnapshot(sessionId).pending;
     if (pending) cancelPendingSessionRuntimeMutation(sessionId, pending.generation);
     harnessPending = false;
@@ -838,17 +787,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：createBotRouteAppliedStore(...).set() 在 Windows 提交换名前
-  //   核对目标身份；另一进程短暂持有文件时 stat 抛 EPERM/EBUSY/EACCES 也应退避重试。
-  //   用户可观察的结果是伙伴模型路由的持久记录不会因共享锁被丢弃。
-  // - Bug／规则依据：Cursor Bugbot「Windows retry aborts on stat errors」；
-  //   docs/product-rules/cindy-bots-runtime.md（伙伴模型路由）；
-  //   docs/dev-rules/engineering-conventions.md §3.2。
-  // - 现有覆盖缺口：相邻 rename 重试用例只覆盖 rename 命中 EBUSY，未覆盖同一次提交前的
-  //   身份复核 stat 先遇到同一个共享锁。
-  // - 最小失败输入：提交换名前的 stat 在临时文件存在期间抛一次 EPERM（或持续 EBUSY）。
-  // - tier：unit（临时目录与 fsp.stat 注入，无真实并发写者）。
   it('retries a transient Windows sharing violation from the pre-commit stat', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-stat-retry-'));
     const targetFile = path.join(directory, 'bot-route-applied.v1.json');
@@ -937,8 +875,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
         hasRuntimeOverride: false,
       });
 
-      // Seed an older applied key so Reader R reads bytes that do NOT match the
-      // current chain (causing stale bytes to resolve to Codex instead of Claude).
       await createBotRouteAppliedStore(() => tmpDir).set('bot-race', 'stale-older-chain-key');
 
       const readerStore = createBotRouteAppliedStore(() => tmpDir);
@@ -982,9 +918,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
         options?: Parameters<typeof fsp.stat>[1],
       ) => {
         if (target === targetFile && readerOpened && !interleaved) {
-          // Reader R has already opened and read the stale Codex snapshot from
-          // the old fd and is now checking path identity. Pause here while the
-          // independent writer atomically replaces bot-route-applied.v1.json.
           interleaved = true;
           resolveReachedPostReadStat();
           await writerCommitted;
@@ -1009,9 +942,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
         statSpy.mockRestore();
       }
 
-      // Subsequent queries on the SAME reader must continue returning Claude
-      // (never stuck on stale bytes pinned under the new file identity) and
-      // must match a brand-new reader.
       const freshReconcile = createBotModelRouteReconciler({
         ownerEpoch: () => 'owner',
         read: sharedRead,
@@ -1094,14 +1024,11 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       }) as typeof fsp.rename);
 
       try {
-        // 1) Start Write #1 for Account A; pause right after its rename finishes while still holding the queue.
         const writeA1 = store.set('session-a1', 'key-a1');
         await firstRenameDone;
 
-        // 2) Enqueue Write #2 for Account A while Write #1 is still in flight.
         const writeA2 = store.set('session-a2', 'key-a2');
 
-        // 3) Switch active account to B before releasing Write #1.
         currentDir = dirB;
         currentEpoch = 'owner-b-1';
         resolveReleaseFirst();
@@ -1117,7 +1044,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       expect(rawA.sessions).toEqual({ 'orig-a': 'key-orig-a', 'session-a1': 'key-a1' });
       expect(rawB.sessions).toEqual({ 'orig-b': 'key-orig-b' });
 
-      // 4) Same directory but rotated ownerEpoch (A -> B -> A) must also reject queued stale-epoch writes.
       currentDir = dirA;
       currentEpoch = 'owner-a-2';
       let resolvePauseEpoch!: () => void;
@@ -1168,7 +1094,6 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
 
       const writer = createBotRouteAppliedStore(() => tmpDir);
 
-      // 1) One-shot EACCES on pre-write open: set() must reject and preserve s1 & s2 intact.
       const originalOpen = fsp.open;
       let injectedError = false;
       const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
@@ -1187,12 +1112,10 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
         .toEqual({ s1: 'key-1', s2: 'key-2' });
 
-      // After transient error clears, set() succeeds and merges all three sessions.
       await writer.set('s3', 'key-3');
       expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
         .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
 
-      // 2) Continuous path identity churn across all 3 read attempts: set() must reject (EAGAIN) without clobbering.
       const churnWriter = createBotRouteAppliedStore(() => tmpDir);
       const originalStat = fsp.stat;
       let fakeVersion = 1n;

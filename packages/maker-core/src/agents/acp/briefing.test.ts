@@ -51,7 +51,6 @@ describe('fitAcpPromptBlocksToUtf8Budget', () => {
     expect(out.startsWith(`${lead}[Session handoff · internal context]`)).toBe(true);
     expect(out.endsWith(`${terminator}${userMessage}`)).toBe(true);
     expect(out).toContain('earlier handoff replay omitted');
-    // Ensure UTF-16 surrogate pairs are never split (round-trip UTF-8 has no replacement char).
     expect(Buffer.from(out, 'utf8').toString('utf8')).toBe(out);
     expect(ACP_SAFE_PROMPT_TEXT_UTF8_BYTES).toBeLessThan(192_000);
   });

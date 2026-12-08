@@ -82,7 +82,6 @@ export class CodexMicroGuardStore {
   readonly heartbeatPath: string;
   readonly hookPath: string;
   readonly receiptPath: string;
-  /** Written by releases where protection defaults on; legacy migration then never reruns. */
   readonly defaultOnPath: string;
 
   constructor(readonly supportPath: string) {
@@ -115,7 +114,6 @@ export class CodexMicroGuardStore {
     this.atomicWrite('default-on', '');
   }
 
-  /** The hook outlives disabling; without the marker it came from a default-off release. */
   hasLegacyHook(): boolean {
     return fs.existsSync(this.hookPath) && !fs.existsSync(this.defaultOnPath);
   }
@@ -366,14 +364,12 @@ export class CodexMicroGuardStore {
         const temporaryStat = fs.lstatSync(temporaryPath);
         if (!temporaryStat.isSymbolicLink()) fs.unlinkSync(temporaryPath);
       } catch {
-        // Best effort cleanup after the primary write failure.
       }
       throw error;
     }
   }
 }
 
-/** Retires legacy global preloads across all Cindy profiles in the current user's GUI domain. */
 export class CodexMicroGuardManager {
   readonly token: string;
   private readonly rootStore: CodexMicroGuardStore;
@@ -388,11 +384,6 @@ export class CodexMicroGuardManager {
     this.rootStore = new CodexMicroGuardStore(path.dirname(store.supportPath));
   }
 
-  /**
-   * Protection is suspended (#5985). Retire every profile's preload, even if
-   * an old instance still has a live lease. Keep hook files for processes that
-   * already inherited NODE_OPTIONS; removing the environment cannot update them.
-   */
   async recover(): Promise<void> {
     const inherited = this.environment.NODE_OPTIONS;
     let inheritedFailed = false;
@@ -405,8 +396,6 @@ export class CodexMicroGuardManager {
         inheritedFailed = true;
       }
     }
-    // Profiles share launchctl's environment. New instances must serialize the
-    // complete read/remove/write transaction, not just each profile's files.
     let enteredLock = false;
     try {
       await this.rootStore.withLeaseLock(() => {
@@ -414,11 +403,6 @@ export class CodexMicroGuardManager {
         return this.recoverLocked();
       });
     } catch (error) {
-      // A report storm can fill the disk before we can create the cleanup lock.
-      // Do not make stopping the storm depend on allocating another filesystem
-      // entry. Only storage exhaustion/read-only failures qualify; never bypass
-      // a held lock, unsafe path, or permission failure. Keep recovery-required
-      // even after removing the preload: legacy files still need normal cleanup.
       const code = (error as NodeJS.ErrnoException).code;
       if (!enteredLock && (code === 'ENOSPC' || code === 'EDQUOT' || code === 'EROFS')) {
         await this.cleanLaunchEnvironment([]);
@@ -452,13 +436,10 @@ export class CodexMicroGuardManager {
             const state = store.readState();
             if (state) states.push(state);
           } catch {
-            // A missing/corrupt snapshot must not keep the known preload active.
           }
         });
         cleanedStores.push(store);
       } catch {
-        // Still remove the global preload if one profile's files are unsafe or
-        // inaccessible. Expose recovery-required so cleanup can be retried.
         filesFailed = true;
       }
     }
@@ -474,12 +455,9 @@ export class CodexMicroGuardManager {
     if (filesFailed) throw new Error('guard legacy files could not be deactivated');
   }
 
-  /** Uses only launchctl; the emergency path must not read or write guard files. */
   private async cleanLaunchEnvironment(states: readonly CodexMicroGuardStateRecord[]): Promise<void> {
     const current = await this.readNodeOptions();
     let restored = this.stripNodeOptions(current);
-    // Preserve an explicitly empty original value. Never restore snapshot text:
-    // another profile's original value can contain a preload already retired.
     if (restored === null && current !== null && hasEmptyOriginalNodeOptions(current, states))
       restored = '';
     if (restored !== current) {
@@ -585,7 +563,6 @@ export function parseLaunchEnvironmentNodeOptions(input: string): LaunchEnvironm
   return nodeOptions === null ? { kind: 'absent' } : { kind: 'present', value: nodeOptions };
 }
 
-/** Remove only preload arguments pointing at Cindy's known legacy hook layout. */
 export function stripLegacyGuardNodeOptions(
   value: string | null,
   supportRoot: string,
@@ -638,8 +615,6 @@ export function stripLegacyGuardNodeOptions(
   let cleaned = value;
   for (const removal of removals.reverse()) {
     let { start, end } = removal;
-    // Retain unrelated options, quoting and whitespace byte-for-byte, removing
-    // just one separator owned by the appended token (as legacy recovery did).
     if (start > 0) start -= 1;
     else if (end < cleaned.length) end += 1;
     cleaned = cleaned.slice(0, start) + cleaned.slice(end);
@@ -729,8 +704,6 @@ function ownedByCurrentUser(stat: fs.Stats): boolean {
 }
 
 function hasPrivatePermissions(stat: fs.Stats): boolean {
-  // Windows does not expose POSIX permission bits and this guard is unsupported
-  // there. Keep the store testable without weakening the macOS runtime check.
   return process.platform === 'win32' || (stat.mode & 0o077) === 0;
 }
 

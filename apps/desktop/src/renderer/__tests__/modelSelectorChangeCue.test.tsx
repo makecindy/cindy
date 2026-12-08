@@ -1,22 +1,9 @@
 // @vitest-environment jsdom
-/**
- * modelSelectorChangeCue.test.tsx
- * ---------------------------------------------------------------------------
- * 依据：切换工作目录自动恢复模型记忆时，ModelSelector 胶囊需要播放一次性强调色描边轻提示，
- * 且首次挂载/重挂载不重播旧提示、动画结束后自动卸载覆盖层（DESIGN.md §14.4）。
- * 覆盖缺口：新增 `ModelSelector.changeCue` prop 及单胶囊 / 拆分强度胶囊两种外壳挂载路径，
- * 现有 ModelSelector 测试未覆盖。
- * 最小失败输入：1) 初始挂载传入 `changeCue={2}` 错误渲染提示层；2) `changeCue` 递增后提示层未出现或
- * `animationend` 后未清除；3) 拆分强度胶囊（`showEffortShortcut` + `useMorphPopover`）下提示层重复或缺失。
- * Tier: component (jsdom)
- */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// jsdom 未实现 AnimationEvent；在 react-dom 初始化事件委托前补齐标准构造器，使 onAnimationEnd
-// 按与 Chromium 相同的标准 `animationend` 事件名工作，避免落入 webkitAnimationEnd 分支。
 vi.hoisted(() => {
   if (typeof window !== 'undefined' && typeof window.AnimationEvent === 'undefined') {
     (window as unknown as { AnimationEvent: typeof Event }).AnimationEvent = Event;
@@ -112,7 +99,6 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
 
 beforeEach(() => {
-  // jsdom 缺少 ResizeObserver 时为工具条尾段折叠测量提供最小空实现。
   if (typeof globalThis.ResizeObserver === 'undefined') {
     vi.stubGlobal(
       'ResizeObserver',
@@ -209,26 +195,21 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     try {
       const { rerender } = render(<ModelSelector {...createProps({ changeCue: 0 })} />);
 
-      // 减弱动效期间切目录触发 changeCue=1：不渲染提示层
       rerender(<ModelSelector {...createProps({ changeCue: 1 })} />);
       expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
 
-      // 切回普通动效：旧提示（changeCue=1）绝不补播
       setReducedMotion(false);
       expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
 
-      // 下一次目录切换（changeCue=2）：只为本次切换播放新提示
       rerender(<ModelSelector {...createProps({ changeCue: 2 })} />);
       const cue2 = screen.getByTestId('model-selector-change-cue');
       expect(cue2).toBeTruthy();
 
-      // 动画中途开启减弱动效：立即卸载提示层；再次切回普通动效也不重播 changeCue=2
       setReducedMotion(true);
       expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
       setReducedMotion(false);
       expect(screen.queryByTestId('model-selector-change-cue')).toBeNull();
 
-      // 再次切目录（changeCue=3），通过 animationcancel 取消动画时也立即卸载
       rerender(<ModelSelector {...createProps({ changeCue: 3 })} />);
       const cue3 = screen.getByTestId('model-selector-change-cue');
       const cancelEvent = new Event('animationcancel', { bubbles: true });
@@ -240,8 +221,6 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     }
   });
 
-  // 依据：/cc-agent/new 本机插件引擎/模型组/目录模型恢复期间，draftModelPending=true 必须显示本机
-  // 加载文案（而非远程设备文案），同时隐藏休眠内置模型名、旧引擎小标与快捷强度按钮，避免首帧闪旧模型。
   it('hides dormant model name, engine mark, and effort shortcut during local/remote draftModelPending', () => {
     const { container, rerender } = render(
       <ModelSelector
@@ -258,7 +237,6 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     expect(container.textContent).not.toContain('Claude Sonnet 4.6');
     expect(container.querySelector('[data-composer-engine-mark]')).toBeNull();
 
-    // Remote pending (deviceId set) uses the remote-loading label and still hides stale engine mark.
     rerender(
       <ModelSelector
         {...createProps({
@@ -274,7 +252,6 @@ describe('ModelSelector · changeCue 一次性描边轻提示', () => {
     expect(container.textContent).not.toContain('Claude Sonnet 4.6');
     expect(container.querySelector('[data-composer-engine-mark]')).toBeNull();
 
-    // Once settled, the resolved model and engine mark render cleanly.
     rerender(
       <ModelSelector
         {...createProps({

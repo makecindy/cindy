@@ -1,17 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：桌面的 Pi 包（pi-package-store.ts 与 pi-managed-package-mutation.ts，桌面自己的绑定）与 Host
- *   引擎图交给 Pi 的同名依赖（apps/host/src/agent/pi-packages.ts，Host 自己的端口）在同一个 profile 上
- *   的读取结果与变更：安装、列出、交给 Pi 的包路径与资源、包里的提示命令、删除；两边轮流改同一个
- *   pi-package-home，一边在改时另一边的变更等它做完。真实 Pi 二进制（apps/pi-bin）执行包命令，包是本地
- *   目录，不连网。
- * - 规则依据：放行表第 19 行 P10–P13（审核方：对照测试覆盖“一边持锁、另一边等待”；“更新 Pi 本体”写进
- *   例外清单，Host 上报错，见第 34 行与第二节“引擎二进制的路径”）。
- * - 断言方式：每一步两边的读取逐项相等；不同之处按名字写死在 ALLOWED_DIFFERENCES 里。
- * - tier：integration（真实 Pi 进程，不在 CI 的单测里，在桌面 integration 层手动跑：
- *   `node scripts/test-workspaces.mjs --tier integration`（apps/desktop 的 integration 层）或直接 vitest run 本文件；临时 profile；进程内的 os.homedir()
- *   与子进程的 HOME 都指向新建的空目录，跑完仍为空）。Pi 的包装脚本是 sh，Windows 上整组跳过。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +8,6 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const h = vi.hoisted(() => ({ userDataDir: '', desktopPi: '', home: '' }));
 
-// In-process reads of the user home go through os.homedir(); assigning process.env.HOME does not
-// reach it in a worker thread or on Windows. Child Pi processes still get HOME through their env.
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   const homedir = () => {
@@ -36,7 +20,6 @@ vi.mock('node:os', async (importOriginal) => {
 vi.mock('electron', () => ({
   app: { getPath: () => h.userDataDir, getAppPath: () => h.userDataDir, isPackaged: false },
 }));
-// The desktop's agent-binaries: the same Pi binary; a core update "succeeds" without downloading.
 vi.mock('../../agent-binaries/index.js', () => ({
   getReadyBinaryPath: (kind: string) => (kind === 'pi' ? h.desktopPi : undefined),
   updateReadyPiBinary: async () => h.desktopPi,
@@ -61,7 +44,6 @@ type HostPackages = {
 };
 let host: HostPackages;
 
-/** A wrapper Pi for one side: slow while its flag file exists, logging each start and end. */
 function wrapper(side: string): { file: string; slow: string } {
   const file = path.join(root, `pi-${side}`);
   const slow = path.join(root, `slow-${side}`);
@@ -110,7 +92,6 @@ afterAll(() => {
 
 const request = (action: 'install' | 'remove', source: string) =>
   ({ action, source, authorization: 'confirmed-tool-call' }) as Parameters<typeof mutateAuthorizedPiManagedPackage>[0];
-// Fields that name which process ran a command or when are not part of the projection.
 const reads = async (side: 'desktop' | 'host') => {
   const store = side === 'desktop' ? desktopStore : host.store;
   return JSON.parse(JSON.stringify({
@@ -122,13 +103,10 @@ const reads = async (side: 'desktop' | 'host') => {
 };
 const ends = () => fs.readFileSync(timeline, 'utf8').split('\n').filter(line => / end (install|remove)$/.test(line));
 
-// The Pi wrappers below are sh scripts that the production code starts without a shell.
 describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on one profile', () => {
   it('read the same packages after each side changes them, and wait for each other', async () => {
     const alpha = localPackage('fixture-alpha');
     const beta = localPackage('fixture-beta');
-    // Each side watches the shared profile as in production (desktop: maker-ipc/register.ts; Host:
-    // pi-packages.ts attachMaker), and must see the other side's change before the reads compare.
     const seen = { desktop: [] as string[], host: [] as string[] };
     const stopDesktop = desktopStore.onPiPackagesChanged(origin => seen.desktop.push(origin));
     const stopHost = host.store.onPiPackagesChanged(origin => seen.host.push(origin));
@@ -141,7 +119,6 @@ describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on o
     };
     const external = (origins: string[]) => origins.some(origin => origin !== 'local');
 
-    // The desktop installs slowly while the Host installs: the Host's change waits for the desktop's.
     fs.writeFileSync(desktopSide.slow, '');
     const desktopInstall = mutateAuthorizedPiManagedPackage(request('install', alpha));
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -154,10 +131,8 @@ describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on o
     expect(await reads('host')).toEqual(afterInstall);
     expect(afterInstall.list.packages.map((p: { name: string }) => p.name).sort()).toEqual(['fixture-alpha', 'fixture-beta']);
     expect(afterInstall.prompts.map((p: { name: string }) => p.name).sort()).toEqual(['fixture-alpha-review', 'fixture-beta-review']);
-    // What the Host gives Pi is what the desktop gives Pi.
     expect(await host.deps.resolvePiNativePackagePaths()).toEqual(afterInstall.nativePaths);
 
-    // The other way: the Host removes slowly while the desktop removes.
     fs.writeFileSync(timeline, '');
     seen.desktop.length = 0;
     seen.host.length = 0;
@@ -176,9 +151,6 @@ describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on o
     stopHost();
   });
 
-  // The desktop's retirement around a mutation (maker-host/index.ts) and after another process's
-  // change (maker-ipc/register.ts), on the Host: a Maker with one live local Pi task records what is
-  // asked of it.
   it('retire the Host\'s Pi tasks around its own change and after the desktop\'s change', async () => {
     const calls: string[] = [];
     const task = { id: 'pi-task', agentKind: 'pi' };
@@ -192,18 +164,15 @@ describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on o
     const publish = (outcome: unknown) => { outcomes.push(outcome); return { type: 'text' } as never; };
     const failure = () => ({ type: 'text' }) as never;
 
-    // Its own change: the runtime snapshot at the commit edge, then retirement after the receipt.
     const gamma = localPackage('fixture-gamma');
     await host.deps.mutatePiManagedPackage(request('install', gamma));
     expect(calls).toContain('advance');
     await host.deps.onPiManagedPackageMutationSettled(undefined, publish, failure);
     expect(calls).toContain('close runtime-refresh');
     expect(outcomes).toEqual([{ runtimeConvergence: 'deferred' }]);
-    // A settled callback without a pending snapshot reports a partial convergence, as on the desktop.
     await host.deps.onPiManagedPackageMutationSettled(undefined, publish, failure);
     expect(outcomes[1]).toEqual({ runtimeConvergence: 'partial', recoveryAction: 'restart-cindy-to-refresh-packages' });
 
-    // The desktop's change: the Host sees it and retires its task after the current turn.
     calls.length = 0;
     await mutateAuthorizedPiManagedPackage(request('remove', gamma));
     const until = Date.now() + 15_000;
@@ -226,12 +195,6 @@ describe.skipIf(process.platform === 'win32')('Host and desktop Pi packages on o
         host: await settle(host.deps.mutatePiManagedPackage(command)),
       },
     };
-    /**
-     * The only difference (release table: row 34 and section 2 "engine binary path"): until the Host
-     * manages engine binaries it refuses a Pi core update instead of updating Pi in place, classified
-     * as hostStage 'unsupported' (Pi's receipt then says the update is unavailable, without a retry;
-     * maker-core pi-auto-review-dispatch.test.ts).
-     */
     const ALLOWED_DIFFERENCES = {
       'Pi core update': {
         desktop: { outcome: 'ok', execution: 'host-binary-update' },

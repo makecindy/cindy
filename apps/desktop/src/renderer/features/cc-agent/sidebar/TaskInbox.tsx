@@ -53,9 +53,7 @@ export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'>
   now?: number;
   contentFiltered?: boolean;
   priorityContext: MainListPriorityContext;
-  /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
-  /** Aggregated environment-level health alerts; omitted or empty renders zero vertical footprint. */
   healthAlerts?: readonly EnvironmentHealthAlert[];
   onHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissHealthAlert?: (fingerprint: string) => void;
@@ -82,13 +80,6 @@ const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onS
   return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
 });
 
-/**
- * Local tasks whose question, permission, plan review, plugin setup or input handoff still waits
- * for the user: the same live state as the row's "waiting for your reply" text. The waiting dot is
- * raised once per request and cleared once the task is viewed, but the task stays the user's turn
- * (Pending) until the request is answered, even while its turn keeps running. Remote tasks and
- * Orca leads with an asking worker already reach Pending through their live waiting signals.
- */
 let pendingInteractionCache: { snapshot: ReadonlyMap<string, SessionStatusInfo>; key: string } | null = null;
 function pendingInteractionKey(): string {
   const snapshot = makerChatStore.getRunningSnapshot();
@@ -125,8 +116,6 @@ export function TaskInbox({
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
   );
-  // The inbox spans more tasks than the regular list (e.g. outside its status filter), so remote
-  // running / unread / waiting phases are read for every inbox task, not only the list's scope.
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const offlineInboxRevision = useOfflineInboxIntentsRevision();
   void offlineInboxRevision;
@@ -187,8 +176,6 @@ export function TaskInbox({
   const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(SECTIONS.map((key) => [key, []]));
     const workingByRow = new Map<string, boolean>();
-    // Within a section rows follow time alone, newest activity first: unread or waiting decides the
-    // section, never the order inside it (2026-11-25 user decision).
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
       const rowKey = sessionRowKey(session);
@@ -214,15 +201,10 @@ export function TaskInbox({
         now,
       );
       workingByRow.set(rowKey, section === 'working');
-      // An idle teammate task stays with the teammate, outside the inbox.
       if (section) result.get(section)!.push(session);
     }
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
-    // Handled tasks order by explicit handle time (`archivedAt`, falling back to latest activity),
-    // matching the row-end time shown in the Handled section (2026-11-27 user decision).
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
-    // The open task moves like any other (a reply sends it to Working at once); its row does not
-    // scroll the sidebar after it (useScrollActiveRowIntoView).
     return { groups: result, workingByRow };
   }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
@@ -239,8 +221,6 @@ export function TaskInbox({
   const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
   useLayoutEffect(() => {
     if (pendingCount > 0 && lastPendingCount.current === 0) {
-      // Pre-roll the next cleared mood while the empty state is unmounted so clearing
-      // optimistically never swaps moods mid-transition once the write settles.
       entryPlayed.current = false;
       setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
@@ -260,14 +240,11 @@ export function TaskInbox({
     }
     const next = snapshotInboxLayout(shown, sessionRowKey);
     if (JSON.stringify([...next]) !== JSON.stringify([...frozen])) setFrozen(next);
-    // Consume once it has moved (or disappeared), never turn a past completion
-    // into permission for future background reordering during the same hover.
     if (explicitMoves.size) {
       const pending = new Set([...explicitMoves].filter(key => next.get('inbox')?.includes(key)));
       if (pending.size !== explicitMoves.size) setExplicitMoves(pending);
     }
   }, [shown, frozen, explicitMoves]);
-  // Removing the hovered button (e.g. completing or archiving its task) can skip mouseout.
   useEffect(() => {
     const button = hoveredDone.current;
     const root = rootRef.current;
@@ -310,7 +287,6 @@ export function TaskInbox({
         />
       )}
       {SECTIONS.map((section) => {
-        // Counts stay live; only the rows hold still while hovering Done.
         const live = groups.get(section)!;
         const placed = shown.get(section)!;
         const isVisible = (session: Session) => !completing.has(sessionRowKey(session));

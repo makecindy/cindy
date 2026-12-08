@@ -1,8 +1,3 @@
-/**
- * device-link-server 错误类型。错误体统一 { error: { code, message } } +
- * HTTP status，与 auth-server / @cindy/auth-verify 的契约一致
- * （requireAuth 的 401/403 也是这个结构），客户端解码共用一套逻辑。
- */
 export class AppError extends Error {
   constructor(
     public readonly code: string,

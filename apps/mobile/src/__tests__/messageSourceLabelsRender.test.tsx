@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 消息来源标签渲染:设备(查看者自己发的不标)、插件、共享任务作者(气泡上方)、
- * 脱敏自动化、本机 IM 卡片(保留普通用户操作)。沿用 pluginAttachmentBubble 的 RN 替身。
- */
 import { compositeFill, contrastRatio } from './wallpaperContrast';
 import { WallpaperContext } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
@@ -10,9 +6,6 @@ import { act, createElement, useContext, useImperativeHandle, useMemo, useState,
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-// This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
-// and English fallback without collecting the ten unused locale catalogs.
-// Window geometry is a native boundary; preview placement has its own production-hook suite.
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
@@ -31,8 +24,6 @@ vi.mock('@/i18n/locales/zh-Hans-x-lzh', () => ({ default: {} }));
 vi.mock('@/i18n/locales/zh-TW', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ja', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ko', () => ({ default: {} }));
-// Use the production exports needed by this renderer through their narrow
-// entries; the barrels eagerly collect unrelated catalogs and runtime modules.
 vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/filePresentation'),
   ...await import('../../../../packages/maker-shared/src/sessionPrRefs'),
@@ -52,19 +43,12 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-// Native playback is covered by NativeVideoPlayer/inlineVideoPlayer; retain this suite's message assertions.
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Fee-button accessibility is rendered by the real component; the unopened
-// native sheet is outside this suite's scope.
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
-// The card entrance is rendered here; the control sheet has its own interaction suite.
 vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
-// Card previews have their own regression suite; this suite preserves the message/source-label assertions.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
-// Model selection has its own card regression; keep native catalogs out of this source-label test.
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 
-// Screen reader toggle and the system action menu availability, for the companion menu case.
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
@@ -81,11 +65,8 @@ const viewportHarness = vi.hoisted(() => ({
   opacityTargets: new Set<HTMLElement>(),
 }));
 
-// Keep the production list, bubble gate, invocation header, and message model.
-// Only native surfaces and unrelated heavy viewers are replaced for Node rendering.
 vi.mock("react-native", async () => {
   const React = await import("react");
-  // onLongPress 映射到 contextmenu,便于测试长按显示来源 ID。
   const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -127,7 +108,6 @@ vi.mock("react-native", async () => {
     React.useLayoutEffect(() => {
       const style = Object.assign({}, ...[props.style].flat(Infinity).filter(Boolean));
       if (viewportHarness.captureNativeOpacity && nativeRef.current && style.opacity !== undefined) {
-        // Keep the native target after detachment to model a late native write.
         viewportHarness.opacityTargets.add(nativeRef.current);
       }
     });
@@ -202,7 +182,6 @@ vi.mock("@legendapp/list/react-native", () => ({
         return undefined;
       },
     }));
-    // Model retained native cells: changing renderItem alone need not redraw them.
     return useMemo(() => data.map((item: any, index: number) =>
       createElement("section", { key: item.key }, renderItem({ item, index })),
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
@@ -272,8 +251,6 @@ vi.mock("react-native-uitextview", async () => {
     'data-native-text-view': true,
     'data-selection-menu-label': props.menuActionLabel,
     'data-side-chat-menu-label': props.sideChatMenuActionLabel,
-    // Simulate the native layout and a menu action for a two-character selection.
-    // This exercises the renderer's real quote callback, not UIKit's gestures.
     ...(props.onMenuAction ? { onDoubleClick: (event: any) => {
       event.stopPropagation();
       props.onTextLayout({ nativeEvent: { lines: [event.currentTarget.textContent] } });
@@ -287,8 +264,6 @@ vi.mock("react-native-uitextview", async () => {
   }, createElement(Text, props)) };
 });
 vi.mock("expo-image", () => ({ Image: () => null }));
-// The site-video preview imports this native surface; label tests keep the
-// production renderer but must not load React Native's Flow runtime in Node.
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -358,7 +333,6 @@ vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
-// 只把菜单项 id 投到 DOM,供删除入口可见性断言;不渲染真实底部面板。
 vi.mock("@/session/MessageActionSheet", () => ({
   MessageActionSheet: ({ items }: any) =>
     createElement("div", {
@@ -378,11 +352,6 @@ vi.mock("@/session/CompanionMessageActions", () => ({
 vi.mock("@/session/CompanionMessageCard", () => ({
   CompanionMessageCard: () => null,
 }));
-// Only the pending-send container is replaced; MessageRenderer's own renderText
-// callback (and its selectable / long-message gates) stays production code under test.
-// The substitute forwards the real bubble's measured `longMessage` contract; the
-// bubble's own measurement and expand state machine is covered separately in
-// PendingSendBubble.touch.test.tsx.
 const pendingBubbleHarness = vi.hoisted(() => ({ longMessage: false, sentInlineText: null as string | null }));
 vi.mock("@/session/PendingSendBubble", () => ({
   PendingSendBubble: ({ item, renderText }: {
@@ -507,8 +476,6 @@ it.each(['light', 'dark'] as const)('protects a reply and live work rows on full
   }
 });
 
-// P1-6: the native renderer and its Markdown marks each have their own style.
-// A table-WebView or provider-only test cannot catch a missed heading/code span.
 it('rescales native Markdown text in place across body, heading, quote, list and code', () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
@@ -538,9 +505,6 @@ it('rescales native Markdown text in place across body, heading, quote, list and
   } finally { act(() => root.unmount()); }
 });
 
-// Production MessageRenderer entrance, not a copied card predicate. A saved Pi
-// tool call must offer remote controls to the owner, while scoped guest peers
-// cannot use that same entrance. Minimal failure: one Pi tool-use row; UI tier.
 it.each([
   ['pi', 'subagent'],
   ['codex', 'collab:spawnAgent'],
@@ -569,8 +533,6 @@ it.each([
   }
 });
 
-// Unit regression: the host saves a call as an assistant message with an empty body.
-// Exercise the history renderer so both the collapsed timeline and disclosure are covered.
 it('shows saved voice calls as independent disclosures in the companion timeline', () => {
   const startedAt = Date.parse('2026-11-25T07:07:00Z');
   const turns = [
@@ -600,8 +562,6 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
-// Unit, PR #11917: a card inside a long, still-visible row must see fresh geometry
-// from the mounted LegendList, even when the set of visible row ids stays constant.
 it('publishes viewport geometry on native scroll, list layout and content resize', () => {
   const h = mount([msg('long-row', 'Retained row', {})]);
   const measured: number[] = [];
@@ -643,10 +603,6 @@ it('updates retained companion cells when topic replies change without new messa
   }
 });
 
-// Native replay: opening the keyboard restored opacity=0 on a revealed list.
-// Existing positioning tests checked JS state only. Unit tier: render the real
-// MessageRenderer, complete its reveal, resize, then deliver the stale native
-// opacity write. Messages must remain visible and retain their mounted rows.
 it('keeps revealed messages visible after a late native opacity write and keyboard resize', () => {
   viewportHarness.captureNativeOpacity = true;
   viewportHarness.opacityTargets.clear();
@@ -659,7 +615,6 @@ it('keeps revealed messages visible after a late native opacity write and keyboa
     expect(cover).not.toBeNull();
     act(() => viewportHarness.finishReveal({ finished: true }));
     h.rerender({ bottomOverlayHeight: 320 });
-    // The cover is a sibling of the rows: it must be gone once the reveal ends.
     expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
     expect(h.host.contains(cover)).toBe(false);
     for (const target of viewportHarness.opacityTargets) target.style.opacity = '0';
@@ -674,10 +629,6 @@ it('keeps revealed messages visible after a late native opacity write and keyboa
   }
 });
 
-// PR #8082 discussion_r4427054221: exercise normalization and the real message
-// renderer so a screen reader receives the cost type as well as the amount.
-// Existing source-label cases did not cover cost accessibility. Keep this in the
-// existing unit/jsdom suite; native views alone are replaced above.
 it.each([
   {
     name: 'actual cost',
@@ -817,8 +768,6 @@ describe("message delete entry", () => {
     [...html.matchAll(/data-menu-items="([^"]*)"/g)].map((m) => m[1]);
 
   it("stays in the More menu while the session still looks running locally", () => {
-    // 点停止后手机本地运行态可能晚于被控端收敛:删除不能因此被藏起来,
-    // 运行中能否删由被控端 SESSION_RUNNING 判定。
     const messages = [msg("u1", "first", null), msg("u2", "second", null)];
     for (const isSessionStreaming of [true, false]) {
       const items = menus(
@@ -838,8 +787,6 @@ describe("message delete entry", () => {
 });
 
 describe('completed message actions', () => {
-  // Production render/model gate: source scans could pass with an action bar
-  // attached to system cards, or More exposed on an intermediate assistant row.
   it('omits user controls on user-kind system cards and incomplete assistant rows', () => {
     const props = { onForkMessage: vi.fn(), onPreviewRewind: vi.fn(),
       onDeleteMessage: vi.fn(), onCopyMessageLink: vi.fn(), onAddMessageToComposer: vi.fn() };
@@ -856,8 +803,6 @@ describe('completed message actions', () => {
   });
 
   it('reserves the completed action row while an assistant reply streams', () => {
-    // A node-only assertion misses the regression where the empty row collapses.
-    // Compare production styles with the completed control's actual touch height.
     const streaming = mount([
       { ...msg('streaming', 'Working', { isStreaming: true }), role: 'assistant' },
     ], { isSessionStreaming: true });
@@ -910,7 +855,6 @@ describe("sender source labels", () => {
     expect(html).toContain("由自动化发送");
     const authorAt = html.indexOf("message.sharedAuthor");
     expect(authorAt).toBeGreaterThan(-1);
-    // 作者名不再在气泡内:作者标签出现在该条气泡之前。
     const guestBubbleAt = html.indexOf("message.userBubble", authorAt);
     expect(html.indexOf("访客甲")).toBeLessThan(guestBubbleAt);
   });
@@ -952,8 +896,6 @@ describe("sender source labels", () => {
 });
 
 describe("IM source card", () => {
-  // #9266 unit/jsdom regression: render a real local iMessage row through the
-  // model and MessageRenderer; the existing Feishu case missed this platform.
   it.each([
     ["feishu", "飞书"],
     ["imessage", "iMessage"],
@@ -973,8 +915,6 @@ describe("IM source card", () => {
     expect(html).not.toContain("message.userBubble");
   });
 
-  // #9266 unit/jsdom: a host can persist an empty caption with attachments.
-  // Text-only cases miss the bubble gate that also hides the source header.
   it.each([
     ["imessage", "iMessage"],
     ["feishu", "飞书"],
@@ -1020,7 +960,6 @@ describe("IM source card", () => {
       props,
     );
     const count = (html: string) => html.split("message.forkButton").length - 1;
-    // 首条普通用户消息本身不挂分叉;本机 IM 行挂,旧 Hook 行不挂。
     expect(count(local)).toBe(1);
     expect(count(legacy)).toBe(0);
   });
@@ -1044,8 +983,6 @@ describe("IM source card", () => {
     expect(html).toContain("#general");
   });
 
-  // unit/jsdom: message-source.md「插件转发的 IM 消息」(2026-11-16). Anti-impersonation on the phone: a
-  // plugin relay uses the owner-style card, and the Host-stamped plugin label still renders with it.
   it("keeps the plugin label on a relayed WeChat card and hides the plugin reference material", () => {
     const text = "发布时间定了吗？";
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
@@ -1142,12 +1079,7 @@ describe('private group reply source', () => {
   });
 });
 
-// Regression: the companion menu disabled native text selection (2026-10-25 user decision).
-// Render the real MessageRenderer with one completed reply and system menus available;
-// verify native selectable text and a working Reply action coexist (unit tier).
 describe("companion text selection and actions", () => {
-  // The short-message case never enters the iOS long-message fallback. Removing
-  // the separate selection sheet must keep partial selection after expansion too.
   it.each([
     ['plain', '可以直接选择这段长消息中的文字。', '可以直接选择这段长消息中的文字。'],
     ['formatted', '**粗体** 和 `value` 与 _斜体_。', '粗体 和 value 与 斜体。'],
@@ -1167,9 +1099,6 @@ describe("companion text selection and actions", () => {
     } finally { h.unmount(); }
   });
 
-  // PR #7094: bounded paragraph runs do not bound code, quotes or table cells.
-  // Expand one oversized block through the same production entry; those native
-  // roots must retain RN Text fallback instead of mounting a giant UITextView.
   it.each(["code", "blockquote", "table"])("keeps the stable fallback for expanded long %s blocks", (kind) => {
     const text = "长内容".repeat(700);
     const markdown = kind === "code" ? `\`\`\`text\n${text}\n\`\`\``
@@ -1207,7 +1136,6 @@ describe("companion text selection and actions", () => {
     }
   });
 
-  // Error notices stay action-free even when the companion exposes reply callbacks.
   it("hides error actions even when reply callbacks are available", () => {
     const onQuote = vi.fn();
     const onAddMessageToComposer = vi.fn();
@@ -1252,11 +1180,6 @@ it('uses group link labels around and inside real rich answers, including image 
 });
 
 describe("message body selection actions", () => {
-  // User requirement: own messages and Agent replies expose the same range actions.
-  // Existing coverage checks assistant tables and companion whole-message replies,
-  // not both actions on an ordinary user body. Unit: the real MessageRenderer
-  // receives a native two-character range from a short user/assistant message;
-  // only that range enters the chosen draft and side chat leaves the main draft intact.
   it.each(["user", "assistant"] as const)("routes selected %s text to the chosen draft", (role) => {
     const mainDraft = ["existing draft"];
     const sideDraft: string[] = [];
@@ -1284,10 +1207,6 @@ describe("table-heavy assistant replies", () => {
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
   const rich = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "h", kind: "heading", props: { text: "Mid" } }) + "\n```";
 
-  // Batfree feedback: native ranges stop at each table cell. The real message
-  // must expose an independent whole-table copy action; existing tests only
-  // exercised a cell's quote menu. Unit: prose + a 2x3 table + trailing prose,
-  // with formatted/empty cells, must copy all cells as TSV without surrounding prose.
   it("copies every table cell while retaining local selection", async () => {
     vi.mocked(writeClipboardText).mockResolvedValue(undefined);
     const markdown = ["Before the table", "", "| Name | Value | Note |", "| --- | --- | --- |",
@@ -1306,10 +1225,6 @@ describe("table-heavy assistant replies", () => {
     } finally { h.unmount(); }
   });
 
-  // PR #7723's >120-cell fallback removed partial selection and native menu actions.
-  // Existing selectionQuote tests cover menu dispatch in isolation, not whether a large
-  // MessageRenderer reply still exposes it. Unit tier: a >120-cell reply, either one
-  // table or split by rich content, must quote only the native event's selected substring.
   it.each([
     ["single table", table(40)],
     ["tables split by rich content", [table(20), rich, table(20)].join("\n\n")],
@@ -1334,22 +1249,6 @@ const mockAudioViewer = vi.hoisted(() => vi.fn((_props: {
 }) => null));
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: mockAudioViewer }));
 
-// 测试价值
-// - 生产入口与可观察结果：真实 MessageRenderer 的 pending_send 分支通过 renderText
-//   挂真实 MarkdownBody；PendingSendBubble 容器用最小替身转发该回调。用户长按排队
-//   气泡正文应能进入 iOS 原生 UITextView 选区，DOM 上表现为 data-selectable="true"
-//   的原生文本根。
-// - Bug／规则依据：手机端正文直接长按选字是优先能力
-//   (docs/product-rules/cindy-bots-runtime.md §「私聊引用回复」2026-10-25 修订)。
-//   待答 ask 卡锁住输入框时，用户排队中的消息一直是 pending_send 气泡，正文
-//   原先被显式设为不可选，复制/粘贴整条路径都不可达。
-// - 现有覆盖缺口：相邻用例只覆盖完成态消息或自定义引用菜单，没有 pending_send
-//   正文的可选性；pendingSend 触摸用例只验证分享态轻点，不验证原生长按选字。
-// - 最小失败输入：一个 queued pending_send 项 + onQuoteSelection 缺省（模拟
-//   待答 ask 卡的发送锁）；修复前正文渲染 data-selectable="false"。
-// - tier：unit（jsdom 替身验证真实生产组件的原生选择根，真实系统菜单另需设备验收）。
-// - 实测耗时：7.35s 实墙（既有 49 条用例的 RN / LegendList mock 收集约 5s，
-//   本用例只新增一条；未超过 10s 上限）。
 describe("queued message text while an ask card blocks the composer", () => {
   it("keeps pending-send body natively selectable without quote-to-composer", () => {
     const pendingItem = {
@@ -1422,19 +1321,6 @@ describe("queued message text while an ask card blocks the composer", () => {
     return { host, unmount: () => act(() => root.unmount()) };
   }
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 MessageRenderer 的 pending_send renderText 挂真实
-  //   MarkdownBody；替身容器只转发真实气泡实测的 longMessage 判定。展开长正文后，
-  //   普通任务不能出现巨型 iOS UITextView，但正文必须仍在可选中的 RN Text 里完整可读。
-  // - Bug／规则依据：iOS UITextView 在收起→展开骤增为超高复用视图时偶发只留空白；
-  //   完成态正文已用 allowIosUITextView / boundTextRuns 规避，排队正文必须同款保护。
-  // - 现有覆盖缺口：上面的短正文用例只证明可选性；完成态长消息用例走的是另一条分支；
-  //   结构化 atom 正文(没人指出的对称半边)此前没有任何长正文断言。
-  // - 最小失败输入：longMessage=true 的 queued 项；修复前 renderText 恒挂
-  //   UITextView(allowIosUITextView 默认 true)，data-native-text-view 会存在。
-  // - tier：unit（jsdom 替身只替换气泡容器，不替换被验证的 MarkdownBody 选择根）。
-  // - 实测耗时：7.26s 单独运行本文件（既有 50 条用例的 RN / LegendList mock 收集约 5s，
-  //   本组新增 4 条表驱动用例；未超过 10s 上限）。
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });
     try {
@@ -1445,8 +1331,6 @@ describe("queued message text while an ask card blocks the composer", () => {
     } finally { h.unmount(); }
   });
 
-  // 伙伴长正文展开沿用完成态的有界原生文本分组：仍可部分选字，但每个原生文本根有上界。
-  // 与上一组共用最小失败输入；若只关掉 UITextView 而漏掉 boundTextRuns，本组会红。
   it.each(['plain', 'atoms'])('bounds expanded long %s companion queued text into native runs', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, companion: true, atoms: kind === 'atoms' });
     try {
@@ -1459,23 +1343,9 @@ describe("queued message text while an ask card blocks the composer", () => {
     } finally { h.unmount(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 MessageRenderer 收尾消息的 Copy 动作栏按钮。会话页在
-  //   canUseComposer=false(待答 ask 卡锁输入)时把 onQuoteSelection / onEditMessage /
-  //   onAddMessageToComposer 都置为 undefined；这里显式传入这组入参并真实点击，检查复制
-  //   请求带上正文、按钮转为 Copied 态。
-  // - Bug／规则依据：发送锁不是阅读锁；布局纯函数 + 内存 writer 的旧用例绕过了页面复制入口。
-  // - 现有覆盖缺口：sessionOperationLayout 只断言布局字段，messageActions 只覆盖 helper
-  //   写入，pluginAttachmentBubble 覆盖本地化前缀，均未在发送锁下点击真实 Copy 入口。
-  // - 最小失败输入：上面三个 composer 回调全缺省 + 一条收尾消息；若 Copy 被 composer
-  //   可用性门控，按钮不存在或点击无写入，此用例会红。
-  // - tier：unit（jsdom；原生剪贴板写入由 messageActions.test.ts 覆盖）。
-  // - 实测耗时：同上 7.26s 单独运行本文件，本用例只新增一条。
   it('keeps the real Copy action reachable while the ask card locks the composer', async () => {
     vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
     const text = 'Copy me while the ask card blocks the composer';
-    // 与 app/sessions/[sessionId].tsx 在 canUseComposer=false 时传给 MessageRenderer 的
-    // composer 回调一致：这些引用/编辑入口关闭，复制入口不应跟着关闭。
     const h = mount([msg('locked-copy', text, null)], {
       onQuoteSelection: undefined,
       onEditMessage: undefined,
@@ -1494,7 +1364,6 @@ describe("queued message text while an ask card blocks the composer", () => {
   });
 });
 
-// Regression: tapping a cross-device source must reach the page's routing callback intact.
 it('opens cross-device source labels while redacted sources remain inert', () => {
   const onOpenOriginSession = vi.fn();
   const items = buildMobileMessageRenderItems([
@@ -1670,10 +1539,6 @@ it('opens public audio in the attachment player without a computer resolver', as
   }
 });
 
-// PR #13360 follow-up / unit: normal user messages (including historical rows carrying a
-// non-mismatch dispatchRoute) must not show a route label above the bubble on Mobile; only
-// mismatched fallback sends show ErrorNotice, with a readable plugin engine name and no raw
-// `acp-plugin:...` id.
 it('hides non-mismatch dispatchRoute and shows readable plugin names only on fallback mismatch', () => {
   const normal = mount([
     msg('normal-route', '普通消息', {
@@ -1719,7 +1584,6 @@ it('hides non-mismatch dispatchRoute and shows readable plugin names only on fal
   }
 });
 
-// Scope regression: render the same link and incoming task message through both real chat modes.
 it('keeps the ordinary session task link and message bubble when the companion chip is available', () => {
   const reply = { ...msg('answer', '见[排查任务](cindy://session/example)', null), role: 'assistant' as const };
   const incoming = msg('incoming', '结果已就绪', {
@@ -1751,7 +1615,6 @@ it('keeps the Android companion task title in the selectable paragraph and opens
   try {
     const link = [...mounted.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
       !span.childElementCount && span.textContent?.includes('排查任务'));
-    // Android embeds a child View as an object placeholder in the parent TextView's selection.
     expect(link?.parentElement?.hasAttribute('data-native-text')).toBe(true);
     act(() => link!.click());
     expect(onOpenSessionLink).toHaveBeenCalledWith(url);
@@ -1889,7 +1752,6 @@ it('renders companion started tasks in the reply footer and standalone card with
     const card = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksCard"]');
     expect(card?.textContent).toContain('交出的任务');
     expect(card?.textContent).toContain('历史已归档任务');
-    // Archived task keeps only the link, no status suffix (Desktop parity).
     expect(card?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
     act(() => card!.querySelector<HTMLElement>('[aria-label="打开任务「共享任务」"]')!.click());
     expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(sharedLink);
@@ -1901,11 +1763,6 @@ it('renders companion started tasks in the reply footer and standalone card with
   }
 });
 
-// Unit regression (ordinary task send_to_session footer + task header SessionOriginBanner):
-// - Production entry: MessageRenderer (companion=false) & SessionOriginBanner.
-// - Observable: ordinary task replies render clickable send_to_session links even when body prose
-//   omits cindy://session/...; shared-task guests never see private host links; SessionOriginBanner
-//   jumps straight to createdBySession.sessionId and hides for shared-task guests.
 it('renders clickable send_to_session footer in ordinary tasks and SessionOriginBanner for createdBySession (suppressed for shared guests)', () => {
   const onOpenOriginSession = vi.fn();
   const rawRows: RemoteMessage[] = [
@@ -1961,10 +1818,6 @@ it('renders clickable send_to_session footer in ordinary tasks and SessionOrigin
   }
 });
 
-// Unit regression (message-source.md「来源对话段定位」2026-12-05):
-// - Production entry: MessageRenderer (SessionOriginLabel + CompanionTaskLetterOpen) & SessionOriginBanner.
-// - Observable: anchored session sources forward senderMessageClientId / messageClientId as focusClientId
-//   to onOpenOriginSession so Mobile jumps directly to that conversation segment.
 it('forwards conversation anchor focusClientId from SessionOriginLabel, CompanionTaskLetterOpen, and SessionOriginBanner', () => {
   const onOpenOriginSession = vi.fn();
   const anchoredMsg = msg('m-1', '请看这段对话', {
@@ -2019,9 +1872,6 @@ it('forwards conversation anchor focusClientId from SessionOriginLabel, Companio
   }
 });
 
-// Unit regression (message-source.md「界面」&「来源对话段定位」2026-12-05):
-// Mobile group source labels (sourceGroup / groupRequest / groupThread) open the originating group
-// and forward messageId / threadRootId to jump straight to that message or topic thread.
 it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, groupRequest, and groupThread labels', () => {
   const onOpenSourceGroup = vi.fn();
   const messageId = '11111111-1111-4111-8111-111111111111';

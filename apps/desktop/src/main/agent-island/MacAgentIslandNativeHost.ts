@@ -57,7 +57,6 @@ export interface AgentIslandNativeScreenMetrics {
   displayId: number;
   frame: Rectangle;
   hasNotch: boolean;
-  /** Older helpers omit it; parsed as false. */
   hasSystemIsland: boolean;
   notchWidth: number;
   topBarHeight: number;
@@ -151,11 +150,6 @@ type NativeUpdate = {
   statesByDisplayId?: Record<string, AgentIslandDisplayState>;
 };
 
-/**
- * Spawns the macOS Swift/AppKit island renderer and speaks a newline-delimited
- * JSON protocol over stdio. Product state stays in TypeScript; the helper owns
- * the NSPanel, SwiftUI path, shadow and native hover tracking.
- */
 export class MacAgentIslandNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
@@ -178,7 +172,6 @@ export class MacAgentIslandNativeHost {
     return this.permanentlyFailed;
   }
 
-  /** A buffered publish during startup is not delivery to a native window. */
   get available(): boolean {
     return this.ready && this.child !== null && !this.permanentlyFailed;
   }
@@ -232,10 +225,6 @@ export class MacAgentIslandNativeHost {
     this.suspend();
   }
 
-  /**
-   * Temporarily tears down the helper when Agent Island is disabled.
-   * Unlike stop(), this keeps the host reusable so a later publish can respawn.
-   */
   suspend(): void {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
@@ -253,7 +242,6 @@ export class MacAgentIslandNativeHost {
     try {
       child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
     } catch {
-      // ignore, the process may already be gone
     }
     child.kill();
   }
@@ -816,8 +804,6 @@ async function buildDevMacAgentIslandHelper(): Promise<void> {
     return;
   }
   fs.mkdirSync(path.dirname(binary), { recursive: true });
-  // Cold -O compile of the single-file helper is ~20s+ on this machine;
-  // a 20s cap kills the first build and permanently hides the island.
   await execFilePromise('swiftc', [source, '-O', '-o', binary], 120_000);
   fs.chmodSync(binary, 0o755);
   fs.writeFileSync(hashFile, `${sourceHash}\n`, 'utf8');

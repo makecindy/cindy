@@ -18,12 +18,9 @@ import type { GhostEventSourceCandidate } from '../../../../shared/ghost';
 
 const hintClass = 'text-12 leading-relaxed text-[var(--text-secondary)]';
 
-/** GitHub / GitLab are one sender each; scope and connection are chosen below the sender. */
 type Family = 'github' | 'gitlab';
 const FAMILY_PRESETS: Record<Family, { item: string; connections: readonly string[]; mrConnections?: readonly string[] }> = {
   github: { item: 'github-item', connections: ['github-app', 'github'] },
-  // gitlab-plugin: the GitLab plugin polls with its own account and publishes plugin events (no address needed).
-  // gitlab-mr-poll: host reads MR GraphQL state on the timed schedule (prTrigger).
   gitlab: { item: 'gitlab-item', connections: ['gitlab-plugin', 'gitlab', 'gitlab-token'], mrConnections: ['gitlab-plugin', 'gitlab-mr-poll'] },
 };
 const familyOf = (preset: string): Family | null =>
@@ -49,33 +46,22 @@ interface WebhookSourceFieldsProps {
   onRepositoriesChange?(value: string): void;
   onEventsChange(value: string): void;
   footerAction?: ReactNode;
-  /** Sender or scope change; github-item / gitlab-item select the specific-item scope. */
   onPresetChange(value: string): void;
-  /** Connection change inside a family (keeps the scope and any specific item). Defaults to onPresetChange. */
   onConnectionChange?(value: string): void;
   onSignedChange(value: boolean): void;
   onFormatChange(value: string): void;
-  /** 插件事件来源（preset=plugin）。 */
   pluginSources?: readonly SchedulePluginEventSource[];
   pluginCandidates?: readonly GhostEventSourceCandidate[] | null;
   onPluginSourcesChange?(value: SchedulePluginEventSource[]): void;
-  /** 这台电脑能接收 Webhook 地址（已登录且有接收服务）；否则只能选插件事件或指定 PR / MR。 */
   addressSourcesAvailable?: boolean;
-  /** GitHub / GitLab 当前是「指定 PR / MR / Issue」范围。 */
   itemScope?: boolean;
-  /** 指定范围下显示的输入框与条件。 */
   itemFields?: ReactNode;
-  /** 指定的是需要选连接方式的对象（GitLab Issue 或装有插件时的 GitLab MR）。 */
   itemNeedsConnection?: boolean;
-  /** 指定对象为 GitLab MR 时只提供插件与「定时读取状态」，不提供 Webhook 地址选项。 */
   gitlabMrItem?: boolean;
-  /** 装了 GitLab 插件：GitLab 多一种接法「通过 GitLab 插件」，不需要接收地址。 */
   gitlabPluginAvailable?: boolean;
-  /** 整个项目且通过 GitLab 插件时的项目与事件。 */
   gitlabPluginFields?: ReactNode;
 }
 
-/** 发送方、是否验证签名，以及自定义格式。密钥和接收地址在任务详情里管理。 */
 export function WebhookSourceFields({
   preset,
   signed,
@@ -108,21 +94,17 @@ export function WebhookSourceFields({
   const pluginSource = preset === 'plugin';
   const gitlabPlugin = preset === 'gitlab-plugin';
   const gitlabMrPoll = preset === 'gitlab-mr-poll';
-  // Connections offered here: the plugin one only when installed; address ones only with a receiver (a saved one stays).
   const connectionsOf = (value: Family, mr = false) => {
     const base = mr && FAMILY_PRESETS[value].mrConnections ? FAMILY_PRESETS[value].mrConnections : FAMILY_PRESETS[value].connections;
     return base.filter((connection) => connection === preset
       || (connection === 'gitlab-plugin' ? gitlabPluginAvailable : connection === 'gitlab-mr-poll' ? true : addressSourcesAvailable));
   };
   const repositoryScope = !!family && !itemScope;
-  // Connection selector applies to a whole repository/project, a GitLab issue, or a GitLab MR when the plugin is available.
   const offeredConnections = family ? connectionsOf(family, itemScope && gitlabMrItem) : [];
   const connectionVisible = !!family && (repositoryScope || (itemNeedsConnection && (!gitlabMrItem || offeredConnections.length > 1)));
   const addressPreset = family && offeredConnections.includes(preset) ? preset : null;
-  // Settings that only apply to a Webhook address (events text, signing, setup hints).
   const addressSettings = !pluginSource && !gitlabPlugin && !gitlabMrPoll;
   const appSource = repositoryScope && preset === 'github-app';
-  // Remembers each family's repository connection so switching scope back keeps the user's choice.
   const [lastConnection, setLastConnection] = useState<Record<Family, string>>({
     github: preset === 'github' ? 'github' : 'github-app',
     gitlab: preset === 'gitlab-token' || preset === 'gitlab' ? preset : gitlabPluginAvailable ? 'gitlab-plugin' : 'gitlab',
@@ -136,21 +118,18 @@ export function WebhookSourceFields({
       .map((item) => (item.id === 'github' || item.id === 'gitlab' ? familyOption(item.id) : { value: item.id, label: item.label })),
     { value: 'custom', label: t('scheduler.editor.webhook.sourceCustom') },
     ...pluginOption,
-    // 更新的版本写入的发送方：照原样显示，不改就不会被覆盖。
     ...(known ? [] : [{ value: preset, label: preset }]),
   ] : [...pluginOption, familyOption('github'), familyOption('gitlab')];
   const chooseConnection = (value: string) => {
     if (family && value !== 'gitlab-mr-poll') setLastConnection((current) => ({ ...current, [family]: value }));
     onConnectionChange(value);
   };
-  // Whole-repository events need a receiver on this computer, or (GitLab) the GitLab plugin.
   const repositoryConnection = (value: Family): string | null => {
     const offered = connectionsOf(value);
     return offered.includes(lastConnection[value]) ? lastConnection[value] : offered[0] ?? null;
   };
   const chooseFamily = (value: Family) => {
     if (family === value) return;
-    // A single PR / MR needs no account.
     onPresetChange(repositoryConnection(value) ?? FAMILY_PRESETS[value].item);
   };
   const formatInvalid =

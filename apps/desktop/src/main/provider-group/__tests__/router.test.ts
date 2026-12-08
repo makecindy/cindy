@@ -1,7 +1,3 @@
-/**
- * 组内电脑的运行数(provider-groups.md §5、§10)：分享来的电脑报来本账号在那台实际跑着几个(含不经组直接用的)，
- * 设置页与分配用同一个数，取它与经组计数中较大的。
- */
 import type { ProviderView } from '@cindy/model-providers';
 import type { RemoteAgentCaps } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,10 +10,6 @@ import { createProviderGroupDirectory, type ProviderGroupDirectory, type Resolve
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { createProviderGroupRouter, PROVIDER_GROUP_PICK_QUICK_MS, type ProviderGroupRouterDeps } from '../router';
 import { SHARED_GROUP_STATUS_CAPS_CACHE_MS, SHARED_GROUP_STATUS_TIMEOUT_MS } from '../sharedStatus';
-// The full @cindy/device-link barrel is not under test here. The reachable
-// router/directory modules use only these three real helpers; re-export the
-// real submodules so behavior stays real while the unexecuted client/relay
-// surface is not assembled for this file.
 vi.mock('@cindy/device-link', async () => {
   const [providerGroup, providerShareCatalog, metadataContinuity] = await Promise.all([
     import('../../../../../../packages/device-link/src/providerGroup.js'),
@@ -52,9 +44,6 @@ const LOCAL = member('local', 'local', null);
 const SHARE_A = member('share:a:anthropic', 'share', 'share:a', 2);
 const SHARE_B = member('share:b:anthropic', 'share', 'share:b');
 
-// Unit regression, 2026-11-16: a pool's total load hid a healthy idle account.
-// Existing group cases model one account per machine, so neither least nor round
-// could distinguish two accounts on A from one on B under equal hardware budgets.
 describe('subscription pools within a group', () => {
   const remote = member('b:anthropic', 'device', 'b');
   const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, remote] };
@@ -75,9 +64,6 @@ describe('subscription pools within a group', () => {
       .toMatchObject({ kind: 'member', member: { key: remote.key } });
   });
 
-  // 2026-11-26 audit: a computer with several accounts sent no remaining-quota share, so "headroom" fell back to plain
-  // list order whenever every computer had a pool. Minimal input: the second computer's next account has more left.
-  // An older computer that omits the field is still read as unknown.
   it('picks by the remaining quota of each computer\'s next account, and treats an old summary as unknown', async () => {
     const withHeadroom = (headroom: number | undefined) => ({ ...summary(1, 0), ...(headroom === undefined ? {} : { headroom }) });
     const pick = (local: number | undefined, other: number | undefined) => harness({}, {}, [], { ...config, strategy: 'headroom' }, {
@@ -108,9 +94,6 @@ describe('subscription pools within a group', () => {
     expect(counts).toEqual({ local: 40, remote: 20 });
   });
 
-  // 2026-11-26 review(Greptile、MagicLizi P1)：外层智能路由预判电脑组下一台时与正式派发同一次选路(只预判)：
-  // A 有两个账号、B 一个，轮流时 A 刚接了一单，正式派发还会给 A；按展示数据推算会报 B。预判也不能推进轮流，
-  // 一分钟内也不为每次预判再问一次各台的账号池摘要(先后两次派发之间的预判不增加读取)。
   it('previews the member the next real dispatch takes, without advancing the rotation or re-reading pool summaries', async () => {
     const readPoolScheduling = vi.fn(async (m: ProviderGroupMember) => summary(m.kind === 'local' ? 2 : 1, 0));
     const router = harness({}, {}, [], { ...config, strategy: 'rotate' }, { readPoolScheduling });
@@ -120,10 +103,8 @@ describe('subscription pools within a group', () => {
     const preview = await pick(true);
     expect(keyOf(preview)).toBe('local');
     expect(preview.kind === 'member' && preview.facts).toMatchObject({ key: 'local', roundSlots: 2 });
-    // 再预判一次也一样：预判不占 A 的第二个槽位。
     expect(keyOf(await pick(true))).toBe('local');
     expect(router.pickProgress?.('anthropic')).toMatchObject({ lastPicked: 'local', roundPicks: 1 });
-    // 第一次派发读了两台；之后的预判沿用这份摘要。
     expect(readPoolScheduling).toHaveBeenCalledTimes(2);
     expect(keyOf(await pick())).toBe('local');
     expect(readPoolScheduling).toHaveBeenCalledTimes(4);
@@ -132,8 +113,6 @@ describe('subscription pools within a group', () => {
     expect(keyOf(await pick())).toBe(remote.key);
   });
 
-  // PR #15216: a preview for a locally recovered pool must not reuse a zero-account result.
-  // Prior preview coverage only verified reusing healthy facts; no clock advance or dispatch. Tier: unit.
   it('sees a recovered local subscription pool on the next preview', async () => {
     let accounts = 0;
     const router = harness({}, {}, [], { ...config, members: [LOCAL] }, {
@@ -145,8 +124,6 @@ describe('subscription pools within a group', () => {
     expect(await router.pick(input)).toMatchObject({ kind: 'member', member: { key: 'local' } });
   });
 
-  // PR #15216: remote account-change invalidation releases a negative preview for that
-  // computer only. A repeat preview before the change must still reuse the remote read. Tier: unit.
   it('refreshes only the remote pool whose account facts were invalidated', async () => {
     const other = member('another-remote', 'device', 'mac-second');
     let accounts = 0;
@@ -168,14 +145,10 @@ describe('subscription pools within a group', () => {
     });
     const picks = await Promise.all(Array.from({ length: 5 }, (_, i) => router.pick({ providerId: 'anthropic',
       agentKind: 'claude-code', model: MODEL, localTask: true, reserveFor: `pending-${i}` })));
-    // 第 4 次选择时 local 与 remote 的 selectionRunning 同为 3，平局轮转到 remote，第 5 次再回到 local。
     expect(picks.map(pick => pick.kind === 'member' ? pick.member.key : null))
       .toEqual(['local', 'local', 'local', remote.key, 'local']);
   });
 
-  // PR #10910 review: localTask selects a remote executor with owner privileges,
-  // while a shared guest must retain stricter account grants. Prior local pool
-  // cases never depended on own-computer-only legacy account authorization.
   it.each(['local', 'own-computer', 'guest'] as const)('matches remote account admission for a %s caller', async caller => {
     const router = harness({}, {}, [], { ...config, members: [remote] }, {
       readPoolScheduling: async (_member, _model, options) => ({ ...summary(options.ownComputer ? 1 : 0, 0) }),
@@ -225,8 +198,6 @@ function harness(
   });
 }
 
-// Unit through router.pick: before migration neither caller may dispatch the
-// former private list. A migrated physical group is picked normally again.
 it('waits for migration before routing the same group for local and remote callers', async () => {
   const providerId = 'anthropic';
   let config = normalizeProviderGroupConfig({ members: [{ kind: 'local' }], localAccountIds: ['work-key'] }, providerId)!;
@@ -292,7 +263,6 @@ it('routes a shared image model only to a group member that offers it', async ()
   })).not.toMatchObject({ kind: 'member', member: localOnly });
 });
 
-// 2026-11-11 用户裁决：达到并发上限就不再分；没设置过上限的电脑不限制。
 describe('provider group hard concurrency limits', () => {
   const capped = (entry: ProviderGroupMember, limit: number): ProviderGroupMember => ({ ...entry, limit, limitSet: true });
 
@@ -469,11 +439,9 @@ describe('provider group details capability reader lifetime', () => {
 describe('own tasks and incoming tasks', () => {
   it.each(['expiring', 'order', 'rotate', 'weighted'] as const)('assigns own tasks by %s like incoming tasks, letting them use a paused local computer', async (strategy) => {
     const input = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: MODEL };
-    // 本机满载：本机任务也按并发上限分到别的电脑，不再固定留在本机。
     const full: ProviderGroupConfig = { strategy, autoSwitch: true, members: [SHARE_A, { ...LOCAL, paused: true }] };
     const fullRouter = harness({ [LOCAL.key]: 8 }, {}, [], full);
     expect(await fullRouter.pick({ ...input, localTask: true })).toMatchObject({ kind: 'member', member: { key: SHARE_A.key } });
-    // 本机暂停对外分配：外部任务不分过来，本机任务照常可以选它。
     const paused: ProviderGroupConfig = { strategy, autoSwitch: true, members: [{ ...LOCAL, paused: true }, SHARE_A] };
     const pausedRouter = harness({}, {}, [], paused);
     expect(await pausedRouter.pick({ ...input, localTask: true })).toMatchObject({ kind: 'member', member: { key: LOCAL.key } });
@@ -546,7 +514,6 @@ describe('provider group running count', () => {
   });
 
   it('assigns new tasks by the same count the settings page shows', async () => {
-    // 两台分享来的电脑经组都没分过任务，但 A 上本账号已经直接跑着 1 个：最少占用选本机或 B，不选 A。
     const router = harness({ [SHARE_A.key]: 1, [SHARE_B.key]: 0 }, {}, []);
     const pick = await router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL });
     expect(pick).toMatchObject({ kind: 'member', member: { key: SHARE_B.key } });
@@ -554,9 +521,6 @@ describe('provider group running count', () => {
 });
 
 describe('provider group picks for this computer’s own tasks', () => {
-  // #11114 review, unit: excluding the last remote must retain its round cursor
-  // position. Earlier exclusion coverage used order, not a prior round pick.
-  // Minimal sequence: A, B, then exclude B; the next executor must be C, not A.
   it('continues round selection after an excluded remote without resetting to the first member', async () => {
     const router = harness({}, {}, [], { strategy: 'rotate', autoSwitch: true, members: [LOCAL, SHARE_A, SHARE_B] });
     const input = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: MODEL, localTask: true as const };
@@ -574,7 +538,6 @@ describe('provider group picks for this computer’s own tasks', () => {
     const second = await router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, reserveFor: 's2' });
     expect(first.kind === 'member' && second.kind === 'member' && first.member.key !== second.member.key).toBe(true);
 
-    // 开始运行一轮之后按绑定计，不再重复计那份临时占用。
     if (first.kind !== 'member') throw new Error('expected a member');
     bindings.s1 = { providerId: 'anthropic', memberKey: first.member.key, at: 1 };
     running.push('s1');
@@ -587,7 +550,6 @@ describe('provider group quick picks with busy usable computers', () => {
   const SLOW = member('device:slow:anthropic', 'device', 'slow');
 
   function quickRouter(localLoad: number | Promise<number | null>, fastLoad: number | null, localView = view('anthropic'), localGroupLoad = 0) {
-    // Explicit limits: an unset limit is unlimited, so nothing here could ever be full.
     const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true,
       members: [LOCAL, FAST, SLOW].map((entry) => ({ ...entry, limitSet: true as const })) };
     const devices = ['fast', 'slow'].map((deviceId): DeviceLinkDeviceView => ({
@@ -616,9 +578,6 @@ describe('provider group quick picks with busy usable computers', () => {
     return { router, config, localRunning, readDeviceProviders };
   }
 
-  // #11114 review, unit: pick must not refresh a failed/excluded executor.
-  // Earlier quick-pick cases had no exclusions and allowed slow reads to start.
-  // One excluded stalled remote plus a ready backup must settle without the quick timer.
   it('selects a ready backup without reading excluded remote members again', async () => {
     const { router, localRunning, readDeviceProviders } = quickRouter(0, 0);
     const pick = await router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL,
@@ -678,7 +637,6 @@ describe('provider group quick picks with busy usable computers', () => {
     }
   });
 
-  // 本机任务与外部任务走同一条快速选择(本机任务只是不受本机的对外暂停限制)。
   it.each([
     { label: 'a free computer before a full one, despite order strategy', localLoad: 4, fastLoad: 1, expected: FAST.key },
   ].flatMap((c) => [false, true].map((own) => ({ ...c, own }))))('finishes within the quick window with $label (own task=$own)', async ({ localLoad, fastLoad, expected, own }) => {
@@ -703,7 +661,6 @@ describe('provider group quick picks with busy usable computers', () => {
     }
   });
 
-  // 2026-11-11：满载的电脑不再接新任务，也不算「已经有一台可以分」：继续等还没读到的那几台。
   it.each([
     { label: 'the only resolved computer is full', localLoad: 4, fastLoad: null },
     { label: 'every resolved computer is full', localLoad: 6, fastLoad: 4 },
@@ -792,7 +749,6 @@ describe('balanced tie-breaking across equivalent computers under expiring', () 
       sequence.push(actual);
     }
     expect(sequence).toEqual([LOCAL.key, SHARE_A.key, SHARE_B.key, LOCAL.key, SHARE_A.key, SHARE_B.key]);
-    // 显式 order 策略仍严格固定在首位成员。
     const orderRouter = harness({}, {}, [], { ...config, strategy: 'order' });
     const orderPicks = [await orderRouter.pick(input), await orderRouter.pick(input), await orderRouter.pick(input)]
       .map(p => p.kind === 'member' ? p.member.key : null);
@@ -808,7 +764,6 @@ describe('balanced tie-breaking across equivalent computers under expiring', () 
       externalPending: (p, m) => externalLoad.pending(p, m),
       externalResident: (p, m) => externalLoad.idleRelays(p, m),
     });
-    // local 上已有 2 个空闲驻留中转句柄（running=0 但未 release）。
     const idle1 = externalLoad.trackRelay('anthropic', LOCAL.key);
     const idle2 = externalLoad.trackRelay('anthropic', LOCAL.key);
     idle1.setRunning(false);
@@ -820,15 +775,12 @@ describe('balanced tie-breaking across equivalent computers under expiring', () 
       const picked = await router.pick(input);
       return picked.kind === 'member' ? picked.member.key : null;
     };
-    // 同为 running=0 时优先避开驻留负载更高的 local，在空闲机器间轮转。
     expect([await pickKey(), await pickKey(), await pickKey()]).toEqual([SHARE_A.key, SHARE_B.key, SHARE_A.key]);
 
-    // 其余机器忙碌(running=1)时，高驻留但 running=0 的 local 立即接单，绝不因驻留数拒接。
     reported[SHARE_A.key] = 1;
     reported[SHARE_B.key] = 1;
     expect(await pickKey()).toBe(LOCAL.key);
 
-    // 驻留句柄释放后，local 恢复与其余机器平等轮转。
     reported[SHARE_A.key] = 0;
     reported[SHARE_B.key] = 0;
     idle1.release();

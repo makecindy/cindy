@@ -1,17 +1,10 @@
 // @vitest-environment jsdom
 
-/**
- * DS-4 Button 样式合同（Level 1 静态守卫）。
- *
- * 只锁「token 表达式 / 圆角 / 字号字重 / 尺寸档 / 禁用态」这些设计合同，不锁实现细节。
- * 状态值本身是否在各主题下可区分由 themes/__tests__/buttonStateContrast.test.ts 守。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Button, type ButtonVariant } from '../button';
 
-/** 合同表：每个变体必须出现的 token 表达式。改绑 token 会在这里红。 */
 const CONTRACT: Record<ButtonVariant, string[]> = {
   primary: [
     '[--button-face-bg:var(--surface-chip)]',
@@ -34,13 +27,12 @@ const CONTRACT: Record<ButtonVariant, string[]> = {
   ],
 };
 
-/** 一律禁止出现的写法。 */
 const FORBIDDEN = [
-  'hover:opacity', // G2：禁用透明度 hover
-  'settings-btn-secondary', // G5：不继承设置页域 alias
-  'h-10', // G1：按钮不设 40px 档
+  'hover:opacity',
+  'settings-btn-secondary',
+  'h-10',
   'h-[40px]',
-  'rounded-lg', // §5：按钮一律胶囊
+  'rounded-lg',
   'rounded-xl',
 ];
 
@@ -161,8 +153,6 @@ describe('Button 样式合同', () => {
   });
 
   it('禁用态不得再触发 hover / active 换色（hover 一律带 enabled: 前缀）', () => {
-    // CSS 的 :hover 对 disabled 元素照样匹配。不带 enabled: 前缀时，禁用按钮
-    // 鼠标悬停仍会换底色——旧 PillButton 根本没有 hover，属迁移引入的行为回归。
     for (const variant of Object.keys(CONTRACT) as ButtonVariant[]) {
       cleanup();
       render(
@@ -181,11 +171,9 @@ describe('Button 样式合同', () => {
   it('自证伪：合同表被改错时守卫必然红', () => {
     render(<Button variant="secondary">S</Button>);
     const cls = classOf('S');
-    // 装作有人把 secondary 改回设置页域 alias：合同检查必须报缺失。
     expect(missing(cls, ['bg-[var(--settings-btn-secondary-bg)]'])).toEqual([
       'bg-[var(--settings-btn-secondary-bg)]',
     ]);
-    // 装作有人把透明度 hover 加回来：禁令检查必须命中。
     expect('hover:opacity-90').toMatch(/hover:opacity/);
   });
 });

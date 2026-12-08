@@ -1,4 +1,3 @@
-/** Self-contained HTML runtime for the mobile inline-atom composer WebView. */
 import type { ComposerDocument } from '@/session/composerDocument';
 import {
   MAX_PASTED_IMAGE_BASE64_CHARS,
@@ -36,11 +35,6 @@ export interface ComposerRichInputConfig {
   theme: ComposerRichInputTheme;
 }
 
-/**
- * The editor intentionally has no network dependencies. Native owns the
- * semantic document; this page owns IME/selection and reports normalized DOM
- * changes without replacing the active IME's DOM on native acknowledgements.
- */
 export function buildComposerRichInputHtml(config: ComposerRichInputConfig): string {
   const bootstrap = JSON.stringify(config).replace(/</g, '\\u003c');
   const composerTextPadding = composerTextPaddingForPlatform(config.platform ?? 'ios', {

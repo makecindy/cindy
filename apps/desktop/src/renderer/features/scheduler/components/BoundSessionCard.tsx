@@ -1,16 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * BoundSessionCard — 任务编辑表单里"持续会话已绑定"形态的展示卡片。
- *
- * 仅用于 persistent 已绑(runner 回写 targetSessionId):该形态没有会话选择器,
- * 需要卡片承载绑定信息。bound(手绑)形态由 ThreadPickerInline 单行选择器
- * 承担,不用本卡片。内容:会话标题 + vendor 图标 + 打开会话 + 解除绑定 +
- * "归档后恢复原任务"说明。
- *
- * 标题与生命周期由 main 层批量解析。project 自动化模式不传 onUnbind
- * (loader 的 update input 不含 targetSessionId key,解绑无法落库,提供按钮只会
- * 制造静默失败)。
- */
 
 import { ExternalLink, Unlink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -21,11 +9,8 @@ import type { SessionReference } from '../../../../shared/sessionReference';
 
 export interface BoundSessionCardProps {
   sessionId: string;
-  /** 不传 = 不显示解绑按钮(project 自动化模式)。 */
   onUnbind?: () => void;
-  /** 点击"打开会话":调用方负责 navigate + 关闭 dialog。 */
   onOpen: () => void;
-  /** main 层解析的软删除 / 缺失状态；undefined 表示仍在查询。 */
   reference?: SessionReference;
 }
 

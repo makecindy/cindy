@@ -1,11 +1,3 @@
-/**
- * Endpoint manifest for the host process.
- *
- * The manifests are the same build-time files the Desktop ships
- * (`config/endpoint.json` for CN, `config/endpoint.global.json` for Global), so
- * the host talks to the same auth server and never invents its own endpoints.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -31,7 +23,7 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
       if (url.protocol === 'wss:' && !url.username && !url.password && !url.search && !url.hash) {
         return url.href;
       }
-    } catch { /* An invalid optional hook endpoint remains unavailable. */ }
+    } catch { }
     return undefined;
   };
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);

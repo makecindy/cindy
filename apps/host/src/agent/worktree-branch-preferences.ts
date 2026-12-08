@@ -54,7 +54,6 @@ export function applyNewMakerWorktreeBranchPreference(input: {
   sourceBranch: string;
 }): Promise<NewMakerWorktreeBranchPreferenceSnapshot> {
   const baseRepo = canonicalize(input.baseRepo);
-  // Read and revision bump inside one ordered update, so concurrent writes never reuse a revision.
   return store.update(current => {
     const snapshot: NewMakerWorktreeBranchPreferenceSnapshot = {
       baseRepo,

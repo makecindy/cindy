@@ -1,17 +1,3 @@
-/**
- * useSidebarFilter — vitest unit tests (F-PJ-10 V0.5.1)
- * ---------------------------------------------------------------------------
- * vitest 在 node 环境下运行（apps/desktop/vitest.config.ts environment: 'node'），
- * 项目未引入 jsdom / @testing-library/react，因此本测试覆盖 hook 的"纯函数核心"
- * （helpers/sidebarFilterCore.ts），策略与 projectGrouping.test.ts 一致。
- *
- * 测试矩阵：
- *   1. loadStatus / loadProjects / loadGroupBy / loadLastActivity / loadSortBy 默认 + 持久化 + 异常容错
- *   2. nextProjectsAfterToggle 五条路径（'all' → [wd]、加新、取消其一、0 选回退、未变化）
- *   3. gcProjectsAgainstActive：'all' 直返、无变化、剔除后空回退、保留剩余
- *   4. persist 往返：status / projects / groupBy / lastActivity / sortBy
- */
-
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -88,8 +74,6 @@ function ownerKey(baseKey: string): string {
   return sidebarOwnerStorageKey(baseKey, OWNER_ID);
 }
 
-/* ------------ in-memory localStorage shim ------------ */
-
 interface MemStorage {
   store: Map<string, string>;
 }
@@ -125,8 +109,6 @@ function uninstallLocalStorage(): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   delete (globalThis as any).localStorage;
 }
-
-/* ============================== load* ============================== */
 
 describe('loadStatus', () => {
   beforeEach(() => installMemoryLocalStorage());
@@ -228,7 +210,6 @@ describe('loadGroupBy', () => {
     expect(loadGroupBy()).toBe('project');
   });
 
-  // 侧边栏重设计 D 期:按日期分组已删除;老用户存量 'date' 静默回退默认。
   it("falls back to 'project' on the removed 'date' legacy value", () => {
     localStorage.setItem(GROUP_BY_KEY, 'date');
     expect(loadGroupBy()).toBe('project');
@@ -301,14 +282,11 @@ describe('loadSortBy', () => {
   });
 
   it("falls back to 'recency' on the removed 'alphabetic' legacy value", () => {
-    // 侧边栏重设计裁决:按名称排序已删除;老用户存量值静默回退默认。
     localStorage.setItem(SORT_BY_KEY, 'alphabetic');
     expect(loadSortBy()).toBe('recency');
   });
 
   it("falls back to 'recency' on the removed 'time' (oldest-first) legacy value", () => {
-    // 2026-08-12 用户裁决:「最早优先」删除,时间排序只保留最近活动在前一档;
-    // 存量值静默回退到 recency(菜单文案「按时间排序」)。
     localStorage.setItem(SORT_BY_KEY, 'time');
     expect(loadSortBy()).toBe('recency');
   });
@@ -329,11 +307,8 @@ describe('loadProjectOrder', () => {
     vintageTesting.resetMemo();
   });
 
-  // 2026-11-28 user decision: project rows keep a manual order by default. It applies to new
-  // installs only; an install already in use keeps following its tasks (sidebar-redesign-plan §3.0).
   it('defaults a new install to the manual order and keeps it on the next launch', () => {
     expect(loadProjectOrder()).toBe('custom');
-    // By the next launch the install has usage traces and is no longer "new": the choice must be saved.
     localStorage.setItem('cc-agent.lastChatView.v1', '{"kind":"new"}');
     vintageTesting.resetMemo();
     expect(loadProjectOrder()).toBe('custom');
@@ -550,8 +525,6 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
   });
 });
 
-// #6615: component remount tests cover valid device preferences; this unit test
-// protects the storage boundary against malformed values before mounting React.
 describe('deviceGroupCollapsedKeys', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
@@ -636,8 +609,6 @@ describe('loadManualProjectOrder', () => {
   });
 });
 
-/* ============================== persist round-trip ============================== */
-
 describe('persist round-trip', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
@@ -696,8 +667,6 @@ describe('persist round-trip', () => {
     );
   });
 });
-
-/* ============================== nextProjectsAfterToggle ============================== */
 
 describe('nextProjectsAfterToggle', () => {
   it("'all' → toggle one wd → [wd]", () => {
@@ -875,8 +844,6 @@ describe('removeProjectsFromFilter', () => {
   });
 });
 
-/* ============================== gcProjectsAgainstActive ============================== */
-
 describe('gcProjectsAgainstActive', () => {
   it("'all' → returns 'all' unchanged", () => {
     const prev: FilterProjects = 'all';
@@ -974,8 +941,6 @@ describe('mergeVisibleReorder（机器/vendor 过滤下拖拽:可见项原位重
   });
 
   it('过滤到 X 机器(可见 a,c;隐藏 b)拖成 [c,a] → b 原位保留', () => {
-    // 完整顺序 [a, b, c],可见的是 a 和 c(b 属其它机器,被过滤掉不可见)。
-    // 用户把可见段拖成 [c, a]:a 的槽位填 c、c 的槽位填 a,b 不动。
     expect(mergeVisibleReorder(['a', 'b', 'c'], ['c', 'a'])).toEqual(['c', 'b', 'a']);
   });
 
@@ -992,8 +957,6 @@ describe('mergeVisibleReorder（机器/vendor 过滤下拖拽:可见项原位重
   });
 
   it('与 normalizeManualPinnedOrder 串联:过滤拖拽后其它机器置顶项不丢、保位', () => {
-    // 全量活跃置顶 = [a(X), b(Y), c(X)];manualOrder 已是 [a,b,c]。过滤到 X 机器,可见 [a,c],
-    // 拖成 [c,a]。期望持久化结果仍含 b 且在原位 → [c, b, a],b(其它机器)未丢失、未挪末尾。
     const fullActive = ['a', 'b', 'c'];
     const currentFull = normalizeManualPinnedOrder(['a', 'b', 'c'], fullActive);
     expect(mergeVisibleReorder(currentFull, ['c', 'a'])).toEqual(['c', 'b', 'a']);
@@ -1002,22 +965,17 @@ describe('mergeVisibleReorder（机器/vendor 过滤下拖拽:可见项原位重
 
 describe('项目拖拽(机器过滤态):mergeVisibleReorder + normalizeManualProjectOrder 原位保位', () => {
   it('过滤到部分项目拖动时,被过滤掉的项目原位保留,不被甩到末尾(对齐置顶「保留原位」)', () => {
-    // 全量项目(交错):p1 · h1 · p2 · h2。h* = 其它机器 / 被过滤,当前不可见。
     const p1 = 'local:/p1';
     const p2 = 'local:/p2';
     const h1 = 'local:/h1';
     const h2 = 'local:/h2';
     const all = [p1, h1, p2, h2];
     const fullOrder = normalizeManualProjectOrder([p1, h1, p2, h2], all);
-    // 可见 [p1, p2] 拖成 [p2, p1];h1 / h2 不可见,必须保位(不追加到末尾)。
     const merged = mergeVisibleReorder(fullOrder, [p2, p1]);
     expect(merged).toEqual([p2, h1, p1, h2]);
-    // setManualProjectOrder 内部会再归一化一次 → 必须幂等(不追加、不打乱)。
     expect(normalizeManualProjectOrder(merged, all)).toEqual([p2, h1, p1, h2]);
   });
 
-  // 折叠溢出下的项目拖拽：非溢出保持原槽位；溢出时按单次移动插到相邻可见项前后，
-  // 防止豁免项拖到头部把原末位可见项推到隐藏项之后，或下拖错提豁免项。
   it.each([
     {
       name: '非溢出态保持隐藏项原槽位',
@@ -1087,8 +1045,6 @@ describe('Harness filter persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  // A single built-in choice keeps the pre-multi-select storage format, so a preference saved by
-  // an older version still loads and an older window still reads what this one saved.
   it.each(['cc', 'codex', 'pi'] as const)('keeps the single built-in choice %s in the legacy format', (vendor) => {
     localStorage.setItem(VENDOR_KEY, vendor);
     expect(loadVendor()).toEqual([vendor]);
@@ -1123,8 +1079,6 @@ describe('Harness filter persistence', () => {
     expect(nextVendorAfterToggle(['pi'], 'pi')).toBe('all');
   });
 
-  // Before 2026-11-28 the filter only knew cc / codex / pi: a plugin-harness task could not be
-  // selected, and choosing any built-in harness hid every one of them.
   it('matches plugin-harness tasks by their own engine, not by a built-in harness', () => {
     const engineA = { agentKind: 'acp', providerId: 'acp-plugin:demo-plugin:a' };
     const engineB = { agentKind: 'acp', providerId: 'acp-plugin:demo-plugin:b' };
@@ -1137,7 +1091,6 @@ describe('Harness filter persistence', () => {
     expect(visible(['cc'])).toEqual([claude, { agentKind: null }]);
     expect(visible([engineA.providerId])).toEqual([engineA]);
     expect(visible(['cc', engineB.providerId])).toEqual([engineB, claude, { agentKind: null }]);
-    // A registered project with no task only records the agent kind: any selected plugin harness keeps it.
     expect(harnessFilterPredicate([engineA.providerId])?.({ agentKind: 'acp' })).toBe(true);
     expect(harnessFilterPredicate(['cc'])?.({ agentKind: 'acp' })).toBe(false);
   });
@@ -1167,22 +1120,7 @@ describe('creator filter selection and owner persistence', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：项目筛选 reducer（nextProjectsAfterToggle / includeProjectInFilter /
- *   removeProjectsFromFilter）、手动项目顺序（normalizeManualProjectOrder / moveManualProjectOrder）、
- *   拖拽合并（mergeVisibleReorder / applyVisibleProjectReorder）；用户看到的已筛选项目集合与侧栏
- *   项目行顺序。
- * - Bug／规则依据：897de9031f8（保留 Windows 项目身份）、2ccfd30389b（文件夹选择器恢复已移除项目，
- *   reducer 按比较键折叠 Windows 拼写）、e9208834366（设备分组与折叠溢出下手动排序失效）。
- * - 现有覆盖缺口：样例只覆盖一两种拼写和固定的可见子集；没有任意拼写混合、任意操作序列、
- *   折叠时可见项散布在完整序中的输入。
- * - 最小失败输入：toggle `C:\\Work\\Repo` 后再 toggle `c:/work/repo/`（旧实现留下两条）；
- *   折叠溢出时在 [A,X,B] 只见 [A,B] 拖 B 到 A 前（旧合并把 A 挤过 X）。
- * - tier：unit（纯函数，node 环境）；实测耗时：整文件约 1.5 s。
- */
 describe('properties from fix history', () => {
-  // Logical projects. Windows paths are case-insensitive local identities; POSIX paths keep case.
   const CANONICAL = ['C:/Work/Repo', 'C:/Work/Other', '/home/u/Repo', '/home/u/repo'] as const;
   const DIALOGUE = CANONICAL.length;
   const spellingArb = (index: number): fc.Arbitrary<string> => {
@@ -1202,7 +1140,6 @@ describe('properties from fix history', () => {
       });
   };
   const projectArb = fc.integer({ min: 0, max: DIALOGUE }).chain((index) => spellingArb(index).map((raw) => ({ index, raw })));
-  // Independent identity oracle: which logical project does a stored entry denote?
   const identityOf = (entry: string): number => {
     if (entry === DIALOGUE_FILTER_KEY) return DIALOGUE;
     const path = entry.replace(/^local:/, '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -1222,7 +1159,6 @@ describe('properties from fix history', () => {
     fc.record({ kind: fc.constant('remove' as const), projects: fc.array(projectArb, { maxLength: 2 }) }),
   );
 
-  // 897de9031f8 / 2ccfd30389b: on Windows every spelling of a project is one filter identity.
   it('project filter reducers match a set-of-identities model for any Windows spelling mix', () => {
     fc.assert(
       fc.property(
@@ -1254,7 +1190,6 @@ describe('properties from fix history', () => {
             if (model === 'all') expect(filter).toBe('all');
             else {
               expect(filter).not.toBe('all');
-              // A no-op hide keeps legacy duplicate spellings; the selected identities are what count.
               expect([...new Set((filter as string[]).map(identityOf))]).toEqual(model);
               for (const index of model) {
                 const stored = new Set(filter as string[]);
@@ -1272,8 +1207,6 @@ describe('properties from fix history', () => {
 
   const realProjectArb = projectArb.filter((p) => p.index !== DIALOGUE);
 
-  // 897de9031f8: the manual order holds each active project exactly once, keeps the remembered
-  // relative order, appends newcomers, and is idempotent; a move only moves the dragged project.
   it('manual project order normalizes to the active identities and moves only the dragged project', () => {
     fc.assert(
       fc.property(
@@ -1306,8 +1239,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // mergeVisibleReorder: hidden entries keep their slots; visible entries appear exactly in the new
-  // order (entries new to the order spill past the end).
   it('mergeVisibleReorder keeps hidden slots and fills visible slots in the new order', () => {
     fc.assert(
       fc.property(
@@ -1330,9 +1261,6 @@ describe('properties from fix history', () => {
     );
   });
 
-  // e9208834366: with the device section's overflow collapsed, the visible projects are scattered
-  // through the section's manual order. A drag moves only the dragged project next to its new
-  // visible neighbour; hidden and other-device projects keep their places.
   it('applyVisibleProjectReorder with collapsed overflow moves only the dragged project', () => {
     const scenarioArb = fc
       .uniqueArray(fc.integer({ min: 0, max: 20 }), { minLength: 2, maxLength: 9 })

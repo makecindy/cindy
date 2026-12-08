@@ -1,17 +1,3 @@
-/**
- * isAuthFailure ↔ authFailureHint 的 invariant 回归。
- *
- * 背景（2026-07 cindy_ssh PR review 发现）：connect() 失败时会把 ssh2 原始
- * auth 错误改写成 authFailureHint 的友好文案再 reject / 存进 lastError，而
- * 后续所有"是否认证失败"的判定（RemoteHost 自身的 reconnect 跳过、desktop
- * ensureRemoteHostReady 的 IPC 错误码分类、cindy_ssh 工具错误码）都跑在改写
- * 后的字符串上。若 isAuthFailure 不识别自家 hint 文案，确定性的认证失败会
- * 被降级成"可重试的连接失败"，引发无意义重连/重试。
- *
- * 因此硬性 invariant：authFailureHint 的每一种输出都必须让 isAuthFailure
- * 返回 true。改 hint 措辞时本测试会红，提醒同步 isAuthFailure 的关键词表。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -73,7 +59,6 @@ describe('isAuthFailure recognizes every authFailureHint variant', () => {
   });
 
   it('fallback hint', () => {
-    // authMethod 越界时走兜底文案("Authentication failed connecting as ...")。
     expect(
       isAuthFailure(authFailureHint(cfg({ authMethod: 'password' as HostConfig['authMethod'] }))),
     ).toBe(true);
@@ -99,7 +84,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(hint).not.toContain('has no key');
     expect(hint).not.toContain('rejected every key');
     expect(hint).not.toContain('no key was offered');
-    // 绝对路径不进用户可见文案(主目录缩写),也不猜 .pub 文件名。
     expect(hint).not.toContain('/home/u/.ssh');
     expect(hint).not.toContain('.pub');
     expect(isAuthFailure(hint)).toBe(true);
@@ -116,11 +100,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(isAuthFailure(hint)).toBe(true);
   });
 
-  // ssh2 只在服务端回 USERAUTH_PK_OK(愿意接受该公钥)之后才让 agent 签名,
-  // 所以「签过名」证明的是远端认这把 key,而不是「远端拒绝了 key / 公钥没装」。
-  // signedCount 也不是身份去重计数:同一把 RSA key 会按 rsa-sha2-512 →
-  // rsa-sha2-256 → ssh-rsa 逐个算法重签。因此既不能断言「每把 key 都被拒」,
-  // 也不能把用户引去检查公钥是否安装。
   it('pinned agent, key signed: never claims the remote rejected every key or that the public key is missing', () => {
     const hint = authFailureHint(pinnedCfg, {
       homeDir: '/home/u',
@@ -134,7 +113,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
   });
 
   it('counter-example: one RSA key re-signed per algorithm (signedCount >= offeredCount) still does not claim every key was tried', () => {
-    // 两把 key 被枚举,但只有第一把(RSA)按三种算法各签了一次;第二把根本没轮到。
     const hint = authFailureHint(pinnedCfg, {
       homeDir: '/home/u',
       agentOutcome: { offeredCount: 2, signedCount: 3, signFailureCount: 0 },
@@ -166,7 +144,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(hint).toContain('ssh-agent could not sign with the configured identity (IdentityFile: ~/.ssh/id_ed25519_github)');
     expect(hint).not.toContain('rejected');
     expect(isAuthFailure(hint)).toBe(true);
-    // 枚举到了但一次签名都没发生(ssh2 未走到该 key)→ 不能断言远端拒绝,回到中性措辞
     const neutral = authFailureHint(pinnedCfg, {
       homeDir: '/home/u',
       agentOutcome: { offeredCount: 1, signedCount: 0, signFailureCount: 0 },
@@ -176,10 +153,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(isAuthFailure(neutral)).toBe(true);
   });
 
-  // 计数是对所有 key / 算法的聚合:同一次尝试里既有成功签名又有签名失败时,
-  // 无法知道是本地签名失败还是已签名后的远端认证决定了结果 → 必须中性。
-  // 缺口:旧用例只覆盖单边结果;最小失败输入 signed=1 / signFailure=1(上一版
-  // 会判成 agent-sign-failed)。Tier: unit,纯函数。
   it.each([
     { offeredCount: 2, signedCount: 1, signFailureCount: 1 },
     { offeredCount: 1, signedCount: 2, signFailureCount: 1 },
@@ -193,8 +166,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
   });
 
   it('names only the identities the attempt was actually limited to (explicit pin beats unrelated ssh_config entries)', () => {
-    // marker auth=agent + explicit Cindy pin, IdentitiesOnly unset: resolveAuth pins
-    // only cfg.identityFile; the other IdentityFile entries never reach the agent.
     const hint = authFailureHint(
       cfg({
         authMethod: 'agent',
@@ -211,7 +182,6 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(hint).toContain('IdentityFile: ~/.ssh/id_ed25519_github)');
     expect(hint).not.toContain('id_rsa');
     expect(hint).not.toContain('other');
-    // The resolved auth's list wins over any derivation from config.
     const explicit = authFailureHint(pinnedCfg, {
       homeDir: '/home/u',
       pinnedIdentityFiles: ['/home/u/.ssh/only_this'],
@@ -299,10 +269,8 @@ describe('authFailureDetail is the structured source of authFailureHint (#4201 i
     expect(detail.user).toBe('deploy');
     expect(detail.hostname).toBe('10.0.0.5');
     expect(detail.cause).toBe('All configured authentication methods failed');
-    // 英文正本与结构化字段同源:lastError / IPC / MCP 继续拿到原来的整句。
     expect(formatAuthFailureHint(detail)).toBe(authFailureHint(config, withCause));
     expect(isAuthFailure(formatAuthFailureHint(detail))).toBe(true);
-    // 身份标签只给缩写 / basename,结构化字段里也不出现绝对路径。
     for (const label of detail.identities) {
       expect(label.startsWith('/')).toBe(false);
     }
@@ -314,9 +282,7 @@ describe('authFailureDetail is the structured source of authFailureHint (#4201 i
       .toBe('ssh-copy-id -p 2222 deploy@10.0.0.5');
     expect(authFailureDetail(cfg({ authMethod: 'key', identityFile: '/home/u/.ssh/deploy' }), { homeDir: '/home/u' }))
       .toMatchObject({ identities: ['~/.ssh/deploy'], command: 'ssh-copy-id -i <public-key-file> deploy@10.0.0.5' });
-    // pinned agent 不给命令:它的处置不是 ssh-copy-id。
     expect(authFailureDetail(pinned).command).toBeUndefined();
-    // 空白 cause 不进入结构化字段。
     expect(authFailureDetail(pinned, { cause: '   ' })).not.toHaveProperty('cause');
   });
 });

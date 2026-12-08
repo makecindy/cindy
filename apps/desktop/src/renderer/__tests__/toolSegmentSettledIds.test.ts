@@ -1,14 +1,3 @@
-/**
- * toolSegmentSettledIds.test.ts
- * ---------------------------------------------------------------------------
- * issue #450 — tool_segment 的 settledIds 状态判定数据源。
- *
- * settledIds 与 resultMap 的区别:resultMap 只收「要展示的」结果内容,而
- * settledIds 收「结果已到达」这个事实 — 包括被 shouldHideToolResult 隐藏的
- * orca 通信空结果。行级 running/done 若只看 resultMap,这些工具会在流式中
- * 永久显示 running(计划阶段实测确认的坑)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { buildRenderItems } from '../components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -62,8 +51,6 @@ describe('tool_segment settledIds', () => {
   });
 
   it('marks hidden orca communication results as settled without exposing them in resultMap', () => {
-    // 空 orca 通信结果(ok: true、无 user-facing 字段)会被 shouldHideToolResult
-    // 隐藏 — 不进 resultMap,但必须计入 settledIds。
     const segment = findToolSegment([
       mkUser('u1'),
       mkTool('t1', 'mcp__orca_worker_bridge__send_to_lead', { message: 'hi' }),

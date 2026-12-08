@@ -8,10 +8,6 @@ export type FoldedRunHistoryDisplayEntry =
   | RunHistoryDisplayEntry
   | { kind: 'skipped-group'; key: string; runs: ScheduleRun[] };
 
-/**
- * 将相邻 2 条及以上的独立 skipped 运行记录折叠成一条聚合行，
- * 避免高频心跳前置检查跳过占满整屏；单条跳过和会话分组保持原样。
- */
 export function foldConsecutiveSkippedEntries(
   entries: readonly RunHistoryDisplayEntry[],
 ): FoldedRunHistoryDisplayEntry[] {
@@ -49,10 +45,6 @@ export function foldConsecutiveSkippedEntries(
   return out;
 }
 
-/**
- * 持续会话按 sessionId 二次分组，但不丢弃任何 run；无 sessionId 的失败/跳过记录
- * 保持原位置独立展示。非持续会话维持原来的逐 run 平铺。
- */
 export function groupRunsForHistory(
   runs: readonly ScheduleRun[],
   groupBySession: boolean,

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Same ids as fixture.tsx (the person's devices; fictional names).
 const CLOUD = 'cloud-host-0123456789abcdef';
 const STUDIO = 'studio-mac-0011223344556677';
 const AIR = 'macbook-air-8899aabbccddeeff';
@@ -8,7 +7,6 @@ const LAB = 'lab-pc-0123012301230123';
 const MINI = 'mac-mini-4455667788990011';
 const IMAC = 'office-imac-5566778899aabbcc';
 const SSHD_INSTALL_COMMAND = 'sudo apt install -y openssh-server && sudo systemctl enable --now ssh';
-// A narrow settings column (wide sidebar), and the narrowest one an 800px window leaves next to the default sidebar.
 const NARROW = { width: 400, height: 1000 };
 const NARROW_LIST = { width: 540, height: 1000 };
 
@@ -51,15 +49,12 @@ export default {
     const k = (key, values) => ui.t(`settings.remoteControl.sshAccess.${key}`, values);
     const toggle = section.getByRole('switch', { name: await k('title') });
     await toggle.waitFor();
-    // In this computer's card, right under remote desktop.
     assert.equal(await self.locator('#settings-search-target-remote-ssh-access').count(), 1);
     await self.getByRole('switch', { name: await ui.t('remoteDesktop.allow') }).waitFor();
 
-    // The description and this computer's default read as one string, spaced the way the language writes sentences.
     const described = async (defaultKey) => k('descriptionWithDefault', { description: await k('description'), defaultNote: await k(defaultKey) });
 
     if (sceneName === 'controller') {
-      // This Mac's own SSH access stays at its default (off): no list, no actions.
       assert.equal(await toggle.getAttribute('aria-checked'), 'false');
       await section.getByText(await described('defaultOff'), { exact: true }).waitFor();
       assert.equal(await section.getByRole('button', { name: await k('addKey') }).count(), 0);
@@ -71,33 +66,26 @@ export default {
       await ready.getByRole('button', { name: await k('device.connect'), exact: true }).waitFor();
       const deleted = card(AIR);
       await deleted.getByText(await k('device.userDeleted')).waitFor();
-      // Not in the SSH list, so no command to copy yet.
       assert.equal(await deleted.getByText('ssh cindy-macbook-air').count(), 0);
       await card(LAB).getByText(await k('device.needsUpdate')).waitFor();
       assert.equal(await card(LAB).locator('code').count(), 0);
       const off = card(MINI);
       await off.getByText(await k('device.unavailable.off')).waitFor();
       assert.equal(await off.getByRole('button', { name: await k('device.connect'), exact: true }).count(), 0);
-      // Blocked there: the card names the device's own reason, not a generic one.
       await card(IMAC).getByText(await k('device.unavailable.blocked.REMOTE_LOGIN_OFF'), { exact: true }).waitFor();
-      // The controller's own Mac card has no SSH row about itself.
       assert.equal(await self.getByText(await k('device.rowName'), { exact: true }).count(), 0);
       await ready.scrollIntoViewIfNeeded();
       await ui.capture('cards');
 
-      // 「添加到 SSH 远程主机」 brings the deleted host back.
       await deleted.getByRole('button', { name: await k('device.restore'), exact: true }).click();
       await deleted.getByText('ssh cindy-macbook-air', { exact: true }).waitFor();
       assert.equal(await deleted.getByText(await k('device.userDeleted')).count(), 0);
       await deleted.scrollIntoViewIfNeeded();
       await ui.capture('restored', { locator: deleted });
 
-      // Connect opens Cindy's own SSH connection to that host.
       await ready.getByRole('button', { name: await k('device.connect'), exact: true }).click();
       await page.getByText(await k('device.connected', { name: 'VM-4-7-ubuntu' })).waitFor();
 
-      // The SSH list: the device hosts say where they come from, and that their host fingerprint was checked only where
-      // the key is pinned (not on the Mac mini, whose pin is gone); the unusable ones say so.
       const ssh = page.locator('#settings-search-target-remote-ssh');
       await ssh.locator(':scope > button').click();
       const pinned = await ui.t('settings.remote.fromMyDeviceKeyPinned');
@@ -105,17 +93,13 @@ export default {
       assert.equal(await ssh.getByText(pinned, { exact: true }).count(), 2);
       assert.equal(await ssh.getByText(await ui.t('settings.remote.fromMyDevice'), { exact: true }).count(), 1);
       assert.equal(await ssh.getByText(await ui.t('settings.remote.deviceUnavailable'), { exact: true }).count(), 2);
-      // Each device host offers its terminal command next to the alias, as on its card; dev-server does not.
       assert.equal(await ssh.getByRole('button', { name: await k('device.copy') }).count(), 3);
-      // A host's title keeps its name whole and its alias beside it, also in the narrowest column: the actions take a
-      // line of their own there instead of squeezing the title letter by letter.
       const nameBox = await ssh.getByText('VM-4-7-ubuntu', { exact: true }).boundingBox();
       const aliasBox = await ssh.getByText('cindy-vm-4-7-ubuntu', { exact: true }).boundingBox();
       assert.ok(nameBox.height < 24, `the host name wrapped (${nameBox.height}px tall)`);
       assert.ok(Math.abs(nameBox.y + nameBox.height / 2 - (aliasBox.y + aliasBox.height / 2)) < 4, 'the alias left the name\'s line');
       await ssh.scrollIntoViewIfNeeded();
       await ui.capture('ssh-list');
-      // Editing one keeps its connection read-only (main refuses such edits too).
       await ssh.getByRole('button', { name: await ui.t('settings.remote.button.edit') }).first().click();
       await ssh.getByText(await ui.t('settings.remote.edit.deviceHostReadOnly')).waitFor();
       const hostname = ssh.getByLabel(await ui.t('settings.remote.add.hostname'));
@@ -130,15 +114,12 @@ export default {
     if (sceneName === 'target-blocked-mac') {
       await section.getByText(await k('blocked.REMOTE_LOGIN_OFF')).waitFor();
       assert.equal(await section.getByText(SSHD_INSTALL_COMMAND).count(), 0);
-      // The guidance opens the Sharing pane directly instead of leaving the person to find it.
       await section.getByRole('button', { name: await k('openSharingSettings'), exact: true }).waitFor();
-      // No alias to offer while the other devices cannot connect.
       assert.equal(await section.locator('code').count(), 0);
       await section.getByText(await described('defaultOff'), { exact: true }).waitFor();
       await section.getByText(await ui.t('settings.defaults.customizedBadge'), { exact: true }).waitFor();
       await self.scrollIntoViewIfNeeded();
       await ui.capture('blocked', { locator: self });
-      // macOS cannot end one device's sessions, so the confirmation says they stay open; cancelling keeps the device.
       await section.getByRole('button', { name: await k('listHeading', { count: 1 }) }).click();
       await section.locator('li').filter({ hasText: 'MacBook Air' }).getByRole('button', { name: await k('remove'), exact: true }).click();
       const confirm = page.getByRole('alertdialog');
@@ -147,7 +128,6 @@ export default {
       await confirm.getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel'), exact: true }).click();
       await confirm.waitFor({ state: 'detached' });
       await section.getByText('MacBook Air', { exact: true }).waitFor();
-      // Restore default: off on a Mac; the list and guidance go away.
       await section.getByRole('button', { name: await ui.t('settings.defaults.restore') }).click();
       await section.getByRole('switch', { checked: false }).waitFor();
       assert.equal(await section.getByText(await k('blocked.REMOTE_LOGIN_OFF')).count(), 0);
@@ -161,7 +141,6 @@ export default {
       assert.equal((await section.locator('code').first().innerText()).trim(), SSHD_INSTALL_COMMAND);
       await section.getByRole('button', { name: await k('copyCommand') }).waitFor();
       await section.getByText(await k('otherDistributions')).waitFor();
-      // A device that left the account: unknown name, its key no longer in effect.
       await section.getByRole('button', { name: await k('listHeading', { count: 2 }) }).click();
       const unknown = section.locator('li').filter({ hasText: await k('unknownDevice') });
       await unknown.getByText(await k('inactive'), { exact: false }).waitFor();
@@ -170,11 +149,8 @@ export default {
       return;
     }
 
-    // target: on by default here, the alias other devices usually use, the devices (one named from the device list)
-    // and the key.
     await section.getByText(await described('defaultOn'), { exact: true }).waitFor();
     await section.getByText('ssh cindy-vm-4-7-ubuntu', { exact: true }).waitFor();
-    // The command copies from here too, like on the other devices' cards.
     await section.getByRole('button', { name: await k('device.copy'), exact: true }).waitFor();
     const listToggle = section.getByRole('button', { name: await k('listHeading', { count: 3 }) });
     await listToggle.waitFor();
@@ -187,7 +163,6 @@ export default {
     await self.scrollIntoViewIfNeeded();
     await ui.capture('setting', { locator: self });
 
-    // Add a key: a key that is not ssh-ed25519 is refused in the dialog, which stays open.
     await section.getByRole('button', { name: await k('addKey'), exact: true }).click();
     const dialog = page.getByRole('dialog', { name: await k('addKeyDialog.heading') });
     const keyField = dialog.getByLabel(await k('addKeyDialog.keyField'));
@@ -203,8 +178,6 @@ export default {
     await section.getByText('Build runner', { exact: true }).waitFor();
     await section.getByText(await k('listHeading', { count: 4 })).waitFor();
 
-    // Removing a device revokes its remote access too, so it asks first. One of its sessions ends; another session's
-    // key could not be identified, so it is left running and the result is a warning naming the way to end it.
     const studio = section.locator('li').filter({ hasText: 'Studio Mac' });
     await studio.getByRole('button', { name: await k('remove'), exact: true }).click();
     const confirm = page.getByRole('alertdialog');
@@ -215,7 +188,6 @@ export default {
     await page.getByText(await k('deviceRemovedSessionsLeft', { name: 'Studio Mac', count: 1, unmapped: 1 }), { exact: true }).waitFor();
     assert.equal(await section.getByText('Studio Mac', { exact: true }).count(), 0);
 
-    // Ending every session asks first, then says how many ended.
     await section.getByRole('button', { name: await k('endSessions'), exact: true }).click();
     const end = page.getByRole('alertdialog');
     await end.getByText(await k('endSessionsConfirm.body')).waitFor();
