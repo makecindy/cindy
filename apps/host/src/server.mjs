@@ -1,3 +1,4 @@
+import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
 
 import { createServer } from 'node:http';
@@ -328,6 +329,12 @@ export function createHostServer(input) {
           send(response, 401, { error: 'unauthorized' }); return;
         }
         const skillEdit = url.pathname === hostIpcPath('skillhub:write-file') && isTrustedNativeClient();
+        const sshTaskRequest = deps.sshTaskPort && isTrustedNativeClient()
+          && ['/api/sessions/create', '/api/input/enqueue'].includes(url.pathname);
+        const runSshTask = sshTaskRequest ? captureSshTaskRequest(
+          () => deps.readSessionOwnerStamp?.(),
+          () => request.aborted || response.destroyed,
+        ) : undefined;
         const body = await readJson(request, skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
@@ -354,10 +361,12 @@ export function createHostServer(input) {
           request.once('aborted', onAborted);
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
+          const replyCleanup = [];
           try {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
+              onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
@@ -370,11 +379,12 @@ export function createHostServer(input) {
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
+            for (const release of replyCleanup) release();
           }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
-        const routed = await service(url.pathname, body, { caller, trustedNativeClient });
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask });
         if (!response.writableEnded && !response.destroyed) {
           const result = routed.finalizeReply?.() ?? routed;
           send(response, result.status, result.body);

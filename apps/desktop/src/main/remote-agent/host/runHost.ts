@@ -3842,6 +3842,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     switch (request.op) {
       case 'worker-archive': {
         const scope = key(controller, request.sessionId);
+        const unclosed = request.acceptsArchiveReasons ? 'REMOTE_AGENT_WORKER_UNCLOSED' : 'REMOTE_AGENT_UNAVAILABLE';
         const assertNoAdmissions = () => {
           for (const pending of admitting) {
             if (pending.controller === controller && deps.isOwnerCurrent(pending.owner)
@@ -3861,9 +3862,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const live = liveRuns();
           if (live.length) {
             const run = live[0]!;
+            if (request.runId && request.runId !== run.id) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
             if (live.length !== 1 || !run.archiveMarker || run.trust !== 'owner' || run.relay || run.relayKey
-              || !deps.isOwnerCurrent(run.owner) || (request.runId && request.runId !== run.id)) {
-              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+              || !deps.isOwnerCurrent(run.owner)) {
+              fail(unclosed, 'Worker provider run cannot be confirmed');
             }
             if (startingRuns.has(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
             generation = { owner: run.owner, runId: run.id, marker: run.archiveMarker, restored: true };
@@ -3910,13 +3912,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           if (blockedMarkers.length && (pinned.recovery || pinned.restored || pinned.outcome === 'denied'
             || liveRuns().some(run => run.id !== pinned.runId))) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            fail(unclosed, 'Worker provider run cannot be confirmed');
           }
           const ownMarker = path.basename(pinned.marker);
           if (markers.some(marker => marker !== ownMarker)) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Earlier Worker provider run is unconfirmed');
+            fail(unclosed, 'Earlier Worker provider run is unconfirmed');
           }
-          if (pinned.outcome ? markers.length !== 0 : !markers.includes(ownMarker)) {
+          if (pinned.outcome && markers.length !== 0) fail(unclosed, 'Worker provider stop is unconfirmed');
+          if (!pinned.outcome && !markers.includes(ownMarker)) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           }
           assertGeneration();
@@ -3972,7 +3975,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         assertGeneration();
         if (workerArchiveRuns.get(scope)?.outcome !== 'closed') {
-          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+          fail(unclosed, 'Worker provider stop is unconfirmed');
         }
         await clearEarlierMarkers(await assertOnlyGeneration());
         assertGeneration();

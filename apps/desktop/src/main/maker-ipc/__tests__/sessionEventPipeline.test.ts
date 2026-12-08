@@ -1478,7 +1478,7 @@ describe('production Session event pipeline', () => {
     const ctx = createPiTranslateContext(h.deps.log);
     const registry = new XdtHelperToolRegistry();
     const sendToWorker = vi.fn(async () => ({
-      ok: true as const, agentKind: 'pi' as const, wakeKind: 'already-active' as const,
+      ok: true as const, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'pi' as const, wakeKind: 'already-active' as const,
       targetTitle: null, targetLastUserSendAt: null,
     }));
     registerSendToWorkerTool(registry, {
@@ -3771,6 +3771,37 @@ describe('usage through the production event pipeline', () => {
     } finally {
       await h.dispose();
     }
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['inconsistent', [{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0,
+      model: 'gpt-6.1-sol', requestModel: 'byok-openai-codex/gpt-6.1-sol' }]],
+  ] as const)('prices BYOK Codex aggregate tokens when segments are %s', async (_case, segments) => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+      approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 110, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        ...(segments ? { segments } : {}),
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ kind: 'value-estimate' }),
+        turnUsageDetails: expect.objectContaining({ perModelCost: [expect.objectContaining({ model: requestModel })] }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000151, 9);
+    } finally { await h.dispose(); }
   });
 
   it('prices two BYOK request models separately under one response model', async () => {

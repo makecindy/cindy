@@ -1,3 +1,4 @@
+import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -86,12 +87,17 @@ export function createTurnExecutor(deps) {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
-    assertSupported(facts, Boolean(deps.getOrca?.()),
+    const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
+    if (ssh && (facts.remoteHostId !== stored.remoteHostId || facts.agentKind !== 'codex'
+        || (facts.workDir ?? facts.workingDir) !== ssh.workingDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'The stored SSH task route changed');
+    }
+    assertSupported(ssh ? { ...facts, remoteHostId: null } : facts, Boolean(deps.getOrca?.()),
       facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
       scheduledDeviceAgent);
   };
   const assertLocalProvider = (id, facts) => {
-    if (!facts.agentDeviceId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
   };
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
     isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
@@ -906,13 +912,18 @@ export function createTurnExecutor(deps) {
     getSessionMeta: id => deps.getMaker().getSessionMeta(id),
     ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
       const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
-      const stored = deviceId ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      const stored = deviceId || session?.remoteHostId || createOpts?.remoteHostId
+        ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
       if (session) assertHostTaskExecutionSupported(session, stored ?? session);
       if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
-    checkWorkDirExists: async (id, ...args) => {
-      await readExecutionSession(id);
-      return workingDirectory.checkWorkDirExists(id, ...args);
+    checkWorkDirExists: async (id, workingDir, agentKind, remoteHostId, options) => {
+      const row = await readExecutionSession(id);
+      if (row.remoteHostId) {
+        assertHostTaskExecutionSupported({ remoteHostId, agentKind, workingDir }, row);
+        return true;
+      }
+      return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
     },
     resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
     isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,
@@ -944,7 +955,7 @@ export function createTurnExecutor(deps) {
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
         assertHostTaskExecutionSupported(opts, stored);
-        await prepareDirectoryGrantsForBootstrap(opts, {
+        if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,
           readPersistedWritableDirs: deps.readSessionWritableDirs ?? (async () => []),
@@ -955,7 +966,7 @@ export function createTurnExecutor(deps) {
         turn?.check();
         opts.resumeSessionId = opts.resumeSessionId ?? (opts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined);
         const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
-        if (!opts.agentDeviceId) await deps.admitLocalRoute(opts);
+        if (!opts.agentDeviceId && !opts.remoteHostId) await deps.admitLocalRoute(opts);
         assertAccess?.();
         turn?.check();
         const turnSignal = turn?.sendOpts.signal;
@@ -1170,6 +1181,7 @@ export function createTurnExecutor(deps) {
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      checkSshDispatch(sessionId, createOpts);
       group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
@@ -1230,6 +1242,7 @@ export function createTurnExecutor(deps) {
         session = null;
       }
       if (session) {
+        if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
         await applyQueuedSessionSettings(session, createOpts, stored);
         check();
         bindTurnSession(sessionId, session);
