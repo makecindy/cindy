@@ -10,3 +10,8 @@
 - **跨端兼容。** 按[协议兼容规则](protocol-compatibility.md)，新增可选字段须先经旧端解析器或兼容用例验证；若旧端拒绝未知键，先协商再发送，或沿用旧格式。缺必需通道才提示升级；缺可选能力按已有能力运行，不能退回执行任意 HTML。共享访客查看普通历史工具卡时，执行端在历史与推送出口只发可展示摘要，不向查看端下发原始结果。插件任务主页面另按该任务的读取、交互权限处理。
 - **存量批准。** 旧记录缺字段仍可读，不据此推断新授权或要求重新批准原有能力。新增声明不等于扩权；新增域名、可调用工具等真实扩权仍按批准差异处理。见[插件安全与存量兼容规则](plugin-security-and-authoring.md)。
 - **作者契约。** 作者声明和 Schema 须与已发布修订的公开字段一致；已发布修订不原地修改。宿主提供官方 SDK 时，须与执行端 AppBridge 使用同一版本的 `@modelcontextprotocol/ext-apps`，并保留作者已有的模块映射。缺可选 SDK 时仍可打开自带 SDK 的页面。见[插件界面作者手册](../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md)。
+
+## 保留名称
+
+永久保留标准名称（`@modelcontextprotocol/ext-apps`、`io.modelcontextprotocol/ui` 及标准字段）、清单 `mcpApps` 和已发布作者契约字段、手机或旧端使用的通道（ `maker:mcp-apps:v1`）与字段、历史消息字段（ `mcpApp`、`mcpAppHistory`）。
+保留页面 scheme `cindy-mcp-app`，资源地址和来源校验依赖它。内部目录、文件、组件、函数和翻译键可随 Host 迁移改名。
