@@ -60,6 +60,7 @@ async function fixture(context: TestContext, withDb = false) {
   let afterListRuns: (() => void) | undefined;
   let beforeControlRuns: (() => void) | undefined;
   let onLiveStop: (() => void) | undefined;
+  let afterDetachedMiss: (() => void) | undefined;
   const stops: string[] = [];
   const resumes: unknown[] = [];
   const outputFile = (name: string) => path.join(root, 'out', name);
@@ -140,7 +141,14 @@ async function fixture(context: TestContext, withDb = false) {
   const assembly = testAssemblyContext({
     profileDir: root, assertWritable, profileHoldGeneration: () => holdGeneration,
     backgroundTaskControl: {
-      piSubagent,
+      piSubagent: {
+        ...piSubagent,
+        stopDetachedTask: async (sessionId: string, taskId: string) => {
+          const stopped = await piSubagent.stopDetachedTask(sessionId, taskId);
+          if (!stopped) afterDetachedMiss?.();
+          return stopped;
+        },
+      },
       readSources: hostBackgroundTaskReadSources({
         maker: () => maker,
         db: () => { if (!db) throw new Error('DbClient not ready'); return db; },
@@ -179,6 +187,7 @@ async function fixture(context: TestContext, withDb = false) {
     afterListRuns: (fn: () => void) => { afterListRuns = fn; },
     beforeControlRuns: (fn: () => void) => { beforeControlRuns = fn; },
     onLiveStop: (fn: () => void) => { onLiveStop = fn; },
+    afterDetachedMiss: (fn: () => void) => { afterDetachedMiss = fn; },
   };
 }
 
@@ -247,6 +256,13 @@ test('W1: an owner switch or hold just before the mailbox write leaves the mailb
 test('W2: an owner switch while listing runs stops nothing on the live session', { timeout: 8000 }, async t => {
   const f = await fixture(t);
   f.afterListRuns(f.switchOwner);
+  await assert.rejects(f.call(STOP, ['live', 'bash-1']));
+  assert.deepEqual(f.stops, []);
+});
+
+test('W4: an owner switch after the detached lookup misses stops nothing on the live session', { timeout: 8000 }, async t => {
+  const f = await fixture(t);
+  f.afterDetachedMiss(f.switchOwner);
   await assert.rejects(f.call(STOP, ['live', 'bash-1']));
   assert.deepEqual(f.stops, []);
 });
