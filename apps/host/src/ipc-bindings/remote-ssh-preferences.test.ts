@@ -582,6 +582,12 @@ test('SSH preferences: accepted substitute application with a lost receipt is qu
   await f.mutate(UPDATE_SSH_PREFERENCES, { agentProxy: proxy });
   const admit = await f.captureProxyApply(new AbortController().signal);
   let installed: unknown;
+  let canObserveApplication = false;
+  let queries = 0;
+  const queryApplication = async () => {
+    queries++;
+    return canObserveApplication ? { status: 'APPLIED', proxy: installed } : { status: 'RESULT_UNKNOWN' };
+  };
   let dispatches = 0;
   let queued: (() => Promise<void>) | undefined = () => admit(async current => {
     dispatches++;
@@ -599,20 +605,44 @@ test('SSH preferences: accepted substitute application with a lost receipt is qu
   assert.equal(dispatches, 1);
   receipt.release();
   await result;
-  for (const [event, apply] of [
-    ['window reopens', () => {}],
-    ['connection reopens', () => f.replaceConnection()],
-    ['hold lifts', () => { f.changeHold(true); f.changeHold(false); }],
-    ['turn ends', () => {}],
-    ['next message sends', () => {}],
+  for (const [event, apply, expected] of [
+    ['window reopens', () => {}, { status: 'RESULT_UNKNOWN' }],
+    ['connection reopens', () => f.replaceConnection(), { status: 'RESULT_UNKNOWN' }],
+    ['hold lifts', () => { f.changeHold(true); f.changeHold(false); }, { status: 'RESULT_UNKNOWN' }],
+    ['turn ends', () => { canObserveApplication = true; }, { status: 'APPLIED', proxy }],
+    ['next message sends', () => {}, { status: 'APPLIED', proxy }],
   ] as const) {
     apply();
-    assert.deepEqual((await f.read('one')).agentProxy, proxy, event);
     await resume();
+    assert.deepEqual((await f.read('one')).agentProxy, proxy, event);
+    assert.deepEqual(await queryApplication(), expected, event);
     assert.equal(dispatches, 1, event);
   }
-  assert.deepEqual(installed, proxy);
+  assert.equal(queries, 5);
   await f.drain();
   assert.deepEqual(f.notifications, ['one']);
   assert.deepEqual(f.counts(), { commits: 1, requests: 1, dials: 0, prompts: 0, readsInProxy: 0, writesInProxy: 0 });
+});
+test('SSH preferences: repeated shared Include rules within the supported file budget allow a preference edit', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const dir = path.dirname(f.paths.userConfig);
+  const original = await fsp.readFile(f.paths.userConfig, 'utf8');
+  const groups = path.join(dir, 'conf.d');
+  const common = path.join(dir, 'defaults');
+  await fsp.mkdir(groups);
+  await fsp.mkdir(common);
+  const names = Array.from({ length: 8 }, (_, i) => `pref-${i}.conf`);
+  await Promise.all(names.map(name => fsp.writeFile(path.join(common, name), '\n')));
+  await Promise.all(Array.from({ length: 32 }, (_, i) => {
+    const prefix = i % 2 ? './defaults/' : 'defaults/';
+    const directive = `Include ${names.map(name => prefix + name).join(' ')}\n`;
+    return fsp.writeFile(path.join(groups, `group-${i}.conf`), directive);
+  }));
+  await fsp.writeFile(f.paths.userConfig, 'Include conf.d/*.conf\n' + original);
+  const read = await f.read('one').then(value => value.displayName, error => error.code);
+  const edit = await f.mutate(UPDATE_SSH_PREFERENCES, { displayName: 'Current label' }).then(() => 'ok', error => error.code);
+  assert.deepEqual({ read, edit }, { read: 'Old label', edit: 'ok' });
+  assert.equal(f.counts().commits, 1);
+  assert.deepEqual(f.notifications, ['one']);
+  assert.equal((await f.read('one')).displayName, 'Current label');
 });

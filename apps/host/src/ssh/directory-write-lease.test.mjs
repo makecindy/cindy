@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -83,6 +84,47 @@ test('SSH directory: default off and a clear scan cannot replace launch exclusio
   }, reject), { reason: 'unavailable' });
   assert.deepEqual(fs.readdirSync(sshDir), []);
   assert.deepEqual(fs.readdirSync(f.profileDir), []);
+});
+
+test('SSH directory: physical ancestor blocks state and profile aliases inside SSH', async t => {
+  const f = fixture(t);
+  const sshDir = fs.realpathSync(path.dirname(f.files.userConfig));
+  const nested = path.join(sshDir, 'inside');
+  fs.mkdirSync(nested);
+  const linkAlias = path.join(path.dirname(f.homeDir), 'inside-alias');
+  fs.symlinkSync(nested, linkAlias, 'junction');
+  const aliases = [linkAlias];
+  if (process.platform === 'darwin') {
+    const dataPath = path.join('/System/Volumes/Data', nested);
+    if (fs.existsSync(dataPath) && fs.realpathSync(dataPath) !== nested) {
+      const stat = fs.statSync(nested, { bigint: true });
+      const alias = fs.statSync(dataPath, { bigint: true });
+      assert.deepEqual([alias.dev, alias.ino], [stat.dev, stat.ino]);
+      aliases.push(dataPath);
+      t.diagnostic('APFS Data-volume alias exercised');
+    }
+  }
+  const published = [];
+  const link = fsp.link;
+  t.mock.method(fsp, 'link', async (source, target) => {
+    published.push(target);
+    return link(source, target);
+  });
+  for (const dir of aliases) {
+    const invalidOptions = [
+      { ...f.options, captureLaunchFence: () => ({ ...f.options.captureLaunchFence(), stateDir: dir }) },
+      { ...f.options, profileDir: dir },
+    ];
+    for (const options of invalidOptions) {
+      const settled = await Promise.allSettled([withSshDirectoryWriteLease(options, async lease => {
+        await lease.commitPreferences(patch('probe', { autoConnect: true }), logger);
+      })]);
+      assert.deepEqual(published, []);
+      assert.equal(settled[0]?.status, 'rejected');
+      assert.equal(settled[0]?.reason.reason, 'unavailable');
+      assert.deepEqual(fs.readdirSync(sshDir, { recursive: true }), ['inside']);
+    }
+  }
 });
 
 test('SSH directory: profiles in the same HOME contend across processes and a released lease expires', async t => {

@@ -55,6 +55,25 @@ async function refuseLegacyWriters(profileDirs: readonly string[]): Promise<void
   }
 }
 
+function readDirectoryIdentity(directory: string) {
+  const stat = fs.statSync(directory, { bigint: true });
+  if (!stat.isDirectory() || stat.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
+  return stat;
+}
+
+type DirectoryIdentity = Pick<ReturnType<typeof readDirectoryIdentity>, 'dev' | 'ino'>;
+
+function sameDirectory(left: DirectoryIdentity, right: DirectoryIdentity): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function insidePhysicalDirectory(directory: string, ancestor: DirectoryIdentity): boolean {
+  for (let current = directory; ; current = path.dirname(current)) {
+    if (sameDirectory(readDirectoryIdentity(current), ancestor)) return true;
+    if (path.dirname(current) === current) return false;
+  }
+}
+
 export async function withSshDirectoryWriteLease<T>(
   options: TakeoverOptions,
   run: (lease: DirectoryWriteLease) => Promise<T>,
@@ -65,29 +84,27 @@ export async function withSshDirectoryWriteLease<T>(
   assertWritable();
   const sshPath = path.dirname(defaultSshConfigPath(homeDir));
   const sshDir = fs.realpathSync(sshPath);
-  const root = fs.statSync(sshDir, { bigint: true });
-  if (!root.isDirectory() || root.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
+  const root = readDirectoryIdentity(sshDir);
   const fence = options.captureLaunchFence(sshDir);
   if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
   const stateDir = fs.realpathSync(fence.stateDir);
-  const insideSshDirectory = (directory: string) => {
-    const relative = path.relative(sshDir, directory);
-    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-  };
-  if (insideSshDirectory(stateDir) || insideSshDirectory(fs.realpathSync(profileDir))) {
+  const profilePath = fs.realpathSync(profileDir);
+  if (insidePhysicalDirectory(stateDir, root) || insidePhysicalDirectory(profilePath, root)) {
     throw new SshDirectoryWriteUnavailableError('unavailable');
   }
-  const state = fs.statSync(stateDir, { bigint: true });
-  if (!state.isDirectory() || state.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
+  const state = readDirectoryIdentity(stateDir);
+  const profile = readDirectoryIdentity(profilePath);
   const profiles = [...new Set([profileDir, ...fence.profileDirs])];
   const lock = path.join(stateDir, `ssh-directory-writer-${root.dev}-${root.ino}.lock`);
   const assertFence = () => {
     assertWritable();
     fence.assertCurrent();
-    const current = fs.statSync(sshPath, { bigint: true });
-    const currentState = fs.statSync(fence.stateDir, { bigint: true });
-    if (current.dev !== root.dev || current.ino !== root.ino
-        || currentState.dev !== state.dev || currentState.ino !== state.ino) {
+    const currentState = fs.realpathSync(fence.stateDir);
+    const currentProfile = fs.realpathSync(profileDir);
+    if (!sameDirectory(readDirectoryIdentity(sshPath), root)
+        || !sameDirectory(readDirectoryIdentity(currentState), state)
+        || !sameDirectory(readDirectoryIdentity(currentProfile), profile)
+        || insidePhysicalDirectory(currentState, root) || insidePhysicalDirectory(currentProfile, root)) {
       throw new SshDirectoryWriteUnavailableError('expired');
     }
   };

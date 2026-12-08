@@ -62,9 +62,12 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
   async function captureConfiguredTarget(id: string, changed: () => Error, expected?: HostConfig) {
     const revisions = new Map<string, string | null>();
-    const includes: (() => void)[] = [];
+    const includes = new Map<string, { matches: readonly string[]; reread: () => string[] }>();
+    const assertMatches = (expected: readonly string[], actual: readonly string[]) => {
+      if (expected.length !== actual.length || expected.some((file, i) => file !== actual[i])) throw changed();
+    };
     const assertBudget = () => {
-      if (revisions.size + includes.length >= 256) throw changed();
+      if (revisions.size + includes.size >= 256) throw changed();
     };
     const observe = (file: string) => {
       if (revisions.has(file)) return;
@@ -73,7 +76,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     };
     const assertCurrent = () => {
       try {
-        for (const checkInclude of includes) checkInclude();
+        for (const { matches, reread } of includes.values()) assertMatches(matches, reread());
         for (const [file, revision] of revisions) {
           if (pathRevision(file) !== revision) throw changed();
         }
@@ -85,14 +88,15 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       if (expected) observe(trust.filePath);
       const current = await readTarget(id, expected ? { observePath: observe } : {
         observePath: observe,
-        observeIncludeMatches(matches, reread) {
+        observeIncludeMatches(searchRoot, pattern, matches, reread) {
+          const key = JSON.stringify([searchRoot, pattern]);
+          const existing = includes.get(key);
+          if (existing) {
+            assertMatches(existing.matches, matches);
+            return;
+          }
           assertBudget();
-          includes.push(() => {
-            const currentMatches = reread();
-            if (currentMatches.length !== matches.length || currentMatches.some((file, i) => file !== matches[i])) {
-              throw changed();
-            }
-          });
+          includes.set(key, { matches, reread });
         },
       });
       if (expected && connectionFieldsChanged(expected, current)) throw changed();

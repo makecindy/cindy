@@ -48,7 +48,9 @@ export interface SshConfigDiagnostic {
 export interface ReadSshConfigOptions {
   managedConfigPath?: string;
   observePath?: (value: string) => void;
-  observeIncludeMatches?: (matches: readonly string[], reread: () => string[]) => void;
+  observeIncludeMatches?: (
+    searchRoot: string, pattern: string, matches: readonly string[], reread: () => string[],
+  ) => void;
 }
 
 export interface ReadSshConfigResult {
@@ -423,7 +425,7 @@ async function walkFile(
           : path.resolve(state.rootDir, expanded);
         const observeMatches = state.observeIncludeMatches;
         const includedPaths = await globPaths(absolutePattern, observeMatches ? undefined : state.observePath);
-        observeMatches?.(includedPaths, () => globPathsSync(absolutePattern));
+        observeMatches?.(state.rootDir, path.normalize(absolutePattern), includedPaths, () => globPathsSync(absolutePattern));
         for (const includedPath of includedPaths) {
           const includedComparable = await comparablePath(includedPath);
           const repeatedManagedGlob = hasGlob(expanded)
