@@ -1,10 +1,3 @@
-/**
- * The in-chat attention hint (docs/product-rules/bot-group-chat.md §10「话题未读与提示」): a small
- * pill above the composer at the column's right edge. Its popover shows only personal @mentions;
- * all in-group Thread browsing lives in the dedicated header 话题 button and right-side ThreadPanel.
- * With no pending mentions, clicking jumps straight to the single unread Thread or opens the
- * right-side 话题 index. Dismissal never acknowledges reads.
- */
 import { useEffect, useId, useState } from 'react';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,14 +13,11 @@ import type { GroupMaskMention } from './groupMaskPresentation';
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** A Thread concerns the reader when they follow it or someone named them in an unread reply. */
 export function botGroupHintThreads(threads: readonly BotGroupThreadSummary[], openRootId: string | null) {
   return threads.filter(thread => thread.rootId !== openRootId && thread.unread.count > 0 && (thread.unread.mentioned || thread.following === true));
 }
 
-/** What the reader had already been told about when they dismissed the hint: each Thread's newest unread reply. */
 const seen = (threads: readonly BotGroupThreadSummary[]) => new Map(threads.map(thread => [thread.rootId, thread.unread.latest ?? 0]));
-/** Only a reply newer than what was dismissed brings the hint back; a deleted or aged-out one does not. */
 const hasNews = (threads: readonly BotGroupThreadSummary[], dismissed: ReadonlyMap<string, number>) =>
   threads.some(thread => (thread.unread.latest ?? 0) > (dismissed.get(thread.rootId) ?? -1));
 
@@ -71,10 +61,8 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
 
 export function BotGroupThreadHint({ threads, openRootId, onOpen, onOpenList, mentions = [], onLocateMention, onReadMentions, onRetryMentionRead, saving = false, suppressed = false }: {
   threads: readonly BotGroupThreadSummary[];
-  /** The Thread open beside the chat: already being read, so it never asks for attention. */
   openRootId: string | null;
   onOpen: (rootId: string, focusMessageId?: string) => void;
-  /** Opens the persistent right-side 话题 index when multiple threads have updates. */
   onOpenList?: (filter?: 'mine' | 'all') => void;
   mentions?: readonly GroupMaskMention[];
   onLocateMention?: (mention: GroupMaskMention) => void;

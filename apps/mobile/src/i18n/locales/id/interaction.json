@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "Dari “",
+    "metaSuffix": "” · Disamarkan",
+    "recordingInfo": "Hanya log koneksi/audio, tanpa chat. Maks. {{mb}} MB, {{days}} hari.",
+    "recordingStatus": "Mencatat · {{size}}",
+    "reproduceHint": "Ulangi masalah, lalu kembali dan ketuk “Sudah diulangi, unggah”",
+    "estimateSize": "Sekitar {{size}} KB",
+    "recent": "30 menit terakhir",
+    "all": "Semua ({{days}} hari)",
+    "reproducedUpload": "Sudah diulangi, unggah",
+    "autoClose": "Hentikan pencatatan otomatis setelah 24 jam",
+    "noUpload": "Jangan unggah",
+    "noThanks": "Nanti saja",
+    "enable": "Aktifkan pencatatan",
+    "upload": "Unggah",
+    "working": "Menyiapkan…",
+    "uploading": "Mengunggah…",
+    "sending": "Mengirim ke tugas…",
+    "failed": "Tidak dapat menyelesaikan. Coba lagi.",
+    "retry": "Coba lagi",
+    "messageRecent": "Log diagnostik ponsel (30 menit terakhir)",
+    "messageAll": "Log diagnostik ponsel (semua catatan)",
+    "messageSinceEnabled": "Log diagnostik ponsel (sejak pencatatan dimulai)",
+    "fileName": "Log diagnostik ponsel {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Pasang",
     "installSourceUnverified": "Komputer ini tidak membagikan repositori untuk lokapasar kustom ini, jadi pemasangan tidak dapat dilakukan dari ponselmu. Kamu bisa memperbarui Cindy di komputer tersebut, menyegarkan lokapasar ini, dan meminta Agent mencoba lagi; di sini kamu hanya bisa menolaknya. Untuk memasang, konfirmasikan di komputer.",
@@ -45,6 +70,8 @@
     "exit": "Keluar dari mode rencana"
   },
   "panel": {
+    "recommended": "Disarankan",
+    "recommendedOption": "{{label}} (Disarankan)",
     "questionUnanswered": "Belum dijawab",
     "questionWithdrawn": "Tidak perlu dijawab lagi",
     "withdrawnDraft": "Pertanyaan ini tidak perlu dijawab lagi.\n{{reason}}\nDrafmu disimpan; kamu masih bisa mengirimnya sebagai tambahan.",
@@ -170,6 +197,10 @@
       "title": "Permintaan jarak jauh perlu ditangani",
       "label": "Permintaan"
     },
+    "phone_diagnostics": {
+      "title": "Log diagnostik ponsel",
+      "label": "Diagnostik"
+    },
     "input_handoff": {
       "title": "Perlu serah terima input",
       "label": "Serah terima input"
@@ -179,6 +210,7 @@
     "readError": "Pratinjau pemunduran tidak dapat dibaca. Sinkronkan lagi lalu coba.",
     "noFilesNote": "Tidak ada perubahan berkas proyek yang terdeteksi setelah pesan ini. Melanjutkan akan menghapus obrolan berikutnya.",
     "conversationOnlyNote": "Berkas proyek tidak dapat dipulihkan karena tidak ada savepoint Git. Melanjutkan akan menghapus obrolan setelah pesan ini; berkas tidak akan kembali ke keadaan sebelumnya.",
+    "queuedBatchMessages": "Pesan dalam giliran ini yang akan ditarik bersama:",
     "gitSafetyDisabledNote": "Savepoint keamanan Git tidak aktif, jadi berkas proyek tidak dapat dipulihkan. Aktifkan di Pengaturan di komputer; melanjutkan akan menghapus obrolan setelah pesan ini.",
     "moreFiles": "{{count}} berkas lagi",
     "stats": "{{count}} berkas · +{{insertions}} / -{{deletions}} baris",
@@ -211,6 +243,17 @@
     "fromWorkerNamed": "Pesan dari Worker “{{role}}”",
     "fromWorker": "Pesan dari Worker",
     "fromWorkerBatch": "Laporan sistem: {{count}} hasil Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} laporan Worker",
+      "task": "Tugas lain",
+      "autoDone": "Dikirim balik otomatis saat Worker selesai",
+      "autoFailed": "Worker berhenti karena galat · dikirim balik otomatis",
+      "openTask": "Buka tugas",
+      "expand": "Tampilkan pesan lengkap",
+      "collapse": "Ciutkan"
+    },
     "emptyMessageBody": "(Pesan kosong)"
   },
   "contextSheet": {
@@ -222,7 +265,8 @@
       "complete": "Selesai",
       "budgetLimited": "Mencapai batas",
       "usageLimited": "Penggunaan dibatasi",
-      "capacityLimited": "Layanan model sibuk"
+      "capacityLimited": "Layanan model sibuk",
+      "networkWaiting": "Menunggu jaringan"
     },
     "goalLabel": "Tujuan",
     "goalObjectiveAccessibility": "Isi tujuan",
@@ -247,7 +291,8 @@
     "enablePhotoPermission": "Aktifkan izin foto",
     "enable": "Aktifkan",
     "icloudTimeout": "Foto masih diunduh dari iCloud dan waktu tunggunya habis. Periksa jaringan lalu coba lagi nanti.",
-    "photoNotReadable": "Foto ini belum bisa dibaca (mungkin belum selesai diunduh dari iCloud). Coba lagi nanti."
+    "photoNotReadable": "Foto ini belum bisa dibaca (mungkin belum selesai diunduh dari iCloud). Coba lagi nanti.",
+    "goalNetworkHint": "Jaringan atau proksi sedang tidak tersedia — tujuan akan dilanjutkan otomatis saat koneksi pulih"
   },
   "pluginSetup": {
     "remoteDesktop": "Buka desktop jarak jauh",

@@ -48,7 +48,7 @@ Desktop native crash dumps stay local and are never uploaded automatically.
 Diagnostic logs can be uploaded manually; a separate, default-off automatic crash
 log upload option is also available. Log uploads require privacy consent. See the
 [heartbeat implementation](../apps/desktop/src/main/heartbeatService.ts) and
-[log upload rules](dev-rules/log-upload-and-redaction.md).
+log redaction code in `apps/desktop/src/main/logger.ts`.
 
 **Building from source?** You are not required to keep analytics:
 
@@ -60,5 +60,18 @@ log upload option is also available. Log uploads require privacy consent. See th
   (`clientId` / `clientToken`). This does not mean all source builds default to off:
   the self-hosted release pipeline requires nonempty configuration, while local
   development permits empty values. See the
-  [Mobile build guide](../apps/mobile/docs/simulator-debugging.md).
+  `package.json` mobile scripts (`pnpm mobile:*`).
 
+
+**Companions and the cloud.** When you are signed in, each companion keeps a copy of
+its visible conversation, profile, memories and skills on the Cindy chat server, so it
+can continue on another computer or be read while its computer is offline. A
+self-hosted relay does not change this: it only carries traffic between your devices.
+To keep a companion off the server, turn off **Cloud sync** in its settings on the
+computer it runs on. It then runs on that computer only, uploads nothing, and your
+other devices reach it through device link (including a self-hosted relay); it cannot
+join group chats or move to another computer while sync is off. You can also delete
+what the server already kept; files attached to messages are fully removed only once
+the server supports deleting them. Turning sync back on uploads the profile again and
+syncs only conversations from then on. Node Host companions do not offer the switch.
+See `apps/desktop/src/shared/companionCloudSync.ts`.

@@ -3,27 +3,31 @@ import { addTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '
 import type { PluginTaskTabState } from '../plugins/plugin-task';
 import { getTabGroup, setGroupActiveTabId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
+import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
-/**
- * 在指定任务的右侧栏打开插件任务页(taskView):同一任务里每个插件实例至多一个
- * 任务页页签,已有则聚焦。后台插件请求传 userInitiated:false，不抢分离侧栏的前台；
- * 显式跳转只接受 Main 已验证真实手势的来源，并在目标 Shell 挂载前保留选中。
- */
 export async function openPluginTaskTab(
   sessionId: string,
   instanceId: string,
-  options: { userInitiated?: boolean; resourceViewId?: string; resourceInput?: Record<string, unknown>; resourceWorkingDir?: string } = {},
+  options: {
+    userInitiated?: boolean;
+    resourceViewId?: string;
+    resourceInput?: Record<string, unknown>;
+    resourceWorkingDir?: string;
+    usageActivation?: PluginViewUsageActivation;
+  } = {},
 ): Promise<void> {
   const userInitiated = options.userInitiated !== false;
+  const { usageActivation } = options;
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
     ...(options.resourceInput ? { resourceInput: options.resourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
   };
   const route = await routeSidebarCommand(
-    { type: 'open-plugin-task', sessionId, instanceId, ...resource },
+    { type: 'open-plugin-task', sessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
     { userInitiated },
   );
   if (route === 'attached') {
@@ -46,8 +50,6 @@ export async function openPluginTaskTab(
         .id;
     }
     if (tabId) {
-      // 跨任务导航可能尚未挂载目标 Shell，不能只发送会丢失的一次性 reveal。
-      // 直接写既有激活位；组归属和弹出位置仍以用户的放置记忆为准。
       if (userInitiated && !isTabPoppedOut(tabId)) {
         const groupId = getTabGroup(tabId);
         setGroupActiveTabId(groupId, sessionId, tabId);
@@ -57,6 +59,10 @@ export async function openPluginTaskTab(
         }
       }
       requestRevealSessionTab(sessionId, tabId);
+      if (usageActivation?.kind === 'task-view' && usageActivation.instanceId === instanceId &&
+          isDataOwnerPushStampCurrent(usageActivation.owner) && getBucket(sessionId).tabs.some(tab => tab.id === tabId)) {
+        void window.electronAPI?.ghosts?.recordViewActivation?.(usageActivation).catch(() => undefined);
+      }
     }
   }
   if (route === 'attached' || route === 'routed') {

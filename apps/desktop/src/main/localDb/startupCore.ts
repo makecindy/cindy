@@ -1,14 +1,3 @@
-/**
- * Open the existing per-owner Desktop database from a plain Node process.
- *
- * This is deliberately not a second storage model: it targets the same
- * `<userData>/<dbFilePrefix>-<ownerId>.db`, runs the same schema-migration
- * runner and takes the same cross-process schema lease as the Electron entry.
- * What differs is only the presentation of failures (no OS dialogs) and the
- * maintenance steps that require a UI or the Electron utility-process host —
- * those stay with Desktop and are listed as TODOs in docs/host/.
- */
-
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -50,9 +39,7 @@ export interface OpenOwnerDatabaseOptions {
   userDataDir: string;
   ownerId: string;
   isPackaged: boolean;
-  /** Absolute directory holding `NNNN_*.sql` migrations. */
   drizzleDir: string;
-  /** Absolute sqlite-vec extension path; omitted means vector search stays unavailable. */
   sqliteVecExtPath?: string;
 }
 
@@ -62,7 +49,6 @@ export interface OpenedOwnerDatabase {
   dbPath: string;
 }
 
-/** Same PRAGMA order as the worker: PRAGMA first, then TEMP trigger installation. */
 function applyPragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -113,8 +99,6 @@ export async function openOwnerDatabase(
         prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!));
       },
       runMigrations: () => runMigrations(db!, dbPath),
-      // Electron's dev-only reflective drift repair and nuke flow stays with the
-      // Desktop host; a headless host fails closed on an incompatible schema.
       handleSchemaDrift: async () => undefined,
       cleanupSchemaDdl: () => undefined,
     });
@@ -135,7 +119,6 @@ export async function openOwnerDatabase(
     try {
       db?.close();
     } catch {
-      /* best effort */
     }
     writerLease?.release();
     lease.lease.release();

@@ -1,5 +1,3 @@
-// eslint-disable-next-line no-restricted-imports -- dedicated non-DB worker entry for local offline ASR inference.
-import { parentPort } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 
@@ -10,12 +8,6 @@ import {
   type LocalAsrWorkerRequest,
   type LocalAsrWorkerResponse,
 } from './localAsrWorkerProtocol.js';
-
-/*
- * Local offline ASR inference thread. sherpa-onnx runs ONNX models synchronously
- * on CPU, so inference lives in this dedicated worker thread rather than blocking
- * Electron main. Requests are processed strictly sequentially.
- */
 
 const SAMPLE_RATE = 16_000;
 const SENSE_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
@@ -34,8 +26,8 @@ type SherpaModule = {
   OfflineRecognizer: new (config: unknown) => SherpaOfflineRecognizer;
 };
 
-const port = parentPort;
-if (!port) throw new Error('Local ASR worker must run in a worker thread.');
+const port = process.parentPort;
+if (!port) throw new Error('Local ASR must run in an Electron utility process.');
 
 let sherpa: SherpaModule | null = null;
 let recognizer: SherpaOfflineRecognizer | null = null;
@@ -43,7 +35,6 @@ let loadedKey = '';
 
 function loadSherpa(): SherpaModule {
   if (!sherpa) {
-    // Native addon: shipped unpacked next to the app, never bundled.
     sherpa = createRequire(__filename)('sherpa-onnx-node') as SherpaModule;
   }
   return sherpa;
@@ -73,7 +64,6 @@ function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Reco
       senseVoice: {
         model: spec.model,
         language: SENSE_VOICE_LANGUAGES.has(normalizedLang) ? normalizedLang : '',
-        // Punctuation and digits ("9点" instead of "九点"): offline text gets no cloud refinement.
         useInverseTextNormalization: 1,
       },
     },
@@ -82,7 +72,6 @@ function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Reco
 
 function cleanRecognizedText(raw: string | undefined): string {
   if (!raw) return '';
-  // Strip SenseVoice control markers such as <|zh|>, <|NEUTRAL|>, <|Speech|>.
   return raw.replace(/<\|[^|>]+\|>/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -118,15 +107,10 @@ function handle(request: LocalAsrWorkerRequest): LocalAsrWorkerResponse {
       const text = decodeSamples(request.samples, request.sampleRate);
       return { id: request.id, ok: true, text };
     }
-    case 'dispose': {
-      recognizer = null;
-      loadedKey = '';
-      return { id: request.id, ok: true };
-    }
   }
 }
 
-port.on('message', (request: LocalAsrWorkerRequest) => {
+port.on('message', ({ data: request }: { data: LocalAsrWorkerRequest }) => {
   try {
     port.postMessage(handle(request));
   } catch (error) {

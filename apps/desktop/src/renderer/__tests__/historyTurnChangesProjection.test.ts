@@ -4,9 +4,6 @@ import { buildMessageStreamRenderProjection } from '../components/chat/MessageSt
 import type { ChatMessage, HistoryChatMessage } from '../lib/makerChatStore';
 import type { TurnChangeSetSummary } from '../../shared/turnChangeSet';
 
-// Unit: use MessageStream's production entry so history selection and option
-// forwarding are included. Extracting only the callback lost its renderOptions
-// binding after refactoring; keep all card content/order/page-boundary assertions.
 const changeSet: TurnChangeSetSummary = {
   id: 'changes-1', sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex',
   providerTurnId: 'turn-1', cwd: 'C:/fixture', state: 'complete', workspaceState: 'applied',

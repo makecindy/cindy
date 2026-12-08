@@ -1,9 +1,3 @@
-/**
- * useAgentCapabilities 的 deviceId-aware 缓存单测(device-link「以被控端为准」)。
- * 守住:本机 / 各被控设备的能力缓存按 (deviceId, agentKind) 隔离、远程走隧道、本机走本地、
- * inflight 去重、驱逐只清该设备 —— 这是控制端在远程会话里"忘掉本地能力"的基础。
- * 模块级缓存:每个用例 vi.resetModules() + 动态 import 拿到干净模块。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 beforeEach(() => {
@@ -33,7 +27,6 @@ const caps = (label: string, ctx = 1): Caps => ({
   permissionModes: [],
 });
 
-/** stub window.electronAPI.maker (local) + deviceLink (tunnel),返回两个 spy。 */
 function stubElectron() {
   const getCapabilities = vi.fn(async (k: string) => caps(`local:${k}`));
   const invoke = vi.fn(async (deviceId: string, _channel: string, args: unknown[]) =>
@@ -168,8 +161,6 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     expect(capabilities.getCachedCapabilities('pi')).toBeNull();
   });
 
-  // 独立 Host 可以只打包 Pi（#10418）。未打包的核心 agent 不在 runtime 注册列表里，
-  // 不能被当成核心 agent 的临时失败，让整个模型目录停在「模型列表暂时无法更新」。
   it('runtime 只注册了 Pi 时只读取 Pi 能力，并提交 provider 目录', async () => {
     const harness = stubLocalCatalog();
     harness.setSnapshot('provider-host', 'host');
@@ -263,7 +254,6 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     expect(mod.getCachedCapabilities('claude-code', 'dev-1')?.availableModels[0].displayName).toBe(
       'dev-1:claude-code',
     );
-    // 本地缓存不受影响(没预热过)
     expect(mod.getCachedCapabilities('claude-code')).toBeNull();
   });
 
@@ -395,6 +385,24 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
       'low',
       'high',
     ]);
+  });
+
+  it.each([true, false, undefined, 'true'])('validates the optional Worker project capability: %s', async capability => {
+    const invoke = vi.fn(async () => ({ ...caps('worker-project'), supportsOrcaWorkerProject: capability }));
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const mod = await import('@/hooks/useAgentCapabilities');
+    await mod.prefetchDeviceCapabilities('dev-project');
+    if (capability === 'true') expect(mod.getCachedCapabilities('claude-code', 'dev-project')).toBeNull();
+    else expect(mod.getCachedCapabilities('claude-code', 'dev-project')?.supportsOrcaWorkerProject).toBe(capability);
+  });
+
+  it.each([true, false, undefined, 'true'])('validates the optional Worker dialogue capability: %s', async capability => {
+    const invoke = vi.fn(async () => ({ ...caps('worker-dialogue'), supportsOrcaWorkerDialogue: capability }));
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const mod = await import('@/hooks/useAgentCapabilities');
+    await mod.prefetchDeviceCapabilities('dev-dialogue');
+    if (capability === 'true') expect(mod.getCachedCapabilities('claude-code', 'dev-dialogue')).toBeNull();
+    else expect(mod.getCachedCapabilities('claude-code', 'dev-dialogue')?.supportsOrcaWorkerDialogue).toBe(capability);
   });
 
   it('非法 capabilities 响应进入 error，不得发布 ready 或落缓存', async () => {
@@ -576,7 +584,6 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
       mod.prefetchDeviceCapabilities('dev-1'),
       mod.prefetchDeviceCapabilities('dev-1'),
     ]);
-    // cc + codex + pi 各一次 = 3 次,而非 6 次
     expect(invoke).toHaveBeenCalledTimes(3);
   });
 
@@ -590,11 +597,10 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     expect(mod.getCachedCapabilities('claude-code', 'dev-1')).toBeNull();
     expect(mod.getCachedCapabilities('codex', 'dev-1')).toBeNull();
     expect(mod.getCachedCapabilities('claude-code', 'dev-2')).not.toBeNull();
-    expect(mod.getCachedCapabilities('claude-code')).not.toBeNull(); // 本地保留
+    expect(mod.getCachedCapabilities('claude-code')).not.toBeNull();
   });
 
   it('[New-E] evict 在途 prefetch → 结果丢弃,不复活缓存', async () => {
-    // 受控 deferred invoke:两个 agent 的 fetch 都卡在 in-flight,evict 后再 resolve。
     const resolvers: Array<(v: Caps) => void> = [];
     const invoke = vi.fn(() => new Promise<Caps>((r) => resolvers.push(r)));
     const getCapabilities = vi.fn(async (k: string) => caps(`local:${k}`));
@@ -603,18 +609,16 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     });
     const mod = await import('@/hooks/useAgentCapabilities');
 
-    const p = mod.prefetchDeviceCapabilities('dev-1'); // 在途(deps.invoke 未 resolve)
-    mod.evictDeviceCapabilities('dev-1'); // 设备下线 → 驱逐(代际自增)
-    resolvers.forEach((r) => r(caps('dev-1:stale'))); // 在途请求随后才回来
+    const p = mod.prefetchDeviceCapabilities('dev-1');
+    mod.evictDeviceCapabilities('dev-1');
+    resolvers.forEach((r) => r(caps('dev-1:stale')));
     await p;
 
-    // 关键:被驱逐的在途结果不得回写 cache(否则重连 / 升级目标端后串旧 model/effort)。
     expect(mod.getCachedCapabilities('claude-code', 'dev-1')).toBeNull();
     expect(mod.getCachedCapabilities('codex', 'dev-1')).toBeNull();
   });
 
   it('[New-E] evict 后的新一轮 fetch 不被旧在途回调误删 inflight,能正常落缓存', async () => {
-    // 两轮:第一轮在途被 evict;evict 后第二轮 fetch 应正常完成并落缓存(代际匹配)。
     const resolvers: Array<(v: Caps) => void> = [];
     const invoke = vi.fn(() => new Promise<Caps>((r) => resolvers.push(r)));
     const getCapabilities = vi.fn(async (k: string) => caps(`local:${k}`));
@@ -623,13 +627,12 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     });
     const mod = await import('@/hooks/useAgentCapabilities');
 
-    const p1 = mod.prefetchDeviceCapabilities('dev-1'); // 第一轮在途
-    mod.evictDeviceCapabilities('dev-1'); // 驱逐,代际 → 1
-    const p2 = mod.prefetchDeviceCapabilities('dev-1'); // 第二轮(代际 1)
-    resolvers.forEach((r) => r(caps('dev-1:fresh'))); // 全部 resolve(含两轮)
+    const p1 = mod.prefetchDeviceCapabilities('dev-1');
+    mod.evictDeviceCapabilities('dev-1');
+    const p2 = mod.prefetchDeviceCapabilities('dev-1');
+    resolvers.forEach((r) => r(caps('dev-1:fresh')));
     await Promise.all([p1, p2]);
 
-    // 第二轮(当前代际)结果正常落缓存;第一轮(旧代际)被丢弃,不覆盖。
     expect(mod.getCachedCapabilities('claude-code', 'dev-1')?.availableModels[0].displayName).toBe(
       'dev-1:fresh',
     );
@@ -675,8 +678,6 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     const stale = mod.prefetchDeviceCapabilities('dev-1');
     mod.evictDeviceCapabilities('dev-1');
     const fresh = mod.prefetchDeviceCapabilities('dev-1');
-    // 每轮按 ALL_AGENT_KINDS 顺序 push 三个 resolver(cc/codex/pi):
-    // 第一轮(stale)= [0][1][2],第二轮(fresh)= [3][4][5]。
     resolvers[3](caps('fresh:claude'));
     resolvers[4](caps('fresh:codex'));
     resolvers[5](caps('fresh:pi'));
@@ -709,8 +710,6 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
   });
 });
 
-// Regression: object-form capability replies carry the same bounded metadata stamp
-// as provider lists; the renderer cache must not outlive the forwarded deadline.
 it('expires a remote capabilities snapshot at the forwarded host deadline', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   try {
@@ -733,9 +732,6 @@ it('expires a remote capabilities snapshot at the forwarded host deadline', asyn
   }
 });
 
-// Regression: a retained capability refresh keeps the display payload while the
-// new read is in flight, but it must not clear the forwarded deadline. Otherwise
-// a hung refresh can leave the old capabilities on screen indefinitely.
 it('keeps the host deadline across a retained capability refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   try {
@@ -755,14 +751,10 @@ it('keeps the host deadline across a retained capability refresh', async () => {
     expect(events).toHaveBeenCalledWith({ status: 'loading', retainDisplaySnapshot: true });
     const reads = invoke.mock.calls.length;
     await vi.advanceTimersByTimeAsync(1001);
-    // The deadline still ends the retained snapshot: consumers get a non-retaining `loading`
-    // (old capabilities leave the screen), then the host's new bounded answer from one re-read
-    // (2026-11-23, same as provider catalogs and Mobile) instead of a terminal error.
     expect(events).toHaveBeenCalledWith({ status: 'loading' });
     expect(events.mock.calls.at(-1)?.[0]).toMatchObject({ status: 'ready' });
     expect(invoke.mock.calls.length).toBe(reads + 1);
     expect(mod.getCachedCapabilities('codex', 'dev-1')).not.toBeNull();
-    // A second deadline inside 5s retires it with the terminal error.
     await vi.advanceTimersByTimeAsync(1001);
     expect(events).toHaveBeenCalledWith({ status: 'error',
       error: '[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired' });

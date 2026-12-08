@@ -11,7 +11,6 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot: deps.ses
 import { assertSharedTaskMedia } from '../sharedTaskMediaAccess.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 let current = true;
-// Markdown destinations use forward separators; native path assertions do not.
 const markdownPath = (file: string) => file.split(path.sep).join('/');
 const capture: SharedTaskPeerCapture = {
   author: { sharedTaskId: 'shared', sessionId: 'task', memberId: 'm', accountId: 'u', displayName: 'Guest' },
@@ -24,8 +23,6 @@ beforeEach(() => {
   deps.query.mockResolvedValue([]);
 });
 describe('shared task media access', () => {
-  // DB regression: /clear keeps rows but removes their authority. Exercise the
-  // production queries, including both tool-pair directions, against real SQLite.
   it.each(['user', 'assistant', 'tool_use', 'tool_result'])('expires %s file references at the clear boundary and accepts new delivery', async (role) => {
     const db = new Database(':memory:');
     try {
@@ -71,8 +68,6 @@ describe('shared task media access', () => {
       await expect(assertSharedTaskMedia(url, capture)).resolves.toEqual({ file });
     } finally { db.close(); }
   });
-  // Regression: a delivered file outside the workdir must be readable, without
-  // granting its directory or trusting a guest's pasted path (unit tier).
   it.each(['assistant', 'user'])('reads an outside file linked by the %s in this task', async (role) => {
     const file = path.resolve('deliveries/report final.pdf');
     deps.query.mockResolvedValue([{ rowid: 1, role, content: JSON.stringify({ text: `[report](<${markdownPath(file)}>)` }), agentMeta: null }]);
@@ -86,8 +81,6 @@ describe('shared task media access', () => {
     await expect(assertSharedTaskMedia('xdt-file://local?path=' + encodeURIComponent(file + '.secret'), capture)).rejects.toThrow('PERMISSION_DENIED');
   });
   it.each(['assistant', 'user', 'guest'])('recognizes bare file links in %s prose with the same author boundary', async (author) => {
-    // Bare prose paths are unquoted tokens; keep this fixture independent of spaces in the checkout path.
-    // realpath/stat are mocked: this synthetic root is never read or written.
     const file = path.resolve(path.parse(process.cwd()).root, 'synthetic-deliveries', 'report.pdf');
     deps.query.mockResolvedValue([{ rowid: 1, role: author === 'guest' ? 'user' : author,
       content: JSON.stringify(`Saved at ${markdownPath(file)}:42.`),
@@ -97,8 +90,6 @@ describe('shared task media access', () => {
     else await expect(access).resolves.toEqual({ file });
   });
   it.each(['fenced', 'link-label', 'reference-label', 'partial-token'])('does not extract bare-path authorization from %s text', async (kind) => {
-    // Bare prose paths are unquoted tokens; keep this fixture independent of spaces in the checkout path.
-    // realpath/stat are mocked: this synthetic root is never read or written.
     const file = path.resolve(path.parse(process.cwd()).root, 'synthetic-deliveries', 'report.pdf');
     const local = markdownPath(file);
     const content = kind === 'fenced' ? '```\nSaved at ' + local + '\n```'
@@ -159,12 +150,8 @@ describe('shared task media access', () => {
       else await expect(assertSharedTaskMedia(url, capture)).rejects.toThrow('PERMISSION_DENIED');
     }
   });
-  // Successful shell/MCP calls can leave a pre-existing target untouched.
-  // Input output paths need file/time evidence before granting outside access.
   describe.each(['command', 'mcp'])('%s output candidates', (source) => {
     it.each(['written', 'unchanged', 'later-write', 'directory', 'stat-error', 'missing-time', 'revoked'])('checks output file evidence: %s', async (kind) => {
-      // The extractor intentionally excludes temp directories; do not depend on
-      // whether this checkout itself happens to live under a temp directory.
       const file = path.join(path.parse(process.cwd()).root, 'deliveries', 'private.pdf');
       const row = { rowid: 1, role: 'tool_use', toolUseId: 'copy-1', createdAt: 100,
         content: JSON.stringify(source === 'command'
@@ -181,8 +168,6 @@ describe('shared task media access', () => {
       else await expect(access).rejects.toThrow('PERMISSION_DENIED');
     });
   });
-  // Direct result links must pass the same completed/non-failed provenance gate
-  // as tool-use outputs; an error message mentioning a URL is not a delivery.
   it.each(['ok', 'structured-error', 'text-error', 'missing-use', 'missing-id', 'revoked'])('checks direct tool-result provenance: %s', async (kind) => {
     const file = path.resolve('deliveries/report.pdf');
     const url = 'xdt-file://local?path=' + encodeURIComponent(file);
@@ -201,9 +186,6 @@ describe('shared task media access', () => {
       expect(deps.query.mock.calls[1][1]).toEqual(['task', 'run-1', 2]);
     }
   });
-  // Unit regression via assertSharedTaskMedia: a delivered error-report.pdf
-  // must open, while actual failures still deny it. Earlier provenance tests
-  // lacked successful payloads containing diagnostic words (review #4311987397).
   it.each([
     { status: { ok: true }, allowed: true },
     { status: { success: true, stderr: 'warning: optional feature unavailable', errors: [] }, allowed: true },
@@ -241,7 +223,6 @@ describe('shared task media access', () => {
     if (allowed) await expect(access).resolves.toEqual({ file });
     else await expect(access).rejects.toThrow('PERMISSION_DENIED');
   });
-  // Outer transport success must not mask the producing tool's inner failure.
   it.each(['tool_use', 'tool_result'])('checks wrapped tool failures through the %s authorization route', async (role) => {
     const file = path.resolve('deliveries/report.pdf');
     const url = 'xdt-file://local?path=' + encodeURIComponent(file);
@@ -256,8 +237,6 @@ describe('shared task media access', () => {
       else await expect(access).rejects.toThrow('PERMISSION_DENIED');
     }
   });
-  // Successful reading/echoing of guest-controlled content is not delivery.
-  // Even JSON that resembles delivery metadata stays content for native readers.
   it.each([
     { toolName: 'Read', input: { file_path: 'workspace/guest.txt' } },
     { toolName: 'Grep', input: { pattern: 'xdt-file', path: 'workspace' } },
@@ -293,7 +272,6 @@ describe('shared task media access', () => {
     deps.query.mockResolvedValueOnce([{ rowid: 1, role: 'assistant', content: JSON.stringify(`[report](<${markdownPath(file)}>)`) }]).mockResolvedValueOnce([]);
     await expect(assertSharedTaskMedia(url, capture)).resolves.toEqual({ file });
     await expect(assertSharedTaskMedia(url, capture)).rejects.toThrow('PERMISSION_DENIED');
-    // These query predicates are the cross-task/rewind authorization boundary.
     expect(deps.query.mock.calls[0][0]).toContain('session_id = ? AND rewind_at IS NULL');
     expect(deps.query.mock.calls[0][1][0]).toBe('task');
   });

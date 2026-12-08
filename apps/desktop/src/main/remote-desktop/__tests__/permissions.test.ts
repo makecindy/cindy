@@ -10,6 +10,7 @@ function harness() {
     ),
     openSettings: vi.fn(async (_permission: string, _separateWindow: boolean) => {}),
     showGuide: vi.fn(),
+    guideChanged: vi.fn(),
   };
   return { deps, service: new RemoteDesktopPermissionsService(deps) };
 }
@@ -42,6 +43,17 @@ describe('remote desktop OS permissions', () => {
     service.dismiss();
     expect(service.guideOpen).toBe(false);
   });
+  it('notifies the main window once per guide open or close transition', () => {
+    const { service, deps } = harness();
+    service.dismiss();
+    expect(deps.guideChanged).not.toHaveBeenCalled();
+    service.show();
+    service.show();
+    expect(deps.guideChanged).toHaveBeenCalledOnce();
+    service.dismiss();
+    service.dismiss();
+    expect(deps.guideChanged).toHaveBeenCalledTimes(2);
+  });
   it('cancels a pending OS follow-up after the guide closes', async () => {
     const { service, deps } = harness();
     let finish!: () => void;
@@ -69,7 +81,6 @@ describe('remote desktop OS permissions', () => {
     expect(deps.openSettings).toHaveBeenCalledWith('screenRecording', false);
     expect((await service.read()).screenRecording).toBe('missing');
   });
-  // A first-use system dialog can finish the grant without a trip to Settings.
   it('keeps the user in Cindy if the explicit native request confirms access', async () => {
     const { service, deps } = harness();
     deps.request.mockResolvedValue(true);
@@ -93,8 +104,6 @@ describe('remote desktop OS permissions', () => {
       ['screenRecording', true], ['screenRecording', false], ['screenRecording', false],
     ]);
   });
-  // Some versions of System Settings refuse a second instance. Both cases
-  // exercise the real guide action with the same failed Launch Services call.
   it('falls back to the usual settings pane if a separate window cannot open', async () => {
     const { service, deps } = harness();
     await service.open('screenRecording');

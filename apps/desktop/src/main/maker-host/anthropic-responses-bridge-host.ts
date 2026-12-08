@@ -1,7 +1,4 @@
 
-// The bridge itself lives in anthropicResponsesBridgeHostCore.ts (shared with the Node
-// Host). This module builds the single Desktop instance; its ports resolve the Desktop
-// modules when called, never when this module loads.
 import { createAnthropicResponsesBridgeHost } from './anthropicResponsesBridgeHostCore.js';
 import { subscriptionRequestAllowsFast } from './subscription-fast-request-policy.js';
 import { isXaiSubscriptionProviderId } from './subscription-account-auth.js';

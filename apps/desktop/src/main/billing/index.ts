@@ -2,8 +2,13 @@ import { ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'ele
 
 import {
   BILLING_INVOKE,
+  type BillingCancelTaxInvoiceResult,
+  type BillingCreateTaxInvoiceResult,
   type BillingPurchasedGiftCardCode,
   type BillingSendGiftCardEmailResult,
+  type BillingCancelRefundRequestResult,
+  type BillingCreateRefundRequestResult,
+  MAX_REFUND_REASON_LENGTH,
   type BillingSubscriptionPortalResult,
   type CreateBillingGiftCardOrderRequest,
   type CreateBillingSubscriptionRequest,
@@ -21,6 +26,7 @@ import {
   projectBillingGiftCardRedemption,
 } from './giftCard.js';
 import {
+  MAX_PAYMENT_HISTORY_ID_LENGTH,
   projectBillingCatalog,
   projectBillingCurrentSubscription,
   projectGiftCardPurchasePolicy,
@@ -29,12 +35,14 @@ import {
   isPurchasedGiftCardId,
   projectPurchasedGiftCardList,
   projectSentPurchasedGiftCard,
+  projectBillingRefundRequest,
   projectBillingOrderList,
   projectBillingPaymentHistory,
   projectBillingPortalSession,
   projectBillingPaymentOrder,
   projectBillingPlanChange,
   projectBillingSubscription,
+  projectBillingTaxInvoiceResponse,
   projectModelAccessBalance,
   projectModelAccessCreditUsage,
 } from './projection.js';
@@ -44,24 +52,36 @@ const CODE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
 const DECIMAL_PATTERN = /^(0|[1-9]\d{0,14})(?:\.\d{1,9})?$/;
 const ID_MAX_LENGTH = 128;
 const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
-/** 礼品卡单张面额：正数、最多两位小数（与卡面和兑换入账精度一致）。 */
 const GIFT_CARD_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
-/** 收件邮箱只挡明显不是单个地址的输入（空白、逗号分隔的多个地址等）；服务端按自己的规则再校验。 */
 const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const MAX_EMAIL_LENGTH = 254;
+const REFUND_REQUEST_ERROR_CODES = ['REFUND_REQUEST_NOT_AVAILABLE', 'REFUND_REQUEST_NOT_FOUND', 'NOT_FOUND'];
+
 const GIFT_CARD_EMAIL_ERROR_CODES = [
   'GIFT_CARD_RECIPIENT_INVALID',
   'GIFT_CARD_NOT_FOUND',
   'GIFT_CARD_NOT_AVAILABLE',
   'GIFT_CARD_EMAIL_COOLDOWN',
 ] as const;
-// 服务端按自己的上限校验署名、留言与张数；这里只挡住明显越界的输入，不复制业务规则。
+const TAX_INVOICE_CREATE_ERROR_CODES = [
+  'INVALID_PARAMS',
+  'TAX_INVOICE_NOT_AVAILABLE',
+] as const;
+const TAX_INVOICE_CANCEL_ERROR_CODES = [
+  'TAX_INVOICE_NOT_FOUND',
+  'TAX_INVOICE_CANCEL_NOT_ALLOWED',
+  'TAX_INVOICE_CHANGED',
+] as const;
+const TAX_INVOICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,191}$/;
+const TAX_ID_PATTERN = /^[0-9A-Z]{15,20}$/;
+const MAX_TAX_INVOICE_TITLE_LENGTH = 200;
+const MAX_TAX_INVOICE_CONTACT_NAME_LENGTH = 100;
+const MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH = 40;
 const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_GIFT_MESSAGE_LENGTH = 240;
 const MAX_GIFT_CARD_QUANTITY = 100;
 const MAX_PURCHASED_GIFT_CARD_PAGE = 50;
 const BILLING_REQUEST_TIMEOUT_MS = 20_000;
-/** 旧服务端不支持付款记录 includeGiftCards 时，多久后再试一次带参数的请求。 */
 const LEGACY_PAYMENT_HISTORY_RETRY_MS = 10 * 60_000;
 const EXTERNAL_BROWSER_LAUNCH_TIMEOUT_MS = 10_000;
 
@@ -71,9 +91,7 @@ export type BillingIpcDependencies = {
   getMainWindow: () => BrowserWindow | null;
   requirePersonalAccount: () => void;
   getBaseUrl?: () => string;
-  /** 测试用：替换当前时间（毫秒）。 */
   now?: () => number;
-  /** 当前账号区域的分享站；礼品卡领取链接拼在它的 `/gift` 下。 */
   getShareBaseUrl?: () => string;
   fetch?: ServerFetch;
   openExternal?: (url: string) => Promise<void>;
@@ -191,8 +209,8 @@ function assertOnlyKeys(
   if (unknownKey) throwIpcError('INVALID_PARAMS', `${name}.${unknownKey} is not allowed`);
 }
 
-function requireBoundedString(value: unknown, name: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > ID_MAX_LENGTH) {
+function requireBoundedString(value: unknown, name: string, maxLength = ID_MAX_LENGTH): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throwIpcError('INVALID_PARAMS', `${name} must be a non-empty string`);
   }
   return value;
@@ -261,7 +279,6 @@ function parseCreateGiftCardOrder(raw: unknown): {
     ['offerCode', 'amount', 'quantity', 'faceCode', 'senderName', 'message', 'purchaseOptionId'],
     'request',
   );
-  // 自填面额：正数、最多两位小数；是否在范围内由服务端按价格方案校验。
   if (
     request.amount !== undefined &&
     (typeof request.amount !== 'string' || !GIFT_CARD_AMOUNT_PATTERN.test(request.amount))
@@ -300,10 +317,6 @@ function parseCreateGiftCardOrder(raw: unknown): {
   };
 }
 
-/**
- * 礼品卡领取链接：`<分享站>/gift?face=<卡面>#<兑换码>`。兑换码放在 fragment，
- * 浏览器不会把它发给分享站。分享站只接受本版本配置的 https 源；拿不到时不拼链接。
- */
 function giftCardClaimUrl(shareBaseUrl: () => string, faceCode: string, code: string): string | null {
   try {
     const base = new URL(shareBaseUrl());
@@ -339,8 +352,6 @@ export function createBillingHandlers(
 ): Record<string, BillingHandler> {
   const fetch = deps.fetch ?? serverApiFetch;
   const getBaseUrl = deps.getBaseUrl ?? (() => getClientEndpoint('modelAccessApiBaseUrl'));
-  // 旧服务端不认识付款记录的 includeGiftCards（400）：记下这个地址在一段时间内不支持，期间直接走
-  // 原来的请求，不让每次读付款记录都先白跑一趟；过期后再试一次，服务端升级后自动恢复。
   const legacyPaymentHistoryUntil = new Map<string, number>();
   const now = deps.now ?? (() => Date.now());
   const getShareBaseUrl = deps.getShareBaseUrl ?? (() => getClientEndpoint('shareBaseUrl'));
@@ -357,10 +368,6 @@ export function createBillingHandlers(
       throwBillingFetchError(error);
     }
   };
-  /**
-   * 礼品卡请求：兑换码只走请求体。服务端明确给出的卡片状态作为结果返回，由
-   * Renderer 逐一说明；其它失败沿用计费请求的统一错误。
-   */
   const giftCard = async <T extends object>(
     path: string,
     raw: unknown,
@@ -378,7 +385,6 @@ export function createBillingHandlers(
         timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
         redactErrorDetails: true,
         allowedRedactedErrorCodes: GIFT_CARD_ERROR_CODES,
-        // 403 只把「需要个人身份」当成预期结果；其它 403 仍按异常记录。
         expectedErrors: [{ status: 404 }, { status: 409 }, { status: 429 }, { status: 403, code: 'PERSONAL_ACCOUNT_REQUIRED' }],
         baseUrl: getBaseUrl,
       });
@@ -462,8 +468,6 @@ export function createBillingHandlers(
           baseUrl: getBaseUrl,
         });
       } catch (error) {
-        // 服务端还没上线礼品卡时不认识这个参数（400）：退回原来的请求，订单记录照常显示。不带参数的
-        // 请求成功了才记下「暂不支持」——别的 400（比如游标过期）回退也会失败，不能因此 10 分钟不带参数。
         if (!(error instanceof ServerApiError) || error.statusCode !== 400) throwBillingFetchError(error);
         response = await invoke<unknown>(`/api/billing/payment-history?${query}`);
         legacyPaymentHistoryUntil.set(baseUrl, now() + LEGACY_PAYMENT_HISTORY_RETRY_MS);
@@ -665,7 +669,6 @@ export function createBillingHandlers(
       }
       return projectResponse(
         await invoke<unknown>('/api/gift-cards/purchase-policy', {
-          // 旧服务端没有这个接口：按「还不能买礼品卡」处理，不当异常记录。
           expectedErrors: [{ status: 404 }],
         }),
         projectGiftCardPurchasePolicy,
@@ -736,10 +739,6 @@ export function createBillingHandlers(
         claimUrl: giftCardClaimUrl(getShareBaseUrl, payload.faceCode, code),
       } satisfies BillingPurchasedGiftCardCode;
     }),
-    /**
-     * 把一张未领取的卡发到买家填的邮箱（发信异步进行）。邮箱不合法、卡已不可发、还在冷却
-     * 作为结果返回，由界面就地说明；其它失败沿用计费请求的统一错误。
-     */
     [BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(payload, ['cardId', 'email'], 'payload');
@@ -788,7 +787,189 @@ export function createBillingHandlers(
         card: projectResponse(response, projectSentPurchasedGiftCard),
       } satisfies BillingSendGiftCardEmailResult;
     }),
+    [BILLING_INVOKE.CREATE_REFUND_REQUEST]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['sourceType', 'sourceId', 'reason'], 'payload');
+      if (payload.sourceType !== 'CREDIT_TOPUP' && payload.sourceType !== 'SUBSCRIPTION_INVOICE' && payload.sourceType !== 'GIFT_CARD') {
+        throwIpcError('INVALID_PARAMS', 'sourceType is invalid');
+      }
+      const sourceId = requireBoundedString(payload.sourceId, 'sourceId', MAX_PAYMENT_HISTORY_ID_LENGTH);
+      const reason = typeof payload.reason === 'string' ? payload.reason.trim() : '';
+      if (!reason || reason.length > MAX_REFUND_REASON_LENGTH) {
+        throwIpcError('INVALID_PARAMS', `reason must be 1-${MAX_REFUND_REASON_LENGTH} characters`);
+      }
+      let response: unknown;
+      try {
+        response = await fetch<unknown>('/api/billing/refund-requests', {
+          method: 'POST',
+          body: { sourceType: payload.sourceType, sourceId, reason },
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: REFUND_REQUEST_ERROR_CODES,
+          expectedErrors: [{ status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        if (error instanceof ServerApiError && error.statusCode === 404 && error.code !== 'REFUND_REQUEST_NOT_FOUND') {
+          return { ok: false, reason: 'UNSUPPORTED' } satisfies BillingCreateRefundRequestResult;
+        }
+        if (error instanceof ServerApiError && error.code === 'REFUND_REQUEST_NOT_AVAILABLE') {
+          return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCreateRefundRequestResult;
+        }
+        throwBillingFetchError(error);
+      }
+      return { ok: true, request: projectResponse(response, refundRequestOf) } satisfies BillingCreateRefundRequestResult;
+    }),
+    [BILLING_INVOKE.CANCEL_REFUND_REQUEST]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['requestId'], 'payload');
+      const requestId = requireBoundedString(payload.requestId, 'requestId', MAX_PAYMENT_HISTORY_ID_LENGTH);
+      let response: unknown;
+      try {
+        response = await fetch<unknown>(`/api/billing/refund-requests/${encodeURIComponent(requestId)}/cancel`, {
+          method: 'POST',
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: REFUND_REQUEST_ERROR_CODES,
+          expectedErrors: [{ status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        if (error instanceof ServerApiError && (error.statusCode === 404 || error.statusCode === 409)) {
+          return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCancelRefundRequestResult;
+        }
+        throwBillingFetchError(error);
+      }
+      return { ok: true, request: projectResponse(response, refundRequestOf) } satisfies BillingCancelRefundRequestResult;
+    }),
+    [BILLING_INVOKE.CREATE_TAX_INVOICE]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(
+        payload,
+        ['sourceType', 'sourceId', 'titleType', 'title', 'taxId', 'deliveryEmail', 'contactName', 'contactPhone'],
+        'payload',
+      );
+      const sourceType = payload.sourceType;
+      if (sourceType !== 'CREDIT_TOPUP' && sourceType !== 'SUBSCRIPTION_INVOICE' && sourceType !== 'GIFT_CARD') {
+        throwIpcError('INVALID_PARAMS', 'sourceType is invalid');
+      }
+      if (typeof payload.sourceId !== 'string' || !TAX_INVOICE_ID_PATTERN.test(payload.sourceId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'sourceId is invalid');
+      }
+      const titleType = payload.titleType;
+      if (titleType !== 'personal' && titleType !== 'company') {
+        throwIpcError('INVALID_PARAMS', 'titleType is invalid');
+      }
+      if (typeof payload.title !== 'string') throwIpcError('INVALID_PARAMS', 'title is invalid');
+      if (typeof payload.deliveryEmail !== 'string') throwIpcError('INVALID_PARAMS', 'deliveryEmail is invalid');
+      if (payload.taxId !== undefined && payload.taxId !== null && typeof payload.taxId !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'taxId is invalid');
+      }
+      if (payload.contactName !== undefined && payload.contactName !== null && typeof payload.contactName !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'contactName is invalid');
+      }
+      if (payload.contactPhone !== undefined && payload.contactPhone !== null && typeof payload.contactPhone !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'contactPhone is invalid');
+      }
+      const title = payload.title.trim();
+      const deliveryEmail = payload.deliveryEmail.trim();
+      const taxId = typeof payload.taxId === 'string' ? payload.taxId.trim().toUpperCase() : null;
+      const contactName = typeof payload.contactName === 'string' ? payload.contactName.trim() : null;
+      const contactPhone = typeof payload.contactPhone === 'string' ? payload.contactPhone.trim() : null;
+      if (
+        title.length === 0 ||
+        title.length > MAX_TAX_INVOICE_TITLE_LENGTH ||
+        deliveryEmail.length > MAX_EMAIL_LENGTH ||
+        !SINGLE_EMAIL_PATTERN.test(deliveryEmail) ||
+        (titleType === 'company' && (!taxId || !TAX_ID_PATTERN.test(taxId))) ||
+        (contactName !== null && contactName.length > MAX_TAX_INVOICE_CONTACT_NAME_LENGTH) ||
+        (contactPhone !== null && contactPhone.length > MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH)
+      ) {
+        return { ok: false, reason: 'INVALID_PARAMS' } satisfies BillingCreateTaxInvoiceResult;
+      }
+      let response: unknown;
+      try {
+        response = await fetch<unknown>('/api/billing/tax-invoices', {
+          method: 'POST',
+          body: {
+            sourceType,
+            sourceId: payload.sourceId.trim(),
+            titleType,
+            title,
+            ...(titleType === 'company' && taxId ? { taxId } : {}),
+            deliveryEmail,
+            ...(contactName ? { contactName } : {}),
+            ...(contactPhone ? { contactPhone } : {}),
+          },
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: TAX_INVOICE_CREATE_ERROR_CODES,
+          expectedErrors: [{ status: 400 }, { status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        if (error instanceof ServerApiError) {
+          if (error.statusCode === 404) {
+            return { ok: false, reason: 'UNSUPPORTED' } satisfies BillingCreateTaxInvoiceResult;
+          }
+          if (error.code === 'INVALID_PARAMS' || error.statusCode === 400) {
+            return { ok: false, reason: 'INVALID_PARAMS' } satisfies BillingCreateTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_NOT_AVAILABLE') {
+            return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCreateTaxInvoiceResult;
+          }
+        }
+        throwBillingFetchError(error);
+      }
+      return {
+        ok: true,
+        invoice: projectResponse(response, projectBillingTaxInvoiceResponse),
+      } satisfies BillingCreateTaxInvoiceResult;
+    }),
+    [BILLING_INVOKE.CANCEL_TAX_INVOICE]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['invoiceId'], 'payload');
+      if (typeof payload.invoiceId !== 'string' || !TAX_INVOICE_ID_PATTERN.test(payload.invoiceId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'invoiceId is invalid');
+      }
+      const invoiceId = payload.invoiceId.trim();
+      let response: unknown;
+      try {
+        response = await fetch<unknown>(
+          `/api/billing/tax-invoices/${encodeURIComponent(invoiceId)}/cancel`,
+          {
+            method: 'POST',
+            timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+            redactErrorDetails: true,
+            allowedRedactedErrorCodes: TAX_INVOICE_CANCEL_ERROR_CODES,
+            expectedErrors: [{ status: 404 }, { status: 409 }],
+            baseUrl: getBaseUrl,
+          },
+        );
+      } catch (error) {
+        if (error instanceof ServerApiError) {
+          if (error.code === 'TAX_INVOICE_CANCEL_NOT_ALLOWED') {
+            return { ok: false, reason: 'NOT_ALLOWED' } satisfies BillingCancelTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_NOT_FOUND') {
+            return { ok: false, reason: 'NOT_FOUND' } satisfies BillingCancelTaxInvoiceResult;
+          }
+          if (error.code === 'TAX_INVOICE_CHANGED') {
+            return { ok: false, reason: 'CHANGED' } satisfies BillingCancelTaxInvoiceResult;
+          }
+        }
+        throwBillingFetchError(error);
+      }
+      return {
+        ok: true,
+        invoice: projectResponse(response, projectBillingTaxInvoiceResponse),
+      } satisfies BillingCancelTaxInvoiceResult;
+    }),
   };
+}
+
+function refundRequestOf(value: unknown) {
+  return projectBillingRefundRequest(value !== null && typeof value === 'object' ? (value as { request?: unknown }).request : undefined);
 }
 
 export function registerBillingIpc(deps: BillingIpcDependencies): void {

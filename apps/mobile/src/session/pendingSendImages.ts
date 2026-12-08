@@ -5,7 +5,6 @@ import { isDesktopLocalMediaUrl, isDirectPreviewableMediaUrl } from '@/session/r
 import { getSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
 import type { MobileOutboxThumb } from '@/session/sessionOutbox';
 
-/** Stable slot identity connects the button and gallery while preview/original URLs settle. */
 export function pendingSendGalleryImage(
   thumb: MobileOutboxThumb,
   displayedUri?: string | null,
@@ -15,8 +14,6 @@ export function pendingSendGalleryImage(
   const previewUri = displayedUri === undefined
     ? (previewRef ? getSentAttachmentThumbUri(previewRef) : null) ?? thumb.uri
     : displayedUri;
-  // A materialized host reference opens the original through the existing resolver.
-  // OSS upload references are lookup keys, never image URLs for the native viewer.
   const remoteUrl = isDesktopLocalMediaUrl(thumb.ossRef) || isDirectPreviewableMediaUrl(thumb.ossRef)
     ? thumb.ossRef : null;
   const localUrl = previewUri && (

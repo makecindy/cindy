@@ -16,6 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: () => {
     if (!h.trusted) throw new Error('untrusted');
   },
+  guardTrustedAppRendererIpcOnEvent: () => h.trusted,
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
@@ -78,11 +79,35 @@ it('times out without replaying a mutation', async () => {
   await rejected;
   expect(host.send).toHaveBeenCalledTimes(1);
 });
-it('rejects untrusted local invocations and stale-owner invalidations', () => {
+it('rejects untrusted local invocations and drops untrusted ipcMain.on events without throwing', async () => {
   h.remote = false;
   h.trusted = false;
   expect(() => h.handle.get(MODEL_FAVORITES_GET)!({})).toThrow('untrusted');
+  const untrustedHost = { id: 99, once: vi.fn(), isDestroyed: () => false, send: vi.fn() };
+  expect(() => h.on.get(FAVORITE_HOST_READY)!({ sender: untrustedHost })).not.toThrow();
+  expect(untrustedHost.once).not.toHaveBeenCalled();
+  expect(() =>
+    h.on.get(FAVORITE_HOST_CHANGED)!(
+      { sender: untrustedHost },
+      { dataOwnerId: 'a', ownerGeneration: 1 },
+    ),
+  ).not.toThrow();
+  expect(broadcast).not.toHaveBeenCalled();
   h.trusted = true;
+  h.remote = true;
+  const pendingRead = h.handle.get(MODEL_FAVORITES_GET)!({});
+  const reqId = host.send.mock.calls[0][1].requestId;
+  let settled = false;
+  void pendingRead.then(() => { settled = true; });
+  h.trusted = false;
+  expect(() =>
+    h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] }),
+  ).not.toThrow();
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  h.trusted = true;
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] });
+  expect(await pendingRead).toEqual([item]);
   h.on.get(FAVORITE_HOST_CHANGED)!({ sender: host }, { dataOwnerId: 'b', ownerGeneration: 1 });
   expect(broadcast).not.toHaveBeenCalled();
 });
@@ -103,9 +128,6 @@ it.each([true, false])('codes host rejection or malformed reply (rejected=%s)', 
   await checked;
 });
 
-// Plugin /model-preferences (agent.modelPreferences) reuses this bridge instead of a second store:
-// reads ask the same host for recents too, mutations wait for its persisted reply, device-link GET
-// never asks for recents, and a malformed recents reply is not delivered.
 it('serves main-side plugin reads with recents and mutations through the same host', async () => {
   const recent = { providerId: 'account', modelId: 'model', agent: 'codex', effort: 'high' };
   const read = readHostModelPreferences();

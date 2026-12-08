@@ -44,7 +44,6 @@ export async function assertNoGitOperation(
     if (await gitOperationExists(git, cwd, name)) throw historyError('dirty');
   if ((await git(['ls-files', '--unmerged'], cwd)).trim()) throw historyError('dirty');
 }
-/** Keep original history, staged-only content and working files reachable before any conversion. */
 export async function backupLocalHistory(
   git: ContentGit,
   cwd: string,
@@ -60,7 +59,6 @@ export async function backupLocalHistory(
   await git(['update-ref', root + '/index', index], cwd);
   return { head, tree };
 }
-/** Called only at explicit completion/integration boundaries; never pushes or creates empty snapshots. */
 export async function commitLocalFiles(
   git: ContentGit,
   cwd: string,
@@ -103,7 +101,6 @@ export async function commitLocalFiles(
     throw historyError('baselineChanged');
   return { commit, tree };
 }
-/** Migrate old file-only integrations: official files become the base, only personal differences are committed. */
 export async function commitPersonalFiles(
   git: ContentGit,
   source: string,
@@ -129,7 +126,6 @@ export async function commitPersonalFiles(
     if (!basedOnRecorded) {
       const saved = await backupLocalHistory(git, source);
       if (saved.head !== head) throw historyError('baselineChanged');
-      // --mixed deliberately keeps every working file. The old index/history also have durable backup refs.
       await git(['reset', '--mixed', recorded], source);
       if ((await snapshotContent(git, source)) !== saved.tree)
         throw historyError('baselineChanged');

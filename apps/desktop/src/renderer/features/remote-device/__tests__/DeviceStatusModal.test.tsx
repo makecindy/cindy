@@ -1,15 +1,6 @@
 // @vitest-environment jsdom
-/**
- * 依据：远程连接提示与设备管理双壳复用重设计（Modal + Settings 共用 DeviceManagementCards，
- * 新设备一次性提醒卡）。
- * 覆盖缺口：卡片网格在线/离线分组、点击卡片展开详情抽屉并即时切换授权胶囊、内联重命名，
- * 以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗。
- * 最小失败输入：1 台在线设备 + 1 台离线设备，点击卡片撤销入站访问权限。
- * tier: unit
- */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +16,9 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useDeviceLinkSettings', () => ({
   useDeviceLinkSettings: () => mockSettingsRef.current!,
+}));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mockSettingsRef.current?.devices ?? [],
 }));
 vi.mock('@/features/remote-connection-v2/usePeerLinks', () => ({
   usePeerLinks: () => PEER_LINKS,
@@ -97,16 +91,35 @@ vi.mock('../deviceSeenRegistry', () => ({
   useNewDeviceArrival: () => ({ pendingNewDevices: [], acknowledgeAll: vi.fn() }),
 }));
 
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import type { MyDevicesCloudSlot } from '@/components/settings/MyDevicesPanel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
+import { __resetControlledBannerForTests } from '../ControlledBanner';
+import { DeviceConnectionIndicator } from '../DeviceConnectionIndicator';
+import type { SshDeviceHostView } from '../../../../shared/sshAccess';
 import { DeviceManagementCards } from '../DeviceManagementCards';
 import { DeviceStatusModal } from '../DeviceStatusModal';
 import {
   __resetDeviceStatusModalStoreForTests,
   openDeviceStatusModal,
+  useDeviceStatusModalState,
 } from '../deviceStatusModalStore';
+
+function ModalProbe() {
+  const modal = useDeviceStatusModalState();
+  return <output data-testid="modal-probe">{modal.open ? `open:${modal.focusDeviceId}` : 'closed'}</output>;
+}
+
+const cardOf = (deviceId: string) => {
+  const card = document.querySelector<HTMLElement>(`[data-device-id="${deviceId}"]`);
+  if (!card) throw new Error(`card ${deviceId} not rendered`);
+  return card;
+};
+const menuItem = (key: string) =>
+  screen.getByRole('menuitem', { name: (name) => name.startsWith(key) });
 
 function makeDevice(
   deviceId: string,
@@ -174,10 +187,12 @@ const PEER_LINKS: PeerLinksState = {
 
 describe('DeviceManagementCards (shared modal & settings body)', () => {
   beforeEach(() => {
+    __resetDeviceStatusModalStoreForTests();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
         openRemoteDesktop: vi.fn(async () => undefined),
+        openDeviceTerminal: vi.fn(async () => undefined),
         deviceLink: {
           setPeerPathPreference: vi.fn(async () => undefined),
         },
@@ -187,9 +202,9 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
 
   afterEach(cleanup);
 
-  it.each(['modal', 'settings'] as const)(
-    'groups online/offline devices, opens detail drawer, and wires access pills in %s presentation',
-    (presentation) => {
+  it(
+    'groups online/offline devices, opens detail drawer, and wires access pills in the modal',
+    () => {
       const s = makeSettings([
         makeDevice('self', 'This Mac', { isSelf: true }),
         makeDevice('mac-online', 'Studio Mac', { online: true, busy: true }),
@@ -202,7 +217,7 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
             s={s}
             peerLinks={PEER_LINKS}
             relayName="Official"
-            presentation={presentation}
+            presentation="modal"
           />
         </MemoryRouter>,
       );
@@ -210,7 +225,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       expect(screen.getByText('Studio Mac')).toBeTruthy();
       expect(screen.getByText('iPhone')).toBeTruthy();
 
-      // Clicking the card opens its detail drawer with both access direction pills and universal actions.
       const card = document.querySelector<HTMLElement>('[data-device-id="mac-online"]');
       expect(card).toBeTruthy();
       fireEvent.click(card!);
@@ -231,19 +245,196 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     },
   );
 
-  it('lets Enter activate the rename control without opening the device drawer', async () => {
-    const user = userEvent.setup();
+  it('opens a dialog with only the clicked device from settings, not a panel below the list or the all-devices modal', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('iphone-offline', 'iPhone', { online: false, platform: 'ios' }),
+    ]);
+    render(
+      <MemoryRouter>
+        <ModalProbe />
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(cardOf('iphone-offline'));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('remoteDevice.statusModal.drawer.ariaLabel').textContent).toContain('iPhone');
+    expect(document.activeElement).toBe(dialog);
+    expect(within(dialog).queryByText('Studio Mac')).toBeNull();
+    expect(screen.getByTestId('modal-probe').textContent).toBe('closed');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'remoteDevice.statusModal.drawer.close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renames from the card menu without opening the device drawer', () => {
     const s = makeSettings([makeDevice('mac-online', 'Studio Mac')]);
     render(
       <MemoryRouter>
         <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" />
       </MemoryRouter>,
     );
-    screen.getByRole('button', { name: 'settings.devices.rename' }).focus();
-    await user.keyboard('{Enter}');
+    fireEvent.keyDown(within(cardOf('mac-online')).getByRole('button', { name: 'settings.devices.actions.menuAria' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(menuItem('settings.devices.rename'));
     const input = screen.getByRole('textbox') as HTMLInputElement;
     expect(input.value).toBe('Studio Mac');
     expect(screen.queryByRole('button', { name: 'settings.devices.actions.settingsAria' })).toBeNull();
+  });
+
+  it('offers 终端 beside remote desktop only for an online device whose ssh alias is ready', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('mac-pending', 'Pending Mac'),
+      makeDevice('mac-offline', 'Old Mac', { online: false }),
+    ]);
+    const host = (deviceId: string, state: SshDeviceHostView['state']): [string, SshDeviceHostView] => [
+      deviceId,
+      { deviceId, alias: `cindy-${deviceId}`, hostId: state === 'ready' ? `cindy-${deviceId}` : null, state, reason: null, blocked: null },
+    ];
+    const sshHosts = {
+      hosts: new Map([host('mac-online', 'ready'), host('mac-pending', 'pending'), host('mac-offline', 'ready')]),
+      restore: vi.fn(async () => undefined),
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" sshHosts={sshHosts} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(cardOf('mac-pending'));
+    expect(screen.queryByRole('button', { name: 'deviceTerminal.title' })).toBeNull();
+    fireEvent.contextMenu(cardOf('mac-offline'));
+    expect(screen.queryByRole('menuitem', { name: 'deviceTerminal.title' })).toBeNull();
+    fireEvent.keyDown(screen.getAllByRole('menuitem')[0], { key: 'Escape' });
+
+    fireEvent.click(cardOf('mac-online'));
+    expect(screen.getByRole('button', { name: 'remoteDesktop.title' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'deviceTerminal.title' }));
+    expect(window.electronAPI.openDeviceTerminal).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'mac-online',
+      name: 'Studio Mac',
+    });
+    fireEvent.contextMenu(cardOf('mac-online'));
+    expect(screen.getByRole('menuitem', { name: 'deviceTerminal.title' })).toBeTruthy();
+  });
+
+  it('offers delete from the right-click menu only while the device is offline', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('mac-offline', 'Old Mac', { online: false }),
+    ]);
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" />
+      </MemoryRouter>,
+    );
+
+    fireEvent.contextMenu(cardOf('mac-online'));
+    const blocked = menuItem('settings.devices.delete');
+    expect([blocked.getAttribute('aria-disabled'), blocked.textContent]).toEqual([
+      'true',
+      'settings.devices.deletesettings.devices.actions.deleteOnlineReason',
+    ]);
+    fireEvent.keyDown(blocked, { key: 'Escape' });
+    fireEvent.contextMenu(cardOf('mac-offline'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'settings.devices.rename',
+      'settings.devices.delete',
+    ]);
+    fireEvent.click(menuItem('settings.devices.delete'));
+    expect(screen.getByText('settings.devices.deleteTitle')).toBeTruthy();
+    expect(s.remove).not.toHaveBeenCalled();
+  });
+
+  it("puts a cloud computer's own actions in its card menu and never offers directory delete for it", () => {
+    const startCloud = vi.fn();
+    const s = makeSettings([
+      makeDevice('cloud-off', 'SG Cloud', { online: false, platform: 'linux', app: 'cindy-host' }),
+    ]);
+    const cloud: MyDevicesCloudSlot = {
+      isManaged: (id) => id === 'cloud-off',
+      remoteDesktopReady: () => false,
+      status: () => null,
+      extras: () => null,
+      headerActions: () => <button type="button">cloud-menu</button>,
+      menuItems: (_device, place) => (
+        <>
+          <DropdownMenuItem onSelect={startCloud}>cloud-start</DropdownMenuItem>
+          {place === 'details' && <DropdownMenuItem>cloud-details-only</DropdownMenuItem>}
+        </>
+      ),
+      extraRows: [],
+      notice: null,
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" cloud={cloud} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.contextMenu(cardOf('cloud-off'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'cloud-start',
+      'settings.devices.rename',
+    ]);
+    fireEvent.click(menuItem('cloud-start'));
+    expect(startCloud).toHaveBeenCalledOnce();
+
+    fireEvent.click(cardOf('cloud-off'));
+    const drawer = screen.getByLabelText('remoteDevice.statusModal.drawer.ariaLabel');
+    expect(screen.queryByRole('button', { name: 'cloud-menu' })).toBeNull();
+    fireEvent.keyDown(within(drawer).getByRole('button', { name: 'settings.devices.actions.menuAria' }), {
+      key: 'Enter',
+    });
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'cloud-start',
+      'cloud-details-only',
+      'settings.devices.rename',
+    ]);
+  });
+
+  it('leaves out the card menu of a standalone cloud computer that has nothing to offer there', () => {
+    const cloud: MyDevicesCloudSlot = {
+      isManaged: () => false,
+      remoteDesktopReady: () => false,
+      status: () => null,
+      extras: () => null,
+      extraRows: [],
+      notice: null,
+      standaloneCards: [
+        {
+          deviceId: 'cloud-starting',
+          name: 'Starting Cloud',
+          live: true,
+          progress: true,
+          statusLabel: 'Starting',
+          menuItems: (place) => (place === 'details' ? <DropdownMenuItem>details-only</DropdownMenuItem> : null),
+        },
+        {
+          deviceId: 'cloud-stopped',
+          name: 'Stopped Cloud',
+          live: false,
+          statusLabel: 'Stopped',
+          menuItems: () => <DropdownMenuItem>cloud-start</DropdownMenuItem>,
+        },
+      ],
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={makeSettings([])} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" cloud={cloud} />
+      </MemoryRouter>,
+    );
+
+    expect(within(cardOf('cloud-starting')).queryByRole('button', { name: 'settings.devices.actions.menuAria' })).toBeNull();
+    fireEvent.contextMenu(cardOf('cloud-starting'));
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(cardOf('cloud-stopped'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['cloud-start']);
   });
 
   it('renders official cloud hosts inside the same equal-size grid with CindyMark and gives regular computers uniform System/Specs detail rows', () => {
@@ -302,7 +493,6 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
       </MemoryRouter>,
     );
 
-    // Official cloud host and regular Mac live as sibling cards inside the exact same online grid.
     const macCard = document.querySelector<HTMLElement>('[data-device-id="mac-online"]');
     const cloudCard = document.querySelector<HTMLElement>('[data-device-id="cloud-online"]');
     const stoppedCloudCard = document.querySelector<HTMLElement>('[data-device-id="cloud-stopped"]');
@@ -311,24 +501,20 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     expect(stoppedCloudCard).toBeTruthy();
     expect(macCard!.parentElement).toBe(cloudCard!.parentElement);
 
-    // Subtle easter egg: official cloud host cards render CindyMark (with its signature earring); Mac keeps PlatformGlyph.
     expect(cloudCard!.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     expect(stoppedCloudCard!.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     expect(macCard!.innerHTML).not.toContain(CINDY_MARK_EARRING_COLOR);
 
-    // Regular computer detail drawer exposes uniform System and Specs rows alongside Settings & Update.
     fireEvent.click(macCard!);
     expect(screen.getByText('cloudComputer.details.systemLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.specsLabel')).toBeTruthy();
     expect(screen.getByText(/Apple M2 Ultra/)).toBeTruthy();
     expect(screen.getByText(/128 GB/)).toBeTruthy();
 
-    // Clicking the official cloud host shows cloud menu & billing footer inside the same drawer.
     fireEvent.click(cloudCard!);
     expect(screen.getByRole('button', { name: 'cloud-menu' })).toBeTruthy();
     expect(screen.getByTestId('cloud-footer')).toBeTruthy();
 
-    // Clicking the stopped standalone cloud host opens its detail drawer with lifecycle banner.
     fireEvent.click(stoppedCloudCard!);
     expect(screen.getByTestId('standalone-power-banner')).toBeTruthy();
   });
@@ -372,6 +558,9 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Stopped Cloud/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Start Cloud' }));
     expect(startCloud).toHaveBeenCalledOnce();
+    if (presentation === 'settings') {
+      fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.statusModal.drawer.close' }));
+    }
 
     rerender(cards({ ...s, devices: [cloudDevice], listError: null }));
     expect(screen.getByRole('button', { name: /Connected Cloud/ })).toBeTruthy();
@@ -420,7 +609,6 @@ describe('DeviceStatusModal self-device settings navigation', () => {
     expect(screen.getByTestId('mock-relay-service-panel')).toBeTruthy();
     expect(screen.getByTestId('mock-auto-update-toggle-row')).toBeTruthy();
 
-    // Network protocol segmented switcher & (i) comparison popover live in This Device tab.
     mockV2SetEnabled.mockClear();
     const agentNetOption = screen.getByRole('radio', {
       name: 'settings.remoteControl.v2.protocol.agentNet',
@@ -454,5 +642,104 @@ describe('DeviceStatusModal self-device settings navigation', () => {
 
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.recent.title' })).toBeNull();
+  });
+
+  it('uses calm viewing cues when a peer is only viewing and breathing cues only when it is executing here', () => {
+    const s = makeSettings([
+      makeDevice('self', 'This Mac', { isSelf: true }),
+      makeDevice('mac-viewing', 'Viewer Mac', { online: true, busy: false }),
+      makeDevice('mac-executing', 'Runner Mac', { online: true, busy: false }),
+    ]);
+    s.controlledBy = [
+      { deviceId: 'mac-viewing', name: 'Viewer Mac', activity: 'viewing' },
+      { deviceId: 'mac-executing', name: 'Runner Mac', activity: 'executing' },
+    ];
+
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" />
+      </MemoryRouter>,
+    );
+
+    const viewerCard = document.querySelector<HTMLElement>('[data-device-id="mac-viewing"]')!;
+    const runnerCard = document.querySelector<HTMLElement>('[data-device-id="mac-executing"]')!;
+    expect(viewerCard.textContent).toContain('remoteDevice.statusModal.card.viewingThisMac');
+    expect(viewerCard.querySelector('.session-status-breathing')).toBeNull();
+    expect(runnerCard.textContent).toContain('remoteDevice.statusModal.card.executingThisMac');
+    expect(runnerCard.querySelector('.session-status-breathing')).not.toBeNull();
+  });
+
+  it('uses static orange dot for viewing, breathing orange dot for executing, green dot for idle, no tinted pill background, and ignores scoped SharedTask guests', async () => {
+    __resetControlledBannerForTests();
+    const guestPeer = sharedTaskGuestPeer('task-1', 'member-1', 'guest-dev');
+    let pushControlled!: (payload: {
+      controllers: { deviceId: string; name: string; activity?: 'viewing' | 'executing' }[];
+    }) => void;
+    mockSettingsRef.current = makeSettings([
+      makeDevice('self', 'This Mac', { isSelf: true }),
+      makeDevice('mac-viewer', 'Viewer Mac', { online: true }),
+    ]);
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        deviceLink: {
+          getState: vi.fn(async () => ({
+            remoteControlEnabled: true,
+            keepAwake: false,
+            linkStatus: 'online' as const,
+            connectionIssue: null,
+            standby: false,
+            controlledBy: [
+              { deviceId: guestPeer, name: 'Guest', activity: 'executing' as const },
+              { deviceId: 'mac-viewer', name: 'Viewer Mac', activity: 'viewing' as const },
+            ],
+            revokedControllers: [],
+            disabledControlDeviceIds: [],
+            unresponsiveDeviceIds: [],
+          })),
+          onControlledState: vi.fn((cb: typeof pushControlled) => {
+            pushControlled = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    });
+
+    render(<DeviceConnectionIndicator variant="sidebar" />);
+    const pill = await screen.findByTestId('device-connection-indicator-sidebar');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dot = pill.querySelector<HTMLElement>('span[aria-hidden]')!;
+    expect(pill.textContent).toBe('1');
+    expect(pill.style.backgroundColor).toBe('');
+    expect(dot.style.backgroundColor).toBe('var(--status-bar-accent)');
+    expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipViewingOne');
+    expect(pill.querySelector('.session-status-breathing')).toBeNull();
+
+    act(() => {
+      pushControlled({
+        controllers: [
+          { deviceId: guestPeer, name: 'Guest', activity: 'executing' },
+          { deviceId: 'mac-viewer', name: 'Viewer Mac', activity: 'executing' },
+        ],
+      });
+    });
+    expect(pill.textContent).toBe('1');
+    expect(pill.style.backgroundColor).toBe('');
+    expect(dot.style.backgroundColor).toBe('var(--status-bar-accent)');
+    expect(pill.getAttribute('aria-label')).toContain('remoteDevice.indicator.tooltipExecutingOne');
+    expect(pill.querySelector('.session-status-breathing')).not.toBeNull();
+
+    act(() => {
+      pushControlled({
+        controllers: [{ deviceId: guestPeer, name: 'Guest', activity: 'executing' }],
+      });
+    });
+    expect(pill.textContent).toBe('1');
+    expect(dot.style.backgroundColor).toBe('var(--remote-status-ready)');
+    expect(pill.querySelector('.session-status-breathing')).toBeNull();
+    __resetControlledBannerForTests();
   });
 });

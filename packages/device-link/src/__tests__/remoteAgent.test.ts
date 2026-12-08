@@ -21,8 +21,6 @@ import {
 const runId = '0f9c4a2e-6d1b-4c3a-9e8f-1a2b3c4d5e6f';
 const otherId = '1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d';
 
-// Unit wire contract: a false capacity hint must survive parsing. Missing or
-// malformed optional hints keep old executors usable through bounded fallback.
 it.each([true, false, undefined, 'false'])('parses the optional live capacity hint (%s)', value => {
   const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
   expect(parseRemoteAgentCaps({ ...caps, runCapacityAvailable: value }).runCapacityAvailable)
@@ -52,8 +50,6 @@ describe('shared image request', () => {
   });
 });
 
-// Unit: direct-switch's optional generation must survive the production parser
-// so an old startup cannot authorize recovery of a replacement allocation.
 it('preserves optional direct-switch generations and accepts legacy requests', () => {
   const request = { op: 'direct-switch', sessionId: 'task' };
   expect(parseRemoteAgentRequest(request)).toEqual(request);
@@ -117,8 +113,6 @@ describe('subscription Fast policy wire compatibility', () => {
 });
 
 describe('remote agent channel', () => {
-  // Production parser / unit: locating history is scoped by the authenticated
-  // peer, never a guest-supplied share/member/device. Legacy allocate is unchanged.
   it('parses only the bounded direct-location task and preserves legacy requests', () => {
     expect(parseRemoteAgentRequest({ op: 'direct-locate', sessionId: runId, memberId: 'other', deviceId: 'other' }))
       .toEqual({ op: 'direct-locate', sessionId: runId });
@@ -130,8 +124,6 @@ describe('remote agent channel', () => {
     expect(() => parseRemoteAgentRequest({ op: 'future-direct-op', sessionId: runId })).toThrow('REMOTE_AGENT_INVALID');
   });
 
-  // Unit / production parser: after O restarts, dropping this wire field would
-  // silently assign M2 while G's existing task and reliable link still live on M1.
   it('preserves the current executor when parsing a direct-task renewal', () => {
     const request = { op: 'allocate', agentKind: 'pi', model: 'model-b',
       sessionId: runId, preferredExecutorDeviceId: 'executor-1' };
@@ -148,13 +140,21 @@ describe('remote agent channel', () => {
     expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(false);
   });
 
-  // Shared-model fork wire: old peers must not gain write support by default; task IDs
-  // include group-relay IDs, while filesystem roots are never accepted from callers.
+  it('carries the Worker archive reason opt-in only as an explicit true', () => {
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...probe, runId: otherId };
+    expect(parseRemoteAgentRequest(probe)).toEqual(probe);
+    expect(parseRemoteAgentRequest({ ...probe, acceptsArchiveReasons: true })).toEqual({ ...probe, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: true })).toEqual({ ...stop, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: 'yes' })).toEqual(stop);
+    expect(() => parseRemoteAgentRequest({ ...probe, sessionId: '../other', acceptsArchiveReasons: true })).toThrow('REMOTE_AGENT_INVALID');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_WORKER_UNCLOSED] kept')).toBe('REMOTE_AGENT_WORKER_UNCLOSED');
+  });
+
   it('validates native fork boundaries and never retries a fork as a read', () => {
     const request = { op: 'fork', sourceSessionId: 'g123', newSessionId: otherId,
       agentKind: 'pi', sourceSdkSessionId: '/guest/pi-sessions/source.jsonl', model: 'model' };
     expect(parseRemoteAgentRequest({ ...request, hostedGuestHome: '/owner', workingDir: '/owner' })).toEqual(request);
-    // The FORK_FAILED opt-in survives the group relay hop only as an explicit `true`.
     expect(parseRemoteAgentRequest({ ...request, acceptsForkFailed: true })).toEqual({ ...request, acceptsForkFailed: true });
     expect(parseRemoteAgentRequest({ ...request, acceptsForkFailed: 'yes' })).toEqual(request);
     expect(() => parseRemoteAgentRequest({ ...request, sourceSessionId: '../owner' })).toThrow();
@@ -169,10 +169,8 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps(caps).nativeFork).toBeUndefined();
     expect(parseRemoteAgentCaps({ ...caps, nativeFork: true }).nativeFork).toBe(true);
   });
-  // Shared-task guests are refused by the desktop shared-task gate (not in its channel list).
   it('is registered on the same-account allowlist', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(REMOTE_AGENT_CHANNEL)).toBe(true);
-    // 供应商组：同账号电脑问组所在电脑该用哪台(受邀者在 Desktop dispatch 被拒)。
     expect(REMOTE_INVOKE_ALLOWLIST.has(PROVIDER_GROUP_REMOTE_CHANNEL)).toBe(true);
   });
 
@@ -192,8 +190,6 @@ describe('remote agent channel', () => {
     const caps = { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048 };
     expect(parseRemoteAgentCaps({ ...caps, guestRelay: true }).guestRelay).toBe(true);
     expect(parseRemoteAgentCaps({ ...caps, guestRelay: 'yes' })).not.toHaveProperty('guestRelay');
-    // Restricted relays require an explicit capability; legacy/non-boolean
-    // values cannot authorize forwarding to an older execution host.
     expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('relayModelAccess');
     expect(parseRemoteAgentCaps({ ...caps, relayModelAccess: true }).relayModelAccess).toBe(true);
     expect(parseRemoteAgentCaps({ ...caps, relayModelAccess: 'yes' })).not.toHaveProperty('relayModelAccess');
@@ -205,8 +201,6 @@ describe('remote agent channel', () => {
     }
   });
 
-  // 提供方闲置收回(provider-sharing.md §3)：三个都是可选字段，旧端忽略；不合法的值只当作没有，不能让整条 caps 作废，
-  // 也不能把非 true 的值当成 hold / idleReclaimed(前者会让任务永不收回，后者会让控制端误留已结束的连接)。
   it('parses idle reclaim minutes, the poll hold flag and the reclaimed close marker', () => {
     const caps = { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048 };
     for (const minutes of [0, 30, 1440]) {
@@ -223,7 +217,6 @@ describe('remote agent channel', () => {
       .toEqual({ t: 'closed', reason: 'ended' });
   });
 
-  // 转分享(provider-sharing.md §4.3)：组所在电脑把它分享的人报给分享来的组内电脑，由那台的主人逐人同意。
   it('parses the reshare op, its result and the consent capability', () => {
     const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
     const other = 'b1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -252,7 +245,6 @@ describe('remote agent channel', () => {
     ]) {
       expect(() => parseRemoteAgentRequest(bad)).toThrow('REMOTE_AGENT_INVALID');
     }
-    // 回包：不认识的状态与请求外的键丢掉。
     expect(parseRemoteAgentReshareResult({
       entries: [
         { key, state: 'approved' },
@@ -319,9 +311,6 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ ...caps, reshareBatch: 'yes' })).not.toHaveProperty('reshareBatch');
   });
 
-  // 协议(protocol-compatibility/plugin-harnesses.md「自己的其他电脑使用插件引擎」)：插件引擎种类只有 open 接受，
-  // 且运行端要先声明 caps.pluginEngines；供应商组分配、备用与分叉仍只认内置引擎，否则会把插件引擎当成某个
-  // 供应商去分配。最小失败输入：agentKind 'acp' 出现在 open 之外的请求里。
   it('accepts the plugin engine kind on open only and reads the capability that announces it', () => {
     expect(parseRemoteAgentRequest({ op: 'open', runId, agentKind: 'acp', payload: { json: {} } }))
       .toEqual({ op: 'open', runId, agentKind: 'acp', payload: { json: {} } });
@@ -333,6 +322,10 @@ describe('remote agent channel', () => {
     const caps = { version: 1, agents: [{ kind: 'pi', available: true }, { kind: 'acp', available: true }], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096 };
     expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngines');
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: 'yes' })).not.toHaveProperty('pluginEngines');
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineLocalApplication');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngineLocalApplication: 'yes' })).not.toHaveProperty('pluginEngineLocalApplication');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineLocalApplication: true }))
+      .toMatchObject({ pluginEngineLocalApplication: true });
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 
@@ -342,7 +335,6 @@ describe('remote agent channel', () => {
       .toEqual({ op: 'open', runId, agentKind: 'pi', payload: { json: { a: 1 } } });
     expect(parseRemoteAgentRequest({ op: 'call', runId, callId: otherId, method: 'send', payload: { json: [1] } }))
       .toEqual({ op: 'call', runId, callId: otherId, method: 'send', payload: { json: [1] } });
-    // poll maxBytes (2026-11-19): optional; out-of-range sizes are clamped, never reject the poll.
     expect(parseRemoteAgentRequest({ op: 'poll', runs: [{ runId, cursor: 0 }], maxBytes: 128 * 1024 }))
       .toEqual({ op: 'poll', runs: [{ runId, cursor: 0 }], maxBytes: 128 * 1024 });
     expect(parseRemoteAgentRequest({ op: 'poll', runs: [{ runId, cursor: 0 }], maxBytes: 1 }))
@@ -355,7 +347,6 @@ describe('remote agent channel', () => {
       .toEqual({ op: 'reply', runId, requestId: otherId, payload: { uploadId: otherId, chunks: 2, bytes: 10 } });
     expect(parseRemoteAgentRequest({ op: 'push', runId, seq: 3, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }))
       .toEqual({ op: 'push', runId, seq: 3, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] });
-    // Optional busy-state addition to v1: retain only true; legacy senders omit it.
     for (const hold of [true, false, 'true']) {
       expect(parseRemoteAgentRequest({ op: 'push', runId, seq: 3, hold, frames: [{ connId: 'c1', kind: 'message', data: '{}' }] }))
         .toEqual({ op: 'push', runId, seq: 3, ...(hold === true ? { hold: true } : {}), frames: [{ connId: 'c1', kind: 'message', data: '{}' }] });
@@ -365,17 +356,13 @@ describe('remote agent channel', () => {
       .toEqual({ op: 'upload', uploadId: otherId, index: 0, data: 'AAAA' });
   });
 
-  // A delayed usage receipt must identify the exact server grant; a new grant for the same M cannot relabel it.
   it('requires a grant generation on delegated usage and grant installation', () => {
     const generation = '11111111-1111-4111-8111-111111111111';
     const identity = { shareId: 'share-1', memberId: 'member-1', guestDeviceId: 'guest-pc', sessionId: 'task-1' };
     const grant = { op: 'delegate', action: 'grant', ...identity, providerId: 'openai', model: 'gpt', generation };
     expect(parseRemoteAgentRequest(grant)).toMatchObject(grant);
-    // Speed metadata rides the already authenticated grant; old grants remain
-    // parseable, and malformed policy must never become permission to use Fast.
     const fastPolicy = { group: 'group', revision: 3, allowFast: false };
     expect(parseRemoteAgentRequest({ ...grant, fastPolicy })).toMatchObject({ fastPolicy });
-    // Wire input cannot supply M's clock/local trust or choose a task binding.
     expect(parseRemoteAgentRequest({ ...grant, fastPolicy: { ...fastPolicy,
       local: true, confirmedAt: Number.MAX_SAFE_INTEGER, binding: { sessionId: 'other-task' } } }))
       .toEqual({ ...grant, fastPolicy });
@@ -452,7 +439,6 @@ describe('remote agent channel', () => {
   });
 });
 
-// #6412: additive native-image recovery must accept old caps and never accept caller paths.
 it('negotiates native image recovery and validates scoped chunk requests', () => {
   const caps = { version: 1, agents: [], maxRuns: 1, uploadChunkBytes: 1024, maxPayloadBytes: 2048 };
   expect(parseRemoteAgentCaps(caps).imageRecovery).toBeUndefined();

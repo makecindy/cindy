@@ -1,9 +1,3 @@
-/**
- * Desktop runtime wiring for:
- *  1. One-time retirement of legacy per-teammate `teammate-memory-review` automations,
- *     automated review sessions, and redundant empty teammate `recentWorkdirs` entries.
- *  2. The unified, cadence-controlled Global Memory & Skill Tidy coordinator.
- */
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -16,6 +10,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPa
 import { companionHomes } from '../companion-cloud/homes.js';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { scheduleToCamel } from '../localDb/mapper.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
 import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
@@ -23,6 +18,7 @@ import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
+import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { assertDesktopSendDispatched } from '../maker-host/send-outcome.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
@@ -36,6 +32,7 @@ import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
   createGlobalMemoryTidyCoordinator,
+  selectLocalTidyRoute,
   TIDY_MIN_HUMAN_MESSAGES,
   type GlobalMemoryTidyCoordinator,
   type TidyTeammateInput,
@@ -71,10 +68,6 @@ function readMessageOriginKind(agentMeta: string | null): string | null {
   }
 }
 
-/**
- * One-time startup cleanup of legacy per-teammate `teammate-memory-review` schedules,
- * pure automated review sessions, check scripts, and empty teammate `recentWorkdirs`.
- */
 export async function runLegacyTeammateMemoryReviewCleanup(
   ownerRoot: string,
   assertCurrent: () => void,
@@ -101,15 +94,43 @@ export async function runLegacyTeammateMemoryReviewCleanup(
       await loader.removeSchedule(workingDir, configId);
     },
     async listLegacyReviewSchedules() {
-      return getDbClient().drizzle
-        .select({
-          id: schedules.id,
-          workingDir: schedules.workingDir,
-          targetSessionId: schedules.targetSessionId,
-          projectConfigId: schedules.projectConfigId,
-        })
+      const rows = await getDbClient().drizzle
+        .select()
         .from(schedules)
         .where(eq(schedules.projectConfigId, LEGACY_REVIEW_CONFIG_ID));
+      return rows.map((row) => {
+        const saved = scheduleToCamel(row);
+        return {
+          id: row.id,
+          workingDir: row.workingDir,
+          targetSessionId: row.targetSessionId,
+          projectConfigId: row.projectConfigId,
+          savedDefinition: {
+            name: saved.name,
+            prompt: saved.prompt,
+            cronExpr: saved.cronExpr,
+            timezone: saved.timezone,
+            recurring: saved.recurring,
+            manual: saved.manual,
+            intervalMs: saved.intervalMs,
+            expireAt: saved.expireAt,
+            useWorktree: saved.useWorktree,
+            persistentSession: saved.persistentSession,
+            silentWhenIdle: saved.silentWhenIdle,
+            notify: saved.notify,
+            agentKind: saved.agentKind,
+            modelAgentKind: saved.modelAgentKind,
+            modelAgentDeviceId: saved.modelAgentDeviceId,
+            model: saved.model,
+            providerId: saved.providerId,
+            agentDeviceId: saved.agentDeviceId,
+            effort: saved.effort,
+            fastMode: saved.fastMode,
+            modelGroup: saved.modelGroup,
+            preRunHook: saved.preRunHook,
+          },
+        };
+      });
     },
     async listRunSessionIds(scheduleId: string): Promise<string[]> {
       const rows = await getDbClient().drizzle
@@ -142,14 +163,12 @@ export async function runLegacyTeammateMemoryReviewCleanup(
         .limit(1);
       if (!sessionRow || sessionRow.status !== 'active') return false;
 
-      // Never archive canonical, thread, group, or IM channel sessions.
       const links = await db
         .select({ role: botSessionLinks.role })
         .from(botSessionLinks)
         .where(eq(botSessionLinks.sessionId, sessionId));
       if (links.some((link) => PROTECTED_BOT_LINK_ROLES.has(link.role))) return false;
 
-      // Never archive if any human user message exists in this session.
       const userMsgs = await db
         .select({ agentMeta: messages.agentMeta })
         .from(messages)
@@ -208,7 +227,6 @@ async function listLocalTeammatesForTidy(ownerRoot: string): Promise<TidyTeammat
       const capabilities = profile.capabilities as unknown as { memory?: unknown };
       if (capabilities?.memory === false) memoryEnabled = false;
     } catch {
-      // Fall back to default enabled if profile version lookup fails transiently.
     }
     result.push({
       botId: row.id,
@@ -242,7 +260,6 @@ function isHumanMessageRow(row: { content: string; agentMeta: string | null }): 
   }
   if (meta.sourcePlugin || meta.autoResume === true) return false;
   const origin = meta.origin as { kind?: unknown; scheduleId?: unknown; groupThread?: unknown; groupRequest?: unknown } | undefined;
-  // Host-attested owner group messages retain the hidden dispatch prefix; count actual owner text first.
   if (typeof meta.autoReviewUserText === 'string' && meta.autoReviewUserText.trim()) return true;
   if (origin?.groupThread || origin?.groupRequest) return true;
   if (extractMessageText(row.content).startsWith(UI_ACTION_TRIGGER_PREFIX)) return false;
@@ -268,7 +285,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND m.created_at <= ?
          ORDER BY m.created_at DESC, m.id DESC
@@ -281,7 +298,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
          ORDER BY m.created_at DESC, m.id DESC
@@ -333,17 +350,9 @@ async function hasConcurrentTeammateActivity(
 
 async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  const route = inspected?.current ?? inspected?.available[0]?.route ?? null;
-  if (!route) return null;
-  const agentKind: EngineKind = route.harness === 'claude' ? 'claude-code' : route.harness;
-  return {
-    agentKind,
-    model: route.model,
-    ...(route.providerId ? { providerId: route.providerId } : {}),
-  };
+  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
 }
 
-// 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。
 async function hideTidySessionInDb(sessionId: string): Promise<void> {
   await setSessionHidden({ sessionId, hidden: true });
 }
@@ -374,10 +383,6 @@ async function archiveSessionInDb(sessionId: string): Promise<boolean> {
   return false;
 }
 
-/**
- * Executes the unified tidy prompt in a stateless one-shot Maker session (`workspaceKind: 'dialogue'`,
- * auto-archived immediately on exit so it never lingers in the sidebar or attaches to a project).
- */
 async function executeGlobalTidyPrompt(input: {
   prompt: string;
   workingDir: string;
@@ -498,7 +503,6 @@ async function executeGlobalTidyPrompt(input: {
 
 let activeCoordinator: { scope: string; coordinator: GlobalMemoryTidyCoordinator } | null = null;
 
-/** Returns the owner-scoped Global Memory & Skill Tidy coordinator singleton. */
 export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
   const scope = activeOwnerScopeKey();
   if (activeCoordinator && activeCoordinator.scope === scope) {
@@ -530,7 +534,6 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
   return coordinator;
 }
 
-/** Starts the background periodic check for the current owner (idempotent). */
 export function startGlobalMemoryTidy(): void {
   void hideLegacyTidySessions().catch((error) => {
     log.warn('failed to clean up legacy global tidy sessions', { error: String(error) });
@@ -538,7 +541,6 @@ export function startGlobalMemoryTidy(): void {
   getGlobalMemoryTidyCoordinator().start();
 }
 
-/** Stops any active background tidy timer (called on logout / account switch). */
 export function stopGlobalMemoryTidy(): void {
   activeCoordinator?.coordinator.stop();
   activeCoordinator = null;

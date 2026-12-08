@@ -81,7 +81,7 @@ await fetch('/kv', { method: 'PUT', body: JSON.stringify({ style: 'anime', autoR
 - **不要在 /kv 里存任何密钥/token 明文**——凭证一律走 network.secrets 声明，
   调用前可由主机 Setup 卡内联入库，详情页管理走 settingsHtml + /secrets 只写通道
   (§4.7)，这是 review 红线;
-- `/kv` 与 `/secrets`、`/oauth`、`/wake`、`/gallery`、`/media/`、`/preview/`、`/__boot__`
+- `/kv` 与 `/secrets`、`/oauth`、`/wake`、`/connections`、`/app-context`、`/agent-models`、`/media-models`、`/model-picker`、`/model-preferences`、`/models`、`/harnesses`、`/gallery`、`/media/`、`/library/`、`/preview/`、`/__boot__`
   一样是主机保留路径,安装目录里的同名文件会被遮蔽,起名避开。
 
 最小骨架(**脚本必须外挂文件**——CSP 同源不放行内联 `<script>`,写了不执行;

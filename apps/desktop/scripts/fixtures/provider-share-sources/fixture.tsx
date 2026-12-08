@@ -1,11 +1,10 @@
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { ProvidersSection } from '../../../src/renderer/components/settings/ProvidersSection';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { normalizeProviderGroupConfig, type ProviderGroupDisplayRead } from '../../../src/shared/providerGroup';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context randomUUID. These are only
-// correlation IDs for mock login/cancel commands; no credential is generated.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -33,7 +32,6 @@ const snapshot = {
 };
 const refreshControl = { defer: false, pending: false, release: (): void => {} };
 const keySaveControl = { pending: false, release: (): void => {} };
-// Example quota snapshots in the host's own formats: 5 hours, weekly and one model-specific window.
 const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   const now = Date.now();
   const window = (utilization: number, hours: number) => ({ utilization, resetsAt: Math.floor(now / 1000) + hours * 3600 });
@@ -49,6 +47,7 @@ const accountUsage = (providerId: string, [session, week, model]: number[]) => {
   } };
 };
 const subscriptionControl = { connected: false, commands: [] as { action?: string; providerId: string; loginKey?: string }[], cancel: (): void => {} };
+const notes: Record<string, string> = {};
 const received = [{
   shareId: 'fixture-received', memberId: 'fixture-member', providerId: 'anthropic',
   providerLabel: 'Anthropic', hostDeviceId: 'fixture-share-host', deviceName: 'Example computer',
@@ -87,6 +86,11 @@ Object.assign(window, { providerSourcesFixture: {
 mountPage({
   route: '/settings?tab=providers&connect=anthropic',
   host: ctx => {
+    if (ctx.case === 'received-note') {
+      setDataOwnerGeneration('fixture-invitee');
+      received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',
+        hostDeviceId: 'second-host', deviceName: 'Private second computer' });
+    }
     refreshControl.defer = ctx.case === 'wizard-reopen';
     if (ctx.case.startsWith('legacy-upgrade')) providers.push(...['one', 'two'].map(suffix => ({
       ...provider('openai'), id: `legacy-openai-${suffix}`, name: `Old login ${suffix}`,
@@ -94,12 +98,12 @@ mountPage({
       ...(ctx.case === 'legacy-upgrade-shared' && suffix === 'one' ? { connected: false, suspended: true } : {}),
       models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
     })));
-    // These connections were already listed before upgrade, including their saved order.
-    if (ctx.case.startsWith('legacy-upgrade')) snapshot.providerOrder = providers.map(item => item.id);
-    if (ctx.case === 'builtin-save-guard') snapshot.providers.push({
+    if (ctx.case === 'builtin-save-guard' || ctx.case.endsWith('-key-editor')) snapshot.providers.push({
       ...provider('anthropic'), id: 'gemini', name: 'Gemini', connected: false,
+      removed: ctx.case.endsWith('-key-editor') ? false : undefined,
       agents: [], auth: { method: 'apiKey' }, audioModels: [{ id: 'fixture-media', name: 'Fixture' }],
     });
+    if (ctx.case.startsWith('legacy-upgrade') || ctx.case.endsWith('-key-editor')) snapshot.providerOrder = providers.map(item => item.id);
     return {
       subscriptionAccounts: {
         command: async (command: SubscriptionAccountCommand) => {
@@ -145,9 +149,16 @@ mountPage({
       },
       deviceLink: { listDevices: async () => ({ devices: [] }), getState: async () => ({ remoteControlEnabled: true }) },
       providerShare: {
+        readReceivedNotes: async () => ({ ...notes }),
+        setReceivedNote: async (owner: unknown, shareId: string, note: string) => {
+          notes[shareId] = note;
+          (window as unknown as { __uiPage: { emit(name: string, value: unknown): void } }).__uiPage.emit('receivedNotesChanged', owner);
+        },
+        onReceivedNotesChanged: subscription('receivedNotesChanged'),
         command: async () => ({ ready: true, providerIds: ctx.case === 'no-outgoing-shares' ? []
           : ctx.case === 'legacy-upgrade-shared' ? ['legacy-openai-one'] : ['openai'] }),
         onOwnedChanged: subscription('ownedChanged'),
+        onReceivedChanged: subscription('receivedChanged'),
       },
       providerGroup: {
         command: async (command: { action: string; display?: ProviderGroupDisplayRead }) => command.action === 'list' ? {}

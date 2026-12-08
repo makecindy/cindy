@@ -13,23 +13,19 @@ type Options = {
   itemsRef: RefObject<HTMLDivElement | null>;
   followRef: RefObject<boolean>;
   initialAnchor?: string;
+  ownerPositionsEntry?: boolean;
+  minimumEntries?: number;
   initialHeights?: Record<string, number>;
   onProgrammaticScroll?: () => void;
-  /** Wrap internal virtualization scrollTop adjustments in the owner's programmatic-scroll guard. */
   runProgrammaticScroll?: (write: () => void) => void;
   disabled: boolean;
-  /** The owner connects after ancestor DOM refs have attached, before paint. */
   connection?: number;
 };
 const ESTIMATE = 240;
 const OVERSCAN = 600;
 
-/** Keep the existing keyed row/scroll geometry, virtualizing only row contents.
- * Stateful cards are retained by the caller. Interacted-with rows stay mounted
- * for this MessageStream lifetime, so editors, media and portaled menus survive.
- * No browser display locking/content-visibility is used.
- */
 export function useMessageViewport(options: Options) {
+  const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
   latest.current = options;
   const [heightCache] = useState(() => new Map(Object.entries(options.initialHeights ?? {})
@@ -79,8 +75,6 @@ export function useMessageViewport(options: Options) {
   } | null>(null);
   const mutations = useRef<MutationObserver | null>(null);
   const [geometry] = useState(() => new MessageViewportGeometry());
-  // Reading-position snapshots use the same row index as virtualization. A
-  // long expanded history must not scan every preceding DOM row on each scroll.
   const getViewportTopRow = useCallback(() => {
     const root = latest.current.scrollRef.current;
     const items = latest.current.itemsRef.current;
@@ -94,14 +88,9 @@ export function useMessageViewport(options: Options) {
     return geometry.range(root.scrollTop, root.clientHeight, 0).anchorElement;
   }, [geometry]);
   const needsReconcileRef = useRef<() => boolean>(() => true);
-  const reconcileRef = useRef<(preserveAnchor?: boolean, sync?: boolean) => void>(() => {});
+  const reconcileRef = useRef<(preserveAnchor?: boolean, sync?: boolean, target?: HTMLElement) => void>(() => {});
   const frame = useRef(0);
-  const reconcileViewport = useCallback(() => reconcileRef.current(true, false), []);
-  // Scroll events, programmatic writes, resize deliveries and external sync
-  // calls can each arrive several times per frame (a streaming pin emits most
-  // of them at once). Coalesce them into one rAF flush that commits the
-  // destination window before this frame paints, only invoking flushSync when
-  // the mounted row set actually changes.
+  const reconcileViewport = useCallback((target?: HTMLElement) => reconcileRef.current(true, false, target), []);
   const scheduleViewportReconcile = useCallback(() => {
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
@@ -109,10 +98,16 @@ export function useMessageViewport(options: Options) {
       reconcileRef.current(true, true);
     });
   }, []);
-  // Callers move the viewport first and may run inside a rendering callback
-  // (animateFocusScroll's tick): reconcile synchronously so the destination
-  // commits before the current frame paints and same-paint corrections can
-  // read the mounted heights, without calling flushSync when mounted rows stay unchanged.
+  const writeOwnedScrollTop = useCallback((value: number) => {
+    const root = latest.current.scrollRef.current;
+    if (!root) return;
+    internalScrollWrites.current += 1;
+    try {
+      root.scrollTop = value;
+    } finally {
+      internalScrollWrites.current -= 1;
+    }
+  }, []);
   const syncViewport = useCallback(() => {
     reconcileRef.current(true, true);
   }, []);
@@ -160,10 +155,13 @@ export function useMessageViewport(options: Options) {
   const connectViewport = () => {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
-    if (!root || !items) return;
+    if (small || !root || !items) {
+      reconcileRef.current = () => {};
+      return;
+    }
     const initial = firstLayout.current;
     firstLayout.current = false;
-    if (initial) {
+    if (initial && !options.ownerPositionsEntry) {
       if (options.followRef.current) writeScrollTop(root, root.scrollHeight);
       else if (options.initialAnchor) {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === options.initialAnchor);
@@ -174,17 +172,12 @@ export function useMessageViewport(options: Options) {
     pendingAnchor.current = null;
     if (anchor) {
       if (options.followRef.current && (!anchor.wasFollowing || anchor.atBottom)) {
-        // A NEW tail-follow intent supersedes an older reading anchor. An
-        // already-following container can have been moved away by a script
-        // before its scroll event updates followRef; preserve that destination.
         if (Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) > 1) writeScrollTop(root, root.scrollHeight);
         lastSettledScroll.current = { top: root.scrollTop, atBottom: true };
       }
       else {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === anchor.key);
         const delta = row ? row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset : 0;
-        // Even assigning the same scrollTop cancels Chromium's native smooth
-        // animation. Only interrupt it when geometry actually needs correction.
         if (Math.abs(delta) > 1) writeScrollTop(root, root.scrollTop + delta);
         lastSettledScroll.current = {
           top: root.scrollTop,
@@ -193,8 +186,6 @@ export function useMessageViewport(options: Options) {
       }
     }
     const needsReconcile = () => {
-      // Drain mutations already represented by this commit before trusting the
-      // cached interval. Nested message updates can run without a parent render.
       const records = mutations.current?.takeRecords();
       if (records?.length) {
         geometry.mutations(records, items);
@@ -209,8 +200,8 @@ export function useMessageViewport(options: Options) {
         !(position === cached.top || (position > cached.lower && position < cached.upper));
     };
     needsReconcileRef.current = needsReconcile;
-    const reconcile = (preserveAnchor = true, sync = false) => {
-      if (!needsReconcile()) return;
+    const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement) => {
+      if (!root.clientHeight || !needsReconcile()) return;
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
       const position = root.scrollTop;
@@ -226,16 +217,16 @@ export function useMessageViewport(options: Options) {
         itemsWidth: items.clientWidth, itemsHeight: items.clientHeight,
         lower, upper };
       const nowAtBottom = Math.abs(root.scrollHeight - position - root.clientHeight) <= 1;
-      // Content growing below while the reader is following must keep pinning
-      // to the tail; only an actual scrollTop move away from the previous
-      // bottom preserves a script-chosen destination before scroll fires.
       const wasAtBottomBeforeGrowth = Boolean(
         prevSettled && prevSettled.atBottom && position === prevSettled.top,
       );
       lastSettledScroll.current = { top: position, atBottom: nowAtBottom };
       if (next.size === mountedRef.current.size && [...next].every(key => mountedRef.current.has(key))) return;
-      if (preserveAnchor && viewportAnchor) pendingAnchor.current = {
-        ...viewportAnchor,
+      const anchor = target?.dataset.renderItemKey && target.parentElement === items
+        ? { key: target.dataset.renderItemKey, offset: target.getBoundingClientRect().top - root.getBoundingClientRect().top }
+        : viewportAnchor;
+      if (preserveAnchor && anchor) pendingAnchor.current = {
+        ...anchor,
         wasFollowing: current.followRef.current,
         atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
       };
@@ -244,9 +235,7 @@ export function useMessageViewport(options: Options) {
       else setMounted(next);
     };
     reconcileRef.current = reconcile;
-    // First paint and anchor restoration need the destination immediately.
-    // Ordinary commits share the frame requested by DOM/resize observers.
-    if (initial || anchor) reconcile(!initial, false);
+    if ((initial && !options.ownerPositionsEntry) || anchor) reconcile(!initial, false);
     else scheduleViewportReconcile();
   };
   useLayoutEffect(connectViewport);
@@ -254,15 +243,8 @@ export function useMessageViewport(options: Options) {
   useLayoutEffect(() => {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
-    if (!root || !items) return;
-    // A scroll event dispatches before this frame's rAF callbacks: a rAF
-    // requested here reconciles before that frame paints, coalescing bursts
-    // of scroll and resize signals into one commit.
+    if (small || !root || !items) return;
     const stopObservingWrites = observeProgrammaticScroll(root, () => {
-      // The owner's scroll coordinator must see the new position before our
-      // DOM replacement triggers its height/MutationObserver compensation.
-      // Its state updates batch normally; only the reconcile commits now when
-      // the mounted row set actually changes.
       latest.current.onProgrammaticScroll?.();
       reconcileRef.current(true, true);
     }, () => internalScrollWrites.current > 0);
@@ -301,7 +283,6 @@ export function useMessageViewport(options: Options) {
           if (!range.intersectsNode(items)) continue;
           first = rowAt(range.startContainer);
           last = rowAt(range.endContainer);
-          // Document-wide and cross-stream selections still need full text.
           fullAccess = !first || !last || value.rangeCount > 1;
           break;
         }
@@ -311,7 +292,6 @@ export function useMessageViewport(options: Options) {
         firstSelected = first;
         lastSelected = last;
         selectedRows.current.clear();
-        // Range endpoints are in document order even for a backward drag.
         for (let row: Element | null = first; row; row = row.nextElementSibling) {
           const key = row.getAttribute('data-render-item-key');
           if (key) selectedRows.current.add(key);
@@ -327,7 +307,6 @@ export function useMessageViewport(options: Options) {
     };
     const settleKeyboardRows = () => {
       clearTimeout(keyboardRowsTimer);
-      // Native focus movement happens after keydown.
       keyboardRowsTimer = setTimeout(clearKeyboardRowsOutside, 0);
     };
     const updateTextAccess = () => {
@@ -335,22 +314,16 @@ export function useMessageViewport(options: Options) {
       clearKeyboardRowsOutside();
     };
     const onSelectionChange = (event: Event) => {
-      // Text inputs also emit selectionchange. Only the document event reports
-      // changes to the page range, and reading isCollapsed can force layout.
       if (event.target !== document) return;
       clearTimeout(selectAllTimer);
       updateTextAccess();
     };
     const prepareTabDestination = (reverse: boolean) => {
-      // Include virtual rows in native DOM order, revealing only rows on the
-      // way to the next control. Never consume Tab or move focus ourselves.
-      // A Tab between composer/toolbar controls must not expand the history.
       const active = document.activeElement;
       if (!(active instanceof HTMLElement)) return;
       for (let remaining = latest.current.entries.length; remaining > 0; remaining--) {
         const candidates = collectTabbables(document, element =>
           items.contains(element) && element.hasAttribute('data-message-placeholder'));
-        // Native positive tabindex precedes ordinary document-order controls.
         candidates.sort((a, b) => (a.tabIndex > 0 ? a.tabIndex : Infinity) -
           (b.tabIndex > 0 ? b.tabIndex : Infinity));
         const index = candidates.indexOf(active);
@@ -375,13 +348,9 @@ export function useMessageViewport(options: Options) {
         settleKeyboardRows();
         return;
       }
-      // Clicking ordinary message text leaves BODY focused. The page-level
-      // shortcut therefore never reaches the scroll root's keydown listener.
       if (event.altKey || !(event.ctrlKey || event.metaKey)
         || event.key.toLowerCase() !== 'a' || isEditableKeyboardTarget(event.target)) return;
       flushSync(() => setTextAccess(true));
-      // If native select-all is prevented or leaves the selection unchanged,
-      // release the preemptive mount even without a selectionchange event.
       clearTimeout(selectAllTimer);
       selectAllTimer = setTimeout(updateTextAccess, 0);
     };
@@ -391,8 +360,6 @@ export function useMessageViewport(options: Options) {
       measurement.current = null;
       schedule();
     };
-    // Resize delivery can describe a commit that the layout effect already
-    // measured. Compare dimensions/DOM generation before scheduling it again.
     const observer = new ResizeObserver(entries => {
       for (const entry of entries ?? []) {
         if (entry.target !== root && entry.target !== items) {
@@ -411,8 +378,6 @@ export function useMessageViewport(options: Options) {
     root.addEventListener('pointerdown', retainInteraction, true);
     root.addEventListener('focusin', retainInteraction);
     root.addEventListener('keydown', retainInteraction, true);
-    // Bubble after editor completion / modal handlers have had first refusal,
-    // but before the browser performs its native focus or selection action.
     window.addEventListener('keydown', keyboard);
     window.addEventListener('pointerdown', settleKeyboardRows, true);
     document.addEventListener('focusin', settleKeyboardRows);
@@ -438,14 +403,15 @@ export function useMessageViewport(options: Options) {
       document.removeEventListener('focusout', settleKeyboardRows);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
-  }, [options.scrollRef, options.itemsRef, options.connection, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
+  }, [options.scrollRef, options.itemsRef, options.connection, small, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
 
   return {
     getViewportTopRow,
     connectViewport,
     reconcileViewport,
     syncViewport,
-    shouldMount: (entry: Entry) => options.disabled || accessibilitySupport || pageTextAccess || keyboardOrSelection || entry.retain ||
+    writeOwnedScrollTop,
+    shouldMount: (entry: Entry) => small || options.disabled || accessibilitySupport || pageTextAccess || keyboardOrSelection || entry.retain ||
       retained.current.has(entry.key) || selectedRows.current.has(entry.key) || keyboardRows.has(entry.key) || mounted.has(entry.key),
     placeholderHeight: (key: string) => heights.current.get(key) ?? ESTIMATE,
   };

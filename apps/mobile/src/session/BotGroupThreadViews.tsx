@@ -42,10 +42,6 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
     accessibilityHint={threadPreview?.replies.map(reply => `${reply.authorName}: ${reply.text}`).join(' · ')} />;
 }
 
-/**
- * Follow / unfollow a Thread. The button flips at once and saves behind it; taps while a save runs
- * are sent after it, so the last tap is what the server keeps. A failure returns to the saved state.
- */
 export function BotGroupThreadFollow({ nativeHeader = false, following: saved, online, onChange, onError }: {
   nativeHeader?: boolean; following?: boolean; online: boolean; onChange(value: boolean): Promise<boolean>; onError(error: unknown): void;
 }) {
@@ -72,7 +68,6 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
       }
     })();
   };
-  // Toolbar.View can collapse a custom button into UIKit's overflow.
   if (nativeHeader) return <Stack.Toolbar placement="right">
     {following === undefined ? null : <Stack.Toolbar.Button icon={following ? 'bell.fill' : 'bell'}
       accessibilityLabel={label} selected={following} disabled={disabled} onPress={toggle}>{label}</Stack.Toolbar.Button>}

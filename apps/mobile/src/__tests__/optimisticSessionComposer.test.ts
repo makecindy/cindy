@@ -1,15 +1,3 @@
-/**
- * 会话参数未就绪或连接自动恢复中时 composer 保持正常,发送走 outbox 排队。
- *
- * 这两种状态原先经 buildSessionOperationLayout 的 readOnlyReason 进来,共享模型据此把
- * 整个输入框换成「只读模式」卡片——每次新建会话都必然经过几秒,观感是「刚发出消息就
- * 变只读」。现在 composer 全程可用,派发由 outboxDispatchBlockedNow 挡住,就绪后自动
- * pump;顺序靠「sendAtMs 在 dispatch 时才生成」保证(见 newSessionCreation.ts 的
- * sendAtMs 注释)。
- *
- * mobile 没有组件渲染测试设施(惯例见 chatQuoteCrossDevice.test.ts),这里做源码级接线
- * 断言:门在该在的位置、失败路径不放行,并且远程控制按 Desktop 的断线分层处理。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -25,11 +13,12 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('uses the shared unsent proof to cancel locally before requiring a remote receipt', () => {
     const source = readSource('src/session/usePendingSendActions.ts');
     const remove = source.slice(source.indexOf('const removeOutboxItem ='), source.indexOf('return { findDurableOutboxRecord'));
-    expect(remove).toContain('if (isDurableOutboxUnsent(record))');
+    expect(remove).toContain('const latest = findDurableOutboxRecord(clientId)');
+    expect(remove).toContain('if (isDurableOutboxUnsent(latest))');
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
     expect(remove).toContain('if (unconfirmed) {');
-    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(record)');
-    expect(remove).toContain("await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(latest)');
+    expect(remove).toContain("await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' })");
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -43,12 +32,9 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('keeps the composer out of the read-only slot while gating remote controls separately', () => {
     const source = readSource(SCREEN);
 
-    // composer 不再接收任何只读理由(协同任务也可在手机上操作)。
     expect(source).not.toContain('readOnlyReason: cacheSeededReason');
-    // 断线 / 弱网 / 熔断只锁 outbox 派发；确定性错误仍进共享布局锁 composer。
     expect(source).toContain('remoteUnavailableReason: composerRemoteUnavailableReason,');
     expect(source).toContain('describeRemoteComposerBlockingError(connectionError)');
-    // 会话尚未在被控端建成时,队列行(取消 / 编辑 / 插队)仍然只读。
     expect(source).toContain('const queueAvailabilityReason = cacheSeededReason\n    ?? pendingCreationReason');
     expect(source).toContain('readOnlyReason={queueAvailabilityReason}');
   });
@@ -65,12 +51,9 @@ describe('mobile optimistic composer while session is not ready', () => {
     const stopButtonEnd = source.indexOf('\n  );', stopButtonStart);
     const stopButton = source.slice(stopButtonStart, stopButtonEnd);
 
-    // 模型 / effort / fast / 权限 / plan / Stop 都需要实时访问被控端，明确断线时禁用。
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
     expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
     expect(source).toContain('const canUseRemoteSessionControls = canUseComposer\n    && !sessionSettingsLocked\n    && !remoteRealtimeControlsUnavailable;');
-    // UI error 可独立清理；transport hold 只在权威 sync 成功后解除，不再借共享 error
-    // 充当 outbox 门禁。
     expect(source).toContain('const [outboxTransportHold, setOutboxTransportHold] = useState<');
     expect(source).toContain(
       'const activeOutboxTransportError = connectionError === null\n'
@@ -83,10 +66,8 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).toContain('autoRecoveringError: outboxRecoverySyncHeld || !companionEntry.ready,');
     expect(source).toContain('setOutboxTransportHold((current) => current?.deviceId === deviceId ? null : current);');
     expect(source).not.toContain('autoRecoveringError: isAutoRecoveringRemoteError(connectionError),');
-    // Desktop 断线时仍允许尝试队列编辑类动作,不把整行切成只读。
     expect(queueGate).not.toContain('remoteUnavailableReason');
     expect(queueGate).not.toContain('outboxConnectionDispatchBlocked');
-    // Stop 保持可见,但明确断线时不发送 RPC,只进入自动恢复提示。
     expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
     const dispatchPresenceStart = source.indexOf('const targetAvailableForDispatch =');
     const dispatchPresenceEnd = source.indexOf(';', dispatchPresenceStart);
@@ -120,30 +101,28 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(helper).toContain('const before = availabilityByDevice.get(deviceId) ?? null;');
     expect(helper).toContain('const after = availabilityByDevice.get(deviceId) ?? null;');
     expect(source).not.toContain('presenceAvailableByDeviceRef.current.set');
-    // Transport notification behavior is exercised through the real Provider in
-    // historyViewProvider.test.tsx, including a reconnect before its reply arrives.
-    // The number of mutation callers is not a stable cross-file contract.
     expect(source).toContain('connectionEpochRef.current = ++nextDeviceLinkConnectionEpoch;');
     expect(source).toContain('setConnectionEpoch(connectionEpochRef.current);');
   });
 
   it('lets the app owner obtain authoritative parameters before dispatch, independently of the page', () => {
     const bridge = readSource('src/session/MobileOutboxBridge.tsx');
-    // Ownership/creation guards and shared reads run through the production
-    // adapter in cindyMakeOutboxBridge.test.ts; retain the app-owner wiring here.
     expect(bridge).toContain('= createOutboxSessionAccess({');
     expect(bridge).toContain('hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null');
     expect(bridge).toContain('isCreationHeld: isDurableOutboxCreationHeld');
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
     expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
     expect(bridge).toContain('if (!session?.workingDir)');
-    expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.getConnectionState])');
+    expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState])');
   });
 
   it('latches every connection recovery edge until authoritative sync succeeds', () => {
     const source = readSource(SCREEN);
-    const latchStart = source.indexOf('// 连接阻塞一旦出现就锁存。');
-    const latch = source.slice(latchStart, source.indexOf('// 对齐 Desktop', latchStart));
+    const latchStart = source.indexOf('const activeOutboxTransportError = connectionError === null');
+    const latchEnd = source.indexOf("const remoteRealtimeControlsUnavailable = status !== 'online'", latchStart);
+    expect(latchStart).toBeGreaterThan(-1);
+    expect(latchEnd).toBeGreaterThan(latchStart);
+    const latch = source.slice(latchStart, latchEnd);
     const syncStart = source.indexOf('const syncSession = useCallback(async');
     const syncCatchStart = source.indexOf('    } catch (err) {', syncStart);
     const syncCatchEnd = source.indexOf('    } finally {', syncCatchStart);
@@ -238,8 +217,6 @@ describe('mobile optimistic composer while session is not ready', () => {
     const bridge = readSource('src/session/MobileOutboxBridge.tsx');
     const delivery = readSource('src/session/durableOutboxDelivery.ts');
     expect(source).not.toContain('const dispatchOutboxItem =');
-    // The transport must use the record-scoped adapter, whose delayed pre-send
-    // invalidation is exercised by cindyMakeOutboxBridge.test.ts.
     expect(bridge).toContain('invoke: invokeOwned(r, options),');
     const sendingFence = delivery.search(/await update\(\{\s*\.\.\.preparation,\s*state: ["']sending["'],\s*enqueueStarted: true,\s*error: undefined/);
     expect(sendingFence).toBeGreaterThan(-1);
@@ -251,7 +228,9 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('keeps retrying authoritative recovery syncs with bounded backoff', () => {
     const source = readSource(SCREEN);
     const retryStart = source.indexOf('const shouldAutoRetryConnectionSync =');
-    const retryEnd = source.indexOf('\n\n  // 监听 error-persisted', retryStart);
+    const retryEnd = source.indexOf('const hasPendingRefresh = useSyncExternalStore(', retryStart);
+    expect(retryStart).toBeGreaterThan(-1);
+    expect(retryEnd).toBeGreaterThan(retryStart);
     const retry = source.slice(retryStart, retryEnd);
     const syncCatchStart = source.indexOf('    } catch (err) {', source.indexOf('const syncSession ='));
     const syncCatchEnd = source.indexOf('    } finally {', syncCatchStart);
@@ -310,7 +289,6 @@ describe('mobile optimistic composer while session is not ready', () => {
 
   it('copies attachment bytes before committing the ownership handoff', () => {
     const source = readSource(SCREEN);
-    // 正文提交不接管输入框附件；普通发送仍须先准备/复制，再持久入队，最后释放。
     const handoffStart = source.indexOf('const handoff = independent ? null : await beginOutboxAttachmentHandoff();');
     expect(handoffStart).toBeGreaterThan(-1);
     const branch = source.slice(handoffStart);
@@ -326,13 +304,10 @@ describe('mobile optimistic composer while session is not ready', () => {
   });
 
   it('carries follow-ups and a pending picker warning back when creation itself failed', async () => {
-    // create-failed 的「返回编辑」会连合成会话行一起删掉:不把 outbox 一并 stash,
-    // unmount cleanup 会把那些消息写进一个即将消失的会话草稿,用户再也找不回(review P1)。
     const source = readSource(SCREEN);
     const backToEditStart = source.indexOf("useFailedCreationReturnToEdit({");
     const backToEditEnd = source.indexOf("const prevCreationStatusRef", backToEditStart);
     const branch = source.slice(backToEditStart, backToEditEnd);
-    // 跨页导航:upload controller 随会话页销毁,在途上传保不住,只能取消 + 告知。
     expect(branch).toContain("takeOutboxForSession(sessionId, 'cancel')");
     expect(branch).toContain('useFailedCreationReturnToEdit({');
     expect(branch).not.toContain('Alert.alert');
@@ -346,13 +321,10 @@ describe('mobile optimistic composer while session is not ready', () => {
     const claim = creation.slice(creation.indexOf('export function drainStashedNewSessionDraft'));
     expect(claim).toContain('dismissNewSessionCreation(sessionId, { removeSyntheticRow: true })');
     expect(branch).toContain('outboxItemDraftText');
-    // 装不下的中转对象回收 + 把「没能带回多少」随 stash 带到新建页。
     expect(branch).toContain('discardRecoveredAttachments(dropped);');
     expect(branch).toContain('const unrecoveredCount = dropped.length + cancelledUploadCount;');
     expect(branch).toContain("notice: unrecoveredCount > 0");
 
-    // Execute the production handoff with a picker open but no upload slot yet.
-    // The old pending-count guard returned without saving any warning.
     const ast = ts.createSourceFile(SCREEN, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     let beforeNavigate: ts.Expression | undefined;
     const visit = (node: ts.Node) => {
@@ -390,34 +362,29 @@ describe('mobile optimistic composer while session is not ready', () => {
   });
 
   it('never silently drops recovered attachments, and never discards live tray ones', () => {
-    // 一条草稿装不下 N 条消息的附件时,溢出不可避免;两条铁律:不静默丢(回收中转对象 +
-    // 告知),不删活的(discard 只落在没进托盘的附件上,review P1 收敛检查点)。
     const source = readSource(SCREEN);
     const fnStart = source.indexOf('const adoptRecoveredAttachments = (');
     const fnEnd = source.indexOf('\n  };', fnStart);
     const fn = source.slice(fnStart, fnEnd);
-    // 取舍顺序:托盘已有 > 首条消息 > 后续消息。
     expect(fn).toContain('mergeAttachmentsWithinLimit(attachmentsRef.current, firstMessageAttachments)');
     expect(fn).toContain('mergeAttachmentsWithinLimit(withFirst.merged, followUpAttachments)');
     expect(fn).toContain('const dropped = [...withFirst.dropped, ...withFollowUps.dropped];');
     expect(fn).toContain('discardRecoveredAttachments(dropped);');
     expect(fn).toContain("setAttachmentError(t('session.screen.attachmentsNotCarriedBack'");
-    // 判据只有一份:上限 / 去重逻辑在 attachments.ts,screen 里不再内联复制。
     expect(source).not.toContain('if (merged.length >= MOBILE_MAX_ATTACHMENTS) break;');
   });
 
   it('keeps every input of the settling derivation visible to its memo', () => {
-    // render 阶段现算的落定项,输入必须全部出现在依赖里。基线放可变 ref 时它推进不触发
-    // 重算,memo 会带着「上一次转移」的答案继续活着:队首被其它控制端删除 / 被 /clear
-    // 消化时,10s 超时把条目移出 settlingQueueItems 后过期缓存又把它加回来,转圈永不停
-    // (review P1)。所以基线与「本地已删」都必须是 state。
     const screen = readSource(SCREEN);
     expect(screen).toContain('const [settlingBaselineState, setSettlingBaseline] = useState<{');
     expect(screen).toContain('const [locallyRemovedQueueClientIds, setLocallyRemovedQueueClientIds]');
     expect(screen).not.toContain('prevPendingQueueRef');
     expect(screen).not.toContain('locallyRemovedQueueClientIdsRef');
     const excludedStart = screen.indexOf('const inputsThatDidNotDispatch = useMemo(');
-    const excluded = screen.slice(excludedStart, screen.indexOf('\n  //', excludedStart));
+    const excludedEnd = screen.indexOf('\n  useLayoutEffect(() => {', excludedStart);
+    expect(excludedStart).toBeGreaterThan(-1);
+    expect(excludedEnd).toBeGreaterThan(excludedStart);
+    const excluded = screen.slice(excludedStart, excludedEnd);
     const excludedDeps = excluded.slice(excluded.indexOf(']), [') + 3);
     expect(excluded).toContain('...locallyRemovedQueueClientIds,');
     expect(excluded).toContain('...(inputProjection.withdrawnQueueClientIds ?? []),');
@@ -430,95 +397,64 @@ describe('mobile optimistic composer while session is not ready', () => {
     const memo = screen.slice(memoStart, memoEnd);
     expect(memo).toContain('previous: settlingBaseline.queue,');
     expect(memo).toContain('locallyRemovedClientIds: inputsThatDidNotDispatch,');
-    // 依赖 ⊇ 输入。
     const deps = memo.slice(memo.indexOf('}),') + 3);
     expect(memo).toContain('hiddenClientIds: confirmedUserClientIds,');
     for (const dep of ['settlingBaseline', 'inputsThatDidNotDispatch', 'confirmedUserClientIds']) {
       expect(deps).toContain(dep);
     }
-    // 自激防护:基线已是本帧 projection 时 layout effect 直接返回,否则 setState 会让
-    // 自己的依赖再次变化。
     expect(screen).toContain('settlingBaseline.queue === inputProjection.pendingQueue');
-    // 「不该再画」的判据只有一份,render 过滤与 effect 摘除共用;本地删除标记晚一帧到达
-    // 时也能自愈(state 化后写入不再同步)。
     expect(screen).toContain('const settlingRetired = useCallback(');
     expect(screen).toContain('const next = current.filter((item) => !settlingRetired(item.clientId));');
     expect(screen).toContain('settlingQueueItems.filter((item) => !settlingRetired(item.clientId)),');
   });
 
   it('never renders the previous session\'s settling bubbles after an in-place switch', () => {
-    // 同一个 SessionScreen 实例会原地从会话 A 切到 B,而清理是**被动** effect(layout
-    // effect 先跑、它后跑):清理落地前 B 的首帧会照着 A 的基线与残留画气泡,用户会在 B 里
-    // 看到一瞬间 A 的消息内容(review P1)。落定集合与基线都带归属会话,读侧先核身份,
-    // 时序不再影响正确性。
     const screen = readSource(SCREEN);
-    // 状态本体带 sessionId。
     expect(screen).toContain('const [settlingState, setSettlingState] = useState<{\n    sessionId: string;');
     expect(screen).toContain('const [settlingBaselineState, setSettlingBaseline] = useState<{\n    sessionId: string;');
-    // 读侧核身份,不匹配即视为空。
     expect(screen).toContain('const settlingQueueItems = settlingState.sessionId === sessionId ? settlingState.items : EMPTY_SETTLING_ITEMS;');
     expect(screen).toContain('const settlingBaseline = settlingBaselineState.sessionId === sessionId\n    ? settlingBaselineState\n    : EMPTY_SETTLING_BASELINE;');
-    // 写侧同样先核身份:不把 A 的条目并进 B。
     expect(screen).toContain('const base = current.sessionId === sessionId ? current.items : EMPTY_SETTLING_ITEMS;');
-    // 空值是模块级常量:引用稳定,不让 memo 每帧失效。
     expect(screen).toContain('const EMPTY_SETTLING_ITEMS: readonly QueuedRemoteMessage[] = [];');
-    // 写入器按 sessionId 记账,必须进各 effect 依赖,否则切会话那帧可能用旧写入器
-    // 把新会话的集合覆盖掉。
     const writerDeps = screen.split('setSettlingQueueItems,').length - 1;
     expect(writerDeps).toBeGreaterThanOrEqual(3);
   });
 
   it('locks the agent-switch writer, not just the runControlAction callers', () => {
-    // 换模型走的是 selectComposerModelRow → writeSessionAgentSwitchIntent,不经
-    // runControlAction:只在后者加锁就漏了它,而被控端的 switch handler 要求会话行已存在,
-    // 合成行阶段一律 NOT_FOUND(review P1)。门放在唯一出口,新增入口不会再漏。
     const screen = readSource(SCREEN);
     const fnStart = screen.indexOf('const writeSessionAgentSwitchIntent = useCallback(async (');
     expect(fnStart).toBeGreaterThan(-1);
-    const fnEnd = screen.indexOf('\n\n  // Context 面板', fnStart);
+    const fnEnd = screen.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', fnStart);
     expect(fnEnd).toBeGreaterThan(fnStart);
     const fn = screen.slice(fnStart, fnEnd);
     expect(fn).toContain('if (!canUseRemoteSessionControls) return false;');
-    // 锁进依赖,回调不会停留在「未锁」那一帧。
     expect(fn).toContain('outboxConnectionDispatchBlocked,');
     expect(fn).toContain('canUseRemoteSessionControls,');
   });
 
   it('binds sticky/locked derived state to the thing it belongs to', () => {
-    // 同一族的两处泄漏:活动条粘滞态跨会话、缩略图锁定跨附件变更 —— 派生状态不带身份,
-    // 切换目标时旧值会顶着新目标(review P1/P2)。
     const screen = readSource(SCREEN);
     expect(screen).toContain('const showComposerActivity = composerActivitySignal || streamingSticky === sessionId;');
 
     const bubble = readSource('src/session/PendingSendBubble.tsx');
-    // 上传补齐 ossRef 不改变本地图片身份；附件替换仍重置预览。
     expect(bubble).toContain('const identity = thumb.uri ?? thumb.ossRef ?? thumb.key;');
     expect(bubble).toContain('shownRef.current?.identity === identity && !failedUris.includes(shownRef.current.uri)');
     expect(bubble).toContain('remoteState?.identity === identity && !failedUris.includes(remoteState.uri)');
   });
 
   it('routes every remote-session-dependent entry through one judgement', () => {
-    // 「会话在被控端还不存在」原先只在会话设置那一处写了,slash 命令那条路漏了:创建
-    // 窗口内发 /context 会直接打 RPC,消费掉草稿再糊一张错误卡(review P1)。判据收敛
-    // 成一个纯函数,三类入口共用——渲染用 reactive 形态,命令式路径读 store 同步真源。
     const source = readSource(SCREEN);
 
     expect(source).toContain('function isRemoteSessionMissing(row: RemoteSession | null | undefined): boolean {');
     expect(source).toContain('return !row || row.pendingLocalCreation === true;');
-    // 1) 渲染:按钮灰态。
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
     expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
-    // 2) 会话设置 RPC 的硬门(统一入口,覆盖全部 runControlAction 调用点)。
     expect(source).toContain('if (!canUseRemoteSessionControls) return false;\n    setControlBusy(true);');
-    // 3) 消息派发:复合判据,「不存在」是它的子集。
     expect(source).toContain('outboxConnectionBlockedNow() || isRemoteSessionMissing(row)');
     expect(source).not.toContain('const sessionSettingsLocked = currentSession?.pendingLocalCreation === true;');
   });
 
   it('blocks remote-backed slash commands before the draft is consumed', () => {
-    // 挡住而不是排队:outbox 的派发动作是「enqueue 一条消息」,命令原样入队 agent 只会
-    // 当普通文本忽略。而且必须挡在乐观清空**之前**,否则草稿已经没了,提示再准确也
-    // 救不回用户打的字(review P1)。
     const source = readSource(SCREEN);
     const gate = source.indexOf('commandNeedsRemoteSession(earlyLocalCommand, earlyDesktopCommand)');
     expect(gate).toBeGreaterThan(-1);
@@ -527,11 +463,9 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(gate).toBeLessThan(clear);
     const branch = source.slice(gate, clear);
     expect(branch).toContain('isRemoteSessionMissing(readSessionRowNow())');
-    // 早退必须自己解掉发送锁(这一段在 try/finally 之前)。
     expect(branch).toContain('sendInFlightRef.current = false;');
     expect(branch).toContain('setSending(false);');
 
-    // 执行实际门禁，避免把错误提示的固定语法当作行为契约。
     const screen = ts.createSourceFile(SCREEN, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     let guard: ts.IfStatement | undefined;
     const visit = (node: ts.Node) => {

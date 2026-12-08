@@ -1,11 +1,6 @@
-/**
- * Renderer mirror and write bridge for queued offline inbox intents (`snooze` / `complete`).
- * Main owns disk persistence per account (`main/device-link/offlineInboxIntentStore.ts`) and
- * broadcasts changes across all windows.
- */
-
 import { useSyncExternalStore } from 'react';
 import {
+  createOfflineArchiveIntent,
   createOfflineCompleteIntent,
   normalizeOfflineInboxIntents,
   offlineInboxIntentKey,
@@ -216,6 +211,14 @@ export async function queueOfflineInboxSnooze(
   await upsertOfflineInboxIntent(intent);
 }
 
+export async function queueOfflineSessionArchive(
+  deviceId: string,
+  sessionId: string,
+  rawHostSession: OfflineInboxSessionSnapshot,
+): Promise<void> {
+  await upsertOfflineInboxIntent(createOfflineArchiveIntent(deviceId, sessionId, rawHostSession));
+}
+
 export async function queueOfflineInboxComplete(
   deviceId: string,
   sessionId: string,
@@ -225,10 +228,6 @@ export async function queueOfflineInboxComplete(
   await upsertOfflineInboxIntent(intent);
 }
 
-/**
- * Hydrate persisted intents for the current account and stay synced across windows.
- * Call inside the account-scoped device-link lifecycle hook.
- */
 export function startOfflineInboxIntentsSync(): () => void {
   const api = bridge();
   const owner = getDataOwnerGeneration();

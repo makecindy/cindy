@@ -8,7 +8,6 @@ afterEach(() => vi.useRealTimers());
 const question = { kind: 'ask_user_question' as const, requestId: 'question', delivery: 'async' as const,
   questions: [{ question: 'Which format?', options: [{ label: 'PDF' }, { label: 'Text' }] }] };
 
-// Production transport pairing + publisher: bounded completion and no duplicate questions.
 describe('Telegram async card delivery', () => {
   function fixture(acknowledge: boolean, onFrame?: (frame: Extract<HookMessage, { type: 'msg.op' }>, router: MsgOpResultRouter) => void) {
     const router = createMsgOpResultRouter();
@@ -36,9 +35,6 @@ describe('Telegram async card delivery', () => {
       replaceConnection: () => { currentSend = frame => send(frame); } };
   }
 
-  // Server #1433: unit through the production publisher + result router. Previous
-  // coverage only exercised unknown SEND; lost EDIT receipts must reconcile the
-  // exact same frame without reopening a keyboard or sending another question.
   it.each([false, true])('reconciles the same unknown edit, including closure=%s', async closed => {
     let edits = 0;
     const f = fixture(true, (frame, router) => queueMicrotask(() => {
@@ -116,7 +112,6 @@ describe('Telegram async card delivery', () => {
     const click = f.handlers.get(frame.payload.interactionId!)!;
     await click(frame.payload.action.buttons![0][0].token);
     expect(f.controls.answer).toHaveBeenCalledWith({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
-    // Submission is not final until the existing App/pause gate resolves.
     expect(f.frames.at(-1)).not.toMatchObject({ payload: { interactionClosed: true } });
     f.settle(f.controls.answer.mock.calls[0][0]);
     await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ payload: {
@@ -140,8 +135,6 @@ describe('Telegram async card delivery', () => {
     await vi.waitFor(() => expect(f.frames.at(-1)).toMatchObject({ payload: { interactionClosed: true } }));
   });
 
-  // PR #10511: unit, production msg.op callback. Existing coverage stopped at
-  // a single text answer; quoted multi-select OK must submit, not overwrite it.
   it('submits multiple selections from quoted replies after the async turn ends', async () => {
     const f = fixture(true);
     await f.publisher.open({ ...question, questions: [{ ...question.questions[0], multiSelect: true }] }, f.controls);
@@ -180,5 +173,41 @@ describe('Telegram async card delivery', () => {
     await f.publisher.drain();
     expect(f.frames).toHaveLength(0);
     expect(f.handlers.size).toBe(0);
+  });
+
+  it('群聊提问卡附带斜体所属用户署名，私聊不附带', async () => {
+    const run = async (directMessage: boolean) => {
+      const router = createMsgOpResultRouter();
+      const frames: HookMessage[] = [];
+      let settle!: (value: InteractionDecision) => void;
+      const controls = { answer: vi.fn(), settled: new Promise<InteractionDecision>((r) => { settle = r; }) };
+      const publisher = createTelegramNoticePublisher({
+        connectionId: 'connection',
+        requestId: 'request',
+        externalKey: directMessage ? 'telegram:dm:123:101:g1' : 'telegram:group:123:-100:101:g1',
+        directMessage,
+        ownerName: '@Dash',
+        locale: 'zh-CN',
+        router,
+        getSend: () => (frame) => {
+          frames.push(frame);
+          if (frame.type === 'msg.op') {
+            queueMicrotask(() => router.settle({ opId: frame.payload.opId, ok: true, messageId: '10' }));
+          }
+          return true;
+        },
+        register: () => () => undefined,
+      });
+      await publisher.open(question, controls);
+      settle({ kind: 'ask_user_question', answers: {} });
+      const first = frames[0];
+      if (!first || first.type !== 'msg.op' || first.payload.action.kind !== 'send') {
+        throw new Error('missing send frame');
+      }
+      return first.payload.action.text;
+    };
+
+    expect(await run(false)).toContain('\n\n<i>— Dash 的 Cindy</i>');
+    expect(await run(true)).not.toContain('Dash 的 Cindy');
   });
 });

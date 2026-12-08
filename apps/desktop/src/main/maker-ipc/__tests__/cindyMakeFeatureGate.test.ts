@@ -39,7 +39,10 @@ describe('disabled Cindy Make execution', () => {
     const readSessionSource = vi.fn(async () => sessionSource);
     const assertExternalInput = bind(expressionMatching(node =>
       isFunctionDeclaration(node) && node.name?.text === 'assertReviewExternalInputAllowed' ? node : undefined,
-    ), { readSessionSource, assertCindyMakeSessionAvailable, assertReviewSessionExternalInputAllowed });
+    ), {
+      readSessionSource, assertCindyMakeSessionAvailable, assertReviewSessionExternalInputAllowed,
+      assertTaskAcceptsInput: () => undefined,
+    });
     const assertRemoteInputControlBoundary = bind(expressionMatching(node =>
       isVariableDeclaration(node) && node.name.getText(source) === 'assertRemoteInputControlBoundary' ? node.initializer : undefined,
     ), { assertReviewExternalInputAllowed: assertExternalInput, inputCoordinator });

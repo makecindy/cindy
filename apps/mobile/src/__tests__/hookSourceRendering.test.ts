@@ -52,8 +52,6 @@ describe('IM source header text', () => {
     }
   });
 
-  // #9266 unit regression: the real header helper must resolve iMessage in each
-  // locale; the old Feishu-only cases missed the absent platform translation.
   it.each([
     ['en', 'Cindy · from iMessage'],
     ['es', 'Cindy · de iMessage'],

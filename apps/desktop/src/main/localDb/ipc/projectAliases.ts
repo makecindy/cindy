@@ -1,9 +1,11 @@
 import { rendererProjectRequest } from '../../projectConfirmation.desktop.js';
-import { projectCreationRoot } from '../../projectCreation.js';
+import { inspectProjectFolder, projectCreationRoot } from '../../projectCreation.js';
 import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
+import type { ProjectIconCache } from '../../projectIconCache.js';
 import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
 import { readProjectIcons } from '../../projectIconStore.js';
+import { readMutedProjects } from '../../projectNotificationMuteStore.js';
 import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
@@ -29,6 +31,14 @@ import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../..
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import type { ProjectInfoAuthorization } from '../../projectInfoAuthorization.js';
 
+type ProjectIconCacheResolver = Pick<ProjectIconCache, 'resolveImage' | 'resolveAutoIcon'>;
+
+let projectIconCacheResolver: ProjectIconCacheResolver | null = null;
+
+export function setProjectIconCacheResolver(resolver: ProjectIconCacheResolver | null): void {
+  projectIconCacheResolver = resolver;
+}
+
 export function broadcastProjectAliasesChanged(scope: DataOwnerBroadcastScope): void {
   if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
   emitProjectCatalogChanged();
@@ -47,8 +57,7 @@ export async function listProjectAliases(client: DbClient = getDbClient()): Prom
   return rows;
 }
 
-/** Read-only host projection; controller-local overrides never propagate to a third device. */
-export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAliasesSnapshot> {
+export async function readHostProjectAliasesSnapshot(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   const rows = await listProjectAliases().catch((error: unknown) => {
     if (!isDataOwnerBroadcastScopeCurrent(scope)) {
@@ -60,7 +69,9 @@ export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAlias
     throwIpcError('PRECONDITION_FAILED', 'active account changed during project alias read');
   }
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: rows
       .filter((row) => row.projectKey.startsWith('local:') || row.projectKey.startsWith('remote:'))
@@ -69,7 +80,9 @@ export async function readHostProjectAliasesSnapshot(): Promise<HostProjectAlias
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ...(scope.ownerStamp ? { ownerStamp: scope.ownerStamp } : {}),
   };
@@ -116,13 +129,53 @@ export function registerProjectAliasesIpc(): void {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     return readProjectIconImage(input);
   });
+  ipcMain.handle('sidebar-settings:resolve-cached-project-icon-image', (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input, 'input');
+    const projectKey = typeof body.projectKey === 'string' && body.projectKey.length <= 4096 ? body.projectKey : '';
+    const icon = typeof body.icon === 'string' && body.icon.length <= 256 ? body.icon : '';
+    const deviceId = body.deviceId === undefined || body.deviceId === null
+      ? null
+      : typeof body.deviceId === 'string' && body.deviceId.length <= 200
+        ? body.deviceId
+        : undefined;
+    if (!projectKey || !icon || deviceId === undefined) {
+      throwIpcError('INVALID_PARAMS', 'Invalid cached project icon image request');
+    }
+    if (!projectIconCacheResolver) return null;
+    return projectIconCacheResolver.resolveImage({
+      deviceId,
+      projectKey,
+      icon,
+      fetch: body.fetch !== false,
+    });
+  });
+  ipcMain.handle('sidebar-settings:resolve-cached-project-auto-icon', (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input, 'input');
+    const projectKey = typeof body.projectKey === 'string' && body.projectKey.length <= 4096 ? body.projectKey : '';
+    const deviceId = body.deviceId === undefined || body.deviceId === null
+      ? null
+      : typeof body.deviceId === 'string' && body.deviceId.length <= 200
+        ? body.deviceId
+        : undefined;
+    if (!projectKey || deviceId === undefined) {
+      throwIpcError('INVALID_PARAMS', 'Invalid cached project auto icon request');
+    }
+    if (!projectIconCacheResolver) return null;
+    return projectIconCacheResolver.resolveAutoIcon({
+      deviceId,
+      projectKey,
+      fetch: body.fetch !== false,
+    });
+  });
   ipcMain.handle(PROJECT_SETTINGS_SET_CHANNEL, (event, input: unknown) => {
     if (isDeviceLinkInvoke()) return updateProjectInfo(input, { kind: 'host' });
     return updateProjectInfo(input, rendererProjectRequest(event, input));
   });
-  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event) => {
+  ipcMain.handle(PROJECT_ALIASES_GET_CHANNEL, async (event, input?: { previewName?: unknown }) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    return readHostProjectAliasesSnapshot();
+    return readHostProjectAliasesSnapshot(input?.previewName);
   });
   ipcMain.handle('local-db:project-aliases:list', async () => {
     const rows = await listProjectAliases();

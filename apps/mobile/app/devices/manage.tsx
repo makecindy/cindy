@@ -13,8 +13,12 @@ import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { toDeviceListItems } from '@/device-link/devices';
+import { deviceDisplayName } from '@/device-link/deviceName';
+import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
@@ -30,6 +34,7 @@ import {
 } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -120,7 +125,8 @@ function CloudComputerAction() {
 function DeviceManagementContent() {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
-  const manager = useDeviceManagement(apiFetch, focused);
+  const manager = useDeviceManagement(apiFetch, focused, 'management');
+  const { getDeviceConnections } = useDeviceLink();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -128,7 +134,12 @@ function DeviceManagementContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
-  const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
+  const onlineIds = useStableValue(
+    rows.filter(row => row.device.online).map(row => row.device.deviceId),
+    (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
+  );
+  const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
+  const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
@@ -146,6 +157,33 @@ function DeviceManagementContent() {
     setBackgroundNotice(null);
     setUpdateTarget(target);
   }, []);
+
+  const onRequestWolWake = useCallback(async (device: DeviceView, proxyDeviceIds: readonly string[]) => {
+    setBackgroundNotice(null);
+    const name = deviceDisplayName(device.deviceId, device.name, manager.devices);
+    const result = await monitoring.wakeOfflineDevice(device.deviceId, proxyDeviceIds);
+    if (result.ok) {
+      if (result.alreadyOnline) {
+        setBackgroundNotice(t('devices.management.wol.feedback.alreadyOnline', { name }));
+        void refresh();
+      }
+      return;
+    }
+    switch (result.errorCode) {
+      case 'WOL_PROXY_UPDATE_REQUIRED':
+        setBackgroundNotice(t('devices.management.wol.feedback.proxyUpdateRequired'));
+        break;
+      case 'WOL_RATE_LIMITED':
+        setBackgroundNotice(t('devices.management.wol.feedback.rateLimited'));
+        break;
+      case 'WOL_LAN_MISMATCH':
+        setBackgroundNotice(t('devices.management.wol.feedback.noLanProxy'));
+        break;
+      default:
+        setBackgroundNotice(t('devices.management.wol.feedback.failed', { name }));
+        break;
+    }
+  }, [manager.devices, monitoring, refresh, t]);
 
   const onConfirmPeerUpdate = useCallback(async () => {
     if (!updateTarget || updateSubmitting) return;
@@ -166,7 +204,6 @@ function DeviceManagementContent() {
       if (result.ok) {
         setUpdateTarget(null);
       } else if (isStalePeerUpdateTarget(result)) {
-        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户点新版本胶囊重新确认。
         setUpdateTarget(null);
         setBackgroundNotice(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
@@ -177,7 +214,6 @@ function DeviceManagementContent() {
     }
   }, [monitoring, t, updateSubmitting, updateTarget]);
 
-  // 首次加载才显示整页转圈;已有列表时刷新由下拉控件自己表示。
   const initialLoading = manager.loading && rows.length === 0;
   return (
     <SafeAreaView
@@ -223,11 +259,14 @@ function DeviceManagementContent() {
       ) : null}
       <DeviceManagementList
         rows={rows}
+        connections={connections}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         liveStatuses={monitoring.statuses}
         peerUpdates={monitoring.updates}
         onRequestPeerUpdate={onRequestPeerUpdate}
         peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}
+        wolTargets={monitoring.wolTargets}
+        onRequestWolWake={(device, proxyIds) => void onRequestWolWake(device, proxyIds)}
         onOpen={(device) =>
           guardedPush({
             pathname: '/devices/manage/[deviceId]',
@@ -284,7 +323,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodySmall,
   },
   errorBlock: { marginHorizontal: spacing.lg, marginBottom: spacing.md },
-  // 报错说明:13/18 errorText(黑白系)。
   errorText: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
   retryButton: { alignSelf: 'flex-start' },
   loading: { paddingVertical: spacing.lg },

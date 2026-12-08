@@ -18,10 +18,6 @@ const BUILT_IN_SKILL_ORDER = new Map([
   [CINDY_THEME_CREATOR_NAME, 3],
 ]);
 
-/**
- * Built-in Skills keep their canonical metadata in English for agents. Cindy
- * substitutes localized copy only when it renders a known built-in entry.
- */
 export function builtInSkillDescriptionKey(
   skill: {
     builtIn?: boolean;
@@ -38,7 +34,6 @@ export function builtInSkillDescriptionKey(
   return undefined;
 }
 
-/** Put Cindy's official Skills first while preserving the existing order of user Skills. */
 export function prioritizeCindyBuiltInSkills<Skill extends {
   builtIn?: boolean;
   name: string;

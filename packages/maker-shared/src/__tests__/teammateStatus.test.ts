@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateTeammateStatus, resolveTeammateStatus, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
+import {
+  aggregateTeammateStatus,
+  isOwnBotGroupFailure,
+  latestRelevantBotGroupFailureAt,
+  resolveTeammateStatus,
+  teammateChatActivity,
+  teammateGroupActivity,
+} from '../teammateStatus';
 
-// Unit: production roster projection used on all three clients. Previously the strip
-// only showed unread and mobile hid waiting while generation remained set. Existing
-// session tests do not cover teammate read receipts, connectivity or group plans.
 describe('teammate avatar status', () => {
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
     for (const unread of [true, false]) expect(resolveTeammateStatus({ unread, working: true, failed: true,
@@ -46,8 +50,6 @@ it('uses server executions instead of unread messages and ignores stale terminal
   expect(teammateChatActivity(input).phase).toBe('completed');
   expect(teammateChatActivity({ ...input, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('idle');
   expect(teammateChatActivity({ ...input, executions: [{ status: 'failed', updated_at: '2026-10-29T01:00:00Z' }] }).phase).toBe('error');
-  // Unit regression: a concurrent topic must not hide a recent main-chat failure,
-  // and in-progress runs stay inside the group instead of projecting running outside.
   const failedAndRunning = { ...input, executions: [
     { status: 'failed', updated_at: '2026-10-29T01:00:00Z' }, { status: 'running' },
   ] };
@@ -58,9 +60,6 @@ it('uses server executions instead of unread messages and ignores stale terminal
   expect(teammateChatActivity({ ...input, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
 });
 
-// #10822 / unit: the shared Desktop/Mobile projection must retire a stopped
-// plan's failed attempt, without changing its history or silencing another run.
-// Existing tests cover age and priority, but not an execution's owning plan.
 it('retires only failures belonging to a known closed plan', () => {
   const failed = { status: 'failed', plan_id: 'stopped-plan', updated_at: '2026-10-29T01:00:00Z' };
   const input = { executions: [failed], plans: [{ id: 'stopped-plan', status: 'stopped' }], lastMessageAt: 0 };
@@ -108,5 +107,76 @@ describe('group roster previews during execution', () => {
       speakingBotIds: [speaker.botId],
       round: { speakers: [speaker] },
     }).phase).toBe('idle');
+  });
+});
+
+describe('group failure ownership and read convergence', () => {
+  const members = new Map([
+    ['cindy', { assistant: true, isOwned: false }],
+    ['my-bot', { assistant: false, isOwned: true }],
+    ['peer-bot', { assistant: false, isOwned: false }],
+  ]);
+  const isOwnFailure = ({ botId, requesterId, maskOwnerId }: { botId?: string; requesterId?: string; maskOwnerId?: string }) =>
+    isOwnBotGroupFailure(
+      botId ? members.get(botId) : undefined,
+      { isSelfRequested: requesterId === 'self', maskOwnerId, selfId: 'self' },
+    );
+
+  it.each([
+    { label: 'peer-triggered peer companion', row: { bot_id: 'peer-bot', requester_id: 'peer' }, expected: false },
+    { label: 'peer-triggered group Cindy', row: { bot_id: 'cindy', requester_id: 'peer' }, expected: false },
+    { label: 'peer personal mask on self message', row: { bot_id: 'hidden-mask', requester_id: 'self', mask_owner_id: 'peer' }, expected: false },
+    { label: 'own companion triggered by peer', row: { bot_id: 'my-bot', requester_id: 'peer' }, expected: true },
+    { label: 'own companion triggered by self', row: { bot_id: 'my-bot', requester_id: 'self' }, expected: true },
+    { label: 'peer companion triggered by self', row: { bot_id: 'peer-bot', requester_id: 'self' }, expected: true },
+    { label: 'group Cindy triggered by self', row: { bot_id: 'cindy', requester_id: 'self' }, expected: true },
+    { label: 'own personal mask', row: { bot_id: 'hidden-mask', requester_id: 'peer', mask_owner_id: 'self' }, expected: true },
+  ])('classifies $label failure as relevant=$expected', ({ row, expected }) => {
+    const failed = { ...row, status: 'failed', updated_at: '2026-10-29T01:00:00Z' };
+    expect(teammateChatActivity({ executions: [failed], plans: [], lastMessageAt: 0, isOwnFailure }).phase)
+      .toBe(expected ? 'error' : 'idle');
+    expect(latestRelevantBotGroupFailureAt({ executions: [failed], plans: [], lastMessageAt: 0, isOwnFailure }))
+      .toBe(expected ? Date.parse(failed.updated_at) : 0);
+  });
+
+  it('uses plan creator fallback when execution requester_id is omitted and fails closed without selfId', () => {
+    const planFailure = { status: 'failed', bot_id: 'peer-bot', plan_id: 'p1', updated_at: '2026-10-29T01:00:00Z' };
+    expect(teammateChatActivity({
+      executions: [planFailure],
+      plans: [{ id: 'p1', status: 'running', creator_id: 'self' }],
+      lastMessageAt: 0,
+      isOwnFailure,
+    }).phase).toBe('error');
+    expect(teammateChatActivity({
+      executions: [planFailure],
+      plans: [{ id: 'p1', status: 'running', creator_id: 'peer' }],
+      lastMessageAt: 0,
+      isOwnFailure,
+    }).phase).toBe('idle');
+    expect(isOwnBotGroupFailure({ assistant: false, isOwned: false }, { isSelfRequested: false, maskOwnerId: 'self', selfId: '' })).toBe(false);
+  });
+
+  it('clears failure once lastReadAt reaches updated_at and re-surfaces newer relevant failures', () => {
+    const first = Date.parse('2026-10-29T01:00:00Z');
+    const second = Date.parse('2026-10-29T01:05:00Z');
+    const base = {
+      executions: [{ status: 'failed', bot_id: 'my-bot', requester_id: 'self', updated_at: new Date(first).toISOString() }],
+      plans: [],
+      lastMessageAt: 0,
+      isOwnFailure,
+    };
+    expect(teammateChatActivity({ ...base, lastReadAt: first - 1 }).phase).toBe('error');
+    expect(teammateChatActivity({ ...base, lastReadAt: first }).phase).toBe('idle');
+    expect(teammateChatActivity({ ...base, lastReadAt: first + 1000 }).phase).toBe('idle');
+    expect(teammateChatActivity({
+      ...base,
+      executions: [...base.executions, { status: 'failed', bot_id: 'peer-bot', requester_id: 'peer', updated_at: new Date(second).toISOString() }],
+      lastReadAt: first,
+    }).phase).toBe('idle');
+    expect(teammateChatActivity({
+      ...base,
+      executions: [...base.executions, { status: 'failed', bot_id: 'cindy', requester_id: 'self', updated_at: new Date(second).toISOString() }],
+      lastReadAt: first,
+    }).phase).toBe('error');
   });
 });

@@ -1,11 +1,7 @@
-/** Unit: production query gate and host recheck scheduler, fake time and HTTP boundary.
- * Regression: initial grants and periodic peers could burst into one account's write bucket.
- * Existing delegated-access tests cover permissions, not query counts/cooldown/scope scheduling.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { createProviderShareDelegationChecks, startProviderShareDelegationRechecks,
-  type DelegationCheckResult } from '../providerShareDelegationChecks';
+  wakeProviderShareDelegationRechecks, type DelegationCheckResult } from '../providerShareDelegationChecks';
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
   grantProviderShareDelegation, revokeProviderShareDelegation } from '../providerShareApi';
 
@@ -87,8 +83,6 @@ describe('authenticated delegation API', () => {
     }
     expect(api.fetch).toHaveBeenCalledTimes(1);
   });
-  // Unit / real API entry, synthetic HTTP. Previously checks alone used the gate:
-  // two identical grants and generation-specific rollbacks could flood the endpoint.
   it('joins identical writes while keeping distinct revoke generations separate', async () => {
     const generation = '11111111-1111-4111-8111-111111111111';
     api.fetch.mockResolvedValue({ expiresAt: 1_800_000, generation });
@@ -145,9 +139,6 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).toHaveBeenCalledTimes(1);
   });
 
-  // Production 2026-11-30 (`cooker02` -> `profiling`), unit: AgentNetSharingError uses
-  // `status` rather than `statusCode`, and LAN `delegate: grant` can outrun the cloud
-  // relay directory push. Previous tests only covered `statusCode: 429` and instant proofs.
   it('applies shared cooldown when Agent-Net delegation check returns status=429', async () => {
     api.checkAgentNet.mockRejectedValue(Object.assign(new Error('rate limited'), { status: 429, retryAt: 90_000 }));
     const first = expect(checkProviderShareDelegation(input)).rejects.toThrow('rate limited');
@@ -206,9 +197,6 @@ describe('authenticated delegation API', () => {
     });
   });
 
-  // Unit / real API: an authoritative private or legacy refusal must outrank
-  // a stale directory proof arriving in the error microtask. Old coverage only
-  // supplied transport failures, so both denial paths could become active:true.
   it.each((['private', 'legacy'] as const).flatMap(source => [
     { source, label: '401', metadata: { statusCode: 401 } },
     { source, label: '403', metadata: { status: 403 } },
@@ -247,9 +235,6 @@ describe('authenticated delegation API', () => {
     await expect(pending).resolves.toMatchObject({ active: true, proofId: 'late-transient' });
   });
 
-  // Unit / real API entry. #14319 review: the old pre-gate wait captured the
-  // *new* owner's HTTP scope after an entire switch between ticks. Existing
-  // tests only switched during an HTTP call, not during proof preparation.
   it.each(['account', 'endpoint', 'selection'] as const)(
     'rejects the original proof wait after an %s switch without sending fallback', async change => {
       let finish!: (proof: null) => void;
@@ -313,8 +298,6 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).toHaveBeenCalledTimes(1);
   });
 
-  // Unit / real API entry, fake time. Minimal burst of identical foreground
-  // checks must share proof preparation as well as HTTP; one cancel detaches.
   it('joins proof waits and preserves the remaining callers when one cancels', async () => {
     let finish!: (proof: unknown) => void;
     const proof = { ...approved, delegation: { id: 'shared-proof' } };
@@ -334,8 +317,6 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).not.toHaveBeenCalled();
   });
 
-  // The existing 128-job gate must also cap work *before* HTTP: with 130
-  // distinct peers, at most one proof poller runs and overflow is deferred.
   it('bounds distinct proof waits with the existing request gate', async () => {
     api.waitExecutorProof.mockImplementation((...args: unknown[]) => {
       const signal = args[2] as AbortSignal;
@@ -360,9 +341,6 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).not.toHaveBeenCalled();
   });
 
-  // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.
-  // Basis: docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md (mixed-mode fallback).
-  // Gap: transient /grants failure previously aborted allocation/renewal or swallowed failures silently without reason classification.
   it.each([
     { label: 'timeout', error: new Error('AGENT_NET_GRANTS_TIMEOUT'), expectedReason: 'reason=timeout' },
     { label: 'exhausted CAS', error: Object.assign(new Error('changed'), { code: 'GRANT_CHANGED', status: 409 }), expectedReason: 'reason=grant_changed_exhausted' },
@@ -400,8 +378,6 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).not.toHaveBeenCalled();
   });
 
-  // Unit: verified idempotent delegation endpoints (grant, revoke, check) must opt into
-  // bounded transient 502/503/504 retry so single gateway blips do not abort allocation.
   it('opts grant, revoke, and check into single transient gateway retry', async () => {
     const generation = '11111111-1111-4111-8111-111111111111';
     api.fetch.mockImplementation(async (path: string) => {
@@ -425,6 +401,13 @@ describe('authenticated delegation API', () => {
     for (const [, opts] of api.fetch.mock.calls) {
       expect(opts).toMatchObject({ transientGatewayRetries: 1 });
     }
+  });
+
+  it('rejects foreground linkedShareAgentNet checks as AGENT_NET_EXECUTOR_OFFLINE when Agent-Net is disconnected', async () => {
+    await expect(checkProviderShareDelegation(input, '11111111-1111-4111-8111-111111111111', {
+      linkedShareAgentNet: true,
+    })).rejects.toThrow('AGENT_NET_EXECUTOR_OFFLINE');
+    expect(api.fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -497,8 +480,6 @@ describe('provider-share delegation checks', () => {
     expect(h.request).toHaveBeenCalledTimes(2);
     h.checks.clear();
   });
-  // Unit review regressions: the former deadline left HTTP/refresh occupying the gate;
-  // disposal dropped the same account's physical tail and Retry-After budget.
   it('aborts an expired running query and lets a newer peer use the released gate', async () => {
     const h = harness();
     let signal: AbortSignal | undefined;
@@ -652,9 +633,6 @@ describe('provider-share delegation checks', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit: consecutive 502/503/504 responses apply gentle queue spacing per scope so queued
-  // delegation backlogs do not hammer an unhealthy gateway, without poisoning 429 retryAt
-  // or slowing a switched account, and reset immediately on recovery.
   it('applies gentle queue spacing on consecutive gateway 502/503/504 and resets on recovery', async () => {
     const h = harness();
     const calls: number[] = [];
@@ -676,8 +654,6 @@ describe('provider-share delegation checks', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     const settled = await outcomes;
     expect(settled.map(item => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'fulfilled', 'fulfilled']);
-    // 1st fails (502) -> +1500ms; 2nd fails (503) -> +3000ms (t=4500);
-    // 3rd fails (504) -> +6000ms (t=10500); 4th succeeds -> normal +750ms (t=11250).
     expect(calls).toEqual([0, 1_500, 4_500, 10_500, 11_250]);
     expect(h.checks.retryAt()).toBe(0);
     h.checks.clear();
@@ -719,5 +695,55 @@ describe('periodic delegation rechecks', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(invalidate).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('wakes locally 404-deferred rechecks immediately while preserving server 429 deadlines and healthy cadences', async () => {
+    const notFoundPeer = lease('not-found', 'one');
+    const ratePeer = lease('rate-limited', 'two');
+    const healthyPeer = lease('healthy', 'three');
+    let sharedFloor = 0;
+    const check = vi.fn(async (item: typeof notFoundPeer) => {
+      const now = Date.now();
+      if (item.peer === 'not-found' && check.mock.calls.filter(([arg]) => arg.peer === 'not-found').length === 1) {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: now + 30 * 60_000 });
+      }
+      if (item.peer === 'rate-limited') {
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: now + 5 * 60_000 });
+      }
+      return { active: true, ownerDeviceId: 'owner' };
+    });
+    const invalidate = vi.fn();
+    const stop = startProviderShareDelegationRechecks({
+      leases: () => [notFoundPeer, ratePeer, healthyPeer],
+      check,
+      invalidate,
+      minRetryAt: () => sharedFloor,
+      random: () => 0,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(33_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy']);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check).toHaveBeenCalledTimes(3);
+
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy', 'not-found']);
+
+      const callsBefore = check.mock.calls.length;
+      check.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: Date.now() + 30 * 60_000 });
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check.mock.calls.slice(callsBefore).map(([arg]) => arg.peer)).toContain('not-found');
+      const afterSecond404 = check.mock.calls.length;
+      sharedFloor = Date.now() + 120_000;
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check.mock.calls.slice(afterSecond404).filter(([arg]) => arg.peer === 'not-found')).toHaveLength(0);
+    } finally {
+      stop();
+    }
   });
 });

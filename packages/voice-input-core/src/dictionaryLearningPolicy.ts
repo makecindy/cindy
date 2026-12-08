@@ -3,7 +3,6 @@ import { dictionaryTermKey, normalizeDictionaryTermText } from './dictionary-syn
 
 export const DICTIONARY_CANDIDATE_PROMOTION_COUNT = 2;
 
-/** One advisor result contributes at most one observation per word and alias. */
 export function coalesceDictionaryLearningActions(
   actions: ReadonlyArray<DictationDictionaryLearningAction>,
 ): DictationDictionaryLearningAction[] {

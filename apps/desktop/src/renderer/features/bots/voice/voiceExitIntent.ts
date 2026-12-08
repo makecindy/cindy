@@ -1,7 +1,3 @@
-/** Only finalized, whole utterances are controls. Keep quotes, questions,
- * negation and extra clauses intact so discussing a farewell never hangs up.
- * These are voice-local controls, not prompts or commands sent to the task.
- */
 export function voiceExitIntent(text: string): 'command' | 'farewell' | null {
   const phrase = text
     .normalize('NFKC')

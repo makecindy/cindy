@@ -11,13 +11,6 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 
-/**
- * 输入框推荐提示词的 session 级运行期状态。
- *
- * 推荐只活在当前 renderer 生命周期，不落盘：全局监听记录本次运行期间真实发生的
- * running→stopped + lastTurnEndedAt，ChatInput 只在用户打开对应 session 时调用模型。
- * 这样后台完成不会漏，历史旧 session 也不会因一次普通打开凭空触发付费预测。
- */
 export interface PromptRecommendationSnapshot {
   revision: number;
   phase: 'candidate' | 'predicting' | 'ready';
@@ -29,12 +22,9 @@ const COMPLETION_SETTLE_MS = 500;
 const entries = new Map<string, PromptRecommendationSnapshot>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const runningSessionIds = new Set<string>();
-const sawRunningSessionIds = new Set<string>();
-/** Accepted/dismissed completions must not be revived by late patches. */
+const eligibleTurnSessionIds = new Set<string>();
 const suppressedSessionIds = new Set<string>();
-/** A delayed running edge must not resurrect an explicitly consumed host revision. */
 const consumedCompletionRevisions = new Map<string, number>();
-/** running 上升沿捕获的 agent startedAt，用于拒绝上一轮迟到的 ended patch。 */
 const runStartedAtBySession = new Map<string, number>();
 const pendingCompletionRevisions = new Map<string, number>();
 const handledCompletionRevisions = new Map<string, number>();
@@ -45,9 +35,6 @@ let ownerKey: string | null = null;
 const globalUnsubscribers: Array<() => void> = [];
 
 function observedRunStartedAt(sessionId: string): number | null {
-  // Remote agentStatus.startedAt is A's arrival time, not B's turn clock.
-  // Only B's completion revision identifies a remote turn; B revalidates it
-  // before generating, joining a cached request, and returning its result.
   return getStickySessionDeviceId(sessionId)
     ? null
     : makerChatStore.getPromptRecommendationRunStartedAt(sessionId);
@@ -74,7 +61,7 @@ function clearRuntimeState(): void {
   for (const timer of settleTimers.values()) clearTimeout(timer);
   entries.clear();
   runningSessionIds.clear();
-  sawRunningSessionIds.clear();
+  eligibleTurnSessionIds.clear();
   suppressedSessionIds.clear();
   consumedCompletionRevisions.clear();
   runStartedAtBySession.clear();
@@ -89,16 +76,15 @@ function handlePreferenceChanged(enabled: boolean): void {
     const changedSessionIds = [...entries.keys()];
     entries.clear();
     pendingCompletionRevisions.clear();
-    sawRunningSessionIds.clear();
+    eligibleTurnSessionIds.clear();
     runStartedAtBySession.clear();
     for (const timer of settleTimers.values()) clearTimeout(timer);
     settleTimers.clear();
     for (const sessionId of changedSessionIds) emitSession(sessionId);
     return;
   }
-  // 与前台原行为对齐：运行中打开开关，本轮正常结束后仍可产生推荐。
   for (const sessionId of runningSessionIds) {
-    sawRunningSessionIds.add(sessionId);
+    eligibleTurnSessionIds.add(sessionId);
     suppressedSessionIds.delete(sessionId);
     const startedAt = observedRunStartedAt(sessionId);
     if (startedAt != null) runStartedAtBySession.set(sessionId, startedAt);
@@ -114,19 +100,29 @@ function scheduleCompletionSettle(sessionId: string): void {
   settleTimers.set(sessionId, timer);
 }
 
+export function recoverPromptRecommendation(sessionId: string, revision: number): void {
+  if (!Number.isSafeInteger(revision) || revision <= 0 || runningSessionIds.has(sessionId)
+    || revision <= (handledCompletionRevisions.get(sessionId) ?? 0)
+    || revision <= (consumedCompletionRevisions.get(sessionId) ?? 0)
+    || revision < (pendingCompletionRevisions.get(sessionId) ?? 0)) return;
+  if (suppressedSessionIds.has(sessionId)) {
+    if (!handledCompletionRevisions.has(sessionId) && !consumedCompletionRevisions.has(sessionId)) return;
+    suppressedSessionIds.delete(sessionId);
+  }
+  pendingCompletionRevisions.set(sessionId, revision);
+  eligibleTurnSessionIds.add(sessionId);
+  settleCompletion(sessionId);
+}
+
 function settleCompletion(sessionId: string): void {
   if (runningSessionIds.has(sessionId)) return;
   const revision = pendingCompletionRevisions.get(sessionId);
-  if (revision == null || !sawRunningSessionIds.has(sessionId) || suppressedSessionIds.has(sessionId)) return;
+  if (revision == null || !eligibleTurnSessionIds.has(sessionId) || suppressedSessionIds.has(sessionId)) return;
 
-  // status:false 与最终 done 都可能写 ended revision。500ms 只是合并窗口，
-  // 不是终末证明：保留本轮观察资格，Main 暂时返回 null 后仍能接住迟到的 done。
   const previousHandled = handledCompletionRevisions.get(sessionId) ?? 0;
   if (revision <= previousHandled) return;
 
   const status = makerChatStore.getPromptRecommendationCompletionStatus(sessionId);
-  // Hydration and queue/background projections can lag the completion push.
-  // Keep its identity until a later store notification provides the terminal state.
   if (!status || status.hasBackgroundAgentWork || status.hasAutoDrainingQueue) return;
   const eligible =
     getPromptRecommendationPreference() &&
@@ -138,7 +134,7 @@ function settleCompletion(sessionId: string): void {
 
   if (!eligible) {
     pendingCompletionRevisions.delete(sessionId);
-    sawRunningSessionIds.delete(sessionId);
+    eligibleTurnSessionIds.delete(sessionId);
     runStartedAtBySession.delete(sessionId);
     deleteEntry(sessionId);
     return;
@@ -162,9 +158,6 @@ function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean
   for (const sessionId of nextRunning) {
     const startedAt = observedRunStartedAt(sessionId);
     if (runningSessionIds.has(sessionId)) {
-      // wake bridge 会让聚合 running 在「主 turn → 后台任务 → wake turn」之间一直为 true，
-      // 因而没有新的 false→true 边沿。仍需观察底层 agent startedAt 的换代，清掉主 turn
-      // 的中间 ended revision，等待最终 wake turn 自己的 revision。
       if (startedAt != null) {
         const previousStartedAt = runStartedAtBySession.get(sessionId);
         const pendingRevision = pendingCompletionRevisions.get(sessionId);
@@ -181,17 +174,11 @@ function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean
       continue;
     }
     runningSessionIds.add(sessionId);
-    sawRunningSessionIds.add(sessionId);
+    eligibleTurnSessionIds.add(sessionId);
     suppressedSessionIds.delete(sessionId);
-    // A new running edge is a new completion generation. Do not let the
-    // previous generation's revision fence suppress a later completion that
-    // happens to reuse the same millisecond timestamp.
     handledCompletionRevisions.delete(sessionId);
     if (startedAt != null) runStartedAtBySession.set(sessionId, startedAt);
     else runStartedAtBySession.delete(sessionId);
-    // Completion and running arrive on separate streams. Keep a buffered remote
-    // revision even when running arrives last; B rejects it if a newer turn exists.
-    // Local timestamps share a clock, so they can still discard an older revision.
     const pendingRevision = pendingCompletionRevisions.get(sessionId);
     if (startedAt != null && pendingRevision != null && pendingRevision <= startedAt) {
       pendingCompletionRevisions.delete(sessionId);
@@ -206,7 +193,7 @@ function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean
     scheduleCompletionSettle(sessionId);
   }
   for (const [sessionId, revision] of pendingCompletionRevisions) {
-    if (!runningSessionIds.has(sessionId) && sawRunningSessionIds.has(sessionId) &&
+    if (!runningSessionIds.has(sessionId) && eligibleTurnSessionIds.has(sessionId) &&
         !suppressedSessionIds.has(sessionId) && !settleTimers.has(sessionId) &&
         revision > (handledCompletionRevisions.get(sessionId) ?? 0)) {
       scheduleCompletionSettle(sessionId);
@@ -218,27 +205,17 @@ function noteTurnEnded(sessionId: string, revision: number): void {
   if (!Number.isFinite(revision) || revision <= 0) return;
   if (!getPromptRecommendationPreference()) return;
   if (revision <= (consumedCompletionRevisions.get(sessionId) ?? 0)) return;
-  // 两条 push 通道没有顺序契约：上一轮 ended patch 可能在下一轮 running 后才到。
-  // ended 时间不晚于本轮 startedAt 时必须忽略，不能把同毫秒的上一轮 patch
-  // 配给下一轮 stopped 边沿。真实模型轮不会在启动同一毫秒内正常完成。
-  // Sticky origin can resolve after the first running snapshot. Never reuse a
-  // start captured on A once this completion is known to belong to B.
   const runStartedAt = getStickySessionDeviceId(sessionId) ? undefined : runStartedAtBySession.get(sessionId);
   if (runStartedAt != null && revision <= runStartedAt) return;
   const handled = handledCompletionRevisions.get(sessionId) ?? 0;
   const pending = pendingCompletionRevisions.get(sessionId) ?? 0;
   if (revision <= handled || revision <= pending) return;
   pendingCompletionRevisions.set(sessionId, revision);
-  // 新 revision 已到达时立即隔离旧 Promise/可见推荐，不能等 settle timer 才作废。
   deleteEntry(sessionId);
-  // A newer B completion can precede the next running stream even while the
-  // previous recommendation is ready/consumed. Buffer it, but do not generate
-  // again until a running edge establishes eligibility for the next turn.
   if (suppressedSessionIds.has(sessionId)) return;
   scheduleCompletionSettle(sessionId);
 }
 
-/** App 级接线：必须在 ChatInput 之外常驻，才能记录后台 session 的完成。 */
 export function initializePromptRecommendationStore(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
@@ -283,15 +260,12 @@ export function initializePromptRecommendationStore(): void {
   }
   const onStorage = (event: StorageEvent) => {
     if (event.key !== PROMPT_RECOMMENDATION_KEY) return;
-    // 先同步偏好模块的 memoryValue，再由 lifecycle subscription 清理 Store；
-    // 否则首次挂载 ChatInput 的 render 仍可能读到旧 true 并发出付费请求。
     syncPromptRecommendationPreferenceFromStorageValue(event.newValue);
   };
   window.addEventListener('storage', onStorage);
   globalUnsubscribers.push(() => window.removeEventListener('storage', onStorage));
 }
 
-/** 认证 owner / 恢复代次切换时清空所有运行期推荐，防止跨账号复用。 */
 export function setPromptRecommendationOwner(nextOwnerKey: string): void {
   if (ownerKey === nextOwnerKey) return;
   ownerKey = nextOwnerKey;
@@ -318,7 +292,6 @@ function getSessionSnapshot(
   return sessionId ? entries.get(sessionId) : undefined;
 }
 
-/** 当前 session 的推荐状态；切换 session 时同步读取对应 key，不携带上一 session state。 */
 export function usePromptRecommendation(
   sessionId: string | undefined,
 ): PromptRecommendationSnapshot | undefined {
@@ -329,7 +302,6 @@ export function usePromptRecommendation(
   );
 }
 
-/** candidate → predicting 的 compare-and-set；同 renderer 的分屏只允许一个请求。 */
 export function beginPromptRecommendationPrediction(
   sessionId: string,
   revision: number,
@@ -346,7 +318,6 @@ export function beginPromptRecommendationPrediction(
   return requestSeq;
 }
 
-/** 仅同 session + revision + requestSeq 的 Promise 可落地，旧轮结果静默丢弃。 */
 export function resolvePromptRecommendationPrediction(
   sessionId: string,
   revision: number,
@@ -366,7 +337,7 @@ export function resolvePromptRecommendationPrediction(
     deleteEntry(sessionId);
     return;
   }
-  sawRunningSessionIds.delete(sessionId);
+  eligibleTurnSessionIds.delete(sessionId);
   suppressedSessionIds.add(sessionId);
   runStartedAtBySession.delete(sessionId);
   entries.set(sessionId, {
@@ -377,12 +348,9 @@ export function resolvePromptRecommendationPrediction(
   emitSession(sessionId);
 }
 
-/** Tab / 发送 / workingDir 等显式消费路径同步作废当前推荐和迟到的完成通知。 */
 export function dismissPromptRecommendation(sessionId: string, revision?: number): void {
   const current = entries.get(sessionId);
   if (revision != null && current?.revision !== revision) return;
-  // 无 entry 也可能仍在等待最终 done；显式发送/换目录应取消这份等待。
-  // 发送可能先发布新 running，再清理旧推荐，不能清掉刚开始的新轮资格。
   if (!runningSessionIds.has(sessionId)) {
     suppressedSessionIds.add(sessionId);
     const consumed = Math.max(
@@ -394,13 +362,12 @@ export function dismissPromptRecommendation(sessionId: string, revision?: number
     if (consumed > 0) consumedCompletionRevisions.set(sessionId, consumed);
     clearSettleTimer(sessionId);
     pendingCompletionRevisions.delete(sessionId);
-    sawRunningSessionIds.delete(sessionId);
+    eligibleTurnSessionIds.delete(sessionId);
     runStartedAtBySession.delete(sessionId);
   }
   deleteEntry(sessionId);
 }
 
-/** Retry callbacks cannot outlive their owner, turn, or explicit consumption. */
 export function isPromptRecommendationPredictionCurrent(
   sessionId: string, revision: number, requestSeq: number,
 ): boolean {
@@ -412,7 +379,7 @@ export function isPromptRecommendationPredictionCurrent(
 export function clearPromptRecommendationSession(sessionId: string): void {
   clearSettleTimer(sessionId);
   runningSessionIds.delete(sessionId);
-  sawRunningSessionIds.delete(sessionId);
+  eligibleTurnSessionIds.delete(sessionId);
   suppressedSessionIds.delete(sessionId);
   consumedCompletionRevisions.delete(sessionId);
   runStartedAtBySession.delete(sessionId);

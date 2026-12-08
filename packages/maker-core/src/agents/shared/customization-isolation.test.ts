@@ -26,7 +26,6 @@ describe('host-isolated customization discovery', () => {
     const getManagedSkills = vi.fn(async () => [{
       name: 'managed', path: '/host/managed/SKILL.md', enabled: false, claudeCommandName: 'managed',
     }]);
-    // Discovery uses only the injected dependencies; no runtime, auth or child CLI is needed.
     const agent = Object.create(Agent.prototype);
     Object.defineProperty(agent, 'deps', { value: { scanLocalCustomizations, getManagedSkills } });
     const options = { workingDirs: ['/project'], kinds: ['skill'] };

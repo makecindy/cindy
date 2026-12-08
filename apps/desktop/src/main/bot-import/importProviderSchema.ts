@@ -1,16 +1,5 @@
 import { z } from 'zod';
 
-/**
- * Argument schema of the `companion_import.import_agent` MCP tool.
- *
- * Kept free of host dependencies so the exact JSON Schema handed to model
- * providers can be asserted in tests. Upstream providers (xAI Grok among them)
- * validate tool definitions against JSON Schema 2020-12, where tuple-style
- * `items: [...]` arrays are rejected outright; the MCP SDK emits that form for
- * `z.tuple` because it targets draft-07. `entryRanges` therefore uses a plain
- * fixed-length integer array (#5317). `validateImportSelection` still enforces
- * ordering, non-overlap and `[first, last]` pairing on the business side.
- */
 const sourceIndex = z.number().int().nonnegative();
 export const companionImportEntryRangeSchema = z.array(sourceIndex).length(2);
 

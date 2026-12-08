@@ -1,10 +1,4 @@
-/**
- * git-review git runner.
- *
- * Unlike worktree/gitExec, this runner supports stdin, timeouts, allowed
- * non-zero exit codes, and explicit stdout guards for large diff reads.
- */
-
+import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -27,6 +21,8 @@ export class GitRunError extends Error {
   readonly exitCode: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  readonly timeoutMs?: number;
+  readonly cloneStalled?: boolean;
   readonly cause?: Error;
 
   constructor(opts: {
@@ -35,6 +31,8 @@ export class GitRunError extends Error {
     exitCode: number | null;
     stdout: string;
     stderr: string;
+    timeoutMs?: number;
+    cloneStalled?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -50,6 +48,8 @@ export class GitRunError extends Error {
     this.exitCode = opts.exitCode;
     this.stdout = opts.stdout;
     this.stderr = opts.stderr;
+    this.timeoutMs = opts.timeoutMs;
+    this.cloneStalled = opts.cloneStalled;
     this.cause = opts.cause;
   }
 }
@@ -62,11 +62,6 @@ export interface GitRunOptions {
   allowedExitCodes?: readonly number[];
   extraEnv?: Record<string, string | undefined>;
   signal?: AbortSignal;
-  /**
-   * Run git in its own process group and end the whole group on timeout or abort. Network commands
-   * (`pull` starts `fetch`, which starts the transport helper) otherwise leave children running that
-   * hold the output pipes; POSIX only.
-   */
   killProcessGroup?: boolean;
 }
 
@@ -74,12 +69,6 @@ export interface GitRunBufferOptions extends GitRunOptions {
   maxStdoutBytes?: number;
 }
 
-/**
- * Request-scoped Git execution surface. SSH review installs one of these for
- * the lifetime of an IPC request, while local review keeps using spawn below.
- * AsyncLocalStorage prevents concurrent local/remote review panes from sharing
- * a host or working directory.
- */
 export interface GitExecutionBackend {
   run(args: readonly string[], opts?: GitRunOptions): Promise<GitRunResult>;
   runBuffer(args: readonly string[], opts?: GitRunBufferOptions): Promise<GitRunBufferResult>;
@@ -93,10 +82,9 @@ export function withGitExecutionBackend<T>(backend: GitExecutionBackend, task: (
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Ends a git process: its whole group when it has one, else itself. */
 function stopChild(child: ChildProcess, group: boolean) {
   if (group && child.pid !== undefined) {
-    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { /* the group is already gone */ }
+    try { process.kill(-child.pid, 'SIGTERM'); return; } catch { }
   }
   child.kill();
 }
@@ -112,7 +100,11 @@ function buildEnv(extraEnv?: Record<string, string | undefined>): NodeJS.Process
   };
 }
 
-async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Promise<GitRunResult> {
+interface GitTextRunOptions extends GitRunOptions {
+  cloneIdleTimeoutMs?: number;
+}
+
+async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
   const allowed = new Set(opts.allowedExitCodes ?? [0]);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -144,10 +136,12 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
     let stdoutTooLarge = false;
     let timer: NodeJS.Timeout | null = null;
 
+    let idleTimer: NodeJS.Timeout | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      clearTimeout(idleTimer);
       opts.signal?.removeEventListener('abort', abort);
       fn();
     };
@@ -168,8 +162,7 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
       });
     };
 
-    // A timeout settles right away: children of git that outlive it may keep the pipes open.
-    timer = setTimeout(() => {
+    const expire = (budget: number, cloneStalled = false) => {
       stopChild(child, group);
       finish(() => reject(new GitRunError({
         args,
@@ -177,13 +170,20 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
         exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
+        timeoutMs: budget,
+        cloneStalled,
+        message: `git ${args.join(' ')} timed out after ${budget}ms`,
       })));
-    }, timeoutMs);
+    };
+    timer = setTimeout(() => expire(timeoutMs), timeoutMs);
+    const idleMs = opts.cloneIdleTimeoutMs;
+    if (idleMs !== undefined) idleTimer = setTimeout(() => expire(idleMs, true), idleMs);
+    const readProgress = idleTimer ? observeCloneProgress(() => idleTimer?.refresh()) : undefined;
 
     opts.signal?.addEventListener('abort', abort, { once: true });
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (settled || readProgress) return;
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
         stdoutTooLarge = true;
@@ -192,7 +192,11 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
       }
       stdoutChunks.push(chunk);
     });
-    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      if (readProgress) readProgress(chunk);
+      else stderrChunks.push(chunk);
+    });
     child.on('error', (err) => {
       finish(() => {
         reject(
@@ -222,6 +226,10 @@ async function runGitOnce(args: readonly string[], opts: GitRunOptions = {}): Pr
               message: `git ${args.join(' ')} exceeded stdout limit of ${opts.maxStdoutBytes} bytes`,
             }),
           );
+          return;
+        }
+        if (readProgress && code === null) {
+          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: null, stdout, stderr }));
           return;
         }
         const exitCode = code ?? 0;
@@ -294,7 +302,6 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
       });
     };
 
-    // A timeout settles right away: children of git that outlive it may keep the pipes open.
     timer = setTimeout(() => {
       stopChild(child, group);
       finish(() => reject(new GitRunError({
@@ -303,6 +310,7 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
         exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        timeoutMs,
         message: `git ${args.join(' ')} timed out after ${timeoutMs}ms`,
       })));
     }, timeoutMs);
@@ -373,7 +381,7 @@ async function localReviewArgs(args: readonly string[], opts: GitRunOptions): Pr
   return ['--no-optional-locks', ...base, ...gitDriverIsolationArgs(keys.stdout), ...command];
 }
 
-export async function runGit(args: readonly string[], opts: GitRunOptions = {}): Promise<GitRunResult> {
+export async function runGit(args: readonly string[], opts: GitTextRunOptions = {}): Promise<GitRunResult> {
   const backend = executionBackend.getStore();
   return backend ? backend.run(args, opts) : runGitOnce(await localReviewArgs(args, opts), opts);
 }

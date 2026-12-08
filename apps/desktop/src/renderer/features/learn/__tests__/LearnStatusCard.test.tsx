@@ -55,9 +55,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// #10435: the card used to mount its real panel inside the unbounded message
-// content. Existing tool-loop tests mocked that panel away. Unit tier: open via
-// the card in a scrolling subtree, then exercise dismissal and service actions.
 describe('LearnStatusCard proposal review', () => {
   function renderReview() {
     learnApiForMock.mockReturnValue(api);
@@ -131,6 +128,14 @@ function runWithError(toolLoop: unknown): LearnRunPublic {
     toolLoop: toolLoop as LearnRunPublic['toolLoop'],
   };
 }
+
+it('localizes a bridge closure in the failed learn card', () => {
+  const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend.';
+  useLearnRunMock.mockReturnValue({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });
+  render(<LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />);
+  expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+  expect(screen.queryByText(raw)).toBeNull();
+});
 
 describe('LearnStatusCard tool-loop error projection', () => {
   it('uses localized structured copy and hides the internal terminal message', () => {

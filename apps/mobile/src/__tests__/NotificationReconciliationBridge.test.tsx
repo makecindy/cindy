@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Mount the real bridge: service failures must preserve independent results and
-// later batches. Pure identity tests do not execute the service queries.
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';

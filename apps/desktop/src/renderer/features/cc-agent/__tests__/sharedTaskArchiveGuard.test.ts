@@ -5,12 +5,16 @@ import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import {
+  deleteWorktreeWarningKey,
+  resetDirtyWorktreePreflightCache,
+  resolveWorktreeRemovalPreflight,
+} from '@/lib/worktreeRemovalWarning';
 
 vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
   loadActiveBoundScheduleNames: vi.fn(),
 }));
 
-// Execute the actual sidebar callbacks without mounting its unrelated stores.
 const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(process.cwd(),
   'src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function callback(name: string, bindings: Record<string, unknown>, callbackSource = source) {
@@ -36,16 +40,18 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const toast = { error: vi.fn(), warning: vi.fn() };
   const session = { id: 'task', deviceLinkDeviceId: 'device-1' };
   const archiveBlockedByRunning = vi.fn(() => false);
-  const preflight = vi.fn(async () => 'clean');
+  const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
   const bindings = {
-    window: { electronAPI: { sharedTask: { account }, binding: { resolveSession: async () => ({ attached: false }) } } },
+    window: { electronAPI: { sharedTask: { account } } },
+    readBindingActionState: vi.fn().mockResolvedValue('unbound'),
     toast, t: (key: string) => key, sharedTaskErrorKey: () => 'sharedTask.retry',
     sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
     runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
     loadActiveBoundScheduleNames: async () => new Map(),
     loadActiveBoundSchedules: async () => new Map(),
     isRemoteSessionWriteBlocked: () => false, resolveWorktreeRemovalPreflight: preflight,
+    deleteWorktreeWarningKey,
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
@@ -59,6 +65,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   return {
     account, runSessionAction, toast, setConfirm, archiveBlockedByRunning, preflight, confirmDialog,
     archive: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'archive', sharedTaskId),
+    requestDelete: () => callback('handleActionClick', { ...bindings, closeOwnedSharedTask })('task', 'delete', sharedTaskId),
     confirm: (action: string) => callback('handleConfirm', { ...bindings, closeOwnedSharedTask,
       confirm: { sessionId: 'task', action, sharedTaskId },
     })(),
@@ -129,28 +136,77 @@ describe('sidebar shared-task archive/delete guard', () => {
     expect(h.account).not.toHaveBeenCalled();
     expect(h.runSessionAction).toHaveBeenCalledTimes(2);
   });
+  it.each([
+    ['clean', null],
+    ['dirty', 'ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning'],
+    ['git-operation', 'ccAgent.sidebar.confirmDelete.gitOperationWorktreeWarning'],
+    ['timed-out', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+    ['unknown', 'ccAgent.sidebar.confirmDelete.unknownWorktreeWarning'],
+  ] as const)(
+    'always opens the delete confirm dialog with the honest warning key for %s preflight',
+    async (preflightState, expectedWarningKey) => {
+      const h = harness(undefined, false, '');
+      h.preflight.mockResolvedValueOnce(preflightState);
+      await h.requestDelete();
+      expect(h.preflight).toHaveBeenCalledWith('task', 'device-1');
+      expect(h.setConfirm).toHaveBeenCalledWith({
+        open: true,
+        sessionId: 'task',
+        action: 'delete',
+        worktreeWarningKey: expectedWarningKey,
+      });
+      expect(h.runSessionAction).not.toHaveBeenCalled();
+    },
+  );
+  it.each([null, undefined, {}])(
+    'requires archive confirmation instead of silently archiving when remote removal-preview returns %j',
+    async (malformedPreview) => {
+      resetDirtyWorktreePreflightCache();
+      const invoke = vi.fn().mockResolvedValueOnce(malformedPreview);
+      vi.stubGlobal('window', {
+        electronAPI: {
+          worktreeRemovalPreview: vi.fn(),
+          deviceLink: { invoke },
+        },
+      });
+      try {
+        const h = harness(undefined, false, '');
+        h.preflight.mockImplementation((id: string, deviceId?: string | null) =>
+          resolveWorktreeRemovalPreflight(id, deviceId),
+        );
+        h.confirmDialog.mockResolvedValueOnce(false);
+        await h.archive();
+        expect(invoke).toHaveBeenCalledWith('device-1', 'worktree:removal-preview', ['task']);
+        expect(h.confirmDialog).toHaveBeenCalledWith('unknown', []);
+        expect(h.runSessionAction).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        resetDirtyWorktreePreflightCache();
+      }
+    },
+  );
 });
 
-// 2026-11-18 user decision: archiving recycled the worktree that each automation round rebuilt.
-// Inbox Done on a task bound to an active automation only marks it read; without one it archives.
-// Minimal input: Done on the open task with one active binding, then with none.
 describe('sidebar inbox Done with a bound automation', () => {
   function done(names: Map<string, string[]>, current = true, rows = ['before', 'task', 'after'], remaining = rows) {
     const runSessionAction = vi.fn(async (_id: string, _action: string): Promise<boolean> => true);
     const handleSessionClick = vi.fn();
     const navigate = vi.fn();
+    const makeGenericNewMakerRouteState = vi.fn(() => ({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true }));
     const markSessionsRead = vi.fn(async () => true);
+    const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
+    const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
     const handler = callback('handleActionClick', {
-      window: { electronAPI: { binding: { resolveSession: async () => ({ attached: false }) } } },
-      toast: { warning: vi.fn() }, t: (key: string) => key,
+      readBindingActionState: vi.fn().mockResolvedValue('unbound'),
+      toast, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
-      shouldKeepCompletedTaskActive, markSessionsRead,
-      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
+      shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
+      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval, makeGenericNewMakerRouteState,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
@@ -159,14 +215,24 @@ describe('sidebar inbox Done with a bound automation', () => {
     return { session, run: () => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
       return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, handleSessionClick, navigate };
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
     expect(await h.run()).toBe('marked-read');
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], undefined, { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.runSessionAction).not.toHaveBeenCalled();
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  it('keeps Done pending and reports it when the handled time could not be recorded', async () => {
+    const h = done(new Map([['task', ['PR follow-up']]]));
+    h.markCompletedTaskHandled.mockResolvedValue(false);
+    expect(await h.run()).toBeUndefined();
+    expect(h.markSessionsRead).toHaveBeenCalledOnce();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+    expect(h.handleSessionClick).not.toHaveBeenCalled();
   });
   it('keeps an individually pinned task active when Done is clicked without a bound automation', async () => {
     const h = done(new Map());
@@ -194,7 +260,9 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(last.handleSessionClick).toHaveBeenCalledWith('before');
     const only = done(new Map(), true, ['task']);
     await only.run();
-    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+    });
   });
   it('skips another completed row and advances past the previous display limit', async () => {
     const h = done(new Map(), true, ['before', 'task', 'busy'], ['before', 'revealed']);
@@ -221,57 +289,96 @@ describe('sidebar inbox Done with a bound automation', () => {
 describe('explicit read of a remote automation result', () => {
   const readSource = ts.createSourceFile('useMarkSessionsRead.ts', readFileSync(resolve(process.cwd(),
     'src/renderer/features/cc-agent/hooks/useMarkSessionsRead.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-  function remoteRead() {
+  function remoteRead(announce = false) {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
       ['other', { unreadRunIds: ['unrelated-run'] }],
     ]);
-    const readRemoteScheduleIndex = vi.fn().mockResolvedValue(remoteIndex);
+    const readAndSyncRemoteScheduleIndex = vi.fn().mockResolvedValue({ status: 'ok', index: remoteIndex });
     const markScheduleRunsReadAndSync = vi.fn().mockResolvedValue({ processed: ['current-run'], failed: [] });
+    const formatScheduleReadSyncError = vi.fn(
+      (t: (key: string) => string, res: { refreshResult?: string; firstError?: string; failed: string[] }) =>
+        res.refreshResult === 'superseded'
+          ? t('ccAgent.layout.markAllReadRefreshReason.superseded')
+          : res.refreshResult === 'gave-up'
+            ? t('ccAgent.layout.markAllReadRefreshReason.gaveUp')
+            : res.refreshResult === 'revoked'
+              ? t('ccAgent.layout.markAllReadRefreshReason.revoked')
+              : (res.firstError ?? String(res.failed.length)),
+    );
     const invalidateSessionScrollBookmark = vi.fn();
-    const toast = { error: vi.fn() };
+    const toast = { error: vi.fn(), success: vi.fn() };
+    const log = { warn: vi.fn() };
     const read = callback('markSessionsRead', {
-      clearSessionAttentionMany: vi.fn(), invalidateSessionScrollBookmark, readRemoteScheduleIndex, markScheduleRunsReadAndSync,
+      clearSessionAttentionMany: vi.fn(),
+      invalidateSessionScrollBookmark,
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
       remoteProjectsStore: { getSessionScheduleInfo: () => undefined },
       getPublishedAutomationScheduleSessionIndex: () => new Map([['task', { unreadRunIds: ['local-run'] }]]),
-      toast, t: (key: string) => key,
+      toast,
+      log,
+      t: (key: string, params?: Record<string, unknown>) =>
+        params?.error !== undefined ? `${key}:${String(params.error)}` : key,
     }, readSource);
-    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, invalidateSessionScrollBookmark, toast };
+    return {
+      read: () => read(['task'], 'studio', { announce }),
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
+      invalidateSessionScrollBookmark,
+      toast,
+      log,
+    };
   }
   it('reads the owner snapshot when the completion arrives before the mirrored run', async () => {
     const h = remoteRead();
     expect(await h.read()).toBe(true);
     expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
-    expect(h.readRemoteScheduleIndex).toHaveBeenCalledWith('studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledWith('studio');
     expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith(['current-run'], 'studio');
   });
-  it('returns a failed write to the Done action', async () => {
+  it('returns a failed write to the Done action with the Done failure toast', async () => {
     const h = remoteRead();
     h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: ['current-run'], firstError: 'offline' });
     expect(await h.read()).toBe(false);
     expect(h.invalidateSessionScrollBookmark).not.toHaveBeenCalled();
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
   });
-  // PR #11796: writes can all succeed while the controller mirror stays stale.
-  it('does not settle Done when the mirror refresh failed after a no-op', async () => {
+  it('does not settle Done when the mirror sync is superseded on a no-op', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [], firstError: 'gave-up' });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'superseded' });
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
-  it('refreshes the controller when another device has already read the run', async () => {
+  it('settles a no-op in one synced index read when another device already read the run', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [] });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'ok', index: new Map() });
     expect(await h.read()).toBe(true);
-    expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith([], 'studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledExactlyOnceWith('studio');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
+    expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
+  });
+  it('formats localized refresh reasons for explicit mark-all-read instead of leaking raw superseded', async () => {
+    const h = remoteRead(true);
+    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({
+      processed: ['current-run'],
+      failed: [],
+      firstError: 'Remote schedule refresh: superseded',
+      refreshResult: 'superseded',
+    });
+    expect(await h.read()).toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith(
+      'ccAgent.layout.markAllReadFailed:ccAgent.layout.markAllReadRefreshReason.superseded',
+    );
   });
   it('reports an unavailable owner index without acknowledging the action', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
+    h.readAndSyncRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
     expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
 });
@@ -283,10 +390,6 @@ function deferred<T>() {
 }
 
 describe('archive preserves the current task until preflight and confirmation finish', () => {
-  // Unit regression, PR #6863 r4353787032: existing cases checked selection
-  // and final state but missed the visible row while confirmation was pending.
-  // Execute each production handler with a held decision; dirty/unknown and
-  // schedule-bound inputs must stay hidden until cancel or a confirmed write.
   const entrypoints = [
     { name: 'sidebar', file: 'CCAgentSidebarUpper.tsx', handler: 'handleActionClick' },
     { name: 'header', file: 'SessionContentHeader.tsx', handler: 'handleArchive' },
@@ -301,14 +404,13 @@ describe('archive preserves the current task until preflight and confirmation fi
     const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
     let selectedTask: string | null = 'task';
     let rowVisible = true;
-    // Both the previous optimistic entry and the actual archive change selection.
     const leaveTask = () => { selectedTask = null; rowVisible = false; };
     const beginRemoteArchive = vi.fn(leaveTask);
     const runSessionAction = vi.fn((..._args: unknown[]) => leaveTask());
     const setConfirm = vi.fn();
     const confirmDialog = vi.fn(() => decision.promise);
     const resolvePreflight = vi.fn(() => preflight.promise);
-    const attachment = vi.fn(async () => ({ attached: false }));
+    const attachment = vi.fn(async (): Promise<'unbound' | 'unavailable' | 'attached'> => 'unbound');
     const schedules = vi.fn(async () =>
       new Map(
         scheduleNames.length > 0
@@ -316,7 +418,7 @@ describe('archive preserves the current task until preflight and confirmation fi
           : [],
       ));
     const bindings = {
-      window: { electronAPI: { binding: { resolveSession: attachment } } },
+      readBindingActionState: attachment,
       toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() }, t: (key: string) => key,
       sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
@@ -333,10 +435,11 @@ describe('archive preserves the current task until preflight and confirmation fi
         rowVisible = false;
         if (options.prepareArchive && !(await options.prepareArchive(() => true))) {
           rowVisible = true;
-          return;
+          return false;
         }
         const { prepareArchive: _, ...confirmedOptions } = options;
         runSessionAction(id, action, confirmedOptions);
+        return true;
       }, setConfirm, CONFIRM_INITIAL: { open: false },
       beginRemoteArchive, cancelRemoteArchive: vi.fn(),
       closeOwnedSharedTask: async () => true,
@@ -344,6 +447,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       confirm: { sessionId: 'task', action: 'archive' },
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
+      taskListMode: 'inbox',
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
@@ -359,11 +463,19 @@ describe('archive preserves the current task until preflight and confirmation fi
         ));
         const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
         const listener = callback('unsubFallback', {
-          sharedGuest: false, isArchived: false, isEmpty: false, taskListMode: 'inbox', handleArchive,
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
         }, entrySource);
         expect(listener({ type: 'archive-or-complete-task' })).toBe(true);
         expect(handleArchive).toHaveBeenCalledWith('complete');
         await handleArchive.mock.results[0]?.value;
+      },
+      completeInHeaderWhileWorking: () => {
+        const handleArchive = vi.fn();
+        const listener = callback('unsubFallback', {
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: true, taskListMode: 'inbox', handleArchive,
+        }, entrySource);
+        expect(listener({ type: 'archive-or-complete-task' })).toBe(false);
+        expect(handleArchive).not.toHaveBeenCalled();
       },
       finish: async (confirmed: boolean) => { decision.resolve(confirmed); },
     };
@@ -390,19 +502,21 @@ describe('archive preserves the current task until preflight and confirmation fi
     expect(h.runSessionAction).not.toHaveBeenCalled();
   });
 
-  // Unit: replaces the stale sidebar source-order assertions (CI #6863).
-  // Holding both earlier checks makes a prematurely sampled clean worktree
-  // observable; existing confirmation cases start after those checks settled.
+  it('ignores archive-or-complete-task in the window header while the task is in Inbox Working', () => {
+    const h = archiveHarness(entrypoints[1]!);
+    h.completeInHeaderWhileWorking();
+  });
+
   it('sidebar samples the worktree after attachment and schedule lookup settle', async () => {
     const h = archiveHarness(entrypoints[0]!);
-    const attachment = deferred<{ attached: boolean }>();
+    const attachment = deferred<'unbound'>();
     const schedules = deferred<Map<string, { id: string; name: string; deviceId: string; deletable: boolean }[]>>();
     h.attachment.mockReturnValueOnce(attachment.promise);
     h.schedules.mockReturnValueOnce(schedules.promise);
     const pending = h.archive();
     expect(h.attachment).toHaveBeenCalled();
     expect(h.resolvePreflight).not.toHaveBeenCalled();
-    attachment.resolve({ attached: false });
+    attachment.resolve('unbound');
     await vi.waitFor(() => expect(h.schedules).toHaveBeenCalled());
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     schedules.resolve(new Map());
@@ -417,7 +531,6 @@ describe('archive preserves the current task until preflight and confirmation fi
     it.each(['clean', 'dirty', 'unknown'] as const)(entry.name + ' keeps selection during %s preflight and cancellation', async (preflight) => {
       const h = archiveHarness(entry);
       const pending = h.archive();
-      // Allow the attachment check to settle while worktree preflight is still pending.
       await vi.waitFor(() => {
         expect(h.resolvePreflight).toHaveBeenCalledWith('task', 'device-1');
         expect(h.selected()).toBe('task');

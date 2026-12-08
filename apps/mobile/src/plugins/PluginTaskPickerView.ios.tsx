@@ -43,7 +43,6 @@ import { ComposerNativeRow } from "@/session/ComposerNativeRow";
 import { iconSize, radius, spacing, useTheme } from "@/theme";
 import type { PluginTaskPickerViewProps } from "./PluginTaskPickerView";
 
-/** Ungrouped native task list inside the shared system sheet. */
 export function PluginTaskPickerView(p: PluginTaskPickerViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();

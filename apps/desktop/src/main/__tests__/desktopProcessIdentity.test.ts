@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { isReusedDesktopInstancePid, readDesktopProcessIdentity } from '../desktopProcessIdentity';
 
-// Explicit target-platform paths; no host filesystem is accessed by these probes.
 const windowsIdentity = { startedAtMs: 100_000, executablePath: 'C:\\Programs\\Cindy\\Cindy.exe' };
 
 describe('desktop process identity probes', () => {

@@ -10,7 +10,6 @@ let dependencies;
 let currentSources;
 let reader;
 
-// Observes the sources passed to the trusted-renderer IPC; its checks are unchanged.
 export function cloudActivitySources(factory) {
   sourcesFactory = factory;
   currentSources = null;
@@ -28,7 +27,6 @@ export function readCloudActivity() {
     ...dependencies,
     resolveSources() {
       if (!sourcesFactory || !dependencies) throw new Error('cloud activity not registered');
-      // The factory contains live getters. Keep its identity stable for owner fencing.
       if (!currentSources) currentSources = sourcesFactory();
       return currentSources;
     },
@@ -41,7 +39,6 @@ export async function readMaintenanceActivity() {
   return { ...result, inputCounts: dependencies.readInput() };
 }
 
-/** Separate health heartbeat from async collection; late writes cannot undo stopping. */
 export function startCloudStatus({ config, read, onFailure, readOauthIdentity, readAuthRecovery = () => undefined, build,
   collect = readCloudActivity, now = Date.now, intervalMs = 5_000 }) {
   let stopped = false;

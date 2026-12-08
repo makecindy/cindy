@@ -2,7 +2,7 @@ import { sessionAllowsProjectMove, useSessionProjectMoveSheet } from './SessionP
 import { useEffect, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { Button, HStack, Image, Rectangle, Text, ZStack } from '@expo/ui/swift-ui';
+import { Button, HStack, Image, Rectangle, RNHostView, Text, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits,
   accessibilityLabel,
@@ -21,6 +21,7 @@ import { TaskTagsPanel, type TaskTagsCompactState } from './TaskTags';
 import { NativeTagSwatch, NativeTaskTagsExpanded } from './TaskTagsNative';
 import { TAG_SWATCH, taskTagsPageTitle, useTaskTagsNativePage } from './taskTagsNativePage';
 import { SessionActionSheet } from './SessionActionSheet';
+import { SessionContextHeader } from './SessionContextHeader';
 import type { RemoteSession } from './types';
 import { buildSessionActionMenu, type SessionSwipeAction } from './swipeRowRegistry';
 import { useTheme, iconSize } from '@/theme';
@@ -29,6 +30,7 @@ type SessionOptionsProps = {
   session?: RemoteSession | null;
   inboxMode?: boolean;
   allowAiRename?: boolean;
+  allowFork?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
@@ -61,7 +63,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { width } = useWindowDimensions();
-  // Even cells across the inset row; every cell keeps at least a 44pt target.
   const cells = Math.max(2, Math.min(8, Math.floor((width - 56) / SWATCH_CELL)));
   const count = Math.max(1, Math.min(7, cells - (state.canManage ? 1 : 0)));
   const shown = state.tags.slice(0, count);
@@ -113,7 +114,6 @@ export function NativeTagShortcuts({ state }: { state: TaskTagsCompactState }) {
               </ZStack>
             </Button>
           ) : null}
-          {/* Keep cell widths stable when there are fewer tags than cells. */}
           {Array.from({ length: filler }, (_, index) => (
             <Rectangle
               key={`filler-${index}`}
@@ -140,6 +140,7 @@ function SessionOptionsExpoSheet({
   session,
   inboxMode = false,
   allowAiRename,
+  allowFork,
   onAction,
   onMove,
   onOpenSharing,
@@ -157,7 +158,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );
@@ -169,7 +170,6 @@ function SessionOptionsExpoSheet({
   return (
     <ComposerSheet
       visible={visible}
-      // The row the user swiped already names the task; only tag pages need a title.
       title={page ? taskTagsPageTitle(page, t) : ''}
       onBack={page ? tagPage.back : undefined}
       backDisabled={page ? tagPage.backDisabled : false}
@@ -180,6 +180,13 @@ function SessionOptionsExpoSheet({
       nativeEditMode={page === 'list' && tagPage.sorting}
       testID="home.sessionActions"
     >
+      {!tagsExpanded && session ? (
+        <Section>
+          <RNHostView matchContents={{ vertical: true }}>
+            <SessionContextHeader session={session} compact />
+          </RNHostView>
+        </Section>
+      ) : null}
       {!tagsExpanded ? (
         <Section>
           {regular.map((item) => (
