@@ -11,6 +11,7 @@ export const PR_WATCH_SOURCE = 'pr-status';
 export const MIN_RETRIGGER_MS = 60_000;
 export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
 const CAPACITY_RETRY_MS = 5_000;
+export const SIBLING_CONFLICT_DEBOUNCE_MS = 45_000;
 export const RECONCILE_FALLBACK_MS = 30 * 60_000;
 const MAX_TRACKED = 500;
 
@@ -25,8 +26,10 @@ export interface PrFollowWatchDeps {
   lastSuccessfulMrObservation?(id: string): Promise<MrRunObservation | null>;
   inflight(id: string): number;
   autoRunAllowed(): boolean;
-  hasCapacity(): boolean;
+  hasCapacity(schedule?: Schedule): boolean;
   isSessionBusy?(sessionId: string): boolean;
+  refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
+  siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -181,6 +184,7 @@ function watchesChange(schedule: Schedule, url: string, changes: readonly WatchC
 interface PendingWakeup {
   retry: () => Promise<void>;
   notBefore: number;
+  schedule?: Schedule;
   targetSessionId?: string;
   busyDeferred?: boolean;
 }
@@ -198,6 +202,7 @@ export class PrFollowWatch {
   private readonly lastTriggered = new Map<string, number>();
   private readonly consecutiveDeferrals = new Map<string, number>();
   private readonly pending = new Map<string, PendingWakeup>();
+  private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimerAt: number | undefined;
   private drainingPending = false;
@@ -216,6 +221,8 @@ export class PrFollowWatch {
     this.lastTriggered.clear();
     this.consecutiveDeferrals.clear();
     this.pending.clear();
+    for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
+    this.siblingRefreshTimers.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.retryTimerAt = undefined;
@@ -278,6 +285,10 @@ export class PrFollowWatch {
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
     const changes = changesBetween(previous, signature, query.provider);
+    if (query.provider === 'github' && (changes.includes('merged') ||
+      (previous === undefined && result.ok && result.status === 'merged'))) {
+      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
+    }
     if (!changes.length) {
       if (
         previous === undefined &&
@@ -308,6 +319,28 @@ export class PrFollowWatch {
         error: error instanceof Error ? error.message : String(error),
       });
     });
+  }
+
+  private scheduleSiblingConflictRefresh(owner: string, repo: string, mergedNumber: number): void {
+    if (!this.deps.autoRunAllowed() || !this.deps.refreshSiblingOpenPrs) return;
+    const repoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    const existing = this.siblingRefreshTimers.get(repoKey);
+    if (existing) clearTimeout(existing);
+    const generation = this.generation;
+    const delayMs = this.deps.siblingConflictDebounceMs ?? SIBLING_CONFLICT_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      this.siblingRefreshTimers.delete(repoKey);
+      if (generation !== this.generation || !this.deps.autoRunAllowed()) return;
+      void this.deps.refreshSiblingOpenPrs?.({ owner, repo, mergedNumber }).catch((error) => {
+        this.deps.log?.warn?.('pr follow watch sibling conflict refresh failed', {
+          repo: repoKey,
+          mergedNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.siblingRefreshTimers.set(repoKey, timer);
   }
 
   async reconcileInitialMrWork(schedule: Schedule, result: OkStatus): Promise<void> {
@@ -407,9 +440,9 @@ export class PrFollowWatch {
             if (generation !== this.generation) return;
             const entry = this.pending.get(id);
             if (!entry || entry.notBefore > now) continue;
-            if (!this.deps.hasCapacity()) {
+            if (!this.deps.hasCapacity(entry.schedule)) {
               capacityBlocked = true;
-              return;
+              continue;
             }
             this.pending.delete(id);
             await entry.retry().catch(() => undefined);
@@ -429,11 +462,12 @@ export class PrFollowWatch {
   private defer(
     id: string,
     retry: () => Promise<void>,
-    opts: { notBefore: number; targetSessionId?: string; busyDeferred?: boolean },
+    opts: { notBefore: number; schedule?: Schedule; targetSessionId?: string; busyDeferred?: boolean },
   ): void {
     this.pending.set(id, {
       retry,
       notBefore: opts.notBefore,
+      schedule: opts.schedule,
       targetSessionId: opts.targetSessionId,
       busyDeferred: opts.busyDeferred,
     });
@@ -497,14 +531,16 @@ export class PrFollowWatch {
         this.consecutiveDeferrals.set(schedule.id, deferCount);
         this.defer(schedule.id, retry, {
           notBefore: now + computeDeferredBackoffMs(deferCount),
+          schedule,
           targetSessionId,
           busyDeferred: true,
         });
         continue;
       }
-      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity()) {
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity(schedule)) {
         this.defer(schedule.id, retry, {
           notBefore: now + CAPACITY_RETRY_MS,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -514,6 +550,7 @@ export class PrFollowWatch {
       if (last !== undefined && now - last < minDelay) {
         this.defer(schedule.id, retry, {
           notBefore: last + minDelay,
+          schedule,
           targetSessionId,
         });
         continue;
@@ -541,6 +578,7 @@ export class PrFollowWatch {
               this.consecutiveDeferrals.set(schedule.id, deferCount);
               this.defer(schedule.id, retry, {
                 notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                schedule,
                 targetSessionId,
                 busyDeferred: true,
               });

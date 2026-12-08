@@ -79,7 +79,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     this.crossAccountActive = crossAccount ? () => crossAccount.active() : () => false;
     this.crossAccountUsesLegacy = crossAccount?.useLegacyConnection ? () => crossAccount.useLegacyConnection!() : () => false;
     this.legacyOptions = legacy;
-    this.legacy = legacy ? new DeviceLinkClient(legacy.options) : null;
+    this.legacy = legacy ? new DeviceLinkClient({
+      ...legacy.options,
+      shouldCloseRevokedLinkAccept: (accepted) => this.legacyAcceptPrefersPrimary(accepted),
+    }) : null;
     this.onStatusChange((status) => {
       if (status !== 'stopped') this.syncCrossAccount();
     });
@@ -465,6 +468,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return compatible.concat(...this.extraScopedConnections().map(connection => connection.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === connection)));
   }
 
+  private legacyAcceptPrefersPrimary(accepted: LinkAcceptPayload | undefined): boolean {
+    return this.legacyOptions?.prefersPrimary?.(accepted)
+      ?? (!!this.legacyOptions?.primaryCapability && accepted?.capabilities?.includes(this.legacyOptions.primaryCapability) === true);
+  }
+
   private notePrimaryPreference(peer: string, payload: unknown): void {
     const proof = (payload as { transportAttestation?: { enabled?: unknown } } | null)?.transportAttestation;
     const hintOnly = proof?.enabled !== true && this.legacyPrefersPrimary.get(peer) !== 'primary';
@@ -483,7 +491,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
         || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
       return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
-        if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
+        options?.preSend?.();
+        if (this.legacyAcceptPrefersPrimary(accepted)) {
           this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
           this.legacy?.closeLink(dst, 'user');

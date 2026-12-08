@@ -2352,10 +2352,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -2443,10 +2445,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -2670,10 +2674,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -2760,10 +2766,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -2878,11 +2886,13 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
         maxControllerRevocationVersions: 2,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
         maxControllerRevocationVersions: 2,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
@@ -2999,10 +3009,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -3087,10 +3099,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -3216,10 +3230,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -3461,10 +3477,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -3633,10 +3651,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -3719,10 +3739,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
         const storeHolder = createDeviceLinkSettingsStore({
           getUserDataDir: () => sharedDir,
           withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
         });
         const storeExternal = createDeviceLinkSettingsStore({
           getUserDataDir: () => sharedDir,
           withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
         });
         await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4012,10 +4034,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4103,10 +4127,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4504,10 +4530,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4604,10 +4632,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4739,10 +4769,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -4880,10 +4912,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 
@@ -5046,10 +5080,12 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       const storeHolder = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       const storeExternal = createDeviceLinkSettingsStore({
         getUserDataDir: () => sharedDir,
         withAvailabilityPolicyMutation: (_providerId, work) => work(),
+        preserveUnreadable: false,
       });
       await storeHolder.writeDeviceLinkSetting('remoteControlEnabled', true);
 

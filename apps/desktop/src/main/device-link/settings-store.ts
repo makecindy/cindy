@@ -46,10 +46,11 @@ export function effectiveControllerRevocationVersion(
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
+preserveUnreadable: boolean;
 maxControllerRevocationVersions?: number;
 }
 export function createDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
-const { getUserDataDir, withAvailabilityPolicyMutation } = ports;
+const { getUserDataDir, withAvailabilityPolicyMutation, preserveUnreadable } = ports;
 const maxControllerRevocationVersions =
   typeof ports.maxControllerRevocationVersions === 'number' &&
   Number.isSafeInteger(ports.maxControllerRevocationVersions) &&
@@ -324,7 +325,7 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
       error: err instanceof Error ? err.message : String(err),
       path: file,
     });
-    if (isPreservingUnreadableSettingsFilesByDefault()) {
+    if (preserveUnreadable || isPreservingUnreadableSettingsFilesByDefault()) {
       cached = { ...DEFAULTS };
       cachedIdentity = identity;
       cachedUnreadable = true;

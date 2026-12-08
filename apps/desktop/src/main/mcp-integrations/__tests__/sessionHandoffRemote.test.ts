@@ -8,8 +8,9 @@ import {
 } from '@cindy/device-link';
 import { creationOperation } from '../../../shared/remoteSessionCreation.js';
 import { createRemoteSessionHandoff, LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
-import { releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { assertRemoteTaskActionReceiptCurrent, releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
+import { admitPluginTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
 
 const issued: string[] = [];
@@ -41,6 +42,35 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
+  it('does not write a leased message when the task action loses authorization while waiting to send', async () => {
+    let approved = true;
+    let written = false;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => {},
+      invoke: async (_device, _channel, args, options) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
+        issued.push(wire.taskActionReceipt);
+        approved = false;
+        options?.preSend?.();
+        written = true;
+        return { ok: true, result: accepted };
+      },
+    });
+    const admission = admitPluginTaskAction({
+      sessionId: undefined, caller: { kind: 'plugin', pluginId: 'fixture', dataOwnerId: 'owner', ownerGeneration: 1 },
+      server: 'cindy_helper', tool: 'send_to_session', args: {},
+    }, () => { if (!approved) throw new Error('Plugin approval revoked'); });
+    if (!admission.ok || !admission.run) throw new Error('Expected plugin admission');
+    const result = await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
+      message: 'hi', sender: async () => ({ sessionId: 'me' }),
+    }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(written).toBe(false);
+    approved = true;
+    await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
   it.each(['send', 'create'] as const)('can revoke a leased %s that timed out before admission', async action => {
     let authorized = true;
     let receiptId = '';

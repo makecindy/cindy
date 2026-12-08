@@ -9002,6 +9002,10 @@
         "globalOccupied": "他のアプリで使用中です。別の組み合わせを選んでください"
       },
       "items": {
+        "away-guard": {
+          "label": "プライバシースクリーンを開く",
+          "description": "3 秒後に画面を覆い、離席中も作業を続けます。この Mac で入力すると画面がロックされます。macOS 14 以降。"
+        },
         "region-screenshot": {
           "label": "スクリーンショット",
           "description": "どのアプリでもスクリーンショットを撮り、注釈を付けたり、画面に固定したり、{{appName}} に送ったりできます"
@@ -13985,7 +13989,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "ダウンロードの失敗と添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} さん、Cindy に代わりに作業してもらうには、あなたの Cindy を接続してください（現在オンラインの Cindy がありません）。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}さん、このグループで使うコンピュータを選ぶと、この依頼を続行できます。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。"
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
         }
       },
       "settings": {
@@ -21102,6 +21107,9 @@
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
+      "githubReviewHint": "レビューの動きには PR の会話欄の通常コメントが含まれません。GitHub App のイベントがない場合は、既存のレビューのスレッドへの新しい返信も見逃す可能性があります。",
+      "githubHookTimedHint": "定期チェックでは PR の状態のみを確認します。前置チェックスクリプトは選択した変化があったときに実行されます。毎回実行するには「更新時」を選択します。",
+      "githubHookEventHint": "前置チェックスクリプトは選択した変化があったときのみ実行されます。「更新時」を選ぶとスクリプトで PR イベントを絞り込めます。定期実行には定期チェックも有効にします。",
       "fallback": "GitHub App の通知を受け取れない間も定期チェックは続きます。",
       "label": "PR / MR",
       "url": "PR または MR の URL",
@@ -21311,6 +21319,9 @@
       "manualTrigger": "手動トリガー",
       "deferredBanner": "{{reason}} · {{since}} から {{count}} 回延期",
       "recentRuns": "最近の実行 · {{count}}",
+      "runsBreakdown": "実行 {{executed}} 件 · スキップ {{skipped}} 件",
+      "totalTokensSummary": "合計トークン {{tokens}}",
+      "highRoundsNotice": "高頻度実行（{{count}} 回）",
       "noRunsHeading": "実行履歴はまだありません",
       "noRunsHint": "「今すぐ実行」をクリックするか、次のスケジュール実行をお待ちください。",
       "runsLoadFailed": "読み込みに失敗しました: {{error}}",
@@ -21343,6 +21354,7 @@
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のセッションが空いたら「{{action}}」で実行できます。",
+      "prHookStatusOnlyRecovery": "今回は PR の状態のみを確認し、前置チェックスクリプトは実行していません。選択した変化があったときに実行されます。毎回実行するには、トリガー条件を「更新時」に変更します。",
       "automationHost": {
         "notSelected": "このプラグインの自動化用コンピューターが選択されていません。",
         "mismatch": "実行を試みたコンピューターは、選択された自動化用コンピューターではありません。",
@@ -25684,6 +25696,7 @@
     "pluginRevoked": "プラグインが無効化または変更されたため、このページは使用できません。",
     "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
+    "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
     "pendingApprovals": "{{count}} 件の確認待ち",

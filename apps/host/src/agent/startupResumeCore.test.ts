@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { listInterruptedResumeCandidateRows } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import {
+  createStartupResumeCore, hostStartupResumePorts,
+  type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
+} from './startupResumeCore.js';
+
+const quiet = { info() {} };
+
+async function fixture(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-startup-resume-'));
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app'));
+  const layout = hostRuntimeLayout();
+  const clients: DbClient[] = [];
+  const open = async (ownerId: string) => {
+    const opened = await openOwnerDatabase({
+      userDataDir: root, ownerId, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+    });
+    const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+    clearCurrentDbClient();
+    setCurrentDbClient(client, ownerId);
+    clients.push(client);
+    return client;
+  };
+  t.after(async () => {
+    clearCurrentDbClient();
+    for (const client of clients) await client.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return { root, open };
+}
+
+function seed(client: DbClient, id: string, startedAt: number, tool?: string) {
+  client.drizzle.insert(sessions).values({
+    id, source: 'desktop', status: 'active', title: id, workingDir: '/project',
+    activeTurnStartedAt: startedAt, createdAt: 1, updatedAt: 1,
+  }).run();
+  client.drizzle.insert(messages).values({
+    id: `${id}-user`, clientId: `${id}-user`, sessionId: id, role: 'user', content: JSON.stringify('go'), createdAt: startedAt,
+  }).run();
+  if (tool) {
+    client.drizzle.insert(messages).values({
+      id: `${id}-tool`, clientId: `${id}-tool`, sessionId: id, role: 'tool_use',
+      content: JSON.stringify({ toolName: tool, input: {} }), createdAt: startedAt + 1,
+    }).run();
+  }
+}
+
+async function mainCandidates() {
+  return (await listInterruptedResumeCandidateRows(() => false)).map(row => ({
+    sessionId: row.sessionId, interruptedAt: row.interruptedAt, activity: row.lastToolUse?.toolName ?? null,
+  }));
+}
+
+function manualTimers() {
+  const due = new Set<{ fn: () => void; delayMs: number }>();
+  return {
+    setTimer: (fn: () => void, delayMs: number) => {
+      const handle = { fn, delayMs };
+      due.add(handle);
+      return handle;
+    },
+    clearTimer: (handle: unknown) => { due.delete(handle as { fn: () => void; delayMs: number }); },
+    flushStagger() {
+      for (const handle of [...due]) {
+        if (handle.delayMs >= 60_000) continue;
+        due.delete(handle);
+        handle.fn();
+      }
+    },
+  };
+}
+
+function testDispatcher(store: Map<string, StartupResumeReceipt>) {
+  const calls = { receipt: 0, probe: 0, resume: [] as string[], park: [] as string[], models: 0 };
+  const control = {
+    online: true,
+    outcomes: new Map<string, StartupResumeOutcome | 'lost-reply'>(),
+    probeGate: null as Promise<void> | null,
+    resumeGate: null as { entered: PromiseWithResolvers<void>; release: Promise<void> } | null,
+  };
+  const settle = (sessionId: string, itemId: string, kind: StartupResumeReceipt['kind'], isCurrent: () => boolean) => {
+    if (!isCurrent()) return 'superseded' as const;
+    const outcome = control.outcomes.get(sessionId) ?? 'accepted';
+    if (outcome === 'rejected' || outcome === 'superseded') return outcome;
+    if (store.get(sessionId)?.id !== itemId) {
+      store.set(sessionId, { kind, id: itemId });
+      if (kind === 'queued') calls.models += 1;
+    }
+    if (outcome === 'lost-reply') throw new Error('reply lost after commit');
+    return 'accepted' as const;
+  };
+  const dispatcher: StartupResumeDispatcher = {
+    async receipt(sessionId) {
+      calls.receipt += 1;
+      return store.get(sessionId) ?? null;
+    },
+    async isEligible() { return true; },
+    async isStopped() { return false; },
+    async probeConnectivity() {
+      calls.probe += 1;
+      await control.probeGate;
+      return control.online;
+    },
+    async resume(sessionId, itemId, isCurrent) {
+      calls.resume.push(`${sessionId}:${itemId}`);
+      const gate = control.resumeGate;
+      if (gate) {
+        control.resumeGate = null;
+        gate.entered.resolve();
+        await gate.release;
+      }
+      return settle(sessionId, itemId, 'queued', isCurrent);
+    },
+    async park(sessionId, itemId, isCurrent) {
+      calls.park.push(`${sessionId}:${itemId}`);
+      return settle(sessionId, itemId, 'waiting', isCurrent);
+    },
+  };
+  return { dispatcher, calls, control };
+}
+
+function harness(root: string, store: Map<string, StartupResumeReceipt>) {
+  const state = {
+    scope: 'owner-a:1', held: false, holdGeneration: 0,
+    heldSeen: Promise.withResolvers<void>(), patchSeen: Promise.withResolvers<void>(),
+  };
+  const timers = manualTimers();
+  const patches: Array<{ sessionId: string; patch: Record<string, unknown> }> = [];
+  const { dispatcher, calls, control } = testDispatcher(store);
+  const create = () => createStartupResumeCore({
+    ...hostStartupResumePorts({
+      dispatcher: null,
+      profileDir: root,
+      isHeld: () => {
+        if (state.held) state.heldSeen.resolve();
+        return state.held;
+      },
+      holdGeneration: () => state.holdGeneration,
+      publish: (event) => {
+        patches.push(event);
+        state.patchSeen.resolve();
+      },
+      log: quiet,
+    }),
+    dispatcher,
+    scope: () => state.scope,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+  });
+  return { state, timers, patches, calls, control, create };
+}
+
+test('production assembly leaves candidates and the summary as on main and dispatches nothing', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'tool-task', 1_000, 'Bash');
+  seed(client, 'plain-task', 2_000);
+  const published: unknown[] = [];
+  const core = createStartupResumeCore(hostStartupResumePorts({
+    dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, publish: event => published.push(event), log: quiet,
+  }));
+  core.start();
+  core.resumeAfterHold();
+  await core.settled();
+
+  const expected = await mainCandidates();
+  assert.deepEqual(expected.map(row => [row.sessionId, row.activity]).sort(), [['plain-task', null], ['tool-task', 'Bash']]);
+  assert.deepEqual(await core.candidates(), expected);
+  assert.deepEqual(await core.summary(), { mode: 'disabled', count: 0 });
+  assert.equal(core.isAutoContinuePending('tool-task', 1_000), false);
+  assert.deepEqual(published, []);
+});
+
+test('with the resume switch off a test dispatcher is never consulted', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'task', 1_000);
+  fs.writeFileSync(path.join(root, 'interrupted-turn-auto-resume-settings.json'), JSON.stringify({ enabled: false }));
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'disabled', count: 0 });
+  assert.deepEqual(await core.candidates(), await mainCandidates());
+  h.timers.flushStagger();
+  await core.settled();
+
+  assert.deepEqual(h.calls, { receipt: 0, probe: 0, resume: [], park: [], models: 0 });
+  assert.deepEqual(h.patches, []);
+});
+
+test('one batch result drives the summary, the pending marker and the manual candidates', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'accepted-task', 1_000);
+  seed(client, 'failed-task', 2_000, 'Edit');
+  const h = harness(root, new Map());
+  h.control.outcomes.set('failed-task', 'rejected');
+  const probe = Promise.withResolvers<void>();
+  h.control.probeGate = probe.promise;
+  const core = h.create();
+  core.start();
+
+  assert.deepEqual(await core.candidates(), []);
+  assert.equal(core.isAutoContinuePending('failed-task', 2_000), true);
+  probe.resolve();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  h.timers.flushStagger();
+  await core.settled();
+
+  assert.deepEqual(await core.candidates(), [{ sessionId: 'failed-task', interruptedAt: 2_001, activity: 'Edit' }]);
+  assert.equal(core.isAutoContinuePending('accepted-task', 1_000), true);
+  assert.equal(core.isAutoContinuePending('failed-task', 2_000), false);
+  await h.state.patchSeen.promise;
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  assert.equal(h.calls.models, 1);
+  assert.equal(h.calls.resume.length, 2);
+  assert.equal(h.calls.resume.find(call => call.startsWith('accepted-task:')), `accepted-task:${core.receiptId('accepted-task')}`);
+  assert.deepEqual(h.patches, [{
+    type: 'session_changed', sessionId: 'failed-task', patch: { interruptedTurnStartedAt: 2_000, autoContinuePending: false },
+  }]);
+});
+
+test('a registered network wait counts once across hold release, restart and A→B→A', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-b'), 'other-owner-task', 1_000);
+  seed(await open('owner-a'), 'waiting-task', 1_000);
+  const store = new Map<string, StartupResumeReceipt>();
+  const h = harness(root, store);
+  h.control.online = false;
+  h.state.held = true;
+  h.state.holdGeneration = 1;
+  const first = h.create();
+  first.start();
+  await h.state.heldSeen.promise;
+
+  assert.equal(h.calls.park.length, 0);
+  assert.deepEqual(await first.candidates(), []);
+  h.state.held = false;
+  first.resumeAfterHold();
+  assert.deepEqual(await first.summary(), { mode: 'waiting-network', count: 1 });
+  const waitId = store.get('waiting-task')?.id;
+  assert.deepEqual(h.calls.park, [`waiting-task:${waitId}`]);
+  assert.deepEqual(await first.candidates(), []);
+  first.cancel();
+
+  await open('owner-a');
+  const restarted = h.create();
+  restarted.start();
+  assert.deepEqual(await restarted.summary(), { mode: 'waiting-network', count: 1 });
+  assert.equal(restarted.receiptId('waiting-task'), waitId);
+  assert.deepEqual(await restarted.candidates(), []);
+
+  h.state.scope = 'owner-b:2';
+  await open('owner-b');
+  restarted.start();
+  assert.deepEqual(await restarted.summary(), { mode: 'waiting-network', count: 1 });
+  assert.equal(restarted.receiptId('waiting-task'), null);
+  assert.notEqual(restarted.receiptId('other-owner-task'), null);
+  h.state.scope = 'owner-a:3';
+  await open('owner-a');
+  restarted.start();
+  assert.deepEqual(await restarted.summary(), { mode: 'waiting-network', count: 1 });
+  assert.equal(restarted.receiptId('waiting-task'), waitId);
+  assert.deepEqual(await restarted.candidates(), []);
+  assert.deepEqual(h.calls.park.filter(call => call.startsWith('waiting-task:')), [`waiting-task:${waitId}`]);
+  assert.equal(h.calls.models, 0);
+});
+
+test('a hold during an online dispatch retries the same item after release', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'held-task', 1_000);
+  const h = harness(root, new Map());
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  h.control.resumeGate = { entered, release: release.promise };
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await entered.promise;
+  h.state.held = true;
+  h.state.holdGeneration += 1;
+  release.resolve();
+  await h.state.heldSeen.promise;
+
+  assert.equal(h.calls.resume.length, 1);
+  assert.deepEqual(await core.candidates(), []);
+  h.state.held = false;
+  core.resumeAfterHold();
+  await core.settled();
+
+  const itemId = core.receiptId('held-task');
+  assert.deepEqual(h.calls.resume, [`held-task:${itemId}`, `held-task:${itemId}`]);
+  assert.equal(h.calls.models, 1);
+  assert.deepEqual(await core.candidates(), []);
+});
+
+test('an unknown dispatch receipt stays covered until the restart reconciles it', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'lost-reply-task', 1_000);
+  const store = new Map<string, StartupResumeReceipt>();
+  const h = harness(root, store);
+  h.control.outcomes.set('lost-reply-task', 'lost-reply');
+  const first = h.create();
+  first.start();
+  await first.summary();
+  h.timers.flushStagger();
+  await first.settled();
+
+  assert.deepEqual(await first.candidates(), []);
+  assert.equal(first.isAutoContinuePending('lost-reply-task', 1_000), true);
+  first.cancel();
+  await open('owner-a');
+  const restarted = h.create();
+  restarted.start();
+
+  assert.deepEqual(await restarted.summary(), { mode: 'resumed', count: 1 });
+  assert.equal(restarted.receiptId('lost-reply-task'), store.get('lost-reply-task')?.id);
+  assert.deepEqual(await restarted.candidates(), []);
+  assert.equal(h.calls.resume.length, 1);
+  assert.equal(h.calls.models, 1);
+});

@@ -1421,4 +1421,38 @@ describe('restart persistence (text only)', () => {
       setComposerDraftOwner(null);
     }
   });
+
+  it('forwards explicit sent clear reason to host composer draft sync while defaulting discards to manual', async () => {
+    const mutate = vi.fn(async (_mutation: unknown) => ({ applied: true, draft: null, revision: 1 }));
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list },
+      },
+    });
+    try {
+      setComposerDraftOwner('reason-owner');
+      await Promise.resolve();
+      mutate.mockClear();
+
+      saveDraft('send-session', draft({ text: plainTextToTiptapDoc('ship it') }), { silent: true });
+      clearDraft('send-session', { reason: 'sent' });
+      saveDraft('handoff-session', draft({ text: plainTextToTiptapDoc('handoff') }), { silent: true });
+      clearDraftAndNotify('handoff-session', { reason: 'sent' });
+      saveDraft('discard-session', draft({ text: plainTextToTiptapDoc('drop it') }), { silent: true });
+      clearDraft('discard-session');
+
+      const clearMutations = mutate.mock.calls
+        .map(([mutation]) => mutation as { op: string; sessionKey: string; reason?: string })
+        .filter((mutation) => mutation.op === 'clear');
+      expect(clearMutations).toEqual([
+        expect.objectContaining({ op: 'clear', sessionKey: 'send-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'handoff-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'discard-session', reason: 'manual' }),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
 });
