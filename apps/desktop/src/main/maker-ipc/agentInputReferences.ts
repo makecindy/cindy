@@ -29,6 +29,12 @@ type ReferencedMessageLookup =
 export interface AgentInputReferenceHydrationOptions {
   /** Main-owned live turn lookup. null means the runtime cannot be observed. */
   isSessionTurnRunning?: (sessionId: string) => boolean | null;
+  /** The current session is needed to preserve private Bot-to-Bot routing. */
+  callerSessionId?: string;
+  /** Ensure a selected teammate has a canonical chat before projecting an ordinary-task target. */
+  ensureCanonicalSession?: (botId: string) => Promise<
+    { ok: true; sessionId: string } | { ok: false; errorCode: string; message: string }
+  >;
 }
 
 const ACTIVE_DELEGATION_STATUSES = ['queued', 'running', 'waiting'] as const;
@@ -70,7 +76,18 @@ async function readBotHostSnapshot(
     };
   }
 
-  const [[canonical], activeDelegations] = await Promise.all([
+  const [[callerLink], [initialCanonical], activeDelegations] = await Promise.all([
+    opts.callerSessionId
+      ? db
+          .select({ botId: botSessionLinks.botId })
+          .from(botSessionLinks)
+          .where(and(
+            eq(botSessionLinks.sessionId, opts.callerSessionId),
+            inArray(botSessionLinks.role, ['canonical', 'routine']),
+            isNull(botSessionLinks.archivedAt),
+          ))
+          .limit(1)
+      : Promise.resolve([]),
     db
       .select({ sessionId: botSessionLinks.sessionId })
       .from(botSessionLinks)
@@ -91,6 +108,28 @@ async function readBotHostSnapshot(
         inArray(botDelegations.status, [...ACTIVE_DELEGATION_STATUSES]),
       )),
   ]);
+  const contactRoute = callerLink ? 'bot-direct-message' as const : 'main-session' as const;
+  let canonical = initialCanonical;
+  // Ordinary sessions can only reach a teammate through send_to_session, so
+  // resolve its concrete target on the host. Bot callers retain send_to_agent,
+  // whose delivery service already owns canonical-session recovery and DM state.
+  if (!canonical && contactRoute === 'main-session' && opts.ensureCanonicalSession) {
+    try {
+      await opts.ensureCanonicalSession(botId);
+      [canonical] = await db
+        .select({ sessionId: botSessionLinks.sessionId })
+        .from(botSessionLinks)
+        .where(and(
+          eq(botSessionLinks.botId, botId),
+          eq(botSessionLinks.role, 'canonical'),
+          isNull(botSessionLinks.archivedAt),
+        ))
+        .limit(1);
+    } catch {
+      // The selected Bot can still be described, but no unusable session ID is
+      // sent to the model. The projection asks it to report the unavailable chat.
+    }
+  }
   const [runtime] = canonical
     ? await db
         .select({ status: botRuntimeSnapshots.status })
@@ -122,6 +161,7 @@ async function readBotHostSnapshot(
           ? 'idle'
           : 'unknown',
       activeDelegations: activeDelegations.length,
+      contactRoute,
       ...(canonical ? { mainSessionId: canonical.sessionId } : {}),
       ...(profile.attentionReason
         ? { reason: profile.attentionReason.slice(0, 240) }

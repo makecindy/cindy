@@ -100,6 +100,8 @@ export interface AgentInputBotHostSnapshot {
   activeDelegations: number;
   /** Canonical conversation used by the ordinary task's send_to_session capability. */
   mainSessionId?: string;
+  /** Route allowed by the sending runtime; Bot callers must retain private DM semantics. */
+  contactRoute?: 'main-session' | 'bot-direct-message';
   /** Bounded host diagnosis; never raw capability or transcript data. */
   reason?: string;
 }
@@ -660,7 +662,11 @@ function formatReference(reference: AgentInputReference): string {
         : [
             "Host status: not refreshed. Do not invent availability or activity.",
           ]),
-      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. To contact this teammate, call send_to_session once with ${snapshot?.mainSessionId ? `target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat)` : 'the session_id that list_agents returns for this Bot ID'}.`,
+      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. To contact this teammate, ${snapshot?.contactRoute === 'bot-direct-message'
+        ? `call send_to_agent once with target_id ${quotedMetadata(reference.botId)} to preserve the private Bot-to-Bot conversation.`
+        : snapshot?.mainSessionId
+          ? `call send_to_session once with target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat).`
+          : 'report that the host could not resolve an active main chat; do not guess a session ID or use list_agents to resolve it.'}`,
       "Boundary: Do not blindly forward the surrounding user text. A teammate message only confirms delivery and must never stand in for a tracked task.",
       '[/Referenced Cindy Bot]',
     ].join('\n');

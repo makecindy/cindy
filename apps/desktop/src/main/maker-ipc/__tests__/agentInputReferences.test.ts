@@ -10,6 +10,7 @@ import {
 } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { projectAgentFacingText } from '@cindy/maker-shared/agent-input-projection';
 
 describe('hydrateQueuedAgentReferences message visibility', () => {
   let rawDb: Database.Database;
@@ -193,6 +194,7 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     input.agentReferences = [reference];
 
     const hydrated = await hydrateQueuedAgentReferences(input, {
+      callerSessionId: 'source-session',
       isSessionTurnRunning: (sessionId) => sessionId === 'bot-b-main',
     });
 
@@ -205,9 +207,74 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
         activity: 'working',
         activeDelegations: 1,
         mainSessionId: 'bot-b-main',
+        contactRoute: 'main-session',
       },
     });
     expect(JSON.parse(hydrated.persistedContent).agentReferences[0])
       .not.toHaveProperty('hostSnapshot');
+  });
+
+  it('keeps private Bot DM routing for canonical Bot callers', async () => {
+    rawDb.exec(`
+      INSERT INTO bot_profiles (id, display_name, status, attention_reason)
+      VALUES ('bot-a', '小林', 'active', NULL), ('bot-b', '小柴', 'active', NULL);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+      VALUES ('bot-a', 'source-session', 'canonical', NULL),
+             ('bot-b', 'bot-b-main', 'canonical', NULL);
+    `);
+    const href = 'cindy://bot/bot-b';
+    const text = `@${href}`;
+    const input = queued();
+    input.text = text;
+    input.persistedContent = JSON.stringify({ text, agentReferences: [{
+      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+    }] });
+
+    const hydrated = await hydrateQueuedAgentReferences(input, { callerSessionId: 'source-session' });
+    const projected = projectAgentFacingText({ text, agentReferences: hydrated.agentReferences });
+
+    expect(hydrated.agentReferences?.[0]).toMatchObject({
+      kind: 'bot',
+      hostSnapshot: { contactRoute: 'bot-direct-message', mainSessionId: 'bot-b-main' },
+    });
+    expect(projected).toContain('send_to_agent once with target_id "bot-b"');
+    expect(projected).not.toContain('send_to_session');
+  });
+
+  it('ensures the canonical target on the host for an ordinary session caller', async () => {
+    rawDb.exec(`
+      INSERT INTO bot_profiles (id, display_name, status, attention_reason)
+      VALUES ('bot-b', '小柴', 'active', NULL);
+    `);
+    const href = 'cindy://bot/bot-b';
+    const text = `@${href}`;
+    const input = queued();
+    input.text = text;
+    input.persistedContent = JSON.stringify({ text, agentReferences: [{
+      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+    }] });
+    let ensureCalls = 0;
+
+    const hydrated = await hydrateQueuedAgentReferences(input, {
+      callerSessionId: 'source-session',
+      ensureCanonicalSession: async (botId) => {
+        ensureCalls += 1;
+        expect(botId).toBe('bot-b');
+        rawDb.prepare(`
+          INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+          VALUES ('bot-b', 'ensured-main', 'canonical', NULL)
+        `).run();
+        return { ok: true, sessionId: 'ensured-main' };
+      },
+    });
+    const projected = projectAgentFacingText({ text, agentReferences: hydrated.agentReferences });
+
+    expect(ensureCalls).toBe(1);
+    expect(hydrated.agentReferences?.[0]).toMatchObject({
+      kind: 'bot',
+      hostSnapshot: { contactRoute: 'main-session', mainSessionId: 'ensured-main' },
+    });
+    expect(projected).toContain('target_session_id "ensured-main"');
+    expect(projected).not.toContain('list_agents');
   });
 });
