@@ -1811,6 +1811,17 @@ describe('sidebarSettingsStore', () => {
       ]);
     });
 
+    it('keeps the displayed settings when the changed file is unreadable', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      await seedDesktopState();
+      fs.writeFileSync(ownerFile(), '{');
+
+      broadcastSidebarSettingsFromFile();
+
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(harness.sendSecond).not.toHaveBeenCalled();
+    });
+
     it('pushes nothing while the account is switching or signed out', async () => {
       const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
       const hidden = await seedDesktopState();

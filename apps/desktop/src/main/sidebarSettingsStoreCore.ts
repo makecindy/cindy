@@ -463,8 +463,10 @@ function broadcastHiddenMainViewGhostIdsChanged(
 
 export function broadcastSidebarSettingsFromFile(): void {
   if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
-  const previousHidden = currentStore().readState().value.hiddenProjectKeys;
+  const store = currentStore();
+  const previousHidden = store.readState().value.hiddenProjectKeys;
   const snapshot = loadSidebarSettingsSnapshot();
+  if (store.isUnreadable()) return;
   const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
   broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
   const hiddenChanged = !sameStringArray(previousHidden, snapshot.hiddenProjectKeys);
