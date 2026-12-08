@@ -9620,6 +9620,14 @@ describe('resident lifecycle (持续运行)', () => {
     residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000 },
   };
 
+  const FAST_STOP_GRACE_MS = 1_000;
+  const fastStopResidentInput = {
+    ...residentInput,
+    residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000, stopGraceMs: FAST_STOP_GRACE_MS },
+  };
+  const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+
   const yieldUntil = async (cond: () => boolean, tries = 500): Promise<void> => {
     for (let i = 0; i < tries && !cond(); i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   };
@@ -9776,6 +9784,55 @@ describe('resident lifecycle (持续运行)', () => {
     const silenced = runs.filter((r) => r.readAt !== undefined);
     expect(silenced).toHaveLength(1);
     expect(silenced[0].status).toBe('success');
+  });
+
+  it('释放预算到期后围栏仍跟踪释放钩子，恢复不会与未结束的释放交叠', async () => {
+    const clock = new FakeClock();
+    const events: string[] = [];
+    let finishRelease!: () => void;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { events.push('ensure'); },
+      releaseResidentExecutor: async () => {
+        events.push('release:start');
+        await new Promise<void>((resolve) => { finishRelease = resolve; });
+        events.push('release:settled');
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(fastStopResidentInput);
+    events.length = 0;
+    await h.scheduler.pause(s.id);
+    expect(events).toEqual(['release:start']);
+    const resumed = h.scheduler.resume(s.id);
+    let resumeSettled = false;
+    void resumed.then(() => { resumeSettled = true; }, () => { resumeSettled = true; });
+    await sleepMs(FAST_STOP_GRACE_MS * 2 + 50);
+    expect(resumeSettled).toBe(false);
+    expect(events).not.toContain('ensure');
+    finishRelease();
+    await resumed;
+    expect(events).toEqual(['release:start', 'release:settled', 'ensure']);
+  });
+
+  it('释放钩子始终不结束时围栏按兜底上限放行，恢复不会永久阻塞', async () => {
+    const clock = new FakeClock();
+    const events: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { events.push('ensure'); },
+      releaseResidentExecutor: async () => {
+        events.push('release:start');
+        await new Promise<void>(() => {});
+      },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(fastStopResidentInput);
+    events.length = 0;
+    await h.scheduler.pause(s.id);
+    const resumed = h.scheduler.resume(s.id);
+    await resumed;
+    expect(events).toEqual(['release:start', 'ensure']);
   });
 
   it('暂停放掉执行体；暂停期间不再投递', async () => {

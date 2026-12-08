@@ -402,6 +402,8 @@ const OUTSTANDING_PROBE_BASE_MS = 5 * 60_000;
 
 const OUTSTANDING_PROBE_MAX_MS = 30 * 60_000;
 
+const RESIDENT_RELEASE_FENCE_BUDGET_FACTOR = 4;
+
 const MAX_OUTSTANDING_PROBES = 2;
 
 type ScheduleRowStorage = Pick<ScheduleStorage, 'get' | 'update'>;
@@ -850,9 +852,9 @@ export class Scheduler extends EventEmitter {
     }
     const controller = new AbortController();
     const capMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const budgetExceeded = new Promise<void>((resolve) => {
+      budgetTimer = setTimeout(() => {
         abortQuietly(controller);
         this.logger?.warn?.('scheduler: resident executor release timed out', {
           scheduleId: schedule.id,
@@ -869,17 +871,30 @@ export class Scheduler extends EventEmitter {
     } catch (syncErr) {
       invoked = Promise.reject(syncErr);
     }
-    return Promise.race([
-      invoked.catch((err) => {
-        this.logger?.warn?.('scheduler: resident executor release failed', {
-          scheduleId: schedule.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }),
-      timeoutPromise,
-    ]).finally(() => {
-      if (timer) clearTimeout(timer);
+    const settled = invoked.catch((err) => {
+      this.logger?.warn?.('scheduler: resident executor release failed', {
+        scheduleId: schedule.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
+    let fenceTimer: ReturnType<typeof setTimeout> | undefined;
+    const fenceBudgetExceeded = new Promise<void>((resolve) => {
+      fenceTimer = setTimeout(() => {
+        this.logger?.warn?.('scheduler: resident executor release fence released without settle', {
+          scheduleId: schedule.id,
+          capMs: capMs * RESIDENT_RELEASE_FENCE_BUDGET_FACTOR,
+        });
+        resolve();
+      }, capMs * RESIDENT_RELEASE_FENCE_BUDGET_FACTOR);
+    });
+    const fenced = Promise.race([settled, fenceBudgetExceeded]);
+    const clearTimers = (): void => {
+      if (budgetTimer) clearTimeout(budgetTimer);
+      if (fenceTimer) clearTimeout(fenceTimer);
+    };
+    void fenced.then(clearTimers, clearTimers);
+    this.trackResidentReleasePending(schedule.id, fenced);
+    return Promise.race([settled, budgetExceeded]);
   }
 
   async start(): Promise<void> {
