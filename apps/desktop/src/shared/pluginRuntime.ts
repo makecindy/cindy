@@ -2,6 +2,7 @@ import { GHOST_CONTROL_POINTS, isGhostControlPointId, type GhostControlPointFail
 
 export const RUNTIME_PLUGIN_POINTS = ['will-start-turn', 'will-model-request', 'will-compose-context', 'will-search-memory', 'system-prompt', 'will-tool-call', 'did-tool-result'] as const;
 export type RuntimePluginPoint = (typeof RUNTIME_PLUGIN_POINTS)[number];
+export type CompanionPayloadScope = 'main' | 'delegations';
 export interface RuntimePluginTarget {
   pluginId: string;
   onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction;

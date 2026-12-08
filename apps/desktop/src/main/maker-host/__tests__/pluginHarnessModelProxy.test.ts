@@ -15,6 +15,45 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('rewrites only authorized inference and never forwards a plugin-selected model', async () => {
+    const input = [{ role: 'user', content: 'Original context' }];
+    const folded = [{ role: 'user', content: 'Folded context' }];
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    let canApply = true;
+    const prepareModelRequest = vi.fn(async () => ({
+      kind: 'transformed' as const,
+      request: { model: 'different-model', input: folded },
+      isCurrent: async () => canApply,
+    }));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer upstream-secret' }),
+    }, { outboundFetch, prepareModelRequest });
+    const inference = (token: string) => fetch(`${proxy.url}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'requested-model', input }),
+    });
+    try {
+      expect((await inference('invalid')).status).toBe(401);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ model: 'allowed-model', input }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input: folded }),
+        headers: expect.objectContaining({ authorization: 'Bearer upstream-secret' }),
+      }));
+
+      canApply = false;
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('enforces ephemeral bearer auth, pins model id, injects live credentials, and streams SSE', async () => {
     const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     let authorized = true;

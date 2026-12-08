@@ -7,6 +7,7 @@ import { readGenericOAuthAccessToken } from './generic-oauth.desktop.js';
 import { getGrokAccessToken, hasGrokOAuthLogin, recoverGrokAuthAfterRejection } from './grok-oauth-login.desktop.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
+import { prepareManagedModelRequest } from './runtime-model-request-policy.js';
 import {
   createPluginHarnessModelProxyOpener,
   type PluginHarnessModelProxyHandle,
@@ -42,6 +43,7 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
     },
   },
   outboundFetch: (...args) => outboundFetch(...args),
+  prepareModelRequest: (...args) => prepareManagedModelRequest(...args),
   log,
 });
 
@@ -51,5 +53,5 @@ export function openDesktopPluginHarnessModelProxy(
   sessionId?: string,
 ): Promise<PluginHarnessModelProxyHandle> {
   if (route.providerId.startsWith('byok-')) return openDesktopByokModelRelay(harnessKey, route, sessionId);
-  return openDesktopProxy(harnessKey, route);
+  return openDesktopProxy(harnessKey, route, sessionId);
 }

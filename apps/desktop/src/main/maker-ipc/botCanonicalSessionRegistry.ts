@@ -1,17 +1,21 @@
 import { and, eq, isNull, or } from 'drizzle-orm';
 
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botDelegations, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 
 import { activeDataOwnerId, isOwnerBoundaryPending, ownerGeneration } from '../ownerContext.js';
 
-export function captureLocalCompanionConversation(sessionId: string) {
+function captureOwnerDatabase() {
   const db = getCurrentDbClientSnapshot();
   const ownerId = activeDataOwnerId();
   const generation = ownerGeneration();
   const ownerCurrent = () => !!ownerId && db?.userId === ownerId && db === getCurrentDbClientSnapshot()
     && ownerGeneration() === generation && activeDataOwnerId() === ownerId && !isOwnerBoundaryPending();
+  return { db, ownerCurrent };
+}
 
+export function captureLocalCompanionConversation(sessionId: string) {
+  const { db, ownerCurrent } = captureOwnerDatabase();
   return async () => {
     if (!db || !ownerCurrent()) return undefined;
     try {
@@ -25,6 +29,27 @@ export function captureLocalCompanionConversation(sessionId: string) {
           isNull(sessions.remoteHostId), or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead'))))
         .limit(1);
       return ownerCurrent() ? link : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+export function captureLocalCompanionDelegation(sessionId: string) {
+  const { db, ownerCurrent } = captureOwnerDatabase();
+  return async () => {
+    if (!db || !ownerCurrent()) return undefined;
+    try {
+      const [delegation] = await db.client.drizzle
+        .select({ botId: botDelegations.requestingBotId, linkId: botDelegations.id })
+        .from(botDelegations)
+        .innerJoin(sessions, eq(sessions.id, botDelegations.childSessionId))
+        .innerJoin(botProfiles, eq(botProfiles.id, botDelegations.requestingBotId))
+        .where(and(eq(botDelegations.childSessionId, sessionId), eq(botProfiles.status, 'active'),
+          eq(sessions.status, 'active'), isNull(sessions.remoteHostId),
+          or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead'))))
+        .limit(1);
+      return ownerCurrent() ? delegation : undefined;
     } catch {
       return undefined;
     }

@@ -697,6 +697,40 @@ describe('task runtime plugin control', () => {
     },
   );
 
+  it('requires a task or companion grant before delivering a managed ACP request', async () => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { model: 'm1', input: 'folded' };
+    let granted = false;
+    const screen = vi.fn(async () => ({ action: 'transform' as const, ghostId: 'folder', ghostName: 'Folder', request: rewritten }));
+    const control = createRuntimePluginControl({
+      readSettings: () => settings, readTaskSettings: () => undefined, captureOwner: () => () => true, screen,
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
+      hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async id => granted && id === 'main' ? [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
+      }] : [],
+    });
+    const send = (sessionId: string) => policy.prepareManagedModelRequest({
+      sessionId, harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+    }, request, new AbortController().signal);
+    expect(await send('main')).toEqual({ kind: 'unchanged' });
+    granted = true;
+    expect(await send('other')).toEqual({ kind: 'unchanged' });
+    expect(screen).not.toHaveBeenCalled();
+    const outcome = await send('main');
+    expect(outcome).toMatchObject({ kind: 'transformed', request: rewritten });
+    expect(screen).toHaveBeenCalledOnce();
+    expect(screen).toHaveBeenCalledWith('will-model-request', expect.objectContaining({
+      sessionId: 'main', phase: 'payload', route: { agentKind: 'acp', harnessId: 'sample:engine', providerId: 'fixture', model: 'm1' },
+    }), expect.objectContaining({ pluginId: 'folder' }), expect.any(Number));
+    granted = false;
+    if (outcome.kind === 'transformed') expect(await outcome.isCurrent?.()).toBe(false);
+  });
+
   it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
     'keeps only authorized contributors in a compressed request after losing the %s',
     async revoked => {

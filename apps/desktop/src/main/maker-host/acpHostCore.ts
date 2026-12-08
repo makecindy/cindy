@@ -157,7 +157,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
           }
           try {
-            modelProxy = options.hostModelRoute.providerId.startsWith('byok-')
+            modelProxy = options.sessionId
               ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
               : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {

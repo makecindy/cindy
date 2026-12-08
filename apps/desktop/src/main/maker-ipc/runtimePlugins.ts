@@ -61,6 +61,7 @@ export function createTaskRuntimePlugins(deps: {
         const readCompanionTargets = checkCompanion && deps.readCompanionPayloadTargets;
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
+        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const selected = ordinaryTargets?.length
           ? await deps.readRoute(sessionId)
           : await deps.readRoute(sessionId).catch(() => undefined);
@@ -89,7 +90,6 @@ export function createTaskRuntimePlugins(deps: {
           return {};
         }
         if (selected.agentKind !== 'pi') return {};
-        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const payloadRunner = createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,

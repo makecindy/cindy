@@ -90,6 +90,11 @@ export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
 
 export interface PluginHarnessModelProxyPorts {
   outboundFetch: typeof fetch;
+  prepareModelRequest?(request: Record<string, unknown>, signal: AbortSignal): Promise<
+    | { kind: 'unchanged' | 'degraded' }
+    | { kind: 'transformed'; request: Record<string, unknown>; isCurrent?: () => Promise<boolean> }
+    | { kind: 'skip' | 'block'; reason: string }
+  >;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
@@ -320,15 +325,14 @@ export async function openPluginHarnessModelProxy(
         return;
       }
 
-      let forwardedBody: string;
+      let parsed: Record<string, unknown>;
       try {
-        const parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
+        parsed = JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           sendJson(res, 400, { error: { message: 'Request body must be a JSON object' } });
           return;
         }
         parsed.model = route.upstreamModelId;
-        forwardedBody = JSON.stringify(parsed);
       } catch {
         sendJson(res, 400, { error: { message: 'Request body must be valid JSON' } });
         return;
@@ -378,10 +382,23 @@ export async function openPluginHarnessModelProxy(
 
       const resolvedBaseUrl = route.resolveUpstreamBaseUrl?.(upstreamHeaders) ?? route.upstreamBaseUrl;
       const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath, resolvedBaseUrl);
+      const prepared = ports.prepareModelRequest ? await ports.prepareModelRequest(parsed, controller.signal) : undefined;
+      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
+      if (prepared && !(await enforceAuthorized(res))) return;
+      if (prepared?.kind === 'skip' || prepared?.kind === 'block') {
+        sendJson(res, 422, { type: 'error', error: {
+          type: prepared.kind === 'skip' ? 'plugin_request_skipped' : 'plugin_request_blocked',
+          message: prepared.reason,
+        } });
+        return;
+      }
+      const forwarded = prepared?.kind === 'transformed' && (!prepared.isCurrent || await prepared.isCurrent())
+        ? prepared.request : parsed;
+      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
-        body: forwardedBody,
+        body: JSON.stringify({ ...forwarded, model: route.upstreamModelId }),
         signal: controller.signal,
       });
 
@@ -785,13 +802,19 @@ export interface PluginHarnessModelProxyOpenerPorts {
   isBoundaryPending(): boolean;
   routeDeps: Omit<HostModelRouteResolverDeps, 'assertOwnerBoundary'>;
   outboundFetch: typeof fetch;
+  prepareModelRequest?(identity: {
+    sessionId: string;
+    harnessId: string;
+    providerId: string;
+    companionEligible(): boolean;
+  }, request: Record<string, unknown>, signal: AbortSignal): ReturnType<NonNullable<PluginHarnessModelProxyPorts['prepareModelRequest']>>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
 export function createPluginHarnessModelProxyOpener(
   ports: PluginHarnessModelProxyOpenerPorts,
-): (harnessKey: string, route: { providerId: string; model?: string }) => Promise<PluginHarnessModelProxyHandle> {
-  return async (harnessKey, route) => {
+): (harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string) => Promise<PluginHarnessModelProxyHandle> {
+  return async (harnessKey, route, sessionId) => {
     const harness = ports.getHarness(harnessKey);
     if (!harness?.hostModelRouting?.protocols.length) {
       throw new Error(`Task engine ${harness?.name ?? harnessKey} does not declare hostModelRouting`);
@@ -825,6 +848,12 @@ export function createPluginHarnessModelProxyOpener(
     return openPluginHarnessModelProxy(resolved, {
       outboundFetch: ports.outboundFetch,
       log: ports.log,
+      ...(sessionId && ports.prepareModelRequest ? {
+        prepareModelRequest: (request, signal) => ports.prepareModelRequest!({
+          sessionId, harnessId: harnessKey, providerId: route.providerId,
+          companionEligible: () => !ports.isBoundaryPending() && ports.getOwnerScope() === ownerScope,
+        }, request, signal),
+      } : {}),
     });
   };
 }

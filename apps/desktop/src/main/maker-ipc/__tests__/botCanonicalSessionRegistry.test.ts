@@ -17,7 +17,7 @@ vi.mock('../../ownerContext.js', () => ({
   ownerGeneration: () => 1,
 }));
 
-import { captureLocalCompanionConversation, resolveBotCanonicalSession } from '../botCanonicalSessionRegistry.js';
+import { captureLocalCompanionConversation, captureLocalCompanionDelegation, resolveBotCanonicalSession } from '../botCanonicalSessionRegistry.js';
 
 describe('Bot canonical Session registry', () => {
   let sqlite: Database.Database;
@@ -71,6 +71,32 @@ describe('Bot canonical Session registry', () => {
       status: 'resolved',
       sessionId: 'session-from-link',
     });
+  });
+
+  it('proves a delegated task from its requesting companion and rechecks its ownership', async () => {
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, remote_host_id TEXT, orca_role TEXT);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE bot_delegations (id TEXT PRIMARY KEY, requesting_bot_id TEXT, target_bot_id TEXT, child_session_id TEXT);
+      INSERT INTO bot_profiles VALUES ('requester', 'active'), ('target', 'active');
+      INSERT INTO sessions VALUES
+        ('child', 'active', NULL, NULL), ('ordinary', 'active', NULL, NULL),
+        ('remote', 'active', 'ssh-host', NULL), ('worker', 'active', NULL, 'worker');
+      INSERT INTO bot_delegations VALUES
+        ('delegation', 'requester', 'target', 'child'),
+        ('remote-delegation', 'requester', 'target', 'remote'),
+        ('worker-delegation', 'requester', 'target', 'worker');
+    `);
+    const read = captureLocalCompanionDelegation('child');
+    await expect(read()).resolves.toEqual({ botId: 'requester', linkId: 'delegation' });
+    for (const id of ['ordinary', 'remote', 'worker']) {
+      await expect(captureLocalCompanionDelegation(id)()).resolves.toBeUndefined();
+    }
+    sqlite.exec("UPDATE bot_profiles SET status = 'archived' WHERE id = 'requester'");
+    await expect(read()).resolves.toBeUndefined();
+    sqlite.exec("UPDATE bot_profiles SET status = 'active' WHERE id = 'requester'");
+    h.owner = { ...h.owner!, userId: 'other-owner' };
+    await expect(read()).resolves.toBeUndefined();
   });
 
   it('fails closed when the registry has no canonical link', async () => {

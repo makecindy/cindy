@@ -11,8 +11,7 @@ import {
 import {
   GHOST_MODEL_REQUEST_MAX_CHARS,
   type GhostControlPointData,
-  type GhostModelRoute,
-  type GhostRuntimePointData,
+  type GhostModelPayloadPointData,
 } from '../../shared/ghost.js';
 import {
   assertRuntimeRequestShape,
@@ -49,11 +48,12 @@ export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
 
 export interface ModelRequestPayloadRunInput {
   sessionId: string;
-  route: GhostModelRoute;
+  route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
   failure?: 'request-too-large';
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
+  explicitTaskSelection?: boolean;
   onCompanionDispatch?(): void;
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
@@ -70,6 +70,7 @@ export type ModelRequestPayloadRunResult =
 export interface ModelRequestPayloadRunnerDeps {
   control(): ReturnType<typeof createRuntimePluginControl>;
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
+  readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   changed?(sessionId: string, pluginId: string, phase: string): void;
   retention?: ToolResultRetention;
   rootDir?: string;
@@ -84,7 +85,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
-    const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
+    const readSettings = input.explicitTaskSelection && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+    const targets = readSettings(input.sessionId)?.['will-model-request'];
     if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
@@ -244,14 +246,14 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         },
       } };
     });
-    const initialData: GhostRuntimePointData = {
+    const initialData: GhostModelPayloadPointData = {
       sessionId: input.sessionId,
       route: input.route,
       phase: 'payload',
       request: pluginRequest,
       ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
     };
-    const pending = deps.control().run<GhostRuntimePointData>(
+    const pending = deps.control().run<GhostModelPayloadPointData>(
       'will-model-request',
       input.sessionId,
       async () => initialData,
@@ -265,12 +267,12 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       input.signal,
       inputError,
       budget,
-      { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite },
+      { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite, explicitTaskSelection: input.explicitTaskSelection },
     );
 
     if (!pending) return { kind: 'unchanged' };
 
-    let finalData: GhostRuntimePointData;
+    let finalData: GhostModelPayloadPointData;
     try {
       finalData = await pending;
     } catch (error) {
@@ -325,11 +327,14 @@ function writeLocalPluginAbortResponse(
   }));
 }
 
-export interface RuntimeModelRequestProxyIdentity {
+interface RuntimeModelRequestCompanionScope {
+  companionEligible?(): boolean;
+}
+
+export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
-  companionEligible?(): boolean;
 }
 
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
@@ -338,7 +343,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
 }) {
   const runner = createModelRequestPayloadRunner(deps);
 
-  function companionTargetsFor(identity: RuntimeModelRequestProxyIdentity, signal?: AbortSignal) {
+  function companionTargetsFor(identity: RuntimeModelRequestCompanionScope & { sessionId?: string | null }, signal?: AbortSignal) {
     const isRouteCurrent = identity.companionEligible;
     if (!identity.sessionId || !isRouteCurrent || signal?.aborted
       || !deps.hasCompanionPayloadPlugins?.()) return;
@@ -355,6 +360,28 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
           isGrantCurrent: () => target.payloadScope.isGrantCurrent() && eligible(),
         },
       }))).catch(() => []);
+  }
+
+  async function prepareManagedModelRequest(
+    identity: RuntimeModelRequestCompanionScope & { sessionId: string; harnessId: string; providerId: string },
+    request: Record<string, unknown>,
+    signal: AbortSignal,
+  ) {
+    if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
+    const companionPayloadTargets = await companionTargetsFor(identity, signal);
+    if (signal.aborted || identity.companionEligible?.() === false) return { kind: 'unchanged' } as const;
+    let isCurrent: (() => Promise<boolean>) | undefined;
+    const outcome = await runner.runPayload({
+      sessionId: identity.sessionId,
+      route: { agentKind: 'acp', harnessId: identity.harnessId, providerId: identity.providerId,
+        model: typeof request.model === 'string' ? request.model : '' },
+      request,
+      signal,
+      companionPayloadTargets,
+      explicitTaskSelection: true,
+      onCompanionRewrite: check => { isCurrent = check; },
+    });
+    return outcome.kind === 'transformed' ? { ...outcome, isCurrent } : outcome;
   }
 
   async function transformParsedBody(
@@ -517,6 +544,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
 
   return {
     runPayload: runner.runPayload,
+    prepareManagedModelRequest,
     withRuntimeModelRequestPolicy,
     withScopedRuntimeModelRequestPolicy,
     transformWebSocketModelRequest,
