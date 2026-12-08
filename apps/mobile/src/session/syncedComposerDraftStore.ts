@@ -30,6 +30,8 @@ const PERSIST_DEBOUNCE_MS = 250;
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const entryMutationEpochs = new Map<string, number>();
+let storeResetEpoch = 0;
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
@@ -200,6 +202,8 @@ subscribeMobileAuthOwnerSafe(() => {
   persistTimers.clear();
   memoryCache.clear();
   presenceByOwnerSession.clear();
+  entryMutationEpochs.clear();
+  storeResetEpoch += 1;
 });
 
 export function readSyncedComposerDraftSync(
@@ -220,9 +224,16 @@ export async function readSyncedComposerDraft(
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
   const cached = memoryCache.get(cKey);
   if (cached) return cached;
+  const resetEpochAtRead = storeResetEpoch;
+  const entryEpochAtRead = entryMutationEpochs.get(cKey) ?? 0;
   try {
     const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
-    if (currentAccountKey() !== accountKey) return undefined;
+    if (currentAccountKey() !== accountKey || storeResetEpoch !== resetEpochAtRead) {
+      return undefined;
+    }
+    if ((entryMutationEpochs.get(cKey) ?? 0) !== entryEpochAtRead) {
+      return memoryCache.get(cKey);
+    }
     const parsed = parseStoredEntry(raw);
     if (!parsed) return undefined;
     memoryCache.set(cKey, parsed);
@@ -242,6 +253,7 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
+  entryMutationEpochs.set(cKey, (entryMutationEpochs.get(cKey) ?? 0) + 1);
   const prevTimer = persistTimers.get(cKey);
   if (prevTimer) {
     clearTimeout(prevTimer);
@@ -399,4 +411,6 @@ export function resetSyncedComposerDraftStoreForTest(): void {
   persistTimers.clear();
   memoryCache.clear();
   presenceByOwnerSession.clear();
+  entryMutationEpochs.clear();
+  storeResetEpoch += 1;
 }

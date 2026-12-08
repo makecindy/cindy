@@ -36,12 +36,14 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   },
 }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   hasSyncedComposerDraft,
   hasSyncedComposerDraftSync,
   readSyncedComposerDraft,
+  readSyncedComposerDraftSync,
   resetSyncedComposerDraftStoreForTest,
   writeSyncedComposerDraft,
 } from '@/session/syncedComposerDraftStore';
@@ -1289,5 +1291,59 @@ describe('useSyncedComposerDraft', () => {
       revision: 4,
     });
     expect(cachedAfterOfflineClear?.pendingClear).toBeUndefined();
+  });
+
+  it('preserves newer cache writes and clears that happen while async draft hydration is pending', async () => {
+    const oldSerialized = JSON.stringify({
+      deviceId: 'mac-mini',
+      sessionKey: 'sess-cold-race',
+      text: 'old draft',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+    });
+    let resolveGetItem!: (value: string | null) => void;
+    const delayedRead = new Promise<string | null>((resolve) => {
+      resolveGetItem = resolve;
+    });
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => delayedRead);
+
+    const readPromise = readSyncedComposerDraft('mac-mini', 'sess-cold-race');
+    writeSyncedComposerDraft('mac-mini', 'sess-cold-race', {
+      deviceId: 'mac-mini',
+      sessionKey: 'sess-cold-race',
+      text: 'new typing',
+      attachments: [],
+      revision: 1,
+      updatedAt: 2000,
+      dirtyText: true,
+    });
+
+    resolveGetItem(oldSerialized);
+    const hydrated = await readPromise;
+    expect(hydrated?.text).toBe('new typing');
+    expect(readSyncedComposerDraftSync('mac-mini', 'sess-cold-race')?.text).toBe('new typing');
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    const persistedKey = [...storageMap.keys()].find((k) => k.includes('sess-cold-race'));
+    expect(persistedKey).toBeDefined();
+    expect(JSON.parse(storageMap.get(persistedKey!)!).text).toBe('new typing');
+
+    resetSyncedComposerDraftStoreForTest();
+    let resolveClearRace!: (value: string | null) => void;
+    const delayedClearRaceRead = new Promise<string | null>((resolve) => {
+      resolveClearRace = resolve;
+    });
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => delayedClearRaceRead);
+
+    const clearReadPromise = readSyncedComposerDraft('mac-mini', 'sess-cold-race');
+    writeSyncedComposerDraft('mac-mini', 'sess-cold-race', null, { immediate: true });
+    resolveClearRace(oldSerialized);
+
+    expect(await clearReadPromise).toBeUndefined();
+    expect(readSyncedComposerDraftSync('mac-mini', 'sess-cold-race')).toBeUndefined();
   });
 });
