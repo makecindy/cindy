@@ -364,4 +364,23 @@ it('filters and persists dismissed in-chat group failure alerts and clears them 
   disk.set('cindy.remoteResources.v1.alice', pinnedSaved);
   await readRemoteResourceSnapshot('alice');
   expect(filterPendingRemoteGroupFailures('alice', '', 'group-pin', alerts, 9_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
+
+  await dismissRemoteGroupFailureKeys('alice', '', 'group-trim', ['exec-1:1'], 1_999);
+  const bigRows = Array.from({ length: 8 }, (_, idx) => ({
+    key: `mac-1:plugin:p-${idx}`,
+    host: { deviceId: 'mac-1', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'plugins', kind: 'plugin', id: `p-${idx}` },
+      display: { title: `Plugin ${idx}`, subtitle: 'x'.repeat(60 * 1024), lastReplyAt: idx + 1 },
+      revision: '1',
+      links: [],
+    },
+  }));
+  await cacheRemoteResourceItems('alice', 'plugins', bigRows as never);
+  const trimmedSaved = disk.get('cindy.remoteResources.v1.alice')!;
+  expect(trimmedSaved.length).toBeLessThanOrEqual(256 * 1024);
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', trimmedSaved);
+  await readRemoteResourceSnapshot('alice');
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-trim', alerts, 2_000).map(item => item.key)).toEqual(['exec-2:1']);
 });

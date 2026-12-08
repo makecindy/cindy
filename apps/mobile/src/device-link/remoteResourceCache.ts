@@ -402,6 +402,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: trimmedItems,
     read: snapshot.read,
     ...(snapshot.readSequences !== undefined ? { readSequences: snapshot.readSequences } : {}),
+    ...(snapshot.failureDismissed !== undefined ? { failureDismissed: snapshot.failureDismissed } : {}),
     ...(trimmedChatRosters !== undefined ? { chatRosters: trimmedChatRosters } : {}),
     ...(snapshot.cloudHomes !== undefined ? { cloudHomes: snapshot.cloudHomes } : {}),
   };

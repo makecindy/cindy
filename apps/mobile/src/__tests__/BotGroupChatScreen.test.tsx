@@ -6267,3 +6267,83 @@ it('waits until group data is ready before resolving first-sight failure baselin
   expect(byId('botGroup.failureHint')).not.toBeNull();
   expect(h.dismissFailureKeys).not.toHaveBeenCalled();
 });
+
+it('waits until the inline failure note itself enters the viewport before acknowledging or dismissing a tall message', async () => {
+  const markFailureRead = vi.fn();
+  h.dismissFailureKeys.mockClear();
+  Object.assign(h.chat, { server: true, verified: true, markFailureRead });
+  const data = group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-tall', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'very tall prompt', createdAt: 2_000 }),
+    ],
+    executionFailures: [
+      { executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
+    ],
+    failureAlerts: [
+      { key: 'tall-fail:1', executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'very tall prompt', createdAt: 2_000 },
+  });
+  await render(data, 'ready', undefined, '');
+  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.m-tall') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 1500 } } });
+    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
+    scrollList(0);
+  });
+  expect(markFailureRead).not.toHaveBeenCalled();
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
+
+  await act(async () => scrollList(1100));
+  expect(markFailureRead).toHaveBeenCalledWith('execution-failure:tall-fail:1', 2_050, 'm-tall');
+  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['tall-fail:1'], expect.any(Number));
+});
+
+it('pauses visible pill dismissal and visit-seen recording while settings cover the chat', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  const data = group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+  });
+  await render(data, 'ready', undefined, '');
+  await click('botGroup.settingsButton');
+  expect(byId('botGroup.settings')).not.toBeNull();
+
+  await render({
+    ...data,
+    executionFailures: [
+      { executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
+    ],
+    failureAlerts: [
+      { key: 'covered-fail:1', executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
+    ],
+  }, 'ready', undefined, '');
+  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 600 }, layoutMeasurement: { height: 500 } } });
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.m-1') as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 80 } } });
+    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
+    scrollList(0);
+  });
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
+
+  await act(async () => { root.unmount(); });
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
+});
