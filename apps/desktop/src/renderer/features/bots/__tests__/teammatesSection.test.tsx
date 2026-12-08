@@ -702,7 +702,7 @@ describe('one Cindy entry across devices', () => {
     expect(JSON.parse(localStorage.getItem(storageKey)!).pins).toEqual([canonical]);
   });
 
-  it('reads verified preferences while the signed-in server has no companion home capability', async () => {
+  it.each([true, false])('reads verified preferences while the signed-in server has no companion home capability (device ID: %s)', async hasServerDeviceId => {
     const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const canonical = (id: string) => JSON.stringify(['cloud', id, null]);
     const writerKey = canonical('actor-writer');
@@ -725,13 +725,13 @@ describe('one Cindy entry across devices', () => {
       membership: { [writerKey]: 'work', [readerKey]: 'work', [peerKey]: 'work' },
       pins: [writerKey, peerKey], legacyUnpinned: [readerKey],
     }));
-    const view = await renderSidebar();
+    let view = await renderSidebar();
     const row = (name: string) => screen.getByText(name).closest('[data-teammate-organization-key]')!;
     const pinRegion = '[aria-label="bots.folders.pinned"]';
     const available = mocks.cloud;
     const before = localStorage.getItem(storageKey);
     expect(JSON.parse(before!).verifiedAliases?.['[null,"reader"]']).toBe(readerKey);
-    const unavailable = companionSnapshot({ ...input, enabled: false, actors: [] });
+    const unavailable = companionSnapshot({ ...input, selfDeviceId: hasServerDeviceId ? input.selfDeviceId : null, enabled: false, actors: [] });
     mocks.cloud = unavailable;
     view.rerender(<TeammatesSection />);
     expect.soft(row('Writer').closest(pinRegion)).toBeTruthy();
@@ -739,10 +739,21 @@ describe('one Cindy entry across devices', () => {
     expect.soft(row('Reader').closest('[data-teammate-folder]')).toBeTruthy();
     expect.soft(row('Peer Helper').closest(pinRegion)).toBeTruthy();
     expect.soft(localStorage.getItem(storageKey)).toBe(before);
+    if (!hasServerDeviceId) {
+      view.unmount();
+      mocks.verifiedCloud = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
+      view = await renderSidebar();
+      expect.soft(row('Writer').closest(pinRegion)).toBeTruthy();
+      expect.soft(row('Reader').closest('[data-teammate-folder]')).toBeTruthy();
+      expect.soft(row('Peer Helper').closest(pinRegion)).toBeTruthy();
+      expect.soft(localStorage.getItem(storageKey)).toBe(before);
+      mocks.verifiedCloud = null;
+      view.rerender(<TeammatesSection />);
+    }
 
     mocks.authoritativeDevices = false;
     view.rerender(<TeammatesSection />);
-    expect(row('Peer Helper').closest(pinRegion)).toBeNull();
+    expect(Boolean(row('Peer Helper').closest(pinRegion))).toBe(!hasServerDeviceId);
     mocks.authoritativeDevices = true;
     view.rerender(<TeammatesSection />);
     act(() => revokedDevicesStore.markRevoked('peer'));
@@ -754,7 +765,8 @@ describe('one Cindy entry across devices', () => {
     expect(row('Peer Helper').getAttribute('data-teammate-organization-key')).toBe('["peer","helper"]');
     expect(row('Other Helper').getAttribute('data-teammate-organization-key')).toBe('["new-peer","helper"]');
 
-    mocks.cloud = { ...unavailable, selfDeviceId: 'new-desk' };
+    if (hasServerDeviceId) mocks.cloud = { ...unavailable, selfDeviceId: 'new-desk' };
+    else mocks.devices = [...mocks.devices, { deviceId: 'new-desk', name: 'New Desk', isSelf: true }];
     view.rerender(<TeammatesSection />);
     expect(row('Writer').getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
     mocks.cloud = companionSnapshot({ ...input, enabled: true, actors: [...actors.slice(0, 2), { ...actors[2]!, homeDeviceId: 'new-peer' }] });

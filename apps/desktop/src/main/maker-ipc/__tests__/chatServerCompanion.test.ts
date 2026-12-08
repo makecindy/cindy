@@ -622,7 +622,7 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(fixture.handle.mock.calls.filter(([route, method]) => route.startsWith('/actors/') && method === 'PATCH')).toHaveLength(0);
     expect(calls('/preferences')).toHaveLength(0);
-    expect(host.homes.snapshot().enabled).toBe(false);
+    expect(host.homes.snapshot()).toMatchObject({ enabled: false, humanActorId: selfId, selfDeviceId: null, actors: [] });
     expect(host.homes.isHomeHere('local-bot')).toBe(true);
   });
 
