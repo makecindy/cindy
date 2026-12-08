@@ -720,7 +720,9 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       {unifiedTopbar ? (
         <div
           data-testid="right-sidebar-unified-topbar"
-          className="relative flex h-[46px] shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2"
+          className={`relative flex shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2 ${
+            soloMode ? 'h-[46px]' : 'min-h-[46px] flex-wrap'
+          }`}
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
           <DockedSidebarChromeSpacer maximized={isMaximized} />
@@ -729,7 +731,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-hit-hole"
-              className="absolute left-0 top-0 h-full"
+              className="absolute left-0 top-0 h-[46px]"
               style={
                 {
                   width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
@@ -742,7 +744,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: railChromeActionsSpacerWidth,
@@ -755,7 +757,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-left-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: leftChromeActionsSpacerWidth,
@@ -781,12 +783,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             groupId={groupId}
             onMoveTab={soloMode ? undefined : handleMoveTab}
             onGlobalTabSelected={soloMode ? handleGlobalTabSelected : undefined}
+            className={soloMode ? undefined : 'min-h-[45px] basis-16'}
             pillVariant="chip"
             addButtonWrapperClassName="h-[30px]"
           />
           <div
             data-testid="right-sidebar-topbar-actions"
-            className="flex h-full shrink-0 items-center gap-0.5"
+            className="ml-auto flex min-h-8 shrink-0 items-center gap-0.5"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
             {handleDetachActiveTab && (

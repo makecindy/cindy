@@ -8,7 +8,7 @@ export function DockedSidebarChromeSpacer({ maximized = false }: { maximized?: b
   return (
     <div
       aria-hidden
-      className="h-full shrink-0"
+      className="min-h-[45px] shrink-0 self-stretch"
       style={{
         width: 'var(--docked-sidebar-chrome-overlap, 0px)',
         transform: 'translateX(-8px)',
