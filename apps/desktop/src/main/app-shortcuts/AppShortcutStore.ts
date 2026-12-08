@@ -80,6 +80,15 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
+      const effective = getEffectiveAppShortcuts(current, this.options.platform, [], this.options.linuxX11, this.options.osRelease);
+      for (const id of editableIds) {
+        if (Object.hasOwn(current, id)) continue;
+        for (const combo of effective.get(id) ?? []) {
+          if (findAppShortcutConflict(id, combo, current, this.options.platform, this.options.linuxX11, this.options.osRelease)) {
+            throw new Error('Shortcut conflict');
+          }
+        }
+      }
       return Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] };
     }, options);
     this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);

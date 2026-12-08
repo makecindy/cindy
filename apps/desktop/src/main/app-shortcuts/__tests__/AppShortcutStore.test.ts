@@ -130,6 +130,44 @@ describe('AppShortcutStore', () => {
     }
   });
 
+  it.each([
+    { id: 'region-screenshot' as const, binding: combo('KeyA', { ctrl: true, shift: true }), rejected: true },
+    { id: 'focus-composer' as const, binding: combo('KeyJ', { meta: true }), rejected: false },
+  ])('reconciles the restored $id default against a retained local away binding', async ({ id, binding, rejected }) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const onChanged = vi.fn();
+      nativeStore = new AppShortcutStore({ getFilePath: filePath, platform: 'darwin', osRelease: '23.0.0', onChanged });
+      expect(nativeStore.setOverride(id, null)).toBeNull();
+      expect(nativeStore.setOverride('away-guard', binding)).toBeNull();
+      onChanged.mockClear();
+      const changed = vi.fn();
+      const unsubscribe = nativeStore.subscribe(changed);
+      const bytes = fs.readFileSync(filePath());
+      const before = nativeShortcutSettings.read();
+      if (before.status !== 'ready') throw new Error('fixture');
+      const reset = nativeShortcutSettings.commit({ set: {}, clear: ['entries'] }, { expectedRevision: before.revision });
+      if (rejected) {
+        await expect(reset).rejects.toThrow('conflict');
+        expect(fs.readFileSync(filePath())).toEqual(bytes);
+        expect(nativeShortcutSettings.read()).toEqual(before);
+        expect(nativeStore.getOverrides()).toEqual({ [id]: null, 'away-guard': binding });
+        expect(onChanged).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+      } else {
+        await reset;
+        expect(nativeStore.getOverrides()).toEqual({ 'away-guard': binding });
+      }
+      expect(nativeStore.getEffectiveCombos(id)).toEqual([]);
+      expect(nativeStore.getEffectiveCombos('away-guard')).toEqual([binding]);
+      expect(new AppShortcutStore({ getFilePath: filePath, platform: 'darwin', osRelease: '23.0.0' }).getEffectiveCombos(id)).toEqual([]);
+      unsubscribe();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('returns registry defaults when no overrides exist', () => {
     const store = makeStore('darwin');
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
