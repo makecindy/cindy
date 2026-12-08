@@ -249,7 +249,7 @@ function setAnthropicPoolConfigRead(
   const listeners = new Set<(event: { providerId: string }) => void>();
   const command = vi.fn(async (request: { action: string }) => {
     const pool = typeof read === 'function' ? await read() : read;
-    const accounts = request.action === 'read'
+    const accounts = request.action === 'read' || request.action === 'read-assignable'
       ? pool.accounts.map((account) => ({ ...account, status: account.status ?? (account.paused ? 'signed-out' : 'ready') }))
       : pool.accounts;
     return { providerId: 'anthropic', strategy: 'least', disconnected: false, ...pool, accounts };
