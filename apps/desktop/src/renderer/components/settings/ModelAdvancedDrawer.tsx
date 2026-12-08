@@ -232,6 +232,10 @@ export function ModelAdvancedDrawer({
     runtime: NonNullable<ReturnType<typeof providerViewToCustomProviderConfig>['runtimes']['pi']>;
   } | null>(null);
   useEffect(() => {
+    if (provider.source !== 'user') {
+      piCatalogBaselineRef.current = null;
+      return;
+    }
     if (piCatalogBaselineRef.current?.providerId !== provider.id) piCatalogBaselineRef.current = null;
     const pi = providerViewToCustomProviderConfig(provider).runtimes.pi;
     if (pi?.piCatalogProviderId) {
@@ -380,8 +384,9 @@ export function ModelAdvancedDrawer({
   } : null);
   const imageInputOverride = useModelImageInputOverride(open ? imageInputTarget : null);
   const canEditProtocol = provider.source === 'user' && !provider.auth?.native && !isManagedSidecarProviderId(provider.id);
-  const hasPersistedImageInputModel = Object.values(providerViewToCustomProviderConfig(provider).runtimes)
-    .some((runtime) => runtime?.models.some((candidate) => candidate.id === primaryModel.id));
+  const hasPersistedImageInputModel = provider.source === 'user'
+    && Object.values(providerViewToCustomProviderConfig(provider).runtimes)
+      .some((runtime) => runtime?.models.some((candidate) => candidate.id === primaryModel.id));
   const imageAgents = canEditProtocol
     ? provider.agents.filter(agent => provider.routing?.[agent]?.imageApi === 'openai-images')
     : [];
