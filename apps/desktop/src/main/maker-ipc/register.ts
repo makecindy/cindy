@@ -14561,6 +14561,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           }
         }
+        if (createdBySession && !createdBySession.deviceId && !createdBySession.botId) {
+          const hint = (session as { sendToSessionHint?: AgentSendToSessionHint }).sendToSessionHint;
+          if (hint) {
+            Object.assign(session, { sendToSessionHint: { ...hint, initiatorSessionId: createdBySession.sessionId } });
+          }
+        }
         const clientId = createId();
         createdPreviewSessionId = session.id;
         createdPreviewClientId = clientId;
