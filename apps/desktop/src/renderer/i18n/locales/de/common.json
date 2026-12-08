@@ -260,7 +260,8 @@
     "uploaded": "Protokolle hochgeladen. Upload-Code: {{code}}. Gib diesen Code an, wenn du das Problem meldest.",
     "close": "Schließen",
     "uploadDescription": "Gib den Upload-Code an, wenn du das Problem meldest.",
-    "uploadDetails": "Was hochgeladen wird"
+    "uploadDetails": "Was hochgeladen wird",
+    "openOfficialGroup": "Cindy-Community öffnen"
   },
   "taskMove": {
     "sourceProjects": "Projekte auf dem Computer der Aufgabe",
@@ -3136,7 +3137,10 @@
       "panelAriaLabel": "Bereich des Hilfeassistenten",
       "newSession": "Neue Sitzung",
       "threadEmptyTitle": "Frag mich alles",
-      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen."
+      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen.",
+      "communityTitle": "Cindy-Community",
+      "communityDescription": "Tritt der offiziellen Gruppe in Cindy bei, um Probleme zu melden, Vorschläge zu teilen und Tipps mit dem Team und anderen Nutzern auszutauschen.",
+      "joinCommunity": "Gruppe beitreten"
     },
     "about": {
       "title": "Info",

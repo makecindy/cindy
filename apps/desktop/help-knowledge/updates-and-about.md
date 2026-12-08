@@ -22,7 +22,7 @@ Cindy checks for updates automatically and downloads them in the background. Whe
 - **Debug logs** — turn on more verbose logging while reproducing a problem. Leave it off for normal use.
 - **Logs directory** → **Open** — opens the logs folder in your file manager.
 - **Upload logs automatically on crash** (off by default) and **Upload logs** → **Upload** — sends recent run records to Cindy and gives you an upload code to quote when you report a problem.
-- **Terms of Service**, **Privacy Policy**, and **Connect with Cindy** community links.
+- **Terms of Service**, **Privacy Policy**, and **Connect with Cindy** links — including the official **Cindy Community** group chat (which opens directly inside Cindy when signed in, or via `https://share.cindy.com.cn/g/cindy` in China / `https://share.cindy.app/g/cindy` globally; also available in **Settings > Help** and the Teammates `+` menu).
 
 **Related settings:**
 

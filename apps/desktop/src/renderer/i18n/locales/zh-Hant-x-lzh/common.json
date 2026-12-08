@@ -260,7 +260,8 @@
     "uploaded": "日誌已上呈，上傳編號：{{code}}。回報時請附此編號。",
     "close": "闔",
     "uploadDescription": "上呈之後，請於回報中附上傳編號。",
-    "uploadDetails": "察上呈之內容"
+    "uploadDetails": "察上呈之內容",
+    "openOfficialGroup": "赴議事群陳言"
   },
   "taskMove": {
     "sourceProjects": "差事所在之機上之案",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "求助問答面板",
       "newSession": "新差事",
       "threadEmptyTitle": "有疑但問吾",
-      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。"
+      "threadEmptyHint": "君欲何為，但告吾知；未明之處，盡可追問。",
+      "communityTitle": "Cindy 議事群",
+      "communityDescription": "於 Cindy 中入官群，與同道商榷得失、陳言獻策、共論妙用。",
+      "joinCommunity": "入群論道"
     },
     "about": {
       "title": "關於",

@@ -260,7 +260,8 @@
     "uploaded": "로그를 업로드했습니다. 업로드 번호: {{code}}. 문제를 신고할 때 이 번호를 함께 보내세요.",
     "close": "닫기",
     "uploadDescription": "문제를 신고할 때 업로드 번호를 함께 보내세요.",
-    "uploadDetails": "업로드 항목 보기"
+    "uploadDetails": "업로드 항목 보기",
+    "openOfficialGroup": "공식 커뮤니티 열기"
   },
   "taskMove": {
     "sourceProjects": "작업이 있는 컴퓨터의 프로젝트",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "도움말 어시스턴트 패널",
       "newSession": "새 세션",
       "threadEmptyTitle": "무엇이든 물어보세요",
-      "threadEmptyHint": "하고 싶은 일을 알려주세요. 이어서 질문해도 됩니다."
+      "threadEmptyHint": "하고 싶은 일을 알려주세요. 이어서 질문해도 됩니다.",
+      "communityTitle": "Cindy 공식 커뮤니티",
+      "communityDescription": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 문제를 제보하고 제안과 활용 팁을 나눠보세요.",
+      "joinCommunity": "그룹 참여"
     },
     "about": {
       "title": "정보",

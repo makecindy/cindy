@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Eye, FolderOpen, Upload } from 'lucide-react';
 
+import { officialCommunityGroupAddress } from '@cindy/maker-shared/official-community-group';
 import { Button } from '@/components/ui/button';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 import { LEGAL_TERMS_VERSION } from '../../../shared/legalTermsVersion';
 import { LogUploadPreviewDialog } from './LogUploadPreviewDialog';
@@ -80,6 +84,7 @@ export function UploadLogsActionRow({
   upload,
 }: LogSupportRowProps & { upload: ReturnType<typeof useManualLogUpload> }) {
   const { t } = useTranslation();
+  const authUser = useOptionalAuthUser();
   const inDialog = presentation === 'dialog';
   const { state, acceptManualConsent } = useLogUploadSettings();
   const { uploading, uploadCode, handleUpload } = upload;
@@ -162,12 +167,27 @@ export function UploadLogsActionRow({
             <p className={descriptionClassName}>{t('settings.about.logUpload.scopeDescription')}</p>
           )}
           {uploadCode && (
-            <p
-              role="status"
-              className="select-text break-words text-13 leading-normal text-[var(--text-primary)]"
-            >
-              {t('logSupport.uploaded', { code: uploadCode })}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p
+                role="status"
+                className="select-text break-words text-13 leading-normal text-[var(--text-primary)]"
+              >
+                {t('logSupport.uploaded', { code: uploadCode })}
+              </p>
+              {!inDialog && authUser ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() =>
+                    requestPublicGroup(officialCommunityGroupAddress(CURRENT_CINDY_REGION))
+                  }
+                  className="px-2.5"
+                >
+                  {t('logSupport.openOfficialGroup')}
+                </Button>
+              ) : null}
+            </div>
           )}
           {unavailableReason !== null && (
             <p className={descriptionClassName}>

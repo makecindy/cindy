@@ -187,6 +187,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '提交前 App 内弹系统确认卡片,用户可编辑标题/正文、确认或取消;',
       '不需要安装或配置 GitHub 插件:默认由 Cindy 官方 Bot 提交;当前已配置且可用的 GitHub 账号只作为确认卡里的额外身份选项。',
       `客户端版本 / OS / Harness / 模型 ID / 界面语言由系统作为「提交时的任务环境」自动附加(OS 来自提交客户端本机,Harness / 模型是当前任务快照,不一定是出问题的那个)。用户说明的实际故障环境按需写进正文。最终创建到 ${BRAND_NAME} 官方 GitHub 仓库。创建后会返回 issue 链接,并可继续协助用户从源码复现、修复 Bug、开发功能和准备 PR。`,
+      `【官方反馈交流群】除 /issue 提交 GitHub issue 外，用户也可直接在 Cindy 内加入官方「Cindy 反馈交流群」（入口：设置 → 关于、设置 → 帮助、伙伴区「+」菜单，或分享链接国内 https://share.cindy.com.cn/g/cindy、海外 https://share.cindy.app/g/cindy）；上传日志后的上传编号也可直接发到群里协助排查。`,
     ].join(' '),
   },
   {

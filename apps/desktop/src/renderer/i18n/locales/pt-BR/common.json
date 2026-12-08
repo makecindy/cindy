@@ -262,7 +262,8 @@
     "uploaded": "Logs enviados. Código de envio: {{code}}. Inclua este código ao relatar o problema.",
     "close": "Fechar",
     "uploadDescription": "Inclua o código de envio ao relatar o problema.",
-    "uploadDetails": "O que é enviado"
+    "uploadDetails": "O que é enviado",
+    "openOfficialGroup": "Abrir comunidade Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
@@ -3184,7 +3185,10 @@
       "panelAriaLabel": "Painel do assistente de ajuda",
       "newSession": "Nova sessão",
       "threadEmptyTitle": "Pergunte qualquer coisa",
-      "threadEmptyHint": "Diga o que você quer fazer. Você pode fazer perguntas de acompanhamento."
+      "threadEmptyHint": "Diga o que você quer fazer. Você pode fazer perguntas de acompanhamento.",
+      "communityTitle": "Comunidade Cindy",
+      "communityDescription": "Entre no grupo oficial no Cindy para relatar problemas, enviar sugestões e trocar dicas com a equipe e outros usuários.",
+      "joinCommunity": "Entrar no grupo"
     },
     "about": {
       "title": "Sobre",

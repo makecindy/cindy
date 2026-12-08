@@ -260,7 +260,8 @@
     "uploaded": "ログをアップロードしました。アップロード番号：{{code}}。問題の報告時にこの番号を添えてください。",
     "close": "閉じる",
     "uploadDescription": "問題の報告時にアップロード番号を添えてください。",
-    "uploadDetails": "アップロード内容を確認"
+    "uploadDetails": "アップロード内容を確認",
+    "openOfficialGroup": "公式コミュニティを開く"
   },
   "taskMove": {
     "sourceProjects": "タスクのコンピューターのプロジェクト",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "ヘルプアシスタントパネル",
       "newSession": "新しいセッション",
       "threadEmptyTitle": "気軽に質問してください",
-      "threadEmptyHint": "やりたいことを教えてください。続けて質問もできます。"
+      "threadEmptyHint": "やりたいことを教えてください。続けて質問もできます。",
+      "communityTitle": "Cindy 公式コミュニティ",
+      "communityDescription": "Cindy 内の公式グループチャットに参加して、不具合報告や要望、活用法をチームや他のユーザーと共有できます。",
+      "joinCommunity": "グループに参加"
     },
     "about": {
       "title": "情報",

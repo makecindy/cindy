@@ -260,7 +260,8 @@
     "uploaded": "Logs uploaded. Upload code: {{code}}. Include this code when reporting the problem.",
     "close": "Close",
     "uploadDescription": "Include the upload code when reporting the problem.",
-    "uploadDetails": "What gets uploaded"
+    "uploadDetails": "What gets uploaded",
+    "openOfficialGroup": "Open Cindy Community"
   },
   "taskMove": {
     "sourceProjects": "Projects on the task’s computer",
@@ -3136,7 +3137,10 @@
       "panelAriaLabel": "Help Assistant panel",
       "newSession": "New session",
       "threadEmptyTitle": "Ask me anything",
-      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions."
+      "threadEmptyHint": "Tell me what you want to do. You can ask follow-up questions.",
+      "communityTitle": "Cindy Community",
+      "communityDescription": "Join the official group chat to report issues, share suggestions, and exchange tips with the team and other users.",
+      "joinCommunity": "Join Group"
     },
     "about": {
       "title": "About",

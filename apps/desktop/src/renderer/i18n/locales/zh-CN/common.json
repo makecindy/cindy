@@ -260,7 +260,8 @@
     "uploaded": "日志已上传，上传编号：{{code}}。反馈时请附上编号。",
     "close": "关闭",
     "uploadDescription": "上传后，请在反馈中附上上传编号。",
-    "uploadDetails": "查看上传内容"
+    "uploadDetails": "查看上传内容",
+    "openOfficialGroup": "去反馈交流群"
   },
   "taskMove": {
     "sourceProjects": "任务所在电脑的项目",
@@ -3098,7 +3099,10 @@
       "panelAriaLabel": "帮助助手面板",
       "newSession": "新任务",
       "threadEmptyTitle": "有问题尽管问",
-      "threadEmptyHint": "告诉我你想做什么，也可以继续追问"
+      "threadEmptyHint": "告诉我你想做什么，也可以继续追问",
+      "communityTitle": "Cindy 反馈交流群",
+      "communityDescription": "在 Cindy 内加入官方群聊，与团队和其他用户一起反馈问题、交流建议和分享玩法。",
+      "joinCommunity": "加入交流群"
     },
     "about": {
       "title": "关于",
