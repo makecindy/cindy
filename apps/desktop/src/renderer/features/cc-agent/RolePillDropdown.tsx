@@ -739,6 +739,7 @@ function useWorkerMenuEscape(menuRef: { current: HTMLDivElement | null }, open: 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!isForegroundComposerEscapeLayer(menu)) return;
+      if (document.querySelector('[data-preview-scrim]:not([data-preview-closing])')) return;
       event.preventDefault();
       close();
     };

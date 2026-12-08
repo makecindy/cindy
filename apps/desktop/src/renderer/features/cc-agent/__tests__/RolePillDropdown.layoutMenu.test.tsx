@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { TodoListCard } from '@/components/chat/TodoListCard';
+import { VideoLightbox } from '@/components/chat/VideoLightbox';
 import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -241,6 +242,33 @@ describe('WorkerLayoutMenu hover interaction', () => {
     fireEvent.click(menuButton());
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+  });
+
+  it('leaves the worker menu open until the foreground video starts closing', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    try {
+      renderToolbar();
+      fireEvent.click(menuButton(), { detail: 0 });
+      expect(screen.getByText('orca.rolePill.workersHeader')).toBeTruthy();
+      render(<VideoLightbox src="/preview.mp4" kind="video" onClose={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(165); });
+      const video = document.querySelector('video')!;
+      const scrim = document.querySelector('[data-preview-scrim]')!;
+      fireEvent.keyDown(video, { key: 'Escape' });
+      expect(screen.getByText('orca.rolePill.workersHeader')).toBeTruthy();
+      expect(scrim.hasAttribute('data-preview-closing')).toBe(true);
+
+      fireEvent.keyUp(video, { key: 'Escape' });
+      fireEvent.keyDown(video, { key: 'Escape' });
+      expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+      expect(scrim.isConnected).toBe(true);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it.each(['plan', 'menu'] as const)('closes the newest layer when the %s opened first', (first) => {
