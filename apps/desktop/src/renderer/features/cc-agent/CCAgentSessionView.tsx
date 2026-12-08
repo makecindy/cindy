@@ -127,7 +127,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
 import type { CollabWorkerKind } from '@/components/new-chat/ExtraDirsButton';
 import { ChatInput, type SessionModelPick } from '@/components/new-chat/ChatInput';
-import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas } from '@/cindy-brain/PluginUiContributions';
+import { PluginUiSlot, PluginUiWorkdirButton, usePluginUiHas, usePluginComposerSnapshotSubscribers } from '@/cindy-brain/PluginUiContributions';
 import {
   SessionSubscriptionAccountProvider,
   sessionSubscriptionPoolProvider,
@@ -1044,6 +1044,8 @@ function CCAgentSessionContent({
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
+  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
+  const composerSnapshotSubscribers = usePluginComposerSnapshotSubscribers();
   const hasComposerHeader = usePluginUiHas('composer.header');
   const [composerHeaderTarget, setComposerHeaderTarget] = useState<HTMLDivElement | null>(null);
   const { sessionId: paramSessionId } = useParams<{ sessionId: string }>();
@@ -1299,6 +1301,9 @@ function CCAgentSessionContent({
     wasRemoteSessionRef.current = false;
   }
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
+    !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
+  const showTrailingPluginStatusbar = localTaskComposer && hasTrailingPluginStatusbar;
   const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   const rightSidebarDeviceLinkDeviceId =
     remoteDeviceId ?? session?.deviceLinkDeviceId ?? (session ? null : undefined);
@@ -6956,6 +6961,9 @@ function CCAgentSessionContent({
                   voiceConversationDisabledReason={voiceCall.open && !voiceModeOpen && voiceCall.botName ? t('bots.voiceMode.inCallWith', { name: voiceCall.botName }) : undefined}
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
+                  pluginComposerSnapshot={composerSnapshotSubscribers && localTaskComposer && viewVisible && paneFocused && !readOnly
+                    && session.source !== 'review'
+                    ? { subscribers: composerSnapshotSubscribers, contextTokens: agentStatus.contextTokens } : undefined}
                   composerHeaderTarget={showComposerHeader && !(voiceModeOpen && voiceSurfaceAvailable) ? composerHeaderTarget : null}
                   ownsHardwareComposerActions={ownsHardwareTaskActions}
                   runtimeAgentKind={session && !pluginEngineTask ? dbToMakerAgentKind(session.agentKind) : null}
@@ -7106,7 +7114,8 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
-                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation && !hasPluginStatusbar && 'invisible',
+                    !showCreationStatusFooter && !session?.workingDir && !worktreeCreation
+                      && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
                 >
                   {showCreationStatusFooter ? (
@@ -7213,7 +7222,8 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className="flex min-w-0 max-w-full items-center gap-3">
+                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" sessionId={sessionId} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
                         <Brain

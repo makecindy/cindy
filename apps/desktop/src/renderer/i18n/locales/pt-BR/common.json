@@ -10279,6 +10279,8 @@
         "subscribeToolExecutionDetail": "Recebe nomes, entradas, resultados e erros das ferramentas. Observa sem alterar a execução.",
         "subscribeNativeRecovery": "Eventos nativos de recuperação",
         "subscribeNativeRecoveryDetail": "Recebe o estado do mecanismo em novas tentativas, compactação do contexto e interrupção de tarefas.",
+        "subscribeComposerState": "Eventos do rascunho",
+        "subscribeComposerStateDetail": "Recebe o texto não enviado, os metadados de anexos, as configurações de execução pendentes e a contagem de tokens de contexto da tarefa local aberta.",
         "subscribeTaskState": "Eventos de estado de tarefas",
         "subscribeTaskStateDetail": "Recebe alterações de execução, espera, conclusão, arquivamento e ocultação de tarefas.",
         "subscribeActivity": "Observa quando a IA está pensando e quando está esperando por você",

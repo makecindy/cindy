@@ -433,7 +433,7 @@ user 锚点复制它之前的历史；assistant 锚点复制至下一条 user �
 
 ## 运行设置与任务消息
 
-`get_session_runtime({session_id})` 返回 `permission_mode` 与运行设置的 `generation`。
+`get_session_runtime({session_id})` 返回 `permission_mode` 与运行设置的 `generation`。有实时上下文计数时，另返回只读 `context_tokens`。
 `set_session_runtime({session_id,expected_generation,permission_mode})` 支持宿主现有权限档：
 `ask` / `default` / `acceptEdits` / `plan` / `auto` / `bypassPermissions`。整体安装已批准且声明 `control` 组的插件直接调用，
 变更使用界面同一提交队列、运行时更新、持久化与失败回滚；不会由插件直接写权限设置，也不新增逐次审批。

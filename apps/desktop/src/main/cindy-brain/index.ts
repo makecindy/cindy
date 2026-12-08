@@ -1002,6 +1002,7 @@ import {
 } from './legacyGhostRecoveryIpc.js';
 import type { LegacyGhostRecoveryStatus } from '../../shared/legacyGhostRecovery.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import type { ComposerSnapshotDelivery } from '../mcp-apps/composerSnapshot.js';
 
 const log = createLogger('brain');
 
@@ -3333,6 +3334,11 @@ export const GHOST_ASSISTANT_REWRITTEN_CHANNEL = 'ghosts:assistant-message-rewri
 export const GHOST_ASSISTANT_PENDING_CHANNEL = 'ghosts:assistant-message-pending';
 
 const taskEventIndex = new GhostTaskEventIndex();
+export const ghostComposerSnapshotDelivery: ComposerSnapshotDelivery = {
+  interested: owner => !isAppSessionBoundaryPending() && isGhostOwnerStampCurrent(owner) && taskEventIndex.wantsComposerSnapshot(owner),
+  publish: (snapshot, owner, stillCurrent) =>
+    taskEventIndex.publishComposerSnapshot(snapshot, owner, stillCurrent, getGhostSubscriptionGateway),
+};
 let changeChecksSingleton: GhostChangeChecksSlot | null = null;
 function getGhostChangeChecks(): GhostChangeChecksSlot {
   return changeChecksSingleton ??= new GhostChangeChecksSlot({

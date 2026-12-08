@@ -10179,6 +10179,8 @@
         "subscribeToolExecutionDetail": "Empfängt Werkzeugnamen, Eingaben, Ergebnisse und Fehler. Beobachtet, ohne die Ausführung zu ändern.",
         "subscribeNativeRecovery": "Native Wiederherstellungsereignisse",
         "subscribeNativeRecoveryDetail": "Empfängt den Status der Engine bei Wiederholungsversuchen, Kontextkomprimierung und Aufgabenstopps.",
+        "subscribeComposerState": "Eingabeentwurf abonnieren",
+        "subscribeComposerStateDetail": "Empfängt den noch nicht gesendeten Entwurf der geöffneten lokalen Aufgabe, Metadaten zu Anhängen, die nächsten Laufzeiteinstellungen und die Kontext-Tokenzahl.",
         "subscribeTaskState": "Ereignisse zum Aufgabenstatus",
         "subscribeTaskStateDetail": "Empfängt Änderungen bei Ausführung, Warten, Abschluss, Archivierung und ausgeblendeten Aufgaben.",
         "subscribeActivity": "Erkennt, wann die KI nachdenkt und wann sie auf dich wartet",

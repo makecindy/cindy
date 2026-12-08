@@ -10117,6 +10117,8 @@
         "subscribeToolExecutionDetail": "接收工具名称、输入、结果与错误；只旁听，不改变执行。",
         "subscribeNativeRecovery": "原生恢复事件",
         "subscribeNativeRecoveryDetail": "接收重试、上下文压缩与任务停止的引擎状态。",
+        "subscribeComposerState": "输入区快照",
+        "subscribeComposerStateDetail": "接收当前本机任务的未发送草稿、附件元信息、待生效运行设置和上下文 token 数。",
         "subscribeTaskState": "任务状态事件",
         "subscribeTaskStateDetail": "接收任务的运行、等待、完成、归档与隐藏状态变化。",
         "subscribeActivity": "旁听 AI 何时在思考、何时在等你",

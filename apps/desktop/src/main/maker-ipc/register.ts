@@ -2006,6 +2006,7 @@ import {
   getFocusedGhostSessionId,
   notifyGhostSessionEvent,
   getInstalledGhostName,
+  ghostComposerSnapshotDelivery,
 } from '../cindy-brain/index.js';
 import {
   clampPluginTaskPermissionMode,
@@ -20317,6 +20318,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       () => getSessionRowSnapshotStrict(id),
     );
   };
+  const readLiveContextTokens = (sessionId: string) => maker.getSession(sessionId)?.getUsageSnapshot?.().contextTokens;
   const sessionControlService = createSessionControlService({
     readQueueBlock,
     runSessionAction: params => runSessionExecutionAction(params, {
@@ -20410,6 +20412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         ...activity,
         permissionMode: meta?.permissionMode,
+        contextTokens: readLiveContextTokens(sessionId),
         turnGeneration: turnControl?.turnGeneration ?? null,
         gracefulStopState: turnControl?.gracefulStopState ?? 'none',
         runtimeGeneration: profiles.control.generation,
@@ -20788,6 +20791,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         runtimeGeneration: control.generation,
         fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
+        contextTokens: readLiveContextTokens(id),
         lastRouteChange: visibleRouteChange(id, change),
         pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
         routeSource: {
@@ -22608,7 +22612,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }, (sessionId, requestId) => {
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
-  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win));
+  }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win), ghostComposerSnapshotDelivery);
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {

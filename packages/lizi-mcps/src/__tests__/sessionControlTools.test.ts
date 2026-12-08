@@ -291,6 +291,7 @@ describe('cindy_helper session control tools', () => {
         workflow: null,
         source: 'live',
         turnGeneration: 3,
+        contextTokens: 0,
         startedAtMs: null,
         lastActivityAtMs: null,
         currentActionSummary: null,
@@ -308,6 +309,7 @@ describe('cindy_helper session control tools', () => {
     const runtime = parse(await registry.call('get_session_runtime', {}));
     expect(runtime).toMatchObject({
       ok: true,
+      context_tokens: 0,
       route_source: {
         managed_by: 'model-group',
         model_group: { id: 'expert', name: '专家' },

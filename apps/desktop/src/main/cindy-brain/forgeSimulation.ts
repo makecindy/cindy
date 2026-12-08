@@ -59,6 +59,7 @@ const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-task-state-changed': 'task-state',
   'did-tool-execution': 'tool-execution',
   'did-native-recovery': 'native-recovery',
+  'did-composer-state-changed': 'composer-state',
 };
 
 function eventData(scenario: EventScenario): GhostDidEventData {

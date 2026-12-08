@@ -10279,6 +10279,8 @@
         "subscribeToolExecutionDetail": "Reçoit les noms, entrées, résultats et erreurs des outils. Observe sans modifier l’exécution.",
         "subscribeNativeRecovery": "Événements natifs de récupération",
         "subscribeNativeRecoveryDetail": "Reçoit l’état du moteur lors des nouvelles tentatives, de la compaction du contexte et de l’arrêt des tâches.",
+        "subscribeComposerState": "Événements du brouillon",
+        "subscribeComposerStateDetail": "Reçoit le texte non envoyé, les métadonnées des pièces jointes, les paramètres d’exécution en attente et le nombre de jetons de contexte de la tâche locale ouverte.",
         "subscribeTaskState": "Événements d’état des tâches",
         "subscribeTaskStateDetail": "Reçoit les changements d’exécution, d’attente, de fin, d’archivage et de masquage des tâches.",
         "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { eq } from 'drizzle-orm';
 import { parseGhostModelRoute, parseGhostContextBlocks, parseGhostMemoryEntries, type GhostContextBlock, type GhostMemoryEntry } from '@cindy/plugin-protocol';
+import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import { isRuntimePluginPoint } from '../../shared/pluginRuntime.js';
 import { parseToolLifecycleVerdict } from '../../shared/pluginToolLifecycle.js';
 import type { ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
@@ -161,6 +162,7 @@ export class GhostSubscriptionGateway {
   private readonly pendingHooks = new Map<string, PendingHook>();
   private discovery: { owner: unknown; promise: Promise<InstalledGhost[]>; pause?: AbortSignal } | null = null;
   private readonly contentRecipients = new WeakMap<GhostPipeEventPush, InstalledGhost>();
+  private readonly composerScopes = new WeakMap<GhostPipeEventPush, () => boolean>();
 
   constructor(private readonly deps: GhostSubscriptionGatewayDeps) {}
 
@@ -220,11 +222,17 @@ export class GhostSubscriptionGateway {
     this.publishTo(ghosts, topic, name, data);
   }
 
+  publishComposerSnapshot(ghosts: InstalledGhost[], data: GhostComposerState, stillCurrent: () => boolean): void {
+    if (this.deps.hookDeliveryPauseSignal?.().aborted || !stillCurrent()) return;
+    this.publishTo(ghosts, GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, data, stillCurrent);
+  }
+
   private publishTo(
     ghosts: InstalledGhost[],
     topic: GhostSubscribeTopic,
     name: GhostDidEventName,
     data: GhostDidEventData,
+    composerScope?: () => boolean,
   ): void {
     for (const candidate of ghosts) {
       if (!candidate.enabled || !candidate.manifest.subscribe?.topics?.includes(topic)) continue;
@@ -234,7 +242,7 @@ export class GhostSubscriptionGateway {
       if (!ghost || ghostInstallApprovalToken(ghost.approval) !== ghostInstallApprovalToken(candidate.approval)) continue;
       if (!ghost.enabled || !ghostTaskEventApproved(ghost, topic)) continue;
       if (!ghost.manifest.subscribe?.topics?.includes(topic)) continue;
-      this.dispatchTo(ghost, topic, name, data);
+      this.dispatchTo(ghost, topic, name, data, composerScope);
     }
   }
 
@@ -262,6 +270,7 @@ export class GhostSubscriptionGateway {
     topic: GhostSubscribeTopic,
     name: GhostDidEventName,
     data: GhostDidEventData,
+    composerScope?: () => boolean,
   ): void {
     const ghostId = installedGhostStoragePart(ghost);
     const e = this.entry(ghostId);
@@ -282,7 +291,10 @@ export class GhostSubscriptionGateway {
       ts: this.deps.now(),
       data,
     };
-    if (topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') this.contentRecipients.set(evt, ghost);
+    if (composerScope) this.composerScopes.set(evt, composerScope);
+    if (composerScope || topic === 'message' || topic === 'task-state' || topic === 'tool-execution' || topic === 'native-recovery') {
+      this.contentRecipients.set(evt, ghost);
+    }
 
     if (topic !== 'tool-execution' && topic !== 'native-recovery' && this.deps.isRunning(ghostId) && e.buffer.length === 0 && !e.waking) {
       if (this.sendOne(ghostId, e, evt, ownerScope, ghost)) return;
@@ -302,6 +314,8 @@ export class GhostSubscriptionGateway {
       return false;
     }
     const recipient = this.contentRecipients.get(evt);
+    const composerScope = this.composerScopes.get(evt);
+    if (composerScope && !composerScope()) return true;
     const nativeRecovery = 'topic' in evt && evt.topic === 'native-recovery';
     const live = nativeRecovery
       ? recipient && this.deps.isRunningInstall?.(recipient) ? recipient : undefined
@@ -330,6 +344,10 @@ export class GhostSubscriptionGateway {
     evt: GhostPipeEventPush,
     ownerScope: unknown,
   ): void {
+    if (this.composerScopes.has(evt)) {
+      const previous = e.buffer.findIndex(event => this.composerScopes.get(event)?.() === false);
+      if (previous !== -1) e.buffer.splice(previous, 1);
+    }
     if (e.buffer.length >= GHOST_SUB_QUEUE_MAX) {
       e.buffer.shift();
       e.pendingDropped += 1;

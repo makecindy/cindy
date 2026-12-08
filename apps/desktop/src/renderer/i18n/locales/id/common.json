@@ -10164,6 +10164,8 @@
         "subscribeToolExecutionDetail": "Menerima nama alat, input, hasil, dan error; hanya mengamati, tidak mengubah eksekusi.",
         "subscribeNativeRecovery": "Peristiwa pemulihan native",
         "subscribeNativeRecoveryDetail": "Menerima status Engine untuk retry, kompresi konteks, dan penghentian tugas.",
+        "subscribeComposerState": "Peristiwa draf masukan",
+        "subscribeComposerStateDetail": "Menerima teks yang belum dikirim, metadata lampiran, pengaturan runtime berikutnya, dan jumlah token konteks untuk tugas lokal yang terbuka.",
         "subscribeTaskState": "Peristiwa status tugas",
         "subscribeTaskStateDetail": "Menerima perubahan status berjalan, menunggu, selesai, diarsipkan, dan disembunyikan pada tugas.",
         "subscribeActivity": "Mengamati kapan AI berpikir dan kapan menunggumu",
