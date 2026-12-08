@@ -81,7 +81,7 @@ interface TextLightboxProps {
 
 const OVERSIZE_LIMIT_MB = 10;
 const OVERSIZE_LIMIT = OVERSIZE_LIMIT_MB * 1024 * 1024;
-const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
+const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS['modal-nested'];
 
 export function pickSourceLineAnchor<T extends { line: number }>(
   entries: readonly T[],

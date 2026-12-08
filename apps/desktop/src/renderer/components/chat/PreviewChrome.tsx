@@ -85,7 +85,7 @@ export function LoadingPreview({ name, onClose }: { name: string; onClose: () =>
       <div
         ref={panel}
         data-lightbox-layer
-        className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
+        className={cn('z-modal-nested flex items-center justify-center', PREVIEW_PANEL_CLASS)}
         style={PREVIEW_PANEL_STYLE}
       >
         <PreviewHeader name={name} onClose={onClose} />
@@ -96,7 +96,7 @@ export function LoadingPreview({ name, onClose }: { name: string; onClose: () =>
   );
 }
 
-export function PreviewScrim({ onClose, zIndex = Z_INDEX_LAYERS.fullscreen }: { onClose: () => void; zIndex?: number }) {
+export function PreviewScrim({ onClose, zIndex = Z_INDEX_LAYERS['modal-nested'] }: { onClose: () => void; zIndex?: number }) {
   return (
     <div
       aria-hidden

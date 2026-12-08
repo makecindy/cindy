@@ -99,7 +99,6 @@ function VideoLightboxContent({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
-        e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||
         e.isComposing ||
@@ -173,7 +172,7 @@ function VideoLightboxContent({
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
+        zIndex: Z_INDEX_LAYERS['modal-nested'],
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

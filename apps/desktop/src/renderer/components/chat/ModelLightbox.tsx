@@ -112,7 +112,6 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
-        e.defaultPrevented ||
         e.key !== 'Escape' ||
         e.repeat ||
         e.isComposing ||
@@ -232,7 +231,7 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
+        zIndex: Z_INDEX_LAYERS['modal-nested'],
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

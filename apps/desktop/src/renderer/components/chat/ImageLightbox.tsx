@@ -832,7 +832,7 @@ function ImageLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (confirmPendingRef.current || e.defaultPrevented) return;
+      if (confirmPendingRef.current || (e.defaultPrevented && e.key !== 'Escape')) return;
       if (e.key === 'Escape') {
         if (e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;
@@ -1230,7 +1230,7 @@ function ImageLightboxContent({
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
+        zIndex: Z_INDEX_LAYERS['modal-nested'],
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
