@@ -606,6 +606,28 @@ describe('system route apply failure', () => {
     expect(cancel).toHaveBeenCalledWith(sessionId);
     expect(pending.get(sessionId)).toBeUndefined();
   });
+
+  it('blocks a direct send when a staged system route cannot be applied', async () => {
+    const sessionId = 'unavailable-staged-system-route';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      configStaged: true,
+      targetAgentKind: 'codex',
+      model: 'unavailable-model',
+      providerId: 'provider',
+    };
+    pending.set(sessionId, intent);
+    const deps = {
+      pendingSwitches: pending,
+      getLiveSession: () => undefined,
+      assertModelRouteUsable: async () => { throw new Error('target route unavailable'); },
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+
+    await expect(applyPendingAgentSwitchIfIdle(deps, sessionId))
+      .rejects.toThrow('target route unavailable');
+    expect(pending.get(sessionId)).toBe(intent);
+  });
 });
 
 describe('Orca model-only picker intent admission', () => {
