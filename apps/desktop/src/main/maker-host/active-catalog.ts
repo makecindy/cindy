@@ -1817,16 +1817,28 @@ function computeMerged(): Catalog {
     const userMetadata = userModel ? runtimeUserModelMetadata(userModel) : undefined;
     const localPatch = pickModelMetadata(localOverrides.patches[key]?.base);
     const publicPatch = identity ? pickModelMetadata(localOverrides.baseModels?.[identity]) : undefined;
+    const metadataLayers = [localPatch, userMetadata, publicPatch, userModel];
     const supportsImageInput = localPatch?.supportsImageInput
       ?? userMetadata?.supportsImageInput
       ?? publicPatch?.supportsImageInput
       ?? userModel?.supportsImageInput;
+    const supportsImageInputLayer = metadataLayers.findIndex(
+      (metadata) => metadata?.supportsImageInput !== undefined,
+    );
+    const modalitiesLayer = metadataLayers.findIndex(
+      (metadata) => metadata?.modalities !== undefined,
+    );
     // Image capability declarations must reach media consumers too. The regular
     // model projection carries this boolean, while image/video runtime checks use
     // `modalities.input`; project the same explicit declaration into that view.
     // Keep the authored modalities untouched in storage so switching back to
     // `undeclared` restores their exact original value.
+    // A lower-priority boolean is not allowed to undo a higher-priority explicit
+    // modality list. Within the same layer, the explicit image declaration is the
+    // narrower setting and controls whether that layer accepts image input.
     const declaredImageModalities = supportsImageInput === undefined
+      || supportsImageInputLayer < 0
+      || (modalitiesLayer >= 0 && supportsImageInputLayer > modalitiesLayer)
       ? undefined
       : (() => {
           // Preserve the normal metadata precedence before applying the boolean
