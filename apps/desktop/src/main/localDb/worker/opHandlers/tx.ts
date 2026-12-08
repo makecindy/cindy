@@ -1314,6 +1314,13 @@ function botsDeleteProfile(
         const messageColumns = tableColumns(db, 'messages');
         const canVerifyOpening = hasLinkRoles
           && ['role', 'client_id', 'agent_kind', 'agent_meta', 'content'].every(column => messageColumns.has(column));
+        const lifecycleColumns = tableColumns(db, 'bot_lifecycle_events');
+        const archivedCanonical = ['bot_id', 'session_id', 'event_type'].every(column => lifecycleColumns.has(column))
+          ? ` OR (opening_link.role = 'history' AND EXISTS
+              (SELECT 1 FROM bot_lifecycle_events opening_archive
+                WHERE opening_archive.bot_id = opening_link.bot_id
+                  AND opening_archive.session_id = sessions.id AND opening_archive.event_type = 'archived'))`
+          : '';
         const meta = "CASE WHEN json_valid(messages.agent_meta) THEN messages.agent_meta ELSE '{}' END";
         const openingOnly = canVerifyOpening ? ` AND NOT COALESCE(
           messages.role = 'assistant' AND messages.agent_kind IS NULL
@@ -1323,7 +1330,7 @@ function botsDeleteProfile(
           AND messages.content = json_extract(${meta}, '$.botOpening.text')
           AND EXISTS (SELECT 1 FROM bot_session_links opening_link
             WHERE opening_link.session_id = sessions.id AND opening_link.bot_id = ?
-              AND opening_link.role = 'canonical'
+              AND (opening_link.role = 'canonical'${archivedCanonical})
               AND opening_link.bot_id = json_extract(${meta}, '$.botOpening.botId')), 0)` : '';
         const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
           (SELECT 1 FROM messages WHERE messages.session_id = sessions.id${openingOnly}))`;

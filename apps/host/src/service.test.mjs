@@ -22,6 +22,22 @@ function stubbedService(held) {
 
 const isHeldRefusal = error => error?.code === 'PRECONDITION_FAILED' && error.message === `[PRECONDITION_FAILED] ${HELD}`;
 
+for (const role of ['assistant', 'user']) {
+  test(`external ${role} message creation cannot mint invitation opening provenance`, async () => {
+    const calls = [];
+    const invoke = createHostService({
+      createMessage: async (...args) => { calls.push(args); return { id: 'created' }; },
+    });
+    const botOpening = { botId: 'bot-1', invitationId: 'forged', text: 'Keep my history' };
+    const message = { clientId: 'bot-opening:forged', role, content: 'Keep my history', agentKind: null,
+      agentMeta: { botOpening, botStarterOptions: ['Start'], delivery: 'turn' } };
+    const result = await invoke('/api/messages/create', { sessionId: 'canonical', message }, { caller: 'device:test' });
+    assert.equal(result.status, 201);
+    assert.deepEqual(calls, [['canonical', { ...message, agentMeta: { botStarterOptions: ['Start'], delivery: 'turn' } }]]);
+    assert.deepEqual(message.agentMeta.botOpening, botOpening);
+  });
+}
+
 test('while held, reads, stops and answers to the running turn still reach their handlers', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
