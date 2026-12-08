@@ -257,7 +257,13 @@ describe('opening a group the account already knows', () => {
     await render();
     expect(activity()).toBe('idle');
   });
-  it('keeps a newer group failure unread when the delayed local read echoes after returning to the roster', async () => {
+  it.each([
+    { local: 'pending', receipt: '2', confirmed: '1', clears: false },
+    { local: 'pending', receipt: '3', confirmed: '1', clears: true },
+    { local: 'failed', receipt: '2', confirmed: '1', clears: true },
+    { local: 'succeeded', receipt: '2', confirmed: '3', clears: false },
+    { local: 'succeeded', receipt: '3', confirmed: '3', clears: true },
+  ])('reconciles a group failure after a $local local read and receipt $receipt', async ({ local, receipt, confirmed, clears }) => {
     const socket = sockets();
     const firstFailureAt = '2026-10-10T00:00:00Z';
     const secondFailureAt = '2026-10-10T00:00:10Z';
@@ -274,7 +280,8 @@ describe('opening a group the account already knows', () => {
       if (path.endsWith('/read')) {
         started.resolve();
         await released.promise;
-        return { readSeq: options.body.readSeq, following: false, muted: false };
+        if (local === 'failed') throw new Error('Connection lost before sending the read');
+        return { readSeq: local === 'succeeded' ? confirmed : options.body.readSeq, following: false, muted: false };
       }
       if (path.includes('/messages?')) return [message];
       const result = await original(path, options);
@@ -286,17 +293,21 @@ describe('opening a group the account already knows', () => {
     try {
       await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
       expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(firstFailureAt));
+      if (local !== 'pending') {
+        released.resolve();
+        await act(async () => { await pending; });
+      }
       failureAt = secondFailureAt;
       showChat = false;
       await render();
       await socket.frame({ type: 'ready', actorId: self });
       const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
       expect(activity()).toBe('error');
-      readSequence = '2';
+      readSequence = receipt;
       await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '2',
-        changes: [{ type: 'read.changed', entityId: id, data: { readSeq: '2', threadRootId: null, following: false, muted: false } }] });
-      expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(firstFailureAt));
-      expect(activity()).toBe('error');
+        changes: [{ type: 'read.changed', entityId: id, data: { readSeq: receipt, threadRootId: null, following: false, muted: false } }] });
+      expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(clears ? secondFailureAt : firstFailureAt));
+      expect(activity()).toBe(clears ? 'idle' : 'error');
     } finally {
       released.resolve();
       await act(async () => { await pending; });

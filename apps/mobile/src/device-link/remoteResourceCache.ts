@@ -574,9 +574,6 @@ export const markRemoteResourceErrorRead = (userId: string, deviceId: string, re
 export function peekRemoteResourceErrorReadAt(userId: string, deviceId: string, resourceId: string): number {
   return snapshots.get(userId)?.errorRead?.[remoteResourceReadKey(deviceId, resourceId)] ?? 0;
 }
-export function peekRemoteResourceReadSequence(userId: string, deviceId: string, resourceId: string): string {
-  return snapshots.get(userId)?.readSequences?.[remoteResourceReadKey(deviceId, resourceId)] ?? '0';
-}
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(userId);
   return snapshot && (snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null);

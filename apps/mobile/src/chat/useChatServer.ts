@@ -12,7 +12,7 @@ import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
-import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, peekRemoteResourceReadSequence, readCachedChatRoster, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, readCachedChatRoster, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
@@ -38,9 +38,12 @@ function listFor(owner: string) {
 
 type ChatAuth = ReturnType<typeof useAuth>;
 const IDLE_ROOM_MESSAGES = 4000;
+const RECENT_MAIN_READ_ROOMS = 128;
 interface ChatAccountSession {
   owner: string; realm: ReturnType<typeof getActiveMobileSessionRealm>; authOwner: ReturnType<typeof getMobileAuthOwner>; storeEpoch: number;
   auth: ChatAuth; identity: ChatAccountIdentity;
+  pendingMainReads: Set<{ room: string; sequence: bigint }>;
+  confirmedMainReads: Map<string, bigint>;
   current(): boolean; baseUrl(): string; endpoint(): Promise<string>; request: ChatRequest;
   interruptDiscovery(): void;
   history(human: string): Promise<ChatHistory>;
@@ -111,6 +114,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     return () => { postedListeners.delete(listener); };
   };
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
+    pendingMainReads: new Set(), confirmedMainReads: new Map(),
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
     notifyPosted, subscribePosted,
@@ -142,7 +146,8 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
 function ordinaryRead(path: string, room: string, body: unknown): body is { readSeq: string; threadRootId?: string } {
   if (path !== `/conversations/${room}/read` || !body || typeof body !== 'object') return false;
   const read = body as Record<string, unknown>;
-  return typeof read.readSeq === 'string' && ['following', 'muted', 'markedUnread', 'notificationMode'].every(field => read[field] === undefined);
+  return typeof read.readSeq === 'string' && /^\d+$/.test(read.readSeq)
+    && ['following', 'muted', 'markedUnread', 'notificationMode'].every(field => read[field] === undefined);
 }
 
 export function useChatClient() {
@@ -164,17 +169,29 @@ export function useChatClient() {
       check();
       const room = method !== 'GET' ? path.match(/^\/conversations\/([^/]+)/)?.[1] : undefined;
       const read = room && ordinaryRead(path, room, body) ? body : undefined;
-      if (room && read && !read.threadRootId) {
-        await markRemoteResourceRead(deps.current.user?.id ?? '', '', room, 0, read.readSeq);
+      const pending = room && read && !read.threadRootId ? { room, sequence: BigInt(read.readSeq) } : undefined;
+      if (pending) session.pendingMainReads.add(pending);
+      try {
+        let result = await session.request<T>(path, method, body, actorId, signal);
+        if (pending && result && typeof result === 'object' && 'readSeq' in result
+          && typeof result.readSeq === 'string' && /^\d+$/.test(result.readSeq)) {
+          const returned = BigInt(result.readSeq);
+          const confirmed = returned > pending.sequence ? pending.sequence : returned;
+          if (returned > confirmed) result = { ...result, readSeq: String(confirmed) };
+          const confirmedReads = session.confirmedMainReads;
+          if (confirmed > (confirmedReads.get(pending.room) ?? 0n)) {
+            confirmedReads.delete(pending.room);
+            confirmedReads.set(pending.room, confirmed);
+            if (confirmedReads.size > RECENT_MAIN_READ_ROOMS) confirmedReads.delete(confirmedReads.keys().next().value!);
+          }
+        }
+        if (room && read) await client.acceptRead(room, result, read.threadRootId, true).catch(() => client.invalidateHistory(room, true));
         check();
+        if (room && !read) client.invalidateHistory(room, path.endsWith('/read'));
+        return result;
+      } finally {
+        if (pending) session.pendingMainReads.delete(pending);
       }
-      const result = await session.request<T>(path, method, body, actorId, signal);
-      check();
-      if (room) {
-        if (read) await client.acceptRead(room, result, read.threadRootId, true).catch(() => client.invalidateHistory(room, true));
-        else client.invalidateHistory(room, path.endsWith('/read'));
-      }
-      return result;
     };
     const client = createChatServerClient(request, listFor(owner), human => session.history(human), createChatInviteShares({
       baseUrl: () => getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), region: BUILD_AUTH_REGION, realm, current,
@@ -204,6 +221,11 @@ export function useChatClient() {
     }, file);
     return { interruptDeliveryReads() { session.interruptDiscovery(); client.interruptPendingReads(); }, owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
       knownSelfId: () => session.identity.known?.id,
+      mainReadAdvanced(room: string, previous: ChatSnapshot, change: unknown) {
+        const confirmed = session.confirmedMainReads.get(room) ?? 0n;
+        return mainChatReadAdvanced(previous.reads, [change], sequence => sequence <= confirmed
+          || [...session.pendingMainReads].some(read => read.room === room && read.sequence === sequence));
+      },
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,
       notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
@@ -361,11 +383,7 @@ export function useChatServerRoster(enabled: boolean) {
               const previous = snapshots.current.get(change.entityId);
               const failureAt = previous?.activity?.failureAt;
               if (change.type === 'read.changed' && previous?.owner === api.owner && failureAt
-                && mainChatReadAdvanced(previous.value.reads, [change.data])) {
-                const localSequence = peekRemoteResourceReadSequence(api.userId, '', change.entityId);
-                if (mainChatReadAdvanced([{ thread_key: 'main', read_seq: localSequence }], [change.data]))
-                  acknowledgments.set(change.entityId, failureAt);
-              }
+                && api.mainReadAdvanced(change.entityId, previous.value, change.data)) acknowledgments.set(change.entityId, failureAt);
               invalidated.add(change.entityId);
             }
           }
