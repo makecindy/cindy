@@ -78,7 +78,7 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  it('finds the verified local-only Cindy and the legacy Cindy in their own folders', () => {
+  it.each([false, true])('finds the verified local-only Cindy and the legacy Cindy in their own folders (offline restart: %s)', restartOffline => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
     setDataOwnerGeneration(owner);
@@ -95,7 +95,8 @@ describe('teammates in the sidebar-wide search', () => {
     const enabled = companionSnapshot({ ...input, actors: [actor] });
     mocks.cloud = enabled;
     try {
-      const view = renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
+      const renderSearch = () => renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
+      let view = renderSearch();
       const checkLocal = () => expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([
         ['/bots/cloud-cindy', 'Projects / Documents'],
       ]);
@@ -103,6 +104,12 @@ describe('teammates in the sidebar-wide search', () => {
       mocks.cloud = companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }], localOnly: [{ botId: 'cloud-cindy' }] });
       view.rerender({ query: 'Documents' });
       checkLocal();
+      if (restartOffline) {
+        view.unmount();
+        mocks.cloud = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
+        view = renderSearch();
+        checkLocal();
+      }
       view.rerender({ query: 'Personal' });
       expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([
         ['/bots/remote/peer/cindy-default', 'Peer · Personal'],

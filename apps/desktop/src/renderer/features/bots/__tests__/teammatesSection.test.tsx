@@ -467,7 +467,7 @@ describe('one Cindy entry across devices', () => {
     expect(row().getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
   });
 
-  it('keeps a verified local-only Cindy separate from legacy Cindys', async () => {
+  it.each([false, true])('keeps a verified local-only Cindy separate from legacy Cindys (offline restart: %s)', async restartOffline => {
     const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const localKey = '["cloud","actor-cindy",null]';
     const peerKey = '["peer","cindy-default"]';
@@ -482,7 +482,7 @@ describe('one Cindy entry across devices', () => {
       folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }, { id: 'home', name: 'Home', parentId: null, collapsed: false }],
       membership: { [localKey]: 'work', [peerKey]: 'home' }, pins: [localKey], legacyUnpinned: [],
     }));
-    const view = await renderSidebar();
+    let view = await renderSidebar();
     const pinned = () => screen.queryByRole('region', { name: 'bots.folders.pinned' });
     const checkIndependent = () => {
       expect.soft(pinned()?.textContent ?? '').toContain('Local Cloud Cindy');
@@ -493,9 +493,19 @@ describe('one Cindy entry across devices', () => {
     mocks.cloud = disabled;
     view.rerender(<TeammatesSection />);
     checkIndependent();
+    const offline = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
+    if (restartOffline) {
+      const beforeRestart = localStorage.getItem(storageKey);
+      view.unmount();
+      mocks.cloud = offline;
+      view = await renderSidebar();
+      checkIndependent();
+      expect.soft(localStorage.getItem(storageKey)).toBe(beforeRestart);
+    }
     fireEvent.contextMenu(screen.getByText('Local Cloud Cindy'));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
     expect(screen.getByText('Local Cloud Cindy').closest('[data-teammate-folder]')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(storageKey)!).legacyUnpinned).toEqual([localKey]);
     fireEvent.contextMenu(screen.getByText('Local Cloud Cindy'));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     mocks.remoteBots = [...mocks.remoteBots, remote('other', 'Other', { id: 'cloud-cindy', templateId: 'cindy', name: 'Other Legacy Cindy' })];
@@ -510,6 +520,22 @@ describe('one Cindy entry across devices', () => {
     mocks.cloud = enabled;
     view.rerender(<TeammatesSection />);
     checkIndependent();
+
+    if (restartOffline) {
+      mocks.cloud = offline;
+      mocks.devices = [{ deviceId: 'replacement-desk', name: 'Replacement', isSelf: true }];
+      view.rerender(<TeammatesSection />);
+      expect(pinned()).toBeNull();
+      expect(screen.queryByTestId('cindy-device-row')).toBeTruthy();
+      mocks.cloud = companionSnapshot({ ...input, selfDeviceId: 'replacement-desk', actors: [
+        { ...actor, id: 'replacement-actor', homeDeviceId: 'replacement-desk' },
+      ] });
+      view.rerender(<TeammatesSection />);
+      expect(pinned()).toBeNull();
+      expect(screen.getByText('Local Cloud Cindy').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+        .toBe('["cloud","replacement-actor",null]');
+      mocks.verifiedCloud = offline;
+    }
     mocks.cloud = disabled;
     mocks.dataOwnerId = 'other-owner';
     act(() => setDataOwnerGeneration('other-owner'));

@@ -276,7 +276,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
   const allBots = useBotProfiles();
   const profileLoadState = useBotProfilesLoadState();
   const profilesLoaded = hasLoadedBotProfiles();
-  const { organization, update: updateOrganization, buddyOrganizationKey, resolveBuddyKey, isVerifiedLocalOnlyBuddy } = useTeammateOrganization(
+  const { organization, update: updateOrganization, buddyOrganizationKey, resolveBuddyKey, isRetainedLocalCloudBuddy } = useTeammateOrganization(
     dataOwnerId, profilesLoaded ? singletonCindyKey(allBots, [...rosterRemoteBots, ...remoteBots]) : undefined,
   );
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
@@ -438,7 +438,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
     setHiddenRemoteState({ ownerId: dataOwnerId, keys: pruned });
     writeHiddenRemoteBotKeys(dataOwnerId, pruned);
   }, [hiddenRemoteState, remoteBots, bots, cloud, dataOwnerId]);
-  const cindyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemoteBots, isVerifiedLocalOnlyBuddy,
+  const cindyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemoteBots, isRetainedLocalCloudBuddy,
     devices ?? [], unreadByBotId, t('bots.devicePicker.local'));
   const statusForBot = (bot: BotProfile | (typeof remoteBots)[number]) => 'deviceId' in bot
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
@@ -450,7 +450,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
   const showCindy = hasMultipleCindys && Boolean(currentCindy);
   const mergedCindyKey = mergedCindyOrganizationKey(organization, cindyOptions.map(option => buddyOrganizationKey(option.bot)));
   const retainsAggregate = cindyOptions.length === 1 && hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY) &&
-    hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isVerifiedLocalOnlyBuddy);
+    hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isRetainedLocalCloudBuddy);
   const rowOrganizationKey = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
     (showCindy || retainsAggregate) && cindyOptions.some(option => option.bot === bot) ? mergedCindyKey : buddyOrganizationKey(bot);
   const visibleBots = [
