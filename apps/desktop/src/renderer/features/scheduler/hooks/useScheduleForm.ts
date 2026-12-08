@@ -1,11 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
 import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
-import {
-  resolveResidentConfig,
-  type CreateScheduleInput,
-  type Schedule,
-  type ScheduleTemplate,
-  type ScheduleWorkspaceKind,
+import { resolveResidentConfig } from '@cindy/maker-scheduler/types';
+import type {
+  CreateScheduleInput,
+  Schedule,
+  ScheduleTemplate,
+  ScheduleWorkspaceKind,
 } from '@cindy/maker-scheduler';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
