@@ -3,7 +3,7 @@ import { parseForgeSimulationScenario } from '../ghost/forgeSimulationSchema.js'
 
 type ParsedTurnEnd = {
   data?: {
-    usage?: { inputTokens?: number; requests?: Array<{ usage?: { inputTokens?: number }; vendorExtra?: unknown }> };
+    usage?: { inputTokens?: number; requests?: Array<Record<string, unknown>> };
   };
 };
 const turnEndOf = (usage: unknown): ParsedTurnEnd | null =>
@@ -21,18 +21,36 @@ const scenarioWith = (usage: unknown) => ({
 });
 
 describe('forgeSimulationSchema did-turn-end usage.requests', () => {
-  it('accepts Pi/CC/ACP row shapes including nested usage and extra passthrough fields', () => {
+  it('accepts whitelisted flat rows and rejects engine-internal fields', () => {
     const rows = turnEndOf({
       inputTokens: 100,
       requests: [
-        { inputTokens: 60, outputTokens: 20, model: 'glm-5.4', priceVariant: 'cn-north' },
-        { inputTokens: 40, outputTokens: 10, cacheReadTokens: 8, cacheCreateTokens: 2, cacheCreate1hTokens: 1, reasoningTokens: 5 },
-        { inputTokens: 30, outputTokens: 9, usageModel: 'm', usage: { inputTokens: 30, outputTokens: 9, cacheCreationTokens: 4 }, complete: true, requestBoundaryUnknown: false, vendorExtra: { x: 1 } },
+        { inputTokens: 60, outputTokens: 20, model: 'glm-5.4', complete: true },
+        { inputTokens: 40, outputTokens: 10, cacheReadTokens: 8, cacheCreationTokens: 2, cacheCreate1hTokens: 1, reasoningTokens: 5 },
+        { inputTokens: 30, outputTokens: 9, model: 'm', modelConfirmed: true, requestBoundaryUnknown: false },
       ],
     })?.data?.usage?.requests;
     expect(rows).toHaveLength(3);
-    expect(rows?.[2]?.usage?.inputTokens).toBe(30);
-    expect(rows?.[2]?.vendorExtra).toEqual({ x: 1 });
+    expect(rows?.[1]).toEqual({
+      inputTokens: 40,
+      outputTokens: 10,
+      cacheReadTokens: 8,
+      cacheCreationTokens: 2,
+      cacheCreate1hTokens: 1,
+      reasoningTokens: 5,
+    });
+    expect(
+      turnEndOf({
+        inputTokens: 100,
+        requests: [{ inputTokens: 60, priceVariant: 'cn-north' }],
+      }),
+    ).toBeNull();
+    expect(
+      turnEndOf({
+        inputTokens: 100,
+        requests: [{ inputTokens: 60, usage: { inputTokens: 60 }, usageModel: 'm' }],
+      }),
+    ).toBeNull();
   });
 
   it('rejects requests that is not an array of objects', () => {

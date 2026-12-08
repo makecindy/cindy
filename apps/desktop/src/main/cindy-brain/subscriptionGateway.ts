@@ -1269,6 +1269,79 @@ export class GhostActivityTracker {
 
 const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
 
+function projectUsageSegmentRow(rec: Record<string, unknown>): GhostTurnUsageSegment {
+  const num = (...keys: string[]): number | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const nested =
+    typeof rec.usage === 'object' && rec.usage !== null && !Array.isArray(rec.usage)
+      ? (rec.usage as Record<string, unknown>)
+      : undefined;
+  const nestedNum = (...keys: string[]): number | undefined => {
+    if (!nested) return undefined;
+    for (const key of keys) {
+      const value = nested[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+    }
+    return undefined;
+  };
+  const str = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'string' && value.length > 0) return value;
+    }
+    return undefined;
+  };
+  const bool = (...keys: string[]): boolean | undefined => {
+    for (const key of keys) {
+      const value = rec[key];
+      if (typeof value === 'boolean') return value;
+    }
+    return undefined;
+  };
+  const inputTokens =
+    num('inputTokens', 'input_tokens', 'promptTokens') ??
+    nestedNum('inputTokens', 'input_tokens', 'promptTokens');
+  const outputTokens =
+    num('outputTokens', 'output_tokens', 'completionTokens') ??
+    nestedNum('outputTokens', 'output_tokens', 'completionTokens');
+  const cacheReadTokens =
+    num('cacheReadTokens', 'cache_read_input_tokens', 'cachedInputTokens', 'cachedTokens') ??
+    nestedNum(
+      'cacheReadTokens',
+      'cache_read_input_tokens',
+      'cachedInputTokens',
+      'cachedTokens',
+    );
+  const cacheCreationTokens =
+    num('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens') ??
+    nestedNum('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const cacheCreate1hTokens =
+    num('cacheCreate1hTokens') ?? nestedNum('cacheCreate1hTokens');
+  const reasoningTokens =
+    num('reasoningTokens', 'reasoning_tokens') ?? nestedNum('reasoningTokens', 'reasoning_tokens');
+  const model = str('model', 'usageModel');
+  const modelConfirmed = bool('modelConfirmed');
+  const complete = bool('complete');
+  const requestBoundaryUnknown = bool('requestBoundaryUnknown');
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(cacheCreate1hTokens !== undefined ? { cacheCreate1hTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(modelConfirmed !== undefined ? { modelConfirmed } : {}),
+    ...(complete !== undefined ? { complete } : {}),
+    ...(requestBoundaryUnknown !== undefined ? { requestBoundaryUnknown } : {}),
+  };
+}
+
 function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
@@ -1298,10 +1371,13 @@ function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegme
       (typeof inner.promptTokens === 'number' && Number.isFinite(inner.promptTokens))
     );
   };
-  const cleaned = rows.filter((row): row is GhostTurnUsageSegment => {
-    if (typeof row !== 'object' || row === null || Array.isArray(row)) return false;
-    return hasInputSignal(row as Record<string, unknown>);
-  });
+  const cleaned: GhostTurnUsageSegment[] = [];
+  for (const row of rows) {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const rec = row as Record<string, unknown>;
+    if (!hasInputSignal(rec)) continue;
+    cleaned.push(projectUsageSegmentRow(rec));
+  }
   return cleaned.length > 0 ? cleaned : undefined;
 }
 

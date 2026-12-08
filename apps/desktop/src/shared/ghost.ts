@@ -7049,21 +7049,13 @@ export interface GhostTurnUsageSegment {
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
-  cacheCreateTokens?: number;
+  cacheCreationTokens?: number;
   cacheCreate1hTokens?: number;
   reasoningTokens?: number;
   model?: string;
   modelConfirmed?: boolean;
-  priceVariant?: string;
   complete?: boolean;
   requestBoundaryUnknown?: boolean;
-  usage?: {
-    inputTokens?: number;
-    outputTokens?: number;
-    cacheReadTokens?: number;
-    cacheCreationTokens?: number;
-  };
-  usageModel?: string;
 }
 export interface GhostEventSessionData {
   sessionId: string;

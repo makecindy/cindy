@@ -40,18 +40,13 @@ const eventScenario = z.discriminatedUnion('name', [
     usage: z.strictObject({
       inputTokens: count.optional(), outputTokens: count.optional(),
       cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
-      requests: z.array(z.object({
+      requests: z.array(z.strictObject({
         inputTokens: count.optional(), outputTokens: count.optional(),
-        cacheReadTokens: count.optional(), cacheCreateTokens: count.optional(),
+        cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
         cacheCreate1hTokens: count.optional(), reasoningTokens: count.optional(),
         model: text.optional(), modelConfirmed: z.boolean().optional(),
-        priceVariant: text.optional(), complete: z.boolean().optional(),
-        requestBoundaryUnknown: z.boolean().optional(), usageModel: text.optional(),
-        usage: z.object({
-          inputTokens: count.optional(), outputTokens: count.optional(),
-          cacheReadTokens: count.optional(), cacheCreationTokens: count.optional(),
-        }).passthrough().optional(),
-      }).passthrough()).optional(),
+        complete: z.boolean().optional(), requestBoundaryUnknown: z.boolean().optional(),
+      })).optional(),
     }).optional(),
   }) }),
   z.strictObject({ ...event, name: z.literal(['did-session-created', 'did-session-archived', 'did-session-switched',

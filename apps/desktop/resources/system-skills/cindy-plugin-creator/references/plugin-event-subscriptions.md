@@ -109,18 +109,19 @@ cindy.onHostMessage(function (msg) {
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
     //     requests? }
     // usage.requests(可选)= 引擎上报的**逐请求真实用量分段**:Pi `segments` /
-    //   CC `usageSegments` / ACP `usageParts` 原样透传。落点因引擎而异(宿主
-    //   都已兼容):Pi 展平在事件顶层或嵌在 data.usage(新旧桥两种形态都真实
-    //   存在),CC/ACP 与分段同在事件顶层。行形状分两类:Pi/CC 参考 maker-core
-    //   `UsageSegment`(常用字段:id/model/modelConfirmed/inputTokens/
-    //   outputTokens/cacheReadTokens/cacheCreateTokens/cacheCreate1hTokens/
-    //   reasoningTokens/priceVariant/complete/requestBoundaryUnknown,全可选);
-    //   ACP 行计数嵌在 row.usage(AcpTurnUsage,缓存写字段名是
-    //   cacheCreationTokens)、模型名在 row.usageModel——原样透传不拉平。
-    //   宿主只做行级清洗(丢弃无有效输入 token 数的行,计数在行上或嵌在
-    //   row.usage 都算有效),不改字段口径;缺省 = 引擎本回合未上报分段。
-    //   适合计费、成本统计、监控与节省量估算类插件;行内数字是引擎侧真实
-    //   用量,不要与本地估算混用。
+    //   CC `usageSegments` / ACP `usageParts`。落点因引擎而异(宿主都已兼容):
+    //   Pi 展平在事件顶层或嵌在 data.usage(新旧桥两种形态都真实存在),
+    //   CC/ACP 与分段同在事件顶层。宿主把三引擎统一投影为同一套白名单扁平行:
+    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
+    //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
+    //     complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
+    //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
+    //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
+    //   字段(id/priceVariant/costUsd/requestModel 等)全部丢弃——引擎字段演进
+    //   不再泄漏进插件契约,依赖未知字段的插件拿不到(这是有意的)。宿主只做
+    //   行级清洗(丢弃无有效输入 token 数的行,计数在行上或嵌在 row.usage 都算
+    //   有效);缺省 = 引擎本回合未上报分段。适合计费、成本统计、监控与节省量
+    //   估算类插件;行内数字是引擎侧真实用量,不要与本地估算混用。
     // error 终态也可带已消耗的 usage；Pi 输出上限会保留它，不要只统计 completed。
     // msg.seq 每个插件单调递增;msg.dropped(可选)= 你熄灯期溢出丢弃的事件数。
     // 生命周期:会话被关掉或引擎被替换时,主机会给还在场的那一轮补发

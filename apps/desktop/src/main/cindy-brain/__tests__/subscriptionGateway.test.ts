@@ -1662,7 +1662,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: {
           inputTokens: 10,
           outputTokens: 5,
-          requests: [{ id: 'seg1', model: 'm', inputTokens: 3, outputTokens: 2 }],
+          requests: [{ model: 'm', inputTokens: 3, outputTokens: 2 }],
         },
       },
     ]);
@@ -1697,8 +1697,8 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
           inputTokens: 100,
           outputTokens: 50,
           requests: [
-            { id: 'seg1', model: 'm', inputTokens: 60, outputTokens: 30 },
-            { id: 'seg2', model: 'm', inputTokens: 40, outputTokens: 20 },
+            { model: 'm', inputTokens: 60, outputTokens: 30 },
+            { model: 'm', inputTokens: 40, outputTokens: 20 },
           ],
         },
       },
@@ -1729,7 +1729,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: {
           inputTokens: 7,
           outputTokens: 3,
-          requests: [{ id: 'seg9', model: 'm', inputTokens: 7, outputTokens: 3 }],
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
         },
       },
     ]);
@@ -1746,7 +1746,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: {
           inputTokens: 100,
           outputTokens: 40,
-          segments: [{ id: 'req-a', model: 'm', inputTokens: 100, outputTokens: 40 }],
+          segments: [{ id: 'req-a', model: 'm1', inputTokens: 100, outputTokens: 40 }],
         },
       },
     });
@@ -1756,7 +1756,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: {
           inputTokens: 150,
           outputTokens: 90,
-          segments: [{ id: 'req-b', model: 'm', inputTokens: 150, outputTokens: 90 }],
+          segments: [{ id: 'req-b', model: 'm2', inputTokens: 150, outputTokens: 90 }],
         },
       },
     });
@@ -1771,8 +1771,8 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
           inputTokens: 250,
           outputTokens: 130,
           requests: [
-            { id: 'req-a', model: 'm', inputTokens: 100, outputTokens: 40 },
-            { id: 'req-b', model: 'm', inputTokens: 150, outputTokens: 90 },
+            { model: 'm1', inputTokens: 100, outputTokens: 40 },
+            { model: 'm2', inputTokens: 150, outputTokens: 90 },
           ],
         },
       },
@@ -1829,7 +1829,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         usage: {
           inputTokens: 7,
           outputTokens: 3,
-          requests: [{ id: 'seg-acp', model: 'm', inputTokens: 7, outputTokens: 3 }],
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
         },
       },
     ]);
@@ -2091,43 +2091,71 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(normalizeTurnUsage('x')).toBeUndefined();
   });
 
-  it('normalizeTurnUsage:usage.requests 三种引擎分段键都透传,行原样保留', () => {
+  it('normalizeTurnUsage:usage.requests 三种引擎分段都投影为白名单扁平行', () => {
     const piRow = {
       id: 'req-1',
       model: 'glm-5.3',
       inputTokens: 120,
       outputTokens: 30,
       cacheReadTokens: 80,
+      priceVariant: 't1',
       complete: true,
     };
     expect(normalizeTurnUsage({ inputTokens: 150, outputTokens: 30, segments: [piRow] })).toEqual({
       inputTokens: 150,
       outputTokens: 30,
-      requests: [piRow],
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
     });
     expect(
       normalizeTurnUsage({ usage: { inputTokens: 150, outputTokens: 30, segments: [piRow] } }),
     ).toEqual({
       inputTokens: 150,
       outputTokens: 30,
-      requests: [piRow],
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
     });
     expect(
       normalizeTurnUsage({
         usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 8 },
-        usageSegments: [{ inputTokens: 5, model: 'step-5', modelConfirmed: true }],
+        usageSegments: [{
+          inputTokens: 5,
+          model: 'step-5',
+          modelConfirmed: true,
+          cacheCreateTokens: 2,
+          cacheCreate1hTokens: 1,
+        }],
       }),
     ).toEqual({
       inputTokens: 100,
       outputTokens: 20,
       cacheReadTokens: 8,
-      requests: [{ inputTokens: 5, model: 'step-5', modelConfirmed: true }],
+      requests: [{
+        inputTokens: 5,
+        model: 'step-5',
+        modelConfirmed: true,
+        cacheCreationTokens: 2,
+        cacheCreate1hTokens: 1,
+      }],
     });
     const acpRow = {
       usage: { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1 },
       usageModel: 'glm',
+      requestBoundaryUnknown: true,
     };
-    expect(normalizeTurnUsage({ usageParts: [acpRow] })?.requests).toEqual([acpRow]);
+    expect(normalizeTurnUsage({ usageParts: [acpRow] })?.requests).toEqual([
+      { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1, model: 'glm', requestBoundaryUnknown: true },
+    ]);
   });
 
   it('normalizeTurnUsage:usage.requests 行级清洗——脏行丢弃,全脏则整体缺省', () => {
@@ -2144,7 +2172,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
           { usage: 'garbage' },
         ],
       })?.requests,
-    ).toEqual([{ usageModel: 'glm', usage: { inputTokens: 3, outputTokens: 1 } }]);
+    ).toEqual([{ inputTokens: 3, outputTokens: 1, model: 'glm' }]);
     expect(
       normalizeTurnUsage({ segments: [{ inputTokens: 1 }], usageSegments: [{ inputTokens: 2 }] })
         ?.requests,
