@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 
 import { BUNDLED_CATALOG, parseCatalog, presetDisplayName, sanitizePresets, sortPresetsForRegion } from '../catalog.js';
 import { mergeWithBundled } from '../source.js';
+import bundledProviders from '../../catalog/providers.json';
+import { buildUserProvider } from '../user-provider.js';
+import { projectRegistryV5 } from '../modelInterfaceContract.js';
 import type { AgentKind, Catalog } from '../types.js';
 
 function minimalCatalog(extra?: Partial<Catalog>): Catalog {
@@ -1194,6 +1197,36 @@ describe('官方渠道预设契约', () => {
       });
     }
   });
+
+  it.each(['aliyun-bailian-token-plan-cn', 'aliyun-bailian-token-plan-team-cn'])(
+    '%s declares Claude Chat and three efforts for DeepSeek V4.1 Flash without switching other models',
+    (id) => {
+      const plan = sanitizePresets(bundledProviders.presets).find(candidate => candidate.id === id)!;
+      const claude = plan.runtimes['claude-code']!;
+      const model = claude.models.find(m => m.id === 'deepseek-v4.1-flash');
+      expect(model).toMatchObject({
+        route: {
+          baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          wireProtocol: 'openai-chat',
+        },
+        efforts: ['low', 'high', 'max'],
+        defaultEffort: 'high',
+      });
+      expect(claude.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic');
+      expect(claude.models.filter(m => m.id !== 'deepseek-v4.1-flash' && m.route?.wireProtocol === 'openai-chat')).toEqual([]);
+      expect(plan.runtimes.codex!.models.find(m => m.id === 'deepseek-v4.1-flash')?.supportsImageInput).toBe(false);
+      expect(plan.runtimes.pi!.baseUrl).toBe('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1');
+      for (const storedModel of [model!, { id: model!.id, name: model!.name }]) {
+        const provider = buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
+          'claude-code': { ...claude, catalogPresetId: id, models: [storedModel] },
+        } }, { presets: [plan], modelRegistry: projectRegistryV5(BUNDLED_CATALOG.modelRegistry!) });
+        expect(provider.models['claude-code']?.[0]).toMatchObject({
+          api: 'openai-completions', route: model!.route,
+          efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+        });
+      }
+    },
+  );
 
   it.each(['zhipu-coding-plan-cn', 'zai-coding-plan-global'])(
     '%s 的 Coding Plan 按引擎推荐 GLM-5.4 和已有的 5.3 系列',

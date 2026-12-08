@@ -23,10 +23,8 @@ import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
-import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { WorktreeRestoreResult } from '../../../desktop/src/main/worktree/restore.js';
 import type { DetectCwdResp, ListBranchesResp } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
 import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
@@ -53,14 +51,15 @@ export interface GitWorktreeLifecycleReads {
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
   restoreStatus: HostWorktreeLifecycle['restoreStatus'];
-  restoreForSession: HostWorktreeLifecycle['restoreForSession'];
+  restore: HostWorktreeLifecycle['restore'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
 export interface GitWorktreeDeps {
+  assertWritable(): void;
+  profileHoldGeneration(): number;
   getWorktree(): GitWorktreeLifecycleReads;
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
-  worktreeRestoreWrite?: { assertWritable(): void; profileHoldGeneration(): number };
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
   isOwnerBoundaryPending?(): boolean;
 }
@@ -148,9 +147,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
   },
-  'worktree:restore-for-session': {
-    result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } satisfies ResultFields<Omit<WorktreeRestoreResult, 'detail'>>,
-  },
+  'worktree:restore-for-session': { result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
     'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
@@ -538,38 +535,25 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
     }),
-    'worktree:restore-for-session': async (args, ctx) => {
-      try {
-        return await read(ctx, async admission => {
-          const sessionId = requireSessionId(args[0]);
-          const write = deps.worktreeRestoreWrite;
-          if (!write) throwIpcError('PRECONDITION_FAILED', 'Worktree restore is unavailable');
-          const generation = write.profileHoldGeneration();
-          const assertWritable = () => {
-            assertCurrent(ctx);
-            if (getCurrentDbClientSnapshot() !== admission.client) {
-              throwIpcError('OWNER_CHANGED', 'Worktree restore belongs to an inactive account');
-            }
-            write.assertWritable();
-            if (write.profileHoldGeneration() !== generation) {
-              throwIpcError('PRECONDITION_FAILED', 'Profile write access changed during worktree restore');
-            }
-          };
-          assertWritable();
-          const worktree = deps.getWorktree();
-          return withSendToSessionLock(sessionId, () => worktree.restoreForSession(sessionId, async () => {
-            assertWritable();
-            const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
-            if (scope.sessions.get(sessionId)?.status === 'deleted') scope.sessions.delete(sessionId);
-            return { scope, owner: admission.owner, budget: budgetFor(ctx),
-              checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
-          }, assertWritable, ctx.signal), () => 'worktree-restore', ctx.signal);
-        });
-      } catch (error) {
-        if (isIpcError(error) && error.code === 'OWNER_CHANGED') throw new HostIpcOwnerScopeChangedError();
-        throw error;
-      }
-    },
+    'worktree:restore-for-session': (args, ctx) => read(ctx, async admission => {
+      const generation = deps.profileHoldGeneration();
+      const sessionId = requireSessionId(args[0]);
+      const worktree = deps.getWorktree();
+      const result = await worktree.restore(sessionId, admission.owner.dataOwnerId!, async () => {
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        return { scope, owner: admission.owner, budget: budgetFor(ctx),
+          checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
+      }, () => {
+        assertCurrent(ctx);
+        deps.assertWritable();
+        if (deps.profileHoldGeneration() !== generation) {
+          throwIpcError('PRECONDITION_FAILED', 'Profile hold changed during worktree restore');
+        }
+        if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
+      });
+      const { ok, snapshotApplied, reason } = result;
+      return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
+    }),
     'worktree:restore-status': async (args, ctx) => {
       try {
         return await read(ctx, async (admission) => {

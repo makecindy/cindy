@@ -359,6 +359,16 @@ describe('companion invitation with SQLite and real skill files', () => {
     );
   });
 
+  it('honors a manual retry while a list refresh checks a failed invitation', async () => {
+    seed({ stage: 'failed' });
+    queueBotInvitation('bot-1');
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1');
+    await waitForIo(() => expect(state().stage).toBe('ready'));
+    expect(h.createMessage).toHaveBeenCalledOnce();
+  });
+
   it('retries transient opening write failures and recovers on explicit retry after three failures', async () => {
     vi.useFakeTimers();
     try {

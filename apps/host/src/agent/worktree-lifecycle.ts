@@ -25,13 +25,8 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createWorktreeBrowseReads } from './worktree-browse.js';
-import { readHostWorktreeRestorePlan, readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
-import { restoreRecordedWorktreeCore } from '../../../desktop/src/main/worktree/restoreRecoveryCore.js';
-import { withWorktreeResourceLock } from '../../../desktop/src/main/worktree/resourceLock.js';
-import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
-import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
-import type { WorktreeRestoreResult } from '../../../desktop/src/main/worktree/restore.js';
-import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { restoreHostWorktree } from './worktree-restore.js';
+import { readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
 import {
   projectWorktreeRegistry,
   readOwnerWorktreeScope,
@@ -83,55 +78,10 @@ export function createHostWorktreeLifecycle(profileDir: string) {
 
   return {
     browse: createWorktreeBrowseReads(profileDir),
+    restore: (id: string, owner: string, scope: Parameters<typeof restoreHostWorktree>[3], assertCurrent: () => void) =>
+      restoreHostWorktree(profileDir, id, owner, scope, assertCurrent),
     restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
       readHostWorktreeRestoreStatus(profileDir, sessionId, input),
-    async restoreForSession(
-      sessionId: string,
-      readScope: () => Promise<Parameters<typeof readHostWorktreeRestorePlan>[2]>,
-      assertWritable: () => void,
-      signal: AbortSignal,
-    ): Promise<Omit<WorktreeRestoreResult, 'detail'>> {
-      const failure = { ok: false, reason: 'git-error' } as const;
-      const readPlan = async () => readHostWorktreeRestorePlan(profileDir, sessionId, await readScope(), true);
-      try {
-        const { status } = await readPlan();
-        if (status.state === 'no-worktree' || status.state === 'gone') return { ok: false, reason: status.state };
-        const directory = status.worktreePath;
-        return await withWorktreeResourceLock(directory, async () => {
-          const lease = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier({
-            userDataDir: profileDir, programName: BRAND_IDENTITY.executableName, allowRegisteredClient: true,
-          }) : undefined;
-          const held = () => {
-            assertWritable();
-            return !lease || lease.isHeld();
-          };
-          try {
-            const current = await readPlan();
-            if (current.blockedByCurrent || current.status.state === 'no-worktree' || current.status.state === 'gone'
-              || path.resolve(current.status.worktreePath) !== path.resolve(directory) || !held()) return failure;
-            const record = current.record;
-            if (current.status.state === 'present' && current.status.hasSnapshot === false
-              && (!record || record.phase === 'restored')) {
-              return { ok: true, snapshotApplied: true };
-            }
-            if (!record || record.archive) {
-              throwIpcError('UNSUPPORTED_CAPABILITY', 'This worktree snapshot requires recovery in the embedded desktop app');
-            }
-            ensureWriteEntry();
-            const restored = await restoreRecordedWorktreeCore(sessionId, directory, {
-              readRecord: async () => structuredClone(record),
-              withRuntimeGuard: task => task(held),
-            });
-            return restored ? { ok: true, snapshotApplied: true } : failure;
-          } finally {
-            await lease?.release();
-          }
-        }, signal);
-      } catch (error) {
-        if (isIpcError(error) || signal.aborted) throw error;
-        return failure;
-      }
-    },
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
       return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };

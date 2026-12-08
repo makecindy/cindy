@@ -1,8 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { isSameUserDataDir } from './concurrentInstanceScan.js';
-import { readDesktopProcessIdentity } from './desktopProcessIdentity.js';
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 5_000;
 const HELPER_START_TIMEOUT_MS = 15_000;
@@ -82,8 +78,10 @@ try {
         '{"status":"occupied","pid":' + $ownerPid.ToString([Globalization.CultureInfo]::InvariantCulture) + '}'
       )
       [Console]::Out.Flush()
-      if ($env:CINDY_SINGLETON_CHECK_CLIENT -eq '1') {
+      if ($env:CINDY_SINGLETON_VERIFY_OWNER -eq '1') {
+        # Keep the startup mutex through identity verification and the caller's lease.
         [void][Console]::In.ReadLine()
+        exit 0
       }
       exit 3
     }
@@ -124,24 +122,6 @@ export interface WindowsPackagedInstanceBarrierLease {
 
 function powershellPath(): string {
   return `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-}
-
-async function isRegisteredClientWindow(userDataDir: string, pid: number): Promise<boolean> {
-  try {
-    const file = path.join(userDataDir, '.dev-instances', `${pid}.json`);
-    const stat = await fs.lstat(file);
-    if (!stat.isFile() || stat.size > 32 * 1024) return false;
-    const record = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (record?.schemaVersion !== 1 || record.pid !== pid || record.runtime !== 'client'
-      || (record.state !== 'starting' && record.state !== 'ready')
-      || typeof record.userDataDir !== 'string' || !isSameUserDataDir(record.userDataDir, userDataDir, process.platform)
-      || !record.processIdentity) return false;
-    const current = await readDesktopProcessIdentity(pid);
-    return current !== null && current.startedAtMs === record.processIdentity.startedAtMs
-      && current.executablePath === record.processIdentity.executablePath;
-  } catch {
-    return false;
-  }
 }
 
 function waitForBarrierStatus(
@@ -280,7 +260,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   programName: string;
   selfPid?: number;
   timeoutMs?: number;
-  allowRegisteredClient?: true;
+  verifyClientOwner?: (pid: number) => Promise<boolean>;
 }): Promise<WindowsPackagedInstanceBarrierLease> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS;
   const singletonNames = processSingletonNames(options.programName);
@@ -294,7 +274,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
         CINDY_SINGLETON_WINDOW_CLASS: singletonNames.windowClass,
         CINDY_SINGLETON_WINDOW_TITLE: options.userDataDir,
         CINDY_SINGLETON_SELF_PID: String(options.selfPid ?? process.pid),
-        CINDY_SINGLETON_CHECK_CLIENT: options.allowRegisteredClient ? '1' : '0',
+        CINDY_SINGLETON_VERIFY_OWNER: options.verifyClientOwner ? '1' : '0',
         CINDY_SINGLETON_WAIT_MS: String(timeoutMs),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -305,8 +285,18 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   try {
     const { line } = await waitForBarrierStatus(child, timeoutMs);
     status = parseBarrierStatus(line);
+    if (status.status === 'occupied') {
+      if (!await options.verifyClientOwner?.(status.pid)) {
+        throw new Error(
+          `local profile database adoption deferred: legacy packaged instance ${status.pid} is using shared userData`,
+        );
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error('Windows packaged-instance barrier lost while verifying the client');
+      }
+    }
   } catch (error) {
-    child.kill();
+    child.stdin.end();
     await waitForExit(child);
     throw error;
   }
@@ -320,28 +310,20 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   child.once('exit', () => {
     held = false;
   });
-  const lease: WindowsPackagedInstanceBarrierLease = {
+  return {
     isHeld: () => held,
     release: async () => {
       if (released) return;
       released = true;
       held = false;
       try {
-        child.stdin.end();
+        child.stdin.end('\n');
       } catch {
         child.kill();
       }
       await waitForExit(child);
     },
   };
-  if (status.status === 'occupied' && (!options.allowRegisteredClient
-    || !(await isRegisteredClientWindow(options.userDataDir, status.pid)) || !lease.isHeld())) {
-    await lease.release();
-    throw new Error(
-      `local profile database adoption deferred: legacy packaged instance ${status.pid} is using shared userData`,
-    );
-  }
-  return lease;
 }
 
 export const __testing = {

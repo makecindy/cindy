@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import ts from 'typescript';
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { installGhostPageModelPicker } from '../ghostPageModelPicker.js';
@@ -12,13 +9,8 @@ import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
 import type { PluginModelPickerRequest } from '../../../shared/pluginModelPicker.js';
 import { GhostModelPicker, chooseModelPickerWindow, readPluginModelRouteCatalog, isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable, isPluginRouteHarnessInstalled, setPluginRouteAgentStatusProvider } from '../ghostModelPicker.js';
 
-const hostSource = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-const routeEntry = hostSource.statements.find((node): node is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(node) && node.name?.text === 'routeGhostNewTask');
-if (!routeEntry) throw new Error('routeGhostNewTask entry missing');
-const routeEntryCode = ts.transpileModule(`(${routeEntry.getText(hostSource).replace(/^export\s+/, '')})`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText;
+import { createGhostNewTaskRouter } from '../ghostNewTaskRouteCore.js';
+import type { GhostModelRoute, GhostControlPointResult } from '../../../shared/ghost.js';
 
 const route: PluginTaskRoute = {
   agentKind: 'codex',
@@ -376,41 +368,58 @@ it('reports a routed Harness as missing only when the host says so', async () =>
   expect(await isPluginRouteHarnessInstalled('claude-code')).toBe(true);
 });
 
-it.each([false, true])('checks the remote runtime before accepting a route (binaryReady=%s)', async (binaryReady) => {
-  const localStatus = vi.fn(async (agent: string) => ({ binaryReady: agent !== 'pi' }));
-  setPluginRouteAgentStatusProvider(localStatus);
-  const remoteStatus = vi.fn(async () => ({ binaryReady }));
-  const remoteRoute = { agentKind: 'pi', providerId: 'mine', model: 'model', agentDeviceId: 'share:fixture' };
-  const remoteView = {
+it.each([
+  ['local with supported effort', undefined, 'high', true, true, true, 'route', 'routed', 'high'],
+  ['unavailable effort is dropped', undefined, 'max', true, true, true, 'route', 'routed', undefined],
+  ['keeps the exact device', 'device-b', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['keeps the exact share', 'share:fixture', 'high', true, true, true, 'route', 'routed', 'high'],
+  ['missing remote Harness', 'share:fixture', 'high', false, true, true, 'route', 'unavailable-route', undefined],
+  ['revoked device with a local namesake', 'device-b', 'high', true, false, true, 'route', 'unavailable-route', undefined],
+  ['withdrawn plugin model', undefined, undefined, true, true, false, 'route', 'failed', undefined],
+  ['no opinion', undefined, undefined, true, true, true, 'allow', 'no-opinion', undefined],
+  ['dispatch failed', undefined, undefined, true, true, true, 'block', 'failed', undefined],
+] as const)('new-task decision: %s', async (_name, device, effort, binaryReady, offered, published, action, outcome, expectedEffort) => {
+  const target: GhostModelRoute = { agentKind: 'pi', providerId: 'mine', model: 'model',
+    ...(device && { agentDeviceId: device }), ...(effort && { effort }) };
+  const view = (name: string) => ({
     id: 'mine', source: 'user', connected: true, agents: ['pi'], routing: { pi: { enabled: true } },
-    models: { pi: [{ id: 'model', name: 'Remote model', mode: 'chat', efforts: [] }] },
-  } as unknown as ProviderView;
+    models: { pi: [{ id: 'model', name, mode: 'chat', efforts: ['high'] }] },
+  }) as unknown as ProviderView;
   const ghost = {
-    enabled: true,
-    manifest: { id: 'plugin', name: 'Example' },
-    approval: { state: 'approved', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f' },
+    enabled: true, manifest: { id: 'plugin', name: 'Example' },
+    approval: { state: 'approved', revision: 'fixture-revision' },
+  } as InstalledGhost;
+  const verdict = { action, route: target, ghostName: 'Example', ghostId: 'plugin', reason: 'fixture' } as GhostControlPointResult;
+  const localStatus = vi.fn(async () => ({ binaryReady }));
+  const remoteStatus = vi.fn(async () => ({ binaryReady }));
+  setPluginRouteAgentStatusProvider(localStatus);
+  const ports = {
+    ownerScope: () => 'owner',
+    findPlugin: () => ghost,
+    readPublishedModels: () => published ? [{ id: 'auto' }] : [],
+    screen: vi.fn(async () => verdict),
+    localViews: async () => [view('Local model')],
+    localAgents: () => ['pi'],
+    remoteViews: vi.fn(async () => offered ? [view('Remote model')] : []),
+    harnessInstalled: (agent: 'claude-code' | 'codex' | 'pi', deviceId?: string) =>
+      isPluginRouteHarnessInstalled(agent, deviceId, remoteStatus),
+    recordUsage: vi.fn(),
+    warn() {},
   };
-  const recordAcceptedPluginUsage = vi.fn();
-  const run = runInNewContext(routeEntryCode, {
-    activeOwnerScopeKey: () => 'owner', availableGhosts: () => [ghost],
-    findInstalledGhostByInstanceId: () => ghost, publishedRouteModels: () => [{ id: 'auto' }],
-    screenGhostControlPoint: async () => ({ action: 'route', route: remoteRoute, ghostName: 'Example' }),
-    getDesktopProviderService: () => ({ listProviders: async () => [] }),
-    readPluginModelRouteCatalog, readGhostAgentRemoteViews: async () => [remoteView],
-    getPluginModelPickerAgents: () => ['codex'], readGhostAgentRemoteStatus: remoteStatus,
-    isPluginRouteHarnessInstalled, isPluginModelPickerRouteAvailable, log: { warn: vi.fn() },
-    installedGhostStoragePart: () => 'plugin',
-    findGhostForUsageInstance: () => ghost,
-    recordAcceptedPluginUsage,
-  });
-  const result = await run('plugin', { modelId: 'auto', route });
-  expect(result).toMatchObject(binaryReady
-    ? { outcome: 'routed', route: remoteRoute }
-    : { outcome: 'kept', why: 'unavailable-route' });
-  expect(remoteStatus).toHaveBeenCalledExactlyOnceWith('share:fixture', 'pi');
-  expect(localStatus).not.toHaveBeenCalled();
-  if (binaryReady) expect(recordAcceptedPluginUsage).toHaveBeenCalledExactlyOnceWith('plugin', 'control-point', 'user');
-  else expect(recordAcceptedPluginUsage).not.toHaveBeenCalled();
+  const run = createGhostNewTaskRouter(ports);
+  const base = { agentKind: 'pi', providerId: 'mine', model: 'model' } as const;
+  const result = await run('plugin', { modelId: 'auto', route: base, text: 'fixture', attachmentCount: 0 });
+  if (outcome === 'routed') {
+    expect(result).toEqual({ outcome, pluginName: 'Example', modelName: device ? 'Remote model' : 'Local model',
+      reason: 'fixture', route: { ...base, ...(device && { agentDeviceId: device }), ...(expectedEffort && { effort: expectedEffort }) } });
+  } else {
+    expect(result).toEqual({ outcome: 'kept', pluginName: 'Example', why: outcome, modelName: 'Local model' });
+  }
+  expect(ports.screen).toHaveBeenCalledTimes(published ? 1 : 0);
+  expect(ports.recordUsage).toHaveBeenCalledTimes(outcome === 'routed' ? 1 : 0);
+  expect(ports.remoteViews.mock.calls).toEqual(device ? [[device]] : []);
+  expect(remoteStatus.mock.calls).toEqual(device ? [[device, 'pi']] : []);
+  expect(localStatus).toHaveBeenCalledTimes(!device && action === 'route' && published ? 1 : 0);
 });
 
 it('reads only the selected share and never falls back to a local namesake', async () => {
