@@ -197,7 +197,10 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
     ControlResult<OrcaWorkerDiagnosticOutput, 'WORKER_NOT_FOUND' | 'LEAD_NOT_SUPPORTED'>
   >;
   readReport?: (params: { leadSessionId: string; reportId: string; offset: number }) => Promise<
-    ControlResult<{ page: Record<string, unknown> }, 'REPORT_NOT_FOUND' | 'HOST_NOT_READY'>
+    ControlResult<
+      { page: Record<string, unknown> },
+      'REPORT_NOT_FOUND' | 'LEAD_NOT_SUPPORTED' | 'HOST_NOT_READY' | 'PERMISSION_DENIED' | 'INTERNAL'
+    >
   >;
 }
 

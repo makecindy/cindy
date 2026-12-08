@@ -1962,6 +1962,72 @@ describe('orca_worker_bridge MCP helpers', () => {
       silent: true,
     }));
   });
+
+  it('rejects silent transcript fallback when an older Lead ignores report_id on forwarded read_lead_history', async () => {
+    const { maker } = makeProvider();
+    const forwardRemoteWorkerTool = vi.fn(async (_ctx, _tool, args: Record<string, unknown>) => {
+      if (args.report_id === 'report-supported') {
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify({ worker_id: 'worker-1', report_id: 'report-supported', text: 'full text', next_offset: null }) }],
+          isError: false,
+        };
+      }
+      if (args.report_id === 'report-missing') {
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify({ error: 'report not found in your Lead', report_id: 'report-missing' }) }],
+          isError: true,
+        };
+      }
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify({ worker_id: 'worker-1', messages: [{ role: 'user', text: 'transcript row' }], next_cursor: null, has_more: false }) }],
+        isError: false,
+      };
+    });
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => maker as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      forwardRemoteWorkerTool,
+      orcaTeamStore: {
+        async getWorkerLink() { return null; },
+        async updateWorkerStatus() { return undefined; },
+      },
+    });
+    const ctx = {
+      agentKind: 'codex' as const,
+      workingDir: '/repo',
+      sessionId: 'remote-worker-session',
+      mcpCallerKind: 'root' as const,
+      mcpCallerAttested: true,
+      vendorOptions: { orcaRemoteWorker: true },
+    };
+
+    const degraded = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-old-lead' });
+    expect(expectToolError(degraded)).toMatchObject({
+      code: 'REPORT_READ_UNSUPPORTED',
+      report_id: 'report-old-lead',
+    });
+
+    const supported = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-supported' });
+    expect(parseToolJson(supported)).toMatchObject({
+      worker_id: 'worker-1',
+      report_id: 'report-supported',
+      text: 'full text',
+    });
+
+    const missing = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: 'report-missing' });
+    expect(expectToolError(missing)).toMatchObject({
+      error: 'report not found in your Lead',
+      report_id: 'report-missing',
+    });
+
+    const transcript = await provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1' });
+    expect(parseToolJson(transcript)).toMatchObject({
+      worker_id: 'worker-1',
+      messages: [{ role: 'user', text: 'transcript row' }],
+    });
+  });
 });
 
 describe('formatAgentMessage', () => {

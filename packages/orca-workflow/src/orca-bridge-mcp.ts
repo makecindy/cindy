@@ -1329,7 +1329,34 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           if (!authorization.ok) { options.onReportRejected?.(); return text(authorization.error, true); }
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
-        return forwarded ?? handler(args);
+        if (forwarded) {
+          if (
+            name === 'read_lead_history'
+            && typeof args.report_id === 'string'
+            && args.report_id.trim().length > 0
+            && !forwarded.isError
+          ) {
+            const payloadText = forwarded.content[0]?.text;
+            let parsed: Record<string, unknown> | null = null;
+            try {
+              const value = typeof payloadText === 'string' ? JSON.parse(payloadText) : null;
+              if (value && typeof value === 'object' && !Array.isArray(value)) {
+                parsed = value as Record<string, unknown>;
+              }
+            } catch {
+              parsed = null;
+            }
+            if (!parsed || typeof parsed.report_id !== 'string' || typeof parsed.text !== 'string') {
+              return text({
+                error: 'Lead does not support reading a report by report_id yet; call read_lead_history without report_id to page through Lead history instead.',
+                code: 'REPORT_READ_UNSUPPORTED',
+                report_id: args.report_id,
+              }, true);
+            }
+          }
+          return forwarded;
+        }
+        return handler(args);
       });
     }, options);
   };

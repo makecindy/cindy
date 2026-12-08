@@ -1938,6 +1938,7 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { readOrcaReportRecord } from './orcaReportRecord.js';
 import {
   resolveAgentSendToSessionHint,
   resolveAgentSessionReadHint,
@@ -4342,6 +4343,7 @@ interface OrcaCollabService {
       }
     | { ok: false; errorCode: string; message: string }
   >;
+  readReport: NonNullable<OrcaMcpDeps['readReport']>;
   switchFocus: (params: {
     leadSessionId: string;
     workerIdOrLabel: string;
@@ -21286,6 +21288,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           errorCode: 'INTERNAL',
           message: err instanceof Error ? err.message : String(err),
         };
+      }
+    },
+    readReport: async ({ leadSessionId, reportId, offset }) => {
+      try {
+        const { assertCurrent } = await captureOrcaTaskAuthority();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        const row = await getSessionRowSnapshotStrict(leadSessionId);
+        await assertCurrent();
+        if (!row || row.status !== 'active' || row.orcaRole === 'worker' || row.orcaRemoteLead) {
+          return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: '当前 session 类型不支持作为 Lead。' };
+        }
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        await assertCurrent();
+        if (isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Account is switching' };
+        }
+        return page
+          ? { ok: true, page: { ...page } }
+          : { ok: false, errorCode: 'REPORT_NOT_FOUND', message: '本任务里没有这个编号的回报。' };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err instanceof PluginTaskError ? err.code : undefined;
+        const errorCode = code === 'PERMISSION_DENIED'
+          ? 'PERMISSION_DENIED'
+          : code === 'HOST_NOT_READY' || isDbClientNotReadyError(err)
+            ? 'HOST_NOT_READY'
+            : 'INTERNAL';
+        return { ok: false, errorCode, message };
       }
     },
     switchFocus: async ({ leadSessionId, workerIdOrLabel }) => {

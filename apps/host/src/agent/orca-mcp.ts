@@ -293,23 +293,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => readOrcaWorkerOutputReadOnly(diagnostics, leadSessionId, workerId)),
-    readReport: async ({ leadSessionId, reportId, offset }) => {
-      try {
-        const check = orca.captureAuthority();
-        await orca.admitLead(leadSessionId, check);
+    readReport: ({ leadSessionId, reportId, offset }) =>
+      fromLead(leadSessionId, async () => {
         const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
-        check();
         return page
           ? { ok: true as const, page: { ...page } }
           : { ok: false as const, errorCode: 'REPORT_NOT_FOUND' as const, message: '本任务里没有这个编号的回报。' };
-      } catch (error) {
-        return {
-          ok: false as const,
-          errorCode: 'HOST_NOT_READY' as const,
-          message: error instanceof Error ? error.message : 'Collaboration request failed',
-        };
-      }
-    },
+      }),
   };
 
   const bridge = createOrcaWorkerBridgeMcpProvider({

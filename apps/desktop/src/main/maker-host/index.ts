@@ -1229,7 +1229,12 @@ export function getMaker(): Maker {
         };
       },
       readLeadReport: async ({ leadSessionId, reportId, offset }) => {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner || isAppSessionBoundaryPending()) throw new Error('Account data is unavailable');
         const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        if (isAppSessionBoundaryPending() || getCurrentDbClientSnapshot() !== owner) {
+          throw new Error('Account changed');
+        }
         return page ? { ...page } : null;
       },
       dispatchInterAgentMessage,

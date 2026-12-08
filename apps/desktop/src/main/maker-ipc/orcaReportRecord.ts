@@ -1,5 +1,5 @@
 import { ORCA_REPORT_PAGE_CHARS } from '@cindy/orca-workflow';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { messages } from '../localDb/schema.js';
@@ -60,6 +60,7 @@ export async function readOrcaReportRecord(params: {
       eq(messages.sessionId, params.leadSessionId),
       eq(messages.clientId, reportId),
       eq(messages.role, 'user'),
+      isNull(messages.rewindAt),
     ))
     .limit(1);
   if (!row) return null;
