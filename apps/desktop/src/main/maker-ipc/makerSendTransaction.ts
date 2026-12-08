@@ -1,5 +1,6 @@
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
+import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -63,12 +64,13 @@ import type { SharedReconnectSendEvidence } from '../remote-agent/controller/pro
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
+  attachHandoffToUserMessage,
   extractPlainText,
-  prependHandoffToUserMessage,
+  isPureControlSlashCommand,
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { MessageSourceDevice, MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -160,6 +162,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -208,6 +211,7 @@ type MakerSendOptions = {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: unknown;
     sourcePlugin?: unknown;
+    voiceDictation?: unknown;
     clientId?: unknown;
     content?: unknown;
     agentFacingWireContent?: unknown;
@@ -495,6 +499,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
   silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+  voiceDictation?: true;
   clientId: string;
   content: unknown;
   agentFacingWireContent?: IpcUserMessage;
@@ -521,6 +526,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
     ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
+    ...(persist.voiceDictation === true ? { voiceDictation: true as const } : {}),
     clientId: persist.clientId,
     content: persist.content,
     ...(persist.agentFacingWireContent && typeof persist.agentFacingWireContent === 'object'
@@ -1385,6 +1391,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
+      if (projectQueuedMessage) {
+        const projected = projectQueuedMessage({
+          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
+        });
+        outgoingMessage = projected.message;
+        outgoingSendOpts = {
+          ...requestedSendOpts,
+          ...(requestedSendOpts.persistUserMessage ? { persistUserMessage: {
+            ...requestedSendOpts.persistUserMessage, agentFacingWireContent: projected.agentFacingWireContent,
+          } } : {}),
+        };
+      }
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
@@ -1454,15 +1474,16 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
-      const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
         ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
         : fullPendingHandoff;
-      const withHandoff = pendingHandoff
-        ? prependHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff)
-        : withRecoveryNote;
+      const attachedHandoff = pendingHandoff
+        ? attachHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff, sess.agentKind)
+        : { wire: withRecoveryNote as HandoffWireMessage, attached: false };
+      const withHandoff = attachedHandoff.wire;
       const soForReconcile = (outgoingSendOpts ?? {}) as MakerSendOptions;
       const reconcilePersistContent = soForReconcile.persistUserMessage?.content;
       const reconcilePersistText =
@@ -1580,12 +1601,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         'cindy-make': cindyMakeNote,
       };
       const wireNotePlan = allowsEnvironmentNotes
-        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null }) ?? null)
+        ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
-      const withMobileNote = plannedNotes['client-environment']
-        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])
+      const voiceDictationNote = allowsEnvironmentNotes
+        ? buildVoiceDictationInputNote(so.persistUserMessage?.voiceDictation)
+        : null;
+      const withVoiceDictationNote = voiceDictationNote
+        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, voiceDictationNote)
         : withSourceNote;
+      const withMobileNote = plannedNotes['client-environment']
+        ? prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])
+        : withVoiceDictationNote;
       const withCindyMakeNote = plannedNotes['cindy-make']
         ? prependNoteToWireUserMessage(withMobileNote as HandoffWireMessage, plannedNotes['cindy-make'])
         : withMobileNote;
@@ -1978,6 +2005,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
+                        ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
+                          ? { voiceDictation: true }
+                          : {}),
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
@@ -2105,7 +2135,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             });
           }
         }
-        if (fullPendingHandoff && sendResult.accepted) {
+        if (attachedHandoff.attached && sendResult.accepted) {
           deps.consumePendingHandoff?.(sessionId);
         }
         if (sendResult.accepted) wireNotePlan?.commit();

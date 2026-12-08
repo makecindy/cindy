@@ -1,5 +1,7 @@
+import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 
+import { BILLING_IPC } from './hostIpcEntries/billing.js';
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
@@ -62,6 +64,7 @@ export interface HostIpcHandlerContext {
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
@@ -69,7 +72,7 @@ export interface HostIpcHandlerContext {
   readonly onReplyFinished?: (release: () => void) => void;
 }
 
-export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer' | 'trusted-main-window-main-frame';
 
 export type HostIpcSchema = (
   | {
@@ -180,6 +183,7 @@ export interface HostIpcManifest {
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  billing: BILLING_IPC,
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,
@@ -192,6 +196,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
   'im-bindings': IM_BINDINGS_IPC,
+  learn: LEARN_IPC,
   'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,

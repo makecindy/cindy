@@ -128,6 +128,7 @@ import type {
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
+import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
 import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
@@ -472,6 +473,7 @@ export interface ChatMessage {
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
   botStartedTasks?: { sessionId: string; title: string | null; created: boolean; orcaDispatch?: true; orcaWorkerRef?: true; orcaWorkerId?: string }[];
+  replyAccess?: readonly { block: 'remote-control' | 'controller-revoked'; deviceId: string | null; delivered: boolean }[];
   clientId: string;
   id?: string;
   quotesEncoded?: boolean;
@@ -488,6 +490,7 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -625,6 +628,7 @@ export interface AgentTaskUpdate {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
@@ -659,6 +663,7 @@ export interface PendingPermission {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -2338,6 +2343,7 @@ export type SessionChatLightState = Pick<
 > & {
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
   worktreeRestoreRecheckKey: string | null;
 };
 
@@ -2526,6 +2532,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
   queueHeadRetry: false,
+  inputNotDispatched: false,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -5103,6 +5110,8 @@ function normalizeAgentTaskUpdate(
       : typeof raw.model === 'string' && raw.model
         ? { model: raw.model }
         : {}),
+    ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+      ? { observedThinking: raw.observedThinking } : {}),
     ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),
@@ -5832,7 +5841,7 @@ export function handleStreamEvent(
       let groupReply: SessionChatState['lastGroupTaskReply'];
       if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
         && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
-        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length && !answer.replyAccess
         && !answer.botTaskResults?.length && !answer.botLearning?.length) {
         const input = doneMessages.findLastIndex(row => row.role === 'user');
         if (doneMessages[input]?.clientId === accepted
@@ -6034,6 +6043,7 @@ export function handleStreamEvent(
         displayName?: string;
         description?: string;
         suggestions?: unknown[];
+        sharedProviderTrust?: SharedProviderCredentialTrustInfo;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -6049,6 +6059,7 @@ export function handleStreamEvent(
           description: data.description,
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
+          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
           autoReviewUnavailable: data.autoReviewUnavailable === true,
           ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
@@ -7982,6 +7993,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         });
         return;
       }
+      const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -7991,6 +8003,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         displayName: typeof request.displayName === 'string' ? request.displayName : undefined,
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+        ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -9346,6 +9359,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
+      && queueHead?.clientId === state.inputRecovery.clientId,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9413,6 +9428,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
+    a.inputNotDispatched === b.inputNotDispatched &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
@@ -12870,6 +12886,7 @@ function buildQueuedMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -12950,6 +12967,7 @@ function buildQueuedMessage(
     createOpts,
     userName: currentUserName,
     ...(opts?.bypassGhostHooks ? { bypassGhostHooks: true } : {}),
+    ...(opts?.voiceDictation === true ? { voiceDictation: true as const } : {}),
   };
 }
 
@@ -13264,6 +13282,7 @@ export interface QueueItemContentUpdate {
     slashCommandRanges: SlashCommandRange[];
   };
   files: AttachedFile[];
+  voiceDictation?: boolean;
 }
 
 function queuedContentProjectionMatches(
@@ -13539,6 +13558,7 @@ async function updateQueueItemContent(
         ? queued.chatMessage.slashCommandRanges
         : content.slashCommandRanges,
       ...(queued.chatMessage.replyQuote ? { replyQuote: queued.chatMessage.replyQuote } : {}),
+      ...(queued.voiceDictation === true || update.voiceDictation === true ? { voiceDictation: true } : {}),
     },
     {
       clientId: queued.clientId,
@@ -13710,6 +13730,7 @@ type SendMessageOpts = {
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
+  voiceDictation?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -14169,6 +14190,7 @@ function steerMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -14321,6 +14343,7 @@ async function steerMessageCore(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -17453,6 +17476,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(typeof m.agentMeta?.observedThinking === 'string'
+          ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,

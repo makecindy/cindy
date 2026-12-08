@@ -705,16 +705,16 @@ describe('same-harness native relocation', () => {
     expect(next.content).toContain('screen.png · cindy-media://blobs/guest-hash.png');
   });
 
-  it.each([false, true])('sends only visible progress and the new input when switching engines (parked=%s)', async parked => {
+  it.each([false, true])('preserves engineering work ledger while stripping thinking and internal host rows (parked=%s)', async parked => {
     const history = [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
       { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
-      { role: 'thinking', content: { text: 'private reasoning fixture' }, createdAt: 3 },
-      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/private/example' } }, createdAt: 4 },
-      { role: 'tool_result', content: 'private receipt fixture', createdAt: 5 },
+      { role: 'thinking', content: { text: 'internal reasoning fixture' }, createdAt: 3 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 4 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 5 },
       { role: 'user', agentMeta: { autoResume: true }, content: 'hidden continuation fixture', createdAt: 6 },
-      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'private subagent text', createdAt: 7 },
-      { role: 'user', clientId: 'remote-exec-bg:job', content: 'private wakeup fixture', createdAt: 8 },
+      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'hidden subagent text', createdAt: 7 },
+      { role: 'user', clientId: 'remote-exec-bg:job', content: 'hidden wakeup fixture', createdAt: 8 },
     ];
     const { deps } = makeDeps({
       listMessagesForHandoff: vi.fn(async () => history),
@@ -726,8 +726,11 @@ describe('same-harness native relocation', () => {
     const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
     expect(handoff).toContain('Sort the fruit names.');
     expect(handoff).toContain('Collected names: pear, apple');
+    expect(handoff).toContain('== Work ledger (auto-extracted) ==');
+    expect(handoff).toContain('/repo/fruits.ts');
+    expect(handoff).toContain('search_chat_history');
     expect(handoff).toContain(parked ? 'switching back to you' : 'previously driven by the Claude Code engine');
-    for (const internal of ['private', 'hidden continuation fixture', 'Work ledger', 'context window']) {
+    for (const internal of ['internal reasoning fixture', 'hidden continuation fixture', 'hidden subagent text', 'hidden wakeup fixture']) {
       expect(handoff).not.toContain(internal);
     }
     const wire = prependHandoffToUserMessage('Print the names alphabetically.', handoff);
@@ -2055,15 +2058,95 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       sdkSessionId: 'sdk-parked-codex',
     });
     expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
-    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', undefined, true);
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1');
     const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
     expect(boundary.resumed).toBe(true);
     expect(boundary.fromAgentDeviceId).toBeNull();
     expect(boundary).not.toHaveProperty('toAgentDeviceId');
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).not.toContain('/repo/a.ts');
+    expect(boundary.handoff).toContain('/repo/a.ts');
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it.each([
+    { overflowRowid: 8, coverage: 'condensed' },
+    { overflowRowid: 7, coverage: 'complete' },
+  ])('compares the newest omitted row to the parked watermark ($coverage)', async ({ overflowRowid, coverage }) => {
+    const { deps } = makeResumeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [
+          { role: 'plan_review', content: { status: 'approved', plan: 'Older decision' }, createdAt: 1, rowid: 1 },
+          { role: 'user', content: 'Request in the contiguous page', createdAt: 101, rowid: 10 },
+        ],
+        truncated: true,
+        overflowCursor: { createdAt: 100, rowid: overflowRowid },
+      })),
+    });
+    await performSessionAgentSwitch(deps, validParams);
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({ resumed: true, handoffCoverage: coverage });
+    expect(boundary.handoff).toContain('Request in the contiguous page');
+    expect(boundary.handoff?.includes('Some records omitted or abbreviated')).toBe(coverage === 'condensed');
+  });
+
+  it('downgrades an overfull parked session to fresh full handoff', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-full',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedContextTokens: 170_000,
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+    });
+    const result = await performSessionAgentSwitch(deps, validParams);
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+    expect(boundary.handoff).toContain('最早的问题');
+    expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it('downgrades a parked session when providerId changed', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-other-provider',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedProviderId: 'provider-old',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, providerId: 'provider-new' });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+  });
+
+  it('writes empty handoff as consumed when switching an empty session and honors sqlTruncated', async () => {
+    const empty = makeDeps({ listMessagesForHandoff: vi.fn(async () => []) });
+    await performSessionAgentSwitch(empty.deps, validParams);
+    const emptyBoundary = vi.mocked(empty.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(emptyBoundary.handoff).toBe('');
+    expect(emptyBoundary.consumed).toBe(true);
+
+    const truncated = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [{ role: 'user', content: 'Recent ask', createdAt: 1 }],
+        truncated: true,
+      })),
+    });
+    await performSessionAgentSwitch(truncated.deps, validParams);
+    const truncBoundary = vi.mocked(truncated.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(truncBoundary.handoffCoverage).toBe('condensed');
+    expect(truncBoundary.handoff).toContain('Some records omitted');
   });
 
   it('uses rowid to place a delivered answer in the departure millisecond', async () => {

@@ -697,7 +697,7 @@ function makeHarness(opts?: {
   suspendGapMs?: number;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
-  canTick?: () => boolean;
+  canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -4917,6 +4917,22 @@ describe('Scheduler', () => {
     await first.scheduler.stop();
   });
 
+  it('supplies due schedule timing to a shadow tick observer without blocking the run', async () => {
+    const canTick = vi.fn(() => true);
+    const local = makeHarness({ canTick });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      local.clock.setTo(schedule.nextFireAt! + 2_000);
+      await local.scheduler.tick();
+      expect(canTick).toHaveBeenCalledWith({ scheduleId: schedule.id,
+        plannedFireAt: schedule.nextFireAt, lateMs: 2_000 });
+      expect(local.fireCalls).toHaveLength(1);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
     let tickAllowed = false;
     const local = makeHarness({ canTick: () => tickAllowed,
@@ -6329,12 +6345,15 @@ describe('Scheduler preRunHook results', () => {
     expect(run?.preRunHookResult).toEqual(preRunHookResult);
   });
 
-  it('cron fire skipped: run 保留为 skipped(生而已读)、照常重排、发 skipped 事件', async () => {
+  it.each([
+    'exit 2: no new PRs',
+    '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.',
+  ])('cron fire skipped with %s: remains read and emits only skipped, not completed or failed', async (resultText) => {
     const h = makeHarness({
       runnerImpl: async () => ({
         sessionId: '',
         skipped: true,
-        resultText: 'exit 2: no new PRs',
+        resultText,
       }),
     });
     const sch = await h.scheduler.create({
@@ -6355,7 +6374,7 @@ describe('Scheduler preRunHook results', () => {
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe('skipped');
     expect(runs[0].readAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
-    expect(runs[0].resultText).toBe('exit 2: no new PRs');
+    expect(runs[0].resultText).toBe(resultText);
     expect(runs[0].sessionId).toBeUndefined();
 
     const after = await h.storage.get(sch.id);
@@ -6364,6 +6383,7 @@ describe('Scheduler preRunHook results', () => {
 
     expect(skippedEvents).toHaveLength(1);
     expect(skippedEvents[0].sessionId).toBe('');
+    expect(skippedEvents[0]).not.toHaveProperty('preRunCheckSucceeded');
     expect(completedEvents).toHaveLength(0);
     expect(failedEvents).toHaveLength(0);
   });

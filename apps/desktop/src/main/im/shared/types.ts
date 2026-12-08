@@ -95,6 +95,7 @@ export interface ImChannelAdapter {
   getBotContextId?(): string;
   getBotDisplayName?(): string;
   output: ImOutputDriver;
+  connectedOwnerChatForInput?(botId: string, input: ImMessageSource): string | undefined;
   connectedChatForLane?(botId: string, routeKey: string): string | undefined;
   scheduledNotificationText?(text: string): string | null | undefined;
   config: ImOrchestratorConfig;

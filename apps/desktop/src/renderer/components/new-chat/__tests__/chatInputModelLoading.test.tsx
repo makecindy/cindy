@@ -18,7 +18,8 @@ import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccoun
 import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
-import { clearDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { toast } from '@/lib/toast';
@@ -1136,6 +1137,30 @@ it.each(['button', 'Enter', 'voice'] as const)(
   },
 );
 
+it('preserves pending editor input when the removed project references are cleared', async () => {
+  const key = 'removed-project-editor';
+  saveComposerDraft(key, { attachments: [], text: { type: 'doc', content: [{
+    type: 'paragraph', content: [
+      { type: 'mentionChip', attrs: { kind: 'file', path: 'old.ts' } },
+      { type: 'text', text: 'before' },
+    ],
+  }] } });
+  const view = render(<ChatInput {...props} draftKey={key} onSend={vi.fn()} />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toContain('before'));
+    act(() => {
+      h.editor!.chain().setTextSelection(h.editor!.state.doc.content.size - 1).insertContent(' after').run();
+      stripDraftProjectMentions(key);
+    });
+    const content = [{ type: 'text', text: 'before after' }];
+    expect(h.editor!.getJSON().content?.[0].content).toEqual(content);
+    expect(getComposerDraft(key)?.text?.content?.[0].content).toEqual(content);
+  } finally {
+    view.unmount();
+    clearDraft(key);
+  }
+});
+
 it.each(['metadata', 'disabled'] as const)('retains screenshot submission until %s is ready', async gate => {
   const key = `screenshot-wait-${gate}`;
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1748,7 +1773,7 @@ it('offers both delivery modes for one message from the Send button tip, and cha
   expect(modeOf()).toBe('queue');
 });
 
-it('skips local plugin-engine skill scanning when a remote plugin engine catalogue is not loaded yet', async () => {
+it('loads plugin-engine skills for a remote plugin engine session even before its catalogue arrives', async () => {
   const calls: Array<Record<string, unknown> | undefined> = [];
   roster.commands = [];
   roster.onLoad = (_agentKind, _wd, opts) => {
@@ -1772,7 +1797,9 @@ it('skips local plugin-engine skill scanning when a remote plugin engine catalog
       />,
     );
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    expect(calls.every((opts) => opts?.skipAgentSkills === true)).toBe(true);
+    expect(calls.every((opts) => opts?.skipAgentSkills === false)).toBe(true);
+    expect(calls.every((opts) => opts?.pluginEngineSkills === true)).toBe(true);
+    expect(calls.every((opts) => opts?.skipAgentCommands === true)).toBe(true);
   } finally {
     roster.onLoad = null;
     roster.commands = null;

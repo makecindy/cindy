@@ -9,7 +9,6 @@ import {
 interface ExpansionState {
   before: Rectangle;
   after: Rectangle;
-  desiredDelta: number;
   contained: boolean;
   expanding: boolean;
 }
@@ -17,7 +16,7 @@ interface ExpansionState {
 export class SidebarWindowExpansion {
   private readonly expanded = new WeakMap<BrowserWindow, ExpansionState>();
 
-  private readonly lastExpansionDelta = new WeakMap<BrowserWindow, number>();
+  private readonly lastExpandedWidth = new WeakMap<BrowserWindow, number>();
 
   getStandaloneBounds(win: BrowserWindow, screenApi?: WorkAreaScreen): Rectangle {
     const state = this.expanded.get(win);
@@ -26,7 +25,7 @@ export class SidebarWindowExpansion {
     }
     return state.expanding
       ? { ...state.before }
-      : standaloneTarget(state, readStandaloneSourceBounds(win, state), readMinWidth(win), screenApi);
+      : standaloneTarget(state, readStandaloneSourceBounds(win, state), screenApi);
   }
 
   persistenceView(win: BrowserWindow, screenApi?: WorkAreaScreen) {
@@ -37,7 +36,7 @@ export class SidebarWindowExpansion {
         if (!state) return win.getBounds();
         return state.expanding
           ? { ...state.before }
-          : standaloneTarget(state, readStandaloneSourceBounds(win, state), readMinWidth(win), screenApi);
+          : standaloneTarget(state, readStandaloneSourceBounds(win, state), screenApi);
       }),
       getLiveBounds: () => {
         const live = win.getBounds();
@@ -58,20 +57,27 @@ export class SidebarWindowExpansion {
     const bounds = win.getBounds();
     if (requested === 0) {
       if (previous) {
-        if (previous.desiredDelta > 0) this.lastExpansionDelta.set(win, previous.desiredDelta);
-        win.setBounds(standaloneTarget(previous, bounds, readMinWidth(win), screenApi));
+        if (
+          bounds.width !== previous.after.width ||
+          (!this.lastExpandedWidth.has(win) && previous.after.width > previous.before.width)
+        ) {
+          this.lastExpandedWidth.set(win, bounds.width);
+        }
+        win.setBounds(standaloneTarget(previous, bounds, screenApi));
       }
       return win.getBounds().width - bounds.width;
     }
     if (previous) return 0;
     const room = Math.max(0, workArea.x + workArea.width - bounds.x - bounds.width);
-    const desiredDelta = this.lastExpansionDelta.get(win) ?? Math.ceil(requested);
-    const growth = Math.max(0, Math.min(desiredDelta, room));
+    const targetWidth = Math.max(
+      bounds.width,
+      this.lastExpandedWidth.get(win) ?? bounds.width + Math.ceil(requested),
+    );
+    const growth = Math.max(0, Math.min(Math.ceil(targetWidth - bounds.width), room));
     const target = growth > 0 ? { ...bounds, width: bounds.width + growth } : bounds;
     const state: ExpansionState = {
       before: bounds,
       after: target,
-      desiredDelta,
       contained: rectInsideWorkArea(bounds, workArea),
       expanding: growth > 0,
     };
@@ -113,23 +119,15 @@ function readStandaloneSourceBounds(win: BrowserWindow, state: ExpansionState): 
   return isNonNormalWindowState(win) ? (readNormalBounds(win) ?? state.after) : win.getBounds();
 }
 
-function readMinWidth(win: BrowserWindow): number {
-  const min = typeof win.getMinimumSize === 'function' ? win.getMinimumSize()[0] : 1;
-  return Number.isFinite(min) && min > 0 ? min : 1;
-}
-
 function standaloneTarget(
   state: ExpansionState,
   live: Rectangle,
-  minWidth: number,
   screenApi?: WorkAreaScreen,
 ): Rectangle {
-  const expandedBy = Math.max(0, state.after.width - state.before.width);
-  const floorWidth = Math.min(live.width, minWidth);
   const target = {
     x: state.before.x + live.x - state.after.x,
     y: state.before.y + live.y - state.after.y,
-    width: Math.max(floorWidth, live.width - expandedBy),
+    width: state.before.width,
     height: live.height,
   };
   const home = typeof screenApi?.getDisplayMatching === 'function'

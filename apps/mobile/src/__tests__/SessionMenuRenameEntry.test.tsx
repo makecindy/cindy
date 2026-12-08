@@ -16,6 +16,7 @@ vi.mock('@/session/SessionMenuPrLinks', () => ({ SessionMenuPrLinks: () => null 
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { Alert } from 'react-native';
 import {
   SessionMenuSheet,
   type SessionMenuSheetProps,
@@ -176,6 +177,26 @@ it("opening at rename goes straight to the editor and cancel closes the sheet", 
     await click("session.renameCancelButton");
     expect(props.onClose).toHaveBeenCalledOnce();
     expect(props.onRename).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('only dispatches detail deletion after the destructive confirmation', async () => {
+  const onDelete = vi.fn();
+  const props = baseProps({ initialView: 'menu', onDelete,
+    session: { id: 'a', title: 'Task', status: 'active' } as SessionMenuSheetProps['session'] });
+  const { root, click } = await renderSheet(props);
+  try {
+    vi.mocked(Alert.alert).mockClear();
+    await click('session.deleteButton');
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find((button) => button.style === 'destructive');
+    expect(confirm?.onPress).toBeTypeOf('function');
+    await act(async () => confirm!.onPress!());
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(onDelete).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }

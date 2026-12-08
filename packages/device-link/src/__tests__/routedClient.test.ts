@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../client.js';
+import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
 import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
@@ -75,6 +75,22 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it('observes hold expiry for both active relay connections even when the observer fails', async () => {
+    const h = await onlineSelfHosted();
+    const onHoldExpired = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    try {
+      const connected = h.sockets.length;
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired);
+      await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+      expect(onHoldExpired).not.toHaveBeenCalled();
+      expect(h.sockets.length).toBe(connected);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onHoldExpired).toHaveBeenCalledTimes(2);
+      expect(h.sockets.length).toBe(connected + 2);
+    } finally {
+      h.client.stop();
+    }
+  });
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
