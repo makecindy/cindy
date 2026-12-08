@@ -11,6 +11,7 @@ import { createControlReader } from './xdt-helper/control-catalog.js';
 import { registerAppModelsTools, type AppModelsCallbacks } from './xdt-helper/app_models.js';
 import { registerProviderReadTools, type ProviderReadCallbacks } from './xdt-helper/provider_reads.js';
 import { registerProviderSharingTools, type ProviderSharingCallbacks } from './xdt-helper/provider_sharing.js';
+import { registerProviderSettingsTools, type ProviderSettingsCallbacks } from './xdt-helper/provider_settings.js';
 import { registerSubscriptionUsageTools, type SubscriptionUsageCallbacks } from './xdt-helper/subscription_usage.js';
 import { registerAppSettingsTools, type AppSettingsCallbacks } from './xdt-helper/app_settings.js';
 import { registerThemePackageTool, type ThemePackageCallbacks } from './xdt-helper/theme_packages.js';
@@ -19,35 +20,6 @@ import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_se
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
 import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
-/**
- * lizi_xdtHelperMcpServer.ts
- * ---------------------------------------------------------------------------
- * In-process MCP server exposing xdt-maker 的基础设施自省 + session handoff 能力。
- *
- * 设计:
- *  - server name = `cindy_helper`,essential(常开,不可被用户关闭)
- *  - 通用工具走 `list_tools` / `call_tool` 两个入口,渐进式发现:
- *    提问与代输入使用各自独立入口，以便 harness 验证根代理身份。
- *    - 'cindy'   : 只读自省 (get_capabilities / get_current_session_id)
- *    - 'auth'    : 独立代输入 request_input_handoff、MCP 设置表单与 Grok 设备码登录、状态及取消
- *    - 'history' : 只读查询本地数据库聊天历史与输入队列 (list_workdirs /
- *                  list_sessions / list_session_queue / get_chat_history /
- *                  search_chat_history / get_task_digest)
- *    - 'control' : 会话状态控制 (set_current_session_title / rename_sessions /
- *                  archive_sessions / unarchive_sessions / snooze_sessions)
- *    - 'feedback': 官方反馈提交 (submit_github_issue)
- *    - 'handoff' : session 间 handoff 原语 (send_to_session),供 skill 跨会话路由
- *    - 'skills'  : Cindy 宿主管理的 Skill 工作流
- *  - send_to_session 曾经直接顶层注册;现归入 handoff 类目走 call_tool,与改名工具
- *    隔离(不同 category),避免 LLM 在"改 session 名"意图下误选它(见 issue #287)。
- *  - 协同 team 工具(start_team / create_worker / …)已拆到独立的 `cindy_orca` server
- *    (对应"协同模式"可关插件),本 server 不再承载。
- *
- * 为什么只读类工具走 list_tools/call_tool 入口而不直接注册:
- *  - 直接注册时 tool name + description + inputSchema 全量进系统提示,前置成本固定
- *  - 走 list_tools/call_tool 入口后,真正的 get_capabilities 描述只在用户问到时
- *    才被拉取,前置成本低(只两条入口工具进系统提示)
- */
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
@@ -107,6 +79,8 @@ import {
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
+  registerGetSessionContextWindowTool,
+  registerSetSessionContextWindowTool,
   registerGetChatHistoryTool,
   registerGetTaskDigestTool,
   registerSearchChatHistoryTool,
@@ -159,8 +133,6 @@ import {
   type CreateTeammateCallbacks,
 } from './xdt-helper/create_teammate.js';
 
-// ── Re-exports (backward compat for consumers that imported from here) ────
-
 export type {
   ControlOkResult,
   ControlErrResult,
@@ -168,8 +140,6 @@ export type {
   ControlWorkerAgent,
   ControlWorkerEngine,
 } from './types.js';
-
-// ── Entry-tool descriptions ─────────────────────────────────────────────────
 
 const D_LIST_TOOLS =
   'Cindy 设置/控制入口：query 搜索壁纸、模型、伙伴、自动化、设备等；key 读单项说明；name 读已发现工具的参数。例：list_tools({query:"伙伴模型"})。' +
@@ -190,18 +160,8 @@ const CALL_TOOL_INPUT = {
   args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
 };
 
-// list_tools 入口类目: cindy(自省) / control(会话控制面) / history(聊天历史) / feedback(官方反馈提交) / handoff(session 间 handoff)。
-// 协同 team 工具已拆到独立 cindy_orca server(插件开关 gate)。
 const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
-/**
- * 类目概览里每个类目的一句话用途 + 作用范围(本机 / 可跨电脑)。只陈述事实:模型在概览
- * 阶段就要能判断「这件事有没有工具、管不管得到另一台电脑」,不能等点进某个工具的参数
- * 说明才发现。改工具的作用范围时同步改这里(测试按类目全集守护)。
- *
- * 一句一行再拼接:每个类目的说明 30 天里被改四十多次,写成一整行时,任意两个改同一类目的
- * PR 都会冲突。新增内容单独起一行,放在语义相关的句子旁边,不要接在已有句子后面。
- */
 export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number], string> = {
   cindy: [
     `${BRAND_NAME} 能力说明、界面操作帮助（get_capabilities scope=help）与当前任务信息；`,
@@ -292,17 +252,12 @@ interface BotMessagingCallbacks {
     | { ok: false; errorCode: string; message: string }>;
 }
 
-// ── Entry tool registration ──────────────────────────────────────────────────
-
 function cindyAvailableForSession(sessionCtx: XdtHelperMcpSessionCtx): boolean {
   const ctx = resolveLiziMcpSessionContext(sessionCtx);
-  // Match helper / remoteBotOnly: cindy is missing only for remote Claude/Codex.
-  // Remote Pi tunnels the in-process cindy gateway over the MCP bridge.
   return !ctx.remoteHostId || ctx.agentKind === 'pi';
 }
 
 interface HelperSurfaceAllow {
-  /** null means every registered category. An empty set means none. */
   categories: ReadonlySet<string> | null;
   tools?: ReadonlySet<string>;
   excludedTools?: ReadonlySet<string>;
@@ -439,8 +394,6 @@ function createXdtHelperCallHandler(
       : errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
           available: registry.list().filter((tool) => toolAllowed(allowed, tool)).map((tool) => tool.name),
         });
-    // errorCode 遥测:UNKNOWN_TOOL / INVALID_ARGS / 业务 errorCode 返回给模型自纠
-    // 之前在这里落一条日志,否则 agent 犯错→自纠 的事件在日志里完全不存在。
     logToolResultErrorCode({
       logger: telemetry.logger,
       server: 'cindy_helper',
@@ -459,7 +412,6 @@ function registerCallToolEntry(
   server.tool('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, ({ name, args }, extra) => call(name, args, extra?.signal));
 }
 
-/** Teammate discovery and a group lane's private message to its owner. */
 function registerBotMessagingEntries(
   registry: XdtHelperToolRegistry,
   deps: XdtHelperMcpDeps,
@@ -491,8 +443,6 @@ function registerBotMessagingEntries(
   });
 }
 
-// ── Shared control dispatch types ─────────────────────────────────────────────
-
 export type ControlDispatchOutcome =
   | {
       kind: 'session-dispatch';
@@ -517,8 +467,6 @@ export type ControlDispatchOutcome =
       message: string;
     };
 
-// ── Factory ────────────────────────────────────────────────────────────────
-
 export interface XdtHelperMcpDeps {
   terminal?: TerminalToolCallbacks;
   files?: FileToolCallbacks;
@@ -531,78 +479,39 @@ export interface XdtHelperMcpDeps {
   logger?: LiziMcpLogger;
   appUpdate?: AppUpdateCallbacks;
   grokLogin?: GrokLoginCallbacks;
-  /** 代输入: hand an on-screen step to the owner; values stay on the host. */
   inputHandoff?: InputHandoffCallbacks;
   phoneDiagnostics?: PhoneDiagnosticsCallback;
-  /**
-   * Host-owned runtime classification. `bot-main` is a local Bot's main task: it sees
-   * the ordinary task surface plus Bot tools, and every call is judged by `authorizeCall`.
-   * Companions add self-management to the ordinary tool surface for their execution location.
-   */
   resolveSurface?: (input: {
     sessionId: string;
   }) => Promise<'default' | 'bot' | 'bot-main' | 'restricted'>;
-  /** Live caller/account check for all tasks; the tool list itself never changes mid-session. */
   authorizeCall?: ToolCallAuthorizer;
   runtimeCapabilities?: (
     context: import('./types.js').LiziMcpSessionContext,
     query: import('./xdt-helper/get_capabilities.js').RuntimeCapabilityQuery,
   ) => Promise<unknown>;
-  /** 产品帮助文档(设置页帮助助手同一份),供 get_capabilities scope=help 读取;不注入则该 scope 返回 HELP_UNAVAILABLE。 */
   productHelpDocs?: readonly import('./xdt-helper/get_capabilities.js').ProductHelpDoc[];
-  /**
-   * 历史聊天数据查询的回调集合(读本地 SQLite 的 sessions / messages 表)。host
-   * 注入后, history 类工具(list_workdirs / list_sessions / get_chat_history /
-   * search_chat_history) 会被注册; 不注入则这四个工具不出现在 list_tools 里。
-   */
   history?: XdtHelperHistoryDeps;
-  /**
-   * 本机 session 输入队列的只读查询回调。host 注入后注册 list_session_queue，
-   * 并让 list_sessions 为每条 session 附带 queuedCount。
-   */
   sessionQueue?: SessionQueueDeps;
-  /** 本机 session 的统一控制面；host 注入后注册队列编辑/撤回、插话、停止与运行探针。 */
   sessionControl?: Omit<SessionControlDeps, 'getSessionContext'>;
-  /** 轮次级静默通知控制；host 注入后注册 silence_current_turn / notify_current_turn。 */
   turnNotification?: TurnNotificationCallbacks;
   sessionToolCatalog?: SessionToolCatalogCallbacks;
-  /**
-   * Session handoff 回调。host 注入后, send_to_session 工具注册到 handoff 类目(走
-   * call_tool);不注入则工具不出现。此工具是 skill(如 maker-github-issue)做跨会话
-   * 路由的原语, 放在 essential 的 cindy_helper 下常开保证 skill 永不断。
-   */
   sendToSession?: SendToSessionCallback;
-  /** Host-built task link; accepts local ids or deviceId::sessionId. Falls back to history.sessionUrl. */
+  supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
-  /** Read-only catalog shared with ordinary task creation; does not enable collaboration. */
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
-  /** 另一台电脑上的既有任务(send_to_session 的 deviceId::sessionId 目标)。 */
   sendToRemoteSession?: SendToRemoteSessionCallback;
   sendToSharedTask?: SendToSessionDeps['sendToSharedTask'];
-  /** Cindy-managed Learn flow; registered in the skills category when supplied by the host. */
   skillLearning?: StartSkillLearningCallback;
-  /** Search catalogs and publish the current user's Skills through the host's SkillHub service. */
   skillhub?: SkillhubAgentCallback;
-  /** Host-owned, one-shot authorization for the current direct Learn invocation. */
   authorizeSkillLearning?: AuthorizeSkillLearningCallback;
-  /** Register an existing local directory as a Cindy project without starting a task. */
   createProject?: CreateProjectCallback;
   moveSession?: MoveSessionCallback;
-  /** Create a Cindy-managed worktree for the calling task and bind it, without moving the task. */
   createTaskWorktree?: CreateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
-  /** Direct Bot-to-Bot messages over each partner's canonical Cindy Session. */
   botMessaging?: BotMessagingCallbacks;
-  /** Direct lightweight Bot creation for a Bot-bound session. */
   botProfiles?: CreateTeammateCallbacks;
-  /**
-   * Cindy Bot-only skill shelf: the Bot turns a finished way of working into a
-   * real Skill file that the next task mounts. Host resolves Bot ownership from
-   * the caller Session.
-   */
   botSkills?: BotSkillCallbacks;
-  /** The calling teammate's linked projects; the host resolves the teammate from the caller Session. */
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;
   themePackages?: ThemePackageCallbacks;
@@ -610,61 +519,31 @@ export interface XdtHelperMcpDeps {
   modelSettings?: AppModelsCallbacks;
   providerReads?: ProviderReadCallbacks;
   providerSharing?: ProviderSharingCallbacks;
+  providerSettings?: ProviderSettingsCallbacks;
   appModels?: Pick<BotCapabilityCallbacks, 'models' | 'setDefaultModel'>;
   botCapabilities?: BotCapabilityCallbacks;
-  /** Which computer runs a teammate, and moving it to another (cloud companions). */
   teammateHome?: TeammateHomeCallbacks;
   workspaceMigration?: WorkspaceMigrationCallbacks;
-  /** What machines this account has and their live resources. */
   machines?: ListMachinesCallbacks;
-  /**
-   * 官方反馈 issue 提交回调(弹确认卡片 → 用户确认 → POST server)。host 注入后,
-   * feedback 类工具 submit_github_issue 会被注册; 不注入则不出现在 list_tools 里。
-   */
   githubIssue?: SubmitGithubIssueDeps['submit'];
   mcpSetup?: McpSetupCallback;
   sharedTask?: SharedTaskToolCallback;
-  /**
-   * 当前 session 标题更新回调。host 注入后, control 类工具
-   * set_current_session_title 会被注册; 不注入则不出现在 list_tools 里。
-   */
   setCurrentSessionTitle?: SetCurrentSessionTitleDeps['setCurrentSessionTitle'];
   askUserQuestionAsync?: AskUserQuestionAsyncCallback;
   manageUserQuestions?: ManageUserQuestionsCallback;
-  /**
-   * 批量 session 标题更新回调。host 注入后, control 类工具 rename_sessions 会被注册。
-   * 工具层负责 dry-run token 护栏; host 负责读取当前标题、校验前置条件和写库。
-   */
   renameSessions?: RenameSessionsDeps['renameSessions'];
-  /**
-   * 批量归档 / 取消归档 session 回调。host 注入后, control 类工具 archive_sessions /
-   * unarchive_sessions 会被注册。host 负责存在性校验(全有才写)、写库并广播 sessions:patched。
-   */
   setSessionsStatus?: ArchiveSessionsDeps['setSessionsStatus'];
   deleteSession?: DeleteSessionCallback;
   sessionHistory?: SessionHistoryCallback;
   sessionShare?: SessionShareCallbacks;
   setRemoteSessionsStatus?: ArchiveSessionsDeps['setRemoteSessionsStatus'];
   setSessionsPinned?: PinSessionsDeps['setSessionsPinned'];
-  /**
-   * 稍后处理 / 取回回调。host 注入后, control 类工具 snooze_sessions 会被注册;
-   * 与收件箱同一写入口(snoozedUntil),host 负责校验、写库并广播 sessions:patched。
-   */
   setSessionsSnooze?: SnoozeSessionsDeps['setSessionsSnooze'];
   setRemoteSessionsSnooze?: SnoozeSessionsDeps['setRemoteSessionsSnooze'];
-  /**
-   * 任务导入（与设置 → 任务导入同一实现）。host 注入后, control 类工具
-   * scan_importable_sessions / import_sessions / get_session_import_status 会被注册。
-   */
   sessionImport?: SessionImportCallbacks;
-  /** Cloud group chat read/search/write primitives acting as the human account owner. */
   groupChat?: GroupChatToolCallbacks;
 }
 
-/**
- * Per-session ctx 绑定参数。MCP server 实例在 toClaudeSdkConfig(ctx) 时按 ctx
- * 字段惰性创建, 工具 handler 闭包捕获这些值。
- */
 export interface XdtHelperMcpSessionCtx {
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
@@ -675,7 +554,6 @@ export interface XdtHelperMcpSessionCtx {
   hostCaller?: import('./types.js').LiziMcpSessionContext['hostCaller'];
 }
 
-/** Tools that ask the owner on this computer; hidden from remote-host discovery. */
 const OWNER_INTERACTION_TOOL_NAMES: ReadonlySet<string> = new Set([INPUT_HANDOFF_TOOL_NAME, 'request_phone_diagnostic_logs']);
 
 function createXdtHelperCore(
@@ -693,8 +571,6 @@ function createXdtHelperCore(
     const sessionId = context.sessionId;
     if (!sessionId && !context.remoteHostId) return DEFAULT_LOCAL_NO_SESSION_ALLOW;
     const remoteBotOnly = !!context.remoteHostId && context.agentKind !== 'pi';
-    // Remote Pi retains the regular helper surface, but a remote task cannot
-    // check the local desktop updater; keep that unavailable tool undiscoverable.
     const defaultCategories = context.remoteHostId ? DEFAULT_REMOTE_CATEGORIES : DEFAULT_LOCAL_CATEGORIES;
     const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
       categories,
@@ -704,7 +580,6 @@ function createXdtHelperCore(
     if (!deps.resolveSurface) return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
-      // Companion identity adds self-management, not a narrower ordinary tool surface.
       const categories = remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories;
       return allow(new Set([...categories, 'bots']));
     }
@@ -712,9 +587,6 @@ function createXdtHelperCore(
     return allow(remoteBotOnly ? REMOTE_BOT_ONLY_CATEGORIES : defaultCategories);
   };
 
-  // Owner interactions act on this computer, even when the rest of the auth
-  // category is available remotely. Apply this only to discovery; keep the
-  // existing generic call path and its admission/error handling intact.
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
@@ -730,7 +602,6 @@ function createXdtHelperCore(
   if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
 
-  // 'cindy' 类: 自省 (无 host 依赖, 始终注册)。
   registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
     ? (query) => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query)
     : undefined, deps.productHelpDocs, createControlReader({
@@ -844,7 +715,6 @@ function createXdtHelperCore(
 
   const sessionUrl = deps.sessionUrl ?? deps.history?.sessionUrl;
 
-  // History 类工具: 仅 host 注入了 history 回调时注册。
   if (deps.history) {
     const history = sessionUrl && !deps.history.sessionUrl
       ? { ...deps.history, sessionUrl }
@@ -884,13 +754,14 @@ function createXdtHelperCore(
     registerStopSessionTurnTool(registry, controlDeps);
     registerGetSessionRuntimeTool(registry, controlDeps);
     registerSetSessionRuntimeTool(registry, controlDeps);
+    registerGetSessionContextWindowTool(registry, controlDeps);
+    registerSetSessionContextWindowTool(registry, controlDeps);
     registerControlSessionTool(registry, controlDeps);
   }
 
   if (deps.mcpSetup) registerMcpSetupTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.mcpSetup);
   if (deps.sharedTask) registerSharedTaskTools(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.sharedTask);
 
-  // Feedback 类工具: 仅 host 注入了 githubIssue 回调时注册。
   if (deps.githubIssue) {
     registerSubmitGithubIssueTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
@@ -903,11 +774,11 @@ function createXdtHelperCore(
     getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
   });
 
-  // send_to_session: 仅 host 注入了 sendToSession 回调时注册到 handoff 类目(走 call_tool)。
   if (deps.sendToSession) {
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
@@ -927,7 +798,6 @@ function createXdtHelperCore(
       execute: deps.skillhub,
     });
   }
-  // 伙伴消息与 Session 任务控制统一进入 bots 类目，由调用时的任务身份限制发现与执行。
   if (deps.botSkills) {
     registerBotSkillTools(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
@@ -953,6 +823,7 @@ function createXdtHelperCore(
   if (deps.modelSettings) registerAppModelsTools(registry, deps.modelSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.providerReads) registerProviderReadTools(registry, deps.providerReads, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.providerSharing) registerProviderSharingTools(registry, deps.providerSharing, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.providerSettings) registerProviderSettingsTools(registry, deps.providerSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.piRuntime) registerPiRuntimeTools(registry, deps.piRuntime, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.sessionToolCatalog) registerSessionToolCatalogTools(registry, deps.sessionToolCatalog, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.appSettings) registerAppSettingsTools(registry, deps.appSettings, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -987,8 +858,6 @@ function createXdtHelperCore(
   }
   const call = createXdtHelperCallHandler(registry, {
     logger: deps.logger,
-    // per-call 解析:codex HTTP bridge 的 server factory 阶段 ctx 是空的,
-    // tool-call 阶段由 AsyncLocalStorage 恢复,所以 sessionId 必须调用时再取。
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
     getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
     ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
@@ -1012,10 +881,6 @@ function buildXdtHelperHostTools(
   };
 }
 
-/**
- * Lightweight in-process HostToolRuntime without McpServer instantiation,
- * direct tool MCP registration, or eager JSON Schema serialization.
- */
 export function createXdtHelperHostTools(
   deps: XdtHelperMcpDeps,
   sessionCtx: XdtHelperMcpSessionCtx,
@@ -1039,7 +904,6 @@ export function createXdtHelperMcpServer(
   registerCallToolEntry(server, call);
 
   const pi = sessionCtx.agentKind === 'pi';
-  // Preserve the SDK's input schema dialect/metadata for Pi's saved disclosures.
   const schema = (shape: z.ZodRawShape, entry = false): Tool['inputSchema'] =>
     (pi
       ? z.toJSONSchema(entry ? z.object(shape) : z.strictObject(shape), { target: 'draft-7', io: 'input' })
@@ -1049,7 +913,6 @@ export function createXdtHelperMcpServer(
     ...(pi ? { execution: { taskSupport: 'forbidden' as const } } : {}),
   });
 
-  // Owner interaction tools are independently discoverable; they never replace question tools.
   const ownerInteractionDefinitions = [...OWNER_INTERACTION_TOOL_NAMES]
     .map(name => registry.get(name)).filter(definition => definition !== undefined);
   const ownerInteractionAvailable = async (definition: typeof ownerInteractionDefinitions[number]) =>
@@ -1076,7 +939,6 @@ export function createXdtHelperMcpServer(
     return tools;
   };
 
-  // A dedicated identity preserves root-only provenance; no generic call_tool alias.
   const questions = new XdtHelperToolRegistry();
   if (deps.askUserQuestionAsync) {
     registerAsyncQuestionTool(questions, () => resolveLiziMcpSessionContext(sessionCtx),
@@ -1106,8 +968,6 @@ export function createXdtHelperMcpServer(
     });
   };
 
-  // list_machines: the first step of any work across computers, so it is listed
-  // directly. Behind list_tools an agent that does not think to look never finds it.
   const machineTools = new XdtHelperToolRegistry();
   if (deps.machines) {
     registerListMachinesTool(machineTools, {
@@ -1145,9 +1005,6 @@ export function createXdtHelperMcpServer(
     });
   };
 
-  // Pi already provides direct Bot tools through its native bridge. CC and Codex
-  // consume MCP tools/list instead; expose the same registered definitions there.
-  // Resolve identity per request: Codex's HTTP server is shared across sessions.
   if (!pi) {
     const listToolsWithSendDiscovery = `发消息给另一个任务会话（含伙伴主对话，${sendToSessionScope}）时，` +
       '先用 list_tools({name:"send_to_session"}) 查参数，再用 call_tool 传 target_session_id 和 message。' +
@@ -1181,8 +1038,6 @@ export function createXdtHelperMcpServer(
     const botTools: Tool[] = directTools.map((definition) => ({
       name: definition.name, description: definition.description, inputSchema: schema(definition.inputShape),
     }));
-    // Codex/remote Claude share one helper factory; rewrite ghost guidance from
-    // the request-time session, not the empty factory ctx.
     server.server.setRequestHandler(ListToolsRequestSchema, async () => {
       const allowed = await allowedSurface();
       const entries = sendToSession && toolAllowed(allowed, sendToSession)
@@ -1198,8 +1053,6 @@ export function createXdtHelperMcpServer(
       ] };
     });
   } else {
-    // Pi still owns its native tool registrations. Filter just the host-only
-    // owner interactions while keeping the other SDK entries/schema stable.
     server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
       directListing('list_tools', D_LIST_TOOLS, LIST_TOOLS_INPUT, true),
       directListing('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, true),

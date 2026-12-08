@@ -171,7 +171,6 @@ async function save(
     if (!context.isCurrent() || fresh.workingDir !== context.workingDir)
       throw makeTestError('unavailable');
     const next = { ...fresh.meta, ...patch };
-    // One owner-bound SQL write; preserve unrelated metadata that may arrive concurrently.
     const result = await fresh.client.drizzle
       .update(messages)
       .set({

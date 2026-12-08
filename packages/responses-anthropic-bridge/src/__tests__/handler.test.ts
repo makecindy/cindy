@@ -608,10 +608,6 @@ describe('createResponsesAnthropicHandler', () => {
   });
 });
 
-/**
- * onUpstreamResponse —— 最终上游响应的元数据旁路(见 #2626)。
- * 桥不解释这些 header, 只保证「最终响应一次、重试的中间响应不报」。
- */
 describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
   it('reports the final headers once for a streaming success', async () => {
     const fetchImpl = vi.fn(async () => new Response(anthropicStream().body, {
@@ -634,7 +630,6 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
     const info = onUpstreamResponse.mock.calls[0][0];
     expect(info.status).toBe(200);
     expect(info.responseHeaders.get('anthropic-ratelimit-unified-5h-utilization')).toBe('0.34');
-    // 请求头按发出去的那一份传出 —— 账号归属靠它
     expect(info.requestHeaders.authorization).toBe('Bearer live');
     expect(res.status).toBe(200);
   });
@@ -706,7 +701,6 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
     const info = onUpstreamResponse.mock.calls[0][0];
     expect(info.status).toBe(200);
     expect(info.responseHeaders.get('anthropic-ratelimit-unified-status')).toBe('allowed');
-    // 换过凭据后的请求头才是这次响应的归属依据
     expect(info.requestHeaders.authorization).toBe('Bearer fresh');
   });
 

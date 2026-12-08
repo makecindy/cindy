@@ -72,7 +72,6 @@ import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { toast } from '@/lib/toast';
 
-// 收起态的 header 无障碍名里还会带上摘要文案,所以用前缀匹配。
 const devicesHeader = () =>
   screen.getByRole('button', { name: /^settings\.remoteControl\.sections\.myDevices/ });
 
@@ -111,15 +110,12 @@ afterEach(() => {
 
 describe('RemoteControlSection devices deep link', () => {
   it('renders the devices section expanded on the very first paint', () => {
-    // 用 SSR 渲染拿「effect 跑之前」的那一帧:放在 effect 里展开会先画一帧收起,
-    // 再把下方内容顶开一格。render() 会同步冲掉 effect,分辨不出这一帧。
     const firstPaint = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/settings?tab=remote-control&section=devices']}>
         <RemoteControlSection />
       </MemoryRouter>,
     );
 
-    // 只看「我的设备」那颗 header:SSH 子块默认收起,它的 aria-expanded=false 是对的。
     expect(firstPaint).toMatch(
       /aria-expanded="true"[\s\S]{0,300}?settings\.remoteControl\.sections\.myDevices/,
     );
@@ -141,8 +137,6 @@ describe('RemoteControlSection devices deep link', () => {
     fireEvent.click(screen.getByRole('button', { name: 'go devices' }));
     await waitFor(() => expect(devicesHeader().getAttribute('aria-expanded')).toBe('true'));
 
-    // 清 URL 的 effect 不能拿这一帧还没提交的 devicesOpen=false 把刚进来的深链清掉,
-    // 否则刷新/返回时这条链接就失效了。
     expect(currentSearch()).toContain('section=devices');
   });
 
@@ -237,8 +231,6 @@ describe('RemoteControlSection devices deep link', () => {
   });
 });
 
-// 「我的设备」就是设备管理:「Agent-Net (Beta)」打开后照样列出全部设备,拓扑图接在下面只管连接
-// (用户裁决 2026-11-25,取代 2026-11-07「只留本机卡片、其它设备在拓扑里看」)。设备深链由列表定位。
 describe('RemoteControlSection with Agent-Net on', () => {
   const phone = {
     deviceId: 'phone-1',
@@ -275,15 +267,12 @@ describe('RemoteControlSection with Agent-Net on', () => {
     expect(
       screen.getByRole('radio', { name: 'settings.remoteControl.v2.protocol.agentNet' }).getAttribute('aria-checked'),
     ).toBe('true');
-    // The same collapsible list as with the switch off: this computer pinned, the others one click away.
     expect(devicesHeader().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('my-devices-panel-self')).toBeTruthy();
     expect(screen.getByTestId('my-devices-panel-others')).toBeTruthy();
-    // The topology still draws every device.
     expect(screen.getByRole('button', { name: /^Pixel/ })).toBeTruthy();
   });
 
-  // 用户裁决(2026-11-07):没有「需要处理 / 最近」卡片,最近活动收在拓扑右上角的图标里。
   it('shows recent activity behind an icon instead of a separate card', async () => {
     render(
       <MemoryRouter initialEntries={['/settings?tab=remote-control']}>
@@ -323,14 +312,10 @@ describe('RemoteControlSection with Agent-Net on', () => {
     const panel = screen.getByTestId('my-devices-panel-others');
     expect(panel.getAttribute('data-focus-device')).toBe('phone-1');
     expect(panel.getAttribute('data-focus-key')).toMatch(/^phone-1:/);
-    // Two targets for one link would fight over the scroll position.
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
-// Cloud instances are device cards in "My devices"; the retired category's deep
-// link and search entry open that list and focus the instance. Admission and the card's own
-// controls are covered in features/cloud-settings/__tests__/device-directory.test.tsx.
 describe('RemoteControlSection cloud instance deep link', () => {
   it('opens My devices and focuses the instance from the cloud instances link', () => {
     render(
@@ -362,13 +347,6 @@ describe('RemoteControlSection cloud instance deep link', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:RemoteControlSection →「我的设备」里的「云主机」一行;用户看到哪些按钮,点了在浏览器里打开哪一页。
-// - 规则依据:用户裁决 2026-11-25(2026-11-27 纠正),云主机的添加和管理放在「远程连接 → 我的设备」,侧栏机器菜单不再放云主机入口。
-// - 现有覆盖缺口:入口解析在 maker-shared deviceList.test.ts,但没有测试经界面验证按钮与打开的地址。
-// - 最小失败输入:组织成员已有一台运行中的云主机、还能再开一台 → 两个按钮,「添加」带下单参数;个人账号没有这一行;
-//   浏览器没打开(主进程回 success: false,不拒绝)→ 提示打开失败(PR #12823 评审)。
-// - tier:unit(jsdom),与同页其它用例同一文件、同一套 mock。
 describe('RemoteControlSection cloud computer row', () => {
   const consoleUrl = 'https://console.example.test/console/orgs/org-1/personal/cloud';
   const entry = (computer: unknown, canAdd = false) => ({
@@ -441,7 +419,6 @@ describe('RemoteControlSection cloud computer row', () => {
   it('shows no cloud computer row for an account without the entry', async () => {
     authUser.current = null;
     renderWithEntry(entry({ status: 'linked' }, true));
-    // Let any entry read settle, so a row that would appear late still fails the check.
     await act(async () => {
       await Promise.resolve();
     });

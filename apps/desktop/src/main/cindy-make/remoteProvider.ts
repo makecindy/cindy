@@ -17,7 +17,6 @@ export interface MakeRemoteProviderDeps {
   ): Promise<void>;
 }
 
-/** Remote controllers use the same business actions; stale descriptors never authorize a mutation. */
 export function createMakeRemoteProvider(deps: MakeRemoteProviderDeps): RemoteResourceProvider {
   const pending = new Set<string>();
   return {

@@ -36,41 +36,27 @@ function isPointInsideElement(
 }
 
 export interface VoiceInputButtonProps {
-  /** Real-time 16 kHz PCM sink driving the three level bars while listening. */
   samplesRef?: RecordingSamplesRef;
   state: VoiceInputState;
   disabled?: boolean;
-  /** Formatted shortcut shown in the idle hover tooltip (e.g. "⌥Space"). */
   shortcutLabel?: string;
-  /** When true, the idle listening hint prompts the user to speak. */
   emptyComposer?: boolean;
-  /** True while microphone startup is still connecting before capture is ready. */
   starting?: boolean;
   onStart: () => boolean | Promise<boolean | void> | void;
   onStop: () => Promise<void> | void;
   onHoldChange?: (holding: boolean) => void;
-  /** Optional drag-to-send target when a Send button sits beside this control. */
   onStopAndSend?: () => Promise<void> | void;
   sendTargetRef?: RefObject<HTMLElement | null>;
   canReleaseToSend?: boolean;
   releaseToSendActive?: boolean;
   onReleaseToSendChange?: (active: boolean) => void;
-  /** Stop pointer/click propagation when nested inside clickable rows. */
   stopPropagation?: boolean;
-  /** Optional custom accessible label override. */
   ariaLabel?: string;
   tipSide?: 'top' | 'right' | 'bottom' | 'left';
   testId?: string;
   className?: string;
 }
 
-/**
- * Canonical Desktop voice dictation button (DESIGN.md §14.4「Desktop composer send / stop」).
- *
- * Shared by the main task composer (ChatInput) and every other voice-enabled input
- * across the app so appearance, motion, live microphone level bars, recording timer,
- * delayed processing spinner, tooltips and hold-to-speak gestures stay 100% uniform.
- */
 export function VoiceInputButton({
   samplesRef,
   state,
@@ -116,9 +102,6 @@ export function VoiceInputButton({
   const activeRecording = listening || longPressActive;
   const disabledOrBusy = disabled || busy;
 
-  // ── 录音态宽度形变 + 计时 (DESIGN.md §14.4) ──
-  // 仅录音中展开: 三根实时录音音量条 + tabular-nums 计时。
-  // 分钟位数变化才重新量宽, 秒跳动不抖框。
   const [recSeconds, setRecSeconds] = useState(0);
   const pillLabelRef = useRef<HTMLSpanElement>(null);
   const [pillWidth, setPillWidth] = useState<number | null>(null);
@@ -137,7 +120,6 @@ export function VoiceInputButton({
       setPillWidth(null);
       return;
     }
-    // 28px 图标位 + 标签实测宽(含右 padding) + 2px 余量
     const measured = pillLabelRef.current?.scrollWidth ?? 0;
     setPillWidth(measured > 0 ? 28 + measured + 2 : null);
   }, [expanded, activeRecording, minuteDigits]);
@@ -289,7 +271,6 @@ export function VoiceInputButton({
         data-voice-input-button=""
         className={cn(
           'flex shrink-0 items-center rounded-full',
-          // 语音按钮: 常驻外框 + 录音展开(三根音量条 + 计时)。全应用所有输入框共用同一规格。
           'h-[30px] justify-start overflow-hidden p-0',
           'bg-[var(--composer-pill-bg)] border border-[var(--border-default)] text-[var(--composer-pill-icon)]',
           'hover:bg-[var(--model-trigger-hover)]',
@@ -297,8 +278,6 @@ export function VoiceInputButton({
             'bg-[var(--surface-chip)] text-[var(--text-primary)] hover:bg-[var(--surface-chip)]',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
           disabledOrBusy && 'cursor-not-allowed',
-          // Busy (stopping / refining) keeps full strength so the transition and the
-          // spinner stay readable; only a truly unavailable control dims.
           disabled && 'opacity-40',
           className,
         )}
@@ -310,7 +289,6 @@ export function VoiceInputButton({
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           if (stopPropagation) event.stopPropagation();
-          // A fresh press is never the synthetic click from the previous hold.
           clearSuppressNextClick();
           event.preventDefault();
           event.currentTarget.blur();
@@ -322,7 +300,6 @@ export function VoiceInputButton({
           try {
             event.currentTarget.setPointerCapture(event.pointerId);
           } catch {
-            // Synthetic pointer events in tests may not support pointer capture.
           }
           clearLongPressTimer();
           longPressStartedRef.current = false;
@@ -356,7 +333,6 @@ export function VoiceInputButton({
           void (listening ? onStop() : onStart());
         }}
       >
-        {/* 28px 图标位: idle 麦克风 / 录音音量条 / 停止后处理 spinner。三层常驻、交叉淡入。 */}
         <span className="grid h-[28px] w-[28px] shrink-0 place-items-center" aria-hidden>
           <span className={cn(iconLayer, !showBars && !showSpinner ? iconShown : iconHidden)}>
             <Mic size={15} />
@@ -368,7 +344,6 @@ export function VoiceInputButton({
             <Spinner size={15} spinning={showSpinner} />
           </span>
         </span>
-        {/* 录音计时(tabular-nums 等宽, 秒跳不抖框); 非录音态无标签, 按钮保持圆形 */}
         <span
           ref={pillLabelRef}
           className={cn(

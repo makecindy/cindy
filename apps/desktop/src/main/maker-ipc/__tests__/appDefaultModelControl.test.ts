@@ -84,7 +84,6 @@ beforeEach(() => {
 });
 afterEach(() => { configureAppDefaultModelSelection(null); configureAppDefaultModelLocations(null); configureTaskModelGroupPreview(null); vi.useRealTimers(); });
 
-// Companion and app default validation both admit the offered plugin model even when no built-in account is connected.
 it('validates and lists offered local plugin engines even without a connected built-in account', async () => {
   const plugin = { harness: 'acp' as const, providerId: 'acp-plugin:sample:engine', model: 'chosen', effort: 'high', fastMode: false };
   host.pluginEngines.mockReturnValue([{ providerId: plugin.providerId, name: 'Sample', availability: { state: 'available' },
@@ -102,9 +101,6 @@ it('validates and lists offered local plugin engines even without a connected bu
   expect(await validateTaskModel(plugin)).toBe(false);
 });
 
-// 依据：应用默认模型与伙伴模型链统一支持本机可用、未隐藏的 ACP 插件引擎，拒绝 Fast 与非法思考档位。
-// 覆盖缺口：此前 inspectAppDefaultModel 排除 ACP 且 changeAppDefaultModel 拒绝插件引擎 id。
-// 最小失败输入（unit）：本机可用/隐藏/不可用插件引擎，通过 changeAppDefaultModel 设置 ACP+effort 并拒绝 Fast。
 it('offers this computer\'s available non-hidden plugin engines for both app defaults and teammate chains', async () => {
   host.pluginEngines.mockReturnValue([
     { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', availability: { state: 'available' },
@@ -117,8 +113,6 @@ it('offers this computer\'s available non-hidden plugin engines for both app def
   const { available } = await inspectAppDefaultModel();
   const engines = available.filter(item => item.route.harness === 'acp');
   expect(engines).toEqual([
-    // Review (#12295): the engine default stays offered after the engine reports models, so a chain
-    // or default saved with it can still be edited.
     expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'default']) }),
     expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'gemini-3-pro']), engine: 'Antigravity',
       displayName: 'Gemini 3 Pro', efforts: ['low', 'high'], supportsFastMode: false,
@@ -137,9 +131,6 @@ it('offers this computer\'s available non-hidden plugin engines for both app def
   await expect(changeAppDefaultModel(engines[1]!.id, 'max')).rejects.toThrow('不可用');
 });
 
-// 依据：伙伴允许选择同账号远程电脑或好友分享的插件供应商，不要求本机安装同名插件。
-// 覆盖缺口：resolveAvailableTaskModels 此前对带 agentDeviceId 的 acp 路由一律返回 null。
-// 最小失败输入：本机无插件，校验 share:friend 与 other-device 上的 acp 路由；tier：unit。
 it('validates remote and shared plugin engine routes against the target device catalog', async () => {
   const shared = { harness: 'acp' as const, agentDeviceId: 'share:friend', providerId: 'acp-plugin:sample:engine', model: 'chosen', effort: 'high', fastMode: false };
   const badEffort = { ...shared, effort: 'max' };
@@ -259,7 +250,6 @@ describe('Bot control of the real Cindy default', () => {
       memory.setProviderModelMemoryOwner('owner');
       draft.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'medium' });
       draft.switchVendor('codex');
-      // Non-selected picker edits live in provider memory, not the draft's old per-model tables.
       memory.setProviderModelEffort('codex', 'openai', 'sol', 'low');
       memory.setProviderModelFast('codex', 'openai', 'sol', rememberedFast);
       const sync = (requestId?: string) => {
@@ -321,7 +311,6 @@ describe('Bot control of the real Cindy default', () => {
   });
 });
 
-// A shared account is independent of the recipient's installed harnesses and local credentials.
 it('validates remote task routes without reading or falling back to local providers', async () => {
   host.agents = [];
   host.providers.mockClear();
@@ -348,8 +337,6 @@ it('keeps available alternatives when a remote default is offline', async () => 
   expect(await resolveAvailableTaskModels([{ ...route, agentDeviceId: 'share:one' }, route])).toEqual([null, route]);
 });
 
-// Unit: native provider disable differs from picker visibility. Once AI can
-// disable a model, a still-visible old picker row must not admit it as a default.
 it('excludes disabled catalog models and validates explicit Fast requests', async () => {
   const providers = await host.providers();
   providers[0].models.codex[0].disabled = true;
@@ -362,10 +349,6 @@ it('excludes disabled catalog models and validates explicit Fast requests', asyn
   await expect(changeAppDefaultModel(id, undefined, () => {}, 'ultrafast')).rejects.toThrow('Fast');
 });
 
-// 依据：用户把伙伴切回跟随全局默认（模型组）或选可用模型组时提示「伙伴的模型没有保存，请重试」。
-// 覆盖缺口：resolveAvailableTaskModels / validateTaskModel 忽略 modelGroup，只校验存下的具体兜底模型，
-// 兜底源断开或模型在单供应商里隐藏时误拒。最小失败输入（unit）：带 modelGroup 的路由（兜底源断开/隐藏 + 组预览返回可用源、
-// 组预览为 null/抛错、预览期间切换账号）。
 describe('model-group route validation for teammates', () => {
   const picked = { harness: 'pi' as const, providerId: 'xd', model: 'group-live', effort: 'high', fastMode: false as const };
   const grouped = { ...route, modelGroup: 'buddy-group' };
@@ -387,7 +370,6 @@ describe('model-group route validation for teammates', () => {
     if (expected === null || fallbackState === 'available') {
       expect(previewSpy).toHaveBeenCalledWith('buddy-group');
     } else {
-      // A healthy model group resolves without falling through to local provider visibility checks.
       expect(host.providers).not.toHaveBeenCalled();
     }
   });
@@ -400,8 +382,6 @@ describe('model-group route validation for teammates', () => {
     await expect(resolveAvailableTaskModels([grouped])).rejects.toThrow('Account changed');
   });
 
-  // 2026-12-02 回归：get_app_default_model(includeCustomRoutes) 与伙伴模型候选必须把自定义路由排在最前，
-  // 且 changeAppDefaultModel 支持通过 model-group:<routeId> 切换应用默认模型。
   it('prepends custom routes for get_app_default_model and teammate choices, and applies model-group:<id>', async () => {
     host.modelGroups.mockReturnValue({
       routes: [
@@ -419,7 +399,6 @@ describe('model-group route validation for teammates', () => {
       groupId === 'expert' ? { ...route, effort: 'high' } : null,
     );
 
-    // 内部默认调用仍只返回具体内置模型，不破坏已有调用方。
     expect((await inspectAppDefaultModel()).available.map((item) => item.id)).toEqual([id]);
 
     const appDefault = await inspectAppDefaultModel({ includeCustomRoutes: true });
@@ -445,7 +424,6 @@ describe('model-group route validation for teammates', () => {
       writes++;
       mirror(selection.route, selection.requestId);
     });
-    // Unit regression for model-groups §6: route-only selection never exercised the false effort override.
     await expect(changeAppDefaultModel('model-group:expert', 'low')).rejects.toThrow('路由及来源');
     expect(writes).toBe(0);
     const changed = await changeAppDefaultModel('model-group:expert');
@@ -460,9 +438,6 @@ describe('model-group route validation for teammates', () => {
   });
 });
 
-// 依据：应用默认模型需完整支持跨电脑远程供应商（含同账号电脑与已授权分享）与本机/远程 ACP 插件引擎。
-// 覆盖缺口：此前 inspectAppDefaultModel/changeAppDefaultModel 仅查本机内置供应商，未暴露 locations[]、未支持 provider_device_id 与远程 ACP/内置写穿校验。
-// 最小失败输入（unit）：无参查本机返 locations 且不触发远端 RPC；按 imac-1 / share:acp 查远端目录并用 4-tuple id 设默认（含 effort=high、Fast 拒绝、离线拒绝、账号切换拒绝及旧端无插件目录降级）。
 describe('remote providers and ACP plugin engines for app default model', () => {
   const remoteAcpProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
   const remoteBuiltinProvider = {
@@ -556,7 +531,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       }),
     ]));
 
-    // Setting remote ACP + effort=high validates against imac-1 without touching local providers.
     host.providers.mockClear();
     const dispatch = vi.fn(selection => mirror(selection.route, selection.requestId));
     configureAppDefaultModelSelection(dispatch);
@@ -574,16 +548,13 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(host.providers).not.toHaveBeenCalled();
     expect(host.remotePlugin).toHaveBeenLastCalledWith('imac-1', expect.objectContaining({ live: true, preSend: expect.any(Function) }));
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ expectedRoute: route }));
-    // Subsequent local inspect reports the confirmed remote ACP default in current.
     expect((await inspectAppDefaultModel()).current).toEqual(savedAcp.current);
 
-    // ACP rejects Fast mode and unsupported efforts without dispatching.
     dispatch.mockClear();
     await expect(changeAppDefaultModel(remoteAcpId, 'high', () => {}, true)).rejects.toThrow('Fast');
     await expect(changeAppDefaultModel(remoteAcpId, 'ultra')).rejects.toThrow('不可用');
     expect(dispatch).not.toHaveBeenCalled();
 
-    // Setting remote built-in passes deviceName for UI display and confirms via a live read.
     const savedBuiltin = await changeAppDefaultModel(remoteBuiltinId, 'high', () => {}, true);
     expect(savedBuiltin).toEqual({
       current: {
@@ -609,7 +580,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(legacy.pluginEngineCatalogUnavailable).toBe(true);
     expect(legacy.available.map(item => item.route.model)).toEqual(['claude-sonnet-4-6']);
 
-    // Plugin-only share skips built-in provider RPC; built-in-only share skips plugin RPC.
     host.remoteProviders.mockClear();
     host.remotePlugin.mockReset();
     host.remotePlugin.mockResolvedValue([remoteAcpEngine]);
@@ -624,16 +594,12 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(builtinShare.available.map(item => item.route.agentDeviceId)).toEqual(['share:builtin']);
   });
 
-  // 依据：PR #14634 P1 评审回归（先读成功、对端随后断线返回 stale 旧目录时，查询可回退但设置必须拒绝）。
-  // 覆盖缺口：此前仅测目录直接报错，且 readRemoteVisibleProviders 丢弃 stale 标记未传 live: true。
-  // 最小失败输入（unit）：首次 inspect 返回 stale=false，断线后返回 stale=true，changeAppDefaultModel 拒绝且不派发。
   it('allows reading a stale remote catalog after disconnect but refuses saving a default from it', async () => {
     const remoteBuiltinId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
     host.remotePlugin.mockResolvedValue([]);
     host.remoteProviders.mockResolvedValueOnce({ views: [remoteBuiltinProvider], stale: false });
     expect((await inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).available.map(item => item.id)).toContain(remoteBuiltinId);
 
-    // Peer disconnects and continuity cache serves a stale snapshot.
     host.remoteProviders.mockResolvedValue({ views: [remoteBuiltinProvider], stale: true });
     expect((await inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).available.map(item => item.id)).toContain(remoteBuiltinId);
 
@@ -644,9 +610,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  // 依据：PR #14634 P2 评审回归（远程 Codex 为 ultrafast 时仅改思考档位不得降级为 boolean true；切到曾配置过的远程模型保留按设备保存的偏好）。
-  // 覆盖缺口：此前远程 fastMode 三元表达式将 ultrafast 转成 true，且 availableRemoteBuiltinModels 未读取 agentDeviceModelMemory。
-  // 最小失败输入（unit）：current 为远程 Codex ultrafast 仅改 effort；另切到未选中但有按设备记忆的远程模型且省略 effort/fastMode。
   it('preserves remote Codex ultrafast on effort-only changes and restores per-device remembered remote tuning', async () => {
     const remoteCodexId = JSON.stringify(['codex', 'openai', 'gpt-5.4', 'imac-1']);
     const remoteClaudeId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
@@ -691,7 +654,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       fastMode: 'ultrafast',
     });
 
-    // Re-seed per-device memory after mirror and switch to previously tuned remote Claude omitting effort/fastMode.
     setNewMakerDraftCache({
       selectedRoute: route,
       selectedAppDefaultRoute: { ...currentUltrafast, effort: 'high' },
@@ -725,7 +687,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
 
     await expect(inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).rejects.toThrow('不可用');
     await expect(changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']))).rejects.toThrow('不可用');
-    // Self device id must use the 3-tuple local id, never a 4-tuple remote id.
     await expect(changeAppDefaultModel(JSON.stringify(['codex', 'openai', 'luna', 'self-mac']))).rejects.toThrow('不可用');
 
     host.remotePlugin.mockImplementation(async () => {
@@ -736,9 +697,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  // 依据：PR #14634 复审 P2 回归（1. 单窗口改远程思考档后立即 set_app_default_model 省略档位应保留新档位；2. 显式清空 effort="" 后第二次仅改 Fast 不得从设备记忆恢复旧高档位）。
-  // 覆盖缺口：此前单测手填 agentDeviceModelMemory 缓存且未经过真实订阅回调与 renderer 显式清空分支。
-  // 最小失败输入（unit）：真实串联 agentDeviceModelMemory 订阅 + appDefaultModelMirror + syncNewMakerDraftCache + changeAppDefaultModel。
   it('mirrors single-window remote effort updates immediately and clears remembered effort when explicitly set to empty', async () => {
     const store = new Map<string, string>();
     const storage = {
@@ -798,7 +756,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       host.remotePlugin.mockResolvedValue([]);
       syncRendererToMain();
 
-      // 1) Set remote Claude with medium, then update single-window device memory medium -> high and call without effort.
       expect((await changeAppDefaultModel(remoteClaudeId, 'medium', undefined, false)).current).toMatchObject({
         effort: 'medium',
         fastMode: false,
@@ -813,7 +770,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
         agentDeviceId: 'imac-1',
       });
 
-      // 2) Explicitly clear effort to "" -> clears per-device effort memory; next Fast-only change stays "".
       expect((await changeAppDefaultModel(remoteClaudeId, '')).current).toEqual({
         harness: 'claude',
         providerId: 'anthropic',
@@ -839,9 +795,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     }
   });
 
-  // 依据：PR #14634 第五轮复审 P2 回归（插件调用 get/set_app_default_model 等待远程建链期间被停用，须经 preSend 在发送前拦截且不吞掉撤权错误）。
-  // 覆盖缺口：此前 inspectAppDefaultModel / changeAppDefaultModel 未把同步授权检查沿内置和 ACP 两条目录路径传给发送边界。
-  // 最小失败输入（unit）：等待内置/ACP 目录期间撤销插件权限，断言 preSend 抛出且底层发包和默认模型派发均未触发。
   it.each(['inspect', 'set-builtin', 'set-acp'] as const)(
     'aborts %s before sending remote catalog requests when plugin preSend is revoked mid-wait',
     async (mode) => {
@@ -878,7 +831,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
           ? changeAppDefaultModel(JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']), undefined, () => {}, undefined, preSend)
           : changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']), undefined, () => {}, undefined, preSend);
 
-      // Wait until the call has actually entered the remote catalog read and passed its initial preSend.
       await enteredCatalog.promise;
       authorized = false;
       waitGate.resolve();
@@ -889,9 +841,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     },
   );
 
-  // 依据：PR #14634 第七轮复审 P2 回归（不传外层 plugin preSend 时，readRemoteSelection 自身仍须将账号边界检查接到远端目录发送门禁）。
-  // 覆盖缺口：此前 options.preSend 为空时 readRemoteSelection 跳过构造 preSend，导致普通调用在等待远端期间切账号未被拦在发包前。
-  // 最小失败输入（unit）：无外层 preSend 调用 inspectAppDefaultModel({ agentDeviceId })，等待期间切 ownerScope，断言发包前抛出且 wireSend 未触发。
   it('wires readRemoteSelection own account guard into preSend even without an outer preSend callback', async () => {
     const enteredCatalog = Promise.withResolvers<void>();
     const waitGate = Promise.withResolvers<void>();
@@ -922,15 +871,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(wireSend).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：直调生产 inspectAppDefaultModel / changeAppDefaultModel / validateTaskModel，
-  //   验证本机纯宿主路由插件引擎（acp-plugin:<key>@<hostProviderId>）与界面 UnifiedModelPanel 的选路和 ID 生成完全一致。
-  // - 规则/Bug 依据：Review #14634 (6193109919) P2：合入 #15263 后界面把宿主模型路由保存为 acp-plugin:<key>@<hostProviderId>，
-  //   但旧工具目录只生成插件自己的 default 选项，导致 getter 不列当前宿主路由且 setter 无法回写同一 ID。
-  // - 现有覆盖缺口：此前 appDefaultModelControl.test.ts 仅测试带自有模型列表的独立 ACP 引擎，未覆盖 hostModelRouting 引擎。
-  // - 最小失败输入：纯宿主路由引擎（models: []，hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] }）+ 本机已连 xai/grok-4；
-  //   旧实现只返回 ["acp","acp-plugin:demo:grok","default"]，对 ["acp","acp-plugin:demo:grok@xai","grok-4"] 直接报不可用。
-  // - tier：unit（真实 appDefaultModelControl + 共享 unifiedModelEntries / matchingHostRoutedPluginHarnesses）。
   it('lists and round-trips local host-routed ACP models selected in the UI without emitting a fake default entry', async () => {
     const {
       pluginEngineHostRoutedProviderId,
@@ -1054,7 +994,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     host.providers.mockImplementation(async () => [xaiProvider, byomProvider, unsupportedBuiltinProvider]);
     host.pluginEngines.mockReturnValue([pureHostEngine, byomHarness]);
 
-    // Compute the exact providerId + modelId that UnifiedModelPanel saves when the user picks Grok Harness on xai/grok-4.
     const uiEntry = unifiedModelEntries({
       providers: [xaiProvider, byomProvider, unsupportedBuiltinProvider],
       includeHiddenProviders: true,
@@ -1077,9 +1016,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       fastMode: false,
     };
 
-    // 1. UI selected the host-routed ACP model -> getter exposes current and lists the exact same ID,
-    //    never synthesizes a bogus standalone `default` entry for pure host-routed engines,
-    //    never offers unsupported built-in `openai` or disabled `grok-hidden`, and includes BYOM custom provider.
     mirror(uiRoutedRoute);
     const inspection = await inspectAppDefaultModel();
     expect(inspection.current).toEqual(uiRoutedRoute);
@@ -1112,7 +1048,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       }),
     );
 
-    // 2. Switch away to built-in model, then set back to the exact UI-routed ACP ID via setter + validateTaskModel.
     mirror(route);
     configureAppDefaultModelSelection((selection) => {
       mirror(selection.route, selection.requestId);
@@ -1123,15 +1058,6 @@ describe('remote providers and ACP plugin engines for app default model', () => 
     expect(await validateTaskModel({ harness: 'acp', providerId: pureHostEngine.providerId, model: 'default', effort: '', fastMode: false })).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：直调生产 inspectAppDefaultModel / changeAppDefaultModel / validateTaskModel，
-  //   验证同一宿主模型行下多个可见、协议兼容引擎具有不同 wire ID（如 Codex `xai/grok-4.7` 与 Pi `grok-4.7`）时，
-  //   界面选择非推荐引擎保存的宿主路由 ID 同样被工具目录列出并可原样回写与校验通过。
-  // - 规则/Bug 依据：Review #14634 (6193563105) P2：此前 pluginEngineModelChoices 仅按 entry.recommended 生成单一 ID，
-  //   界面切换引擎分组或命中引擎偏好时保存的非推荐兼容 wire ID 会缺席工具目录并被 setter / validateTaskModel 拒绝。
-  // - 现有覆盖缺口：此前单测两个引擎使用相同的 `grok-4` 且仅按推荐引擎构造 UI 选择，未覆盖同行双 wire ID 与非推荐选择。
-  // - 最小失败输入：xai 同行模型 `grok-4.7` 在 codex 与 pi 分别使用 `xai/grok-4.7` 和 `grok-4.7`，界面选非推荐引擎后回查并设置。
-  // - tier：unit（真实 appDefaultModelControl + 共享 unifiedModelEntries / resolveHostRoutedPluginHarnessModelIds）。
   it('supports non-recommended compatible wire model IDs saved by the UI on the same host model row', async () => {
     const {
       pluginEngineHostRoutedProviderId,
@@ -1233,14 +1159,12 @@ describe('remote providers and ACP plugin engines for app default model', () => 
       fastMode: false,
     };
 
-    // UI saved the non-recommended compatible wire ID -> getter exposes current and lists both wire IDs.
     mirror(nonRecommendedRoute);
     const inspection = await inspectAppDefaultModel();
     expect(inspection.current).toEqual(nonRecommendedRoute);
     expect(inspection.available.map((item) => item.id)).toContain(recommendedId);
     expect(inspection.available.map((item) => item.id)).toContain(nonRecommendedId);
 
-    // Switch away to built-in, then round-trip set back to the non-recommended wire ID + validateTaskModel.
     mirror({ harness: 'codex', providerId: 'xai', model: 'xai/grok-4.7', effort: 'medium', fastMode: false });
     configureAppDefaultModelSelection((selection) => {
       mirror(selection.route, selection.requestId);

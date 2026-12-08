@@ -6,7 +6,6 @@ import { InlineReferenceChip } from '@/session/InlineReferenceChip';
 import { compactQuoteLabel } from '@/session/quotePresentation';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 
-/** One quote per chip, shared geometry with message-anchor references. */
 export function InlineQuoteChip({
   interactive = true,
   quote,

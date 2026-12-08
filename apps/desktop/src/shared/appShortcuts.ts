@@ -1,23 +1,5 @@
-/**
- * 应用级快捷键 registry —— 全部应用级快捷键的单一事实来源。
- *
- * 与 applicationMenuCommands.ts 并列且职责分离: commands 描述「菜单点击派发
- * 什么指令」, 本文件描述「什么按键组合触发什么动作」。两者在消费端 (菜单
- * click / renderer handler) 衔接, 互不合并。
- *
- * 纯常量 + 纯函数, 零 Electron / DOM 依赖 (platform 一律作参数传入),
- * main / preload / renderer 三端可 import。内部规范表示以 KeyboardEvent.code
- * 为基准 (物理键位, 布局无关, 与 voice-input 快捷键体系一致); Electron
- * accelerator 字符串与 before-input-event Input 均通过本文件的转换/匹配函数
- * 与该表示互通, 保证双端判定不漂移。
- *
- * 用户 override 只存差异 (见 main/app-shortcuts/AppShortcutStore), 默认值由
- * 本 registry 随版本演进; getEffectiveAppShortcuts 负责合并。
- */
-
 import type { VoiceInputShortcut } from './voiceInputData';
 
-/** 规范化组合键: code 为 W3C KeyboardEvent.code, key 仅供显示兜底不参与匹配。 */
 export interface AppShortcutCombo {
   code: string;
   key?: string;
@@ -27,16 +9,8 @@ export interface AppShortcutCombo {
   shift: boolean;
 }
 
-/**
- * 冲突检测域: app 与一切重叠; workdir-doc 与 browser / composer 也重叠, 因为
- * 文件预览可同屏挂载右侧浏览器和 chat rail, 且在 window capture 阶段消费快捷键。
- * global = 系统级全局快捷键 (main 用 globalShortcut 注册, Cindy 不在前台也生效),
- * Cindy 在前台时同样先于应用内监听截走按键, 因此与一切重叠。
- * 仅用于改绑冲突判定, 不做展示分组。
- */
 export type AppShortcutScope = 'app' | 'workdir-doc' | 'browser' | 'composer' | 'global';
 
-/** 设置页与速查表的展示分组（不影响冲突检测域 scope）。 */
 export type AppShortcutGroup =
   | 'navigation'
   | 'task'
@@ -134,12 +108,6 @@ export function companionIdFromShortcut(id: CompanionShortcutId): string {
   return id.slice(COMPANION_SHORTCUT_PREFIX.length);
 }
 
-/**
- * 侧边栏对话切换槽位: mod+1..9 跳转到侧边栏第 N 个可见对话(含置顶区, 按渲染
- * 顺序, 与 getVisibleSidebarSessionIds 同一口径)。逐 id 注册以完整复用改绑 /
- * 冲突检测 / accelerator 转换体系; 消费端与按住修饰键浮现的序号徽标见
- * renderer CCAgentSidebarUpper。数组序 = 槽位序 (index 0 ↔ 数字键 1)。
- */
 export const SWITCH_SESSION_SHORTCUT_IDS = [
   'switch-session-1',
   'switch-session-2',
@@ -155,40 +123,15 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
 export interface AppShortcutDefinition<Id extends AppShortcutId = AppShortcutId> {
   id: Id;
   scope: AppShortcutScope;
-  /** 设置页与速查表分组。 */
   group: AppShortcutGroup;
-  /** i18n key: settings.shortcuts.items.<id>.label */
   labelKey: string;
-  /** i18n key: settings.shortcuts.items.<id>.description (设置页条目说明) */
   descriptionKey: string;
   rebindable: boolean;
-  /** true = 不在设置页快捷键列表展示 (仍正常生效, 如 ⌘, 打开设置)。 */
   hiddenInSettings?: boolean;
-  /**
-   * true = 本条目的默认组合对用户既有绑定让位: 与其它 id 的 override 或
-   * registry 之外体系的用户键位 (yieldToCombos) 撞键时, 默认组合被压制
-   * (该槽位等效无绑定), 写入侧 findAppShortcutConflict 也不把它算作占用。
-   * 只用于「批量占键的次要便捷槽位」(switch-session-*): 它们隐藏在设置页
-   * 之外, 用户看不到也解不开, 不让位就会一次按键双动作。save-file / ⌘, 等
-   * 惯例键虽也 hiddenInSettings 但**不得**设本字段 —— 否则用户把别的键改绑
-   * 到 ⌘S 会被放行并静默丢失保存快捷键。
-   */
   yieldsToUserBindings?: boolean;
-  /**
-   * true = darwin 上唯一触发路径是应用菜单 accelerator (无 renderer /
-   * before-input-event fallback)。改绑时必须能转换为 Electron accelerator
-   * (comboToElectronAccelerator 非 null), 否则 UI 显示已绑定但按键永不生效
-   * —— store 与设置页双端都按此校验拦截。
-   */
   menuBacked?: boolean;
-  /** 缺省 = 全平台可用。 */
   platforms?: ReadonlyArray<'darwin' | 'win32' | 'linux'>;
-  /** On Linux this shortcut requires a native X11 session. */
   linuxX11Only?: boolean;
-  /**
-   * 平台默认组合, 支持多默认 (如 reload = mod+R 与 F5)。用户 override 时以
-   * 单个 combo 整体替换整个默认列表。
-   */
   getDefaultCombos(platform: string): AppShortcutCombo[];
 }
 
@@ -204,17 +147,13 @@ function combo(code: string, modifiers: ComboModifiers = {}): AppShortcutCombo {
   };
 }
 
-/** darwin 上 mod = ⌘, 其它平台 mod = Ctrl。 */
 function modCombo(code: string, platform: string, extra: ComboModifiers = {}): AppShortcutCombo {
   return platform === 'darwin'
     ? combo(code, { ...extra, meta: true })
     : combo(code, { ...extra, ctrl: true });
 }
 
-// 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
-// yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
 export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<BuiltInShortcutId>> = [
-  // ── 全局与导航 (navigation) ─────────────────────────────────────────────
   {
     id: 'command-palette',
     scope: 'app',
@@ -295,9 +234,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('KeyU', platform)],
   },
-  // 任务浏览栈的前进/后退: 与浏览器同一惯例 (⌘[ / ⌘]), 在 ChromeActions
-  // 的左上按钮簇里消费。raw 按键在 macOS 上不会被系统菜单吃掉
-  // (keyboardReserved 不含 Bracket*), webview 内的 ⌘[ 留给浏览器自己的后退。
   {
     id: 'session-history-back',
     scope: 'app',
@@ -318,7 +254,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('BracketRight', platform)],
   },
-  // ⌘, 打开设置是 macOS 系统惯例, 保持 hiddenInSettings 兼容旧契约, 新设置页直接可展示改绑。
   {
     id: 'open-settings',
     scope: 'app',
@@ -341,9 +276,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
   },
-  // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放, 默认键与 Windows
-  // 相同 (Alt+Shift+A): GNOME / 常见 IM 的 Linux 版不占用; Ctrl+Shift+A 被 Chrome 标签搜索、
-  // Firefox 附加组件、GNOME 终端全选、JetBrains Find Action、VS Code 块注释占用, 不宜全局注册。
   {
     id: 'region-screenshot',
     scope: 'global',
@@ -359,7 +291,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
         : [combo('KeyA', { alt: true, shift: true })],
   },
 
-  // ── 任务管理 (task) ────────────────────────────────────────────────────
   {
     id: 'archive-or-complete-task',
     scope: 'app',
@@ -464,7 +395,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: () => [],
   },
 
-  // ── 对话与输入框 (composer) ────────────────────────────────────────────
   {
     id: 'focus-composer',
     scope: 'app',
@@ -496,7 +426,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
   },
   {
     id: 'toggle-plan-mode',
-    // MainLayout listens at window scope for the following composer commands.
     scope: 'app',
     group: 'composer',
     labelKey: 'settings.shortcuts.items.toggle-plan-mode.label',
@@ -532,7 +461,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: () => [],
   },
 
-  // ── 工作区与面板 (workspace) ───────────────────────────────────────────
   {
     id: 'toggle-sidebar',
     scope: 'app',
@@ -623,8 +551,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     rebindable: true,
     getDefaultCombos: () => [],
   },
-  // ⌘W / Ctrl+W 是系统级惯例键 (keyboardReserved 保留组合), 保持不可改绑,
-  // 新设置页只读透明展示其焦点分层逻辑。
   {
     id: 'close-tab-or-window',
     scope: 'app',
@@ -635,8 +561,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     hiddenInSettings: true,
     getDefaultCombos: (platform) => [modCombo('KeyW', platform)],
   },
-  // 缩放三键: macOS 由系统菜单 role (resetZoom/zoomIn/zoomOut) 承担, 仅
-  // win/linux 走 renderer 监听。
   {
     id: 'zoom-in',
     scope: 'app',
@@ -678,7 +602,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     ],
   },
 
-  // ── 文档编辑与查找 (document) ──────────────────────────────────────────
   {
     id: 'find-in-page',
     scope: 'app',
@@ -697,7 +620,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     rebindable: true,
     getDefaultCombos: (platform) => [modCombo('KeyF', platform, { shift: true })],
   },
-  // 保存是文档编辑的通用惯例键 (⌘S), 保持 hiddenInSettings 兼容旧契约, 新设置页直接可展示改绑。
   {
     id: 'save-file',
     scope: 'workdir-doc',
@@ -709,7 +631,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: (platform) => [modCombo('KeyS', platform)],
   },
 
-  // ── 内置浏览器 (browser) ───────────────────────────────────────────────
   {
     id: 'browser-focus-url',
     scope: 'browser',
@@ -747,8 +668,6 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     getDefaultCombos: (platform) => [modCombo('KeyR', platform), combo('F5')],
   },
 
-  // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
-  // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
     (id, index): AppShortcutDefinition<BuiltInShortcutId> => ({
       id,
@@ -806,15 +725,9 @@ export function isAppShortcutAvailableOnPlatform(
   return (def.platforms as readonly string[]).includes(platform);
 }
 
-/** 用户 override 集合: 只含用户显式改过的 id。 */
-/**
- * 用户 override 值: combo = 改绑到新组合; null = 删除绑定 (该快捷键禁用,
- * 生效组合为空列表, 所有消费端自然不匹配)。
- */
 export type AppShortcutOverrideValue = AppShortcutCombo | null;
 export type AppShortcutOverrides = Partial<Record<AppShortcutId, AppShortcutOverrideValue>>;
 
-/** 校验并规整单个 combo; 结构非法返回 null。 */
 export function normalizeAppShortcutCombo(raw: unknown): AppShortcutCombo | null {
   if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Partial<AppShortcutCombo>;
@@ -830,14 +743,6 @@ export function normalizeAppShortcutCombo(raw: unknown): AppShortcutCombo | null
   };
 }
 
-/**
- * 非可改绑快捷键的默认组合是"代码保留键" (如 close-tab-or-window 的 mod+W)。
- * 历史版本存下的 override 可能与之撞键 —— 该保留键引入前, 用户把 toggle-sidebar /
- * open-terminal / browser-* 等改绑到同一组合是合法写入, 而冲突只在新写入时校验,
- * load 不重查。撞键的存量 override 必须在归一化时丢弃 (该 id 自愈回默认值),
- * 否则消费端各自独立的监听 (renderer useAppShortcut / guest before-input-event)
- * 会让旧动作与保留键动作并发触发。
- */
 function collidesWithNonRebindableDefault(
   comboValue: AppShortcutCombo,
   platform: string,
@@ -852,11 +757,6 @@ function collidesWithNonRebindableDefault(
   return false;
 }
 
-/**
- * 规整 override 集合: 丢弃未知 id、不可改绑 id、当前平台不可用 id、非法
- * combo、与不可改绑快捷键默认组合撞键的存量 combo。null 值 (删除绑定) 原样
- * 保留。版本升级删除某 id 后, 存量 override 在 load 时自动自愈。
- */
 export function normalizeAppShortcutOverrides(raw: unknown, platform: string): AppShortcutOverrides {
   if (!raw || typeof raw !== 'object') return {};
   const result: AppShortcutOverrides = {};
@@ -864,7 +764,6 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
     if (!isAppShortcutId(key)) continue;
     const def = lookupShortcut(key);
     if (!def || !def.rebindable) continue;
-    // Keep X11 overrides when the same profile is opened on Wayland.
     if (!isAppShortcutAvailableOnPlatform(key, platform, true)) continue;
     if (value === null) {
       result[key] = null;
@@ -878,30 +777,6 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
   return result;
 }
 
-/**
- * 默认值 + override 合并出每个 id 的生效组合列表。override 为单 combo 时
- * 整体替换默认列表; null (删除绑定) → 空列表; 平台不可用的 id 不出现在
- * 结果里 (消费端对 undefined / 空列表自动不挂监听)。
- *
- * yieldsToUserBindings 条目的默认组合对用户既有绑定让位: 冲突只在写入时
- * 校验, 历史版本合法写下的绑定可能与后续版本新增的批量默认撞键 (如
- * switch-session-* 一次性占入 mod+1..9)。这些槽位不在设置页出现, 用户
- * 看不到占用者也无法解绑, 若不让位则一次按键触发两个动作。让位后该槽位
- * 等效无绑定 (消费端与序号徽标端对空组合天然兼容); 其余条目 —— 包括
- * save-file / open-settings 等同样 hiddenInSettings 的惯例键 —— 不让位,
- * 维持既有行为 (见 yieldsToUserBindings 字段注释)。让位对象有两类:
- * 1. 本 registry 内其它 id 的用户 override (overrides 参数);
- * 2. registry 之外体系的用户键位 (yieldToCombos 参数, 如语音输入的键盘
- *    快捷键) —— 由知道该体系的消费端传入; 无此类消费的调用点 (如 main 的
- *    菜单 accelerator, 这些隐藏槽位本就不进菜单) 不传即可, 行为不变。
- */
-/**
- * Defaults that give way to bindings users already made. Besides the hidden
- * batch slots (yieldsToUserBindings), a linuxX11Only default is new on Linux:
- * users could legally bind the same keys there before it existed (or while on
- * Wayland), and a new default must not take a global key away from them. New
- * writes still treat it as occupied, so findAppShortcutConflict stays strict.
- */
 function defaultYieldsToUserBindings(def: AppShortcutDefinition, platform: string): boolean {
   return def.yieldsToUserBindings === true || (def.linuxX11Only === true && platform === 'linux');
 }
@@ -928,9 +803,6 @@ export function getEffectiveAppShortcuts(
       continue;
     }
     if (override) {
-      // A linuxX11Only key saved on X11 is invisible to writes made on Wayland
-      // by older builds. If another id now holds the same keys, that binding is
-      // the newer choice: never let one key press trigger both.
       const shadowed =
         def.linuxX11Only === true &&
         platform === 'linux' &&
@@ -957,10 +829,6 @@ export function getEffectiveAppShortcuts(
   return result;
 }
 
-// ---------------------------------------------------------------------------
-// 匹配
-// ---------------------------------------------------------------------------
-
 interface PressedKeyState {
   code: string;
   meta: boolean;
@@ -969,7 +837,6 @@ interface PressedKeyState {
   shift: boolean;
 }
 
-/** 双端共用的核心判定 —— renderer / main 两个入口都摊平到这里, 物理上不会漂移。 */
 function matchesNormalized(pressed: PressedKeyState, comboValue: AppShortcutCombo): boolean {
   return (
     pressed.code === comboValue.code &&
@@ -980,7 +847,6 @@ function matchesNormalized(pressed: PressedKeyState, comboValue: AppShortcutComb
   );
 }
 
-/** renderer KeyboardEvent 形态匹配 (结构化参数, 不依赖 DOM 类型)。 */
 export function matchesKeyboardEvent(
   event: { code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
   comboValue: AppShortcutCombo,
@@ -997,7 +863,6 @@ export function matchesKeyboardEvent(
   );
 }
 
-/** main 进程 before-input-event Input 形态匹配。 */
 export function matchesElectronInput(
   input: { code: string; meta: boolean; control: boolean; alt: boolean; shift: boolean },
   comboValue: AppShortcutCombo,
@@ -1023,11 +888,6 @@ export function matchesAnyCombo<E>(
   return combos.some((c) => matcher(event, c));
 }
 
-// ---------------------------------------------------------------------------
-// Electron accelerator 转换
-// ---------------------------------------------------------------------------
-
-/** code → Electron accelerator key 部分的显式映射 (仅可安全映射的键)。 */
 const ACCELERATOR_KEY_BY_CODE: Record<string, string> = {
   Comma: ',',
   Period: '.',
@@ -1056,10 +916,6 @@ const ACCELERATOR_KEY_BY_CODE: Record<string, string> = {
   ArrowRight: 'Right',
 };
 
-/**
- * combo → Electron accelerator 字符串。无法映射的 code 返回 null: 该组合的
- * 菜单项静默降级为无 accelerator (点击仍可用), 实际按键由匹配路径生效。
- */
 export function comboToElectronAccelerator(
   comboValue: AppShortcutCombo,
   platform: string,
@@ -1084,11 +940,6 @@ function acceleratorKeyForCode(code: string): string | null {
   return ACCELERATOR_KEY_BY_CODE[code] ?? null;
 }
 
-// ---------------------------------------------------------------------------
-// 显示格式化
-// ---------------------------------------------------------------------------
-
-/** code → 人类可读键名 (显示用)。 */
 const DISPLAY_KEY_LABELS: Record<string, string> = {
   Comma: ',',
   Period: '.',
@@ -1120,28 +971,183 @@ const DISPLAY_KEY_LABELS: Record<string, string> = {
   Numpad0: 'Num 0',
 };
 
-/**
- * 跨平台显示格式化: mac 用 ⌃⌥⇧⌘ 无分隔符 (Apple 惯例顺序), 其它平台
- * Ctrl+Alt+Shift+Meta+Key。与 RolePillDropdown 既有的 '⌘N' / 'Ctrl+N' 呈现一致。
- */
-export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: string): string {
+export interface ShortcutKeyToken {
+  label: string;
+  isSymbol: boolean;
+}
+
+export type AppShortcutModifiers = Pick<AppShortcutCombo, 'ctrl' | 'alt' | 'shift' | 'meta'>;
+
+const SYMBOL_KEY_LABELS = new Set(['⌃', '⌥', '⇧', '⌘', '⌫', '↑', '↓', '←', '→']);
+
+export function tokenizeAppShortcutModifiers(
+  modifiers: AppShortcutModifiers,
+  platform: string,
+): ShortcutKeyToken[] {
+  const isMac = platform === 'darwin';
+  const defs: ReadonlyArray<[boolean, string]> = isMac
+    ? [
+        [modifiers.ctrl, '⌃'],
+        [modifiers.alt, '⌥'],
+        [modifiers.shift, '⇧'],
+        [modifiers.meta, '⌘'],
+      ]
+    : [
+        [modifiers.ctrl, 'Ctrl'],
+        [modifiers.alt, 'Alt'],
+        [modifiers.shift, 'Shift'],
+        [modifiers.meta, 'Meta'],
+      ];
+  return defs.filter(([active]) => active).map(([, label]) => ({ label, isSymbol: isMac }));
+}
+
+export function tokenizeAppShortcutCombo(
+  comboValue: AppShortcutCombo,
+  platform: string,
+): ShortcutKeyToken[] {
   const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
-  if (platform === 'darwin') {
-    const parts: string[] = [];
-    if (comboValue.ctrl) parts.push('⌃');
-    if (comboValue.alt) parts.push('⌥');
-    if (comboValue.shift) parts.push('⇧');
-    if (comboValue.meta) parts.push('⌘');
-    parts.push(keyLabel);
-    return parts.join('');
+  return [
+    ...tokenizeAppShortcutModifiers(comboValue, platform),
+    { label: keyLabel, isSymbol: SYMBOL_KEY_LABELS.has(keyLabel) },
+  ];
+}
+
+export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: string): string {
+  const labels = tokenizeAppShortcutCombo(comboValue, platform).map((token) => token.label);
+  return platform === 'darwin' ? labels.join('') : labels.join('+');
+}
+
+const CODE_SEARCH_ALIASES: Record<string, readonly string[]> = {
+  Period: ['dot'],
+  Backquote: ['backtick'],
+  Equal: ['+', 'plus'],
+  Enter: ['return'],
+  Escape: ['esc'],
+  Backspace: ['delete'],
+  Delete: ['del'],
+  ArrowUp: ['up'],
+  ArrowDown: ['down'],
+  ArrowLeft: ['left'],
+  ArrowRight: ['right'],
+  PageUp: ['pgup'],
+  PageDown: ['pgdn'],
+  NumpadAdd: ['num+', '+'],
+  NumpadSubtract: ['num-', '-'],
+  Numpad0: ['num0', '0'],
+};
+
+const MODIFIER_QUERY_ALIAS_MAP: ReadonlyMap<string, keyof AppShortcutModifiers> = new Map([
+  ['cmd', 'meta'],
+  ['command', 'meta'],
+  ['meta', 'meta'],
+  ['super', 'meta'],
+  ['win', 'meta'],
+  ['⌘', 'meta'],
+  ['ctrl', 'ctrl'],
+  ['control', 'ctrl'],
+  ['⌃', 'ctrl'],
+  ['alt', 'alt'],
+  ['opt', 'alt'],
+  ['option', 'alt'],
+  ['⌥', 'alt'],
+  ['shift', 'shift'],
+  ['⇧', 'shift'],
+]);
+
+const MAC_MODIFIER_GLYPH_CHARS = new Set(['⌃', '⌥', '⇧', '⌘']);
+
+function parseShortcutQueryTokens(rawQuery: string): string[] {
+  const normalized = rawQuery.trim().toLowerCase();
+  if (!normalized) return [];
+  const rawSegs = normalized.split(/\s+/).filter(Boolean);
+  const tokens: string[] = [];
+
+  for (let i = 0; i < rawSegs.length; i += 1) {
+    let seg = rawSegs[i];
+    if (
+      seg === '+' &&
+      i > 0 &&
+      i < rawSegs.length - 1 &&
+      MODIFIER_QUERY_ALIAS_MAP.has(rawSegs[i - 1])
+    ) {
+      continue;
+    }
+    while (seg.length > 0 && MAC_MODIFIER_GLYPH_CHARS.has(seg[0])) {
+      tokens.push(seg[0]);
+      seg = seg.slice(1);
+    }
+    while (seg.length > 1) {
+      const plusIdx = seg.indexOf('+');
+      if (plusIdx <= 0) break;
+      const prefix = seg.slice(0, plusIdx);
+      if (!MODIFIER_QUERY_ALIAS_MAP.has(prefix)) break;
+      tokens.push(prefix);
+      seg = seg.slice(plusIdx + 1);
+    }
+    if (seg) tokens.push(seg);
   }
-  const parts: string[] = [];
-  if (comboValue.ctrl) parts.push('Ctrl');
-  if (comboValue.alt) parts.push('Alt');
-  if (comboValue.shift) parts.push('Shift');
-  if (comboValue.meta) parts.push('Meta');
-  parts.push(keyLabel);
-  return parts.join('+');
+  return tokens;
+}
+
+function getComboKeySearchTokens(comboValue: AppShortcutCombo, platform: string): Set<string> {
+  const tokens = new Set<string>();
+  tokens.add(displayKeyForCode(comboValue.code, comboValue.key, platform).toLowerCase());
+  if (!/^(?:Key|Digit)/.test(comboValue.code)) {
+    tokens.add(comboValue.code.toLowerCase());
+  }
+  if (comboValue.key && comboValue.key.length === 1 && comboValue.key !== ' ') {
+    tokens.add(comboValue.key.toLowerCase());
+  }
+  const aliases = CODE_SEARCH_ALIASES[comboValue.code];
+  if (aliases) {
+    for (const alias of aliases) tokens.add(alias);
+  }
+  return tokens;
+}
+
+export function matchesAppShortcutComboQuery(
+  comboValue: AppShortcutCombo,
+  query: string,
+  platform: string,
+): boolean {
+  const tokens = parseShortcutQueryTokens(query);
+  if (tokens.length === 0) return false;
+
+  const requiredMods = new Set<keyof AppShortcutModifiers>();
+  const keyTerms: string[] = [];
+  for (const token of tokens) {
+    const mod = MODIFIER_QUERY_ALIAS_MAP.get(token);
+    if (mod) requiredMods.add(mod);
+    else keyTerms.push(token);
+  }
+
+  for (const mod of requiredMods) {
+    if (!comboValue[mod]) return false;
+  }
+  if (keyTerms.length === 0) return requiredMods.size > 0;
+
+  const keyTokens = getComboKeySearchTokens(comboValue, platform);
+  return keyTerms.every((term) => {
+    if (term.length === 1) return keyTokens.has(term);
+    for (const candidate of keyTokens) {
+      if (candidate === term || candidate.startsWith(term)) return true;
+    }
+    return false;
+  });
+}
+
+export function matchesAppShortcutSearch(
+  query: string,
+  textHaystack: string,
+  combos: readonly AppShortcutCombo[],
+  platform: string,
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const terms = normalized.split(/\s+/).filter(Boolean);
+  const lowerText = textHaystack.toLowerCase();
+  if (terms.every((term) => lowerText.includes(term))) return true;
+  return combos.some((comboValue) => matchesAppShortcutComboQuery(comboValue, normalized, platform));
 }
 
 function displayKeyForCode(code: string, key?: string, platform?: string): string {
@@ -1157,10 +1163,6 @@ function displayKeyForCode(code: string, key?: string, platform?: string): strin
   return key || code;
 }
 
-// ---------------------------------------------------------------------------
-// 录制与合法性
-// ---------------------------------------------------------------------------
-
 const MODIFIER_CODES = new Set([
   'AltLeft',
   'AltRight',
@@ -1175,7 +1177,10 @@ const MODIFIER_CODES = new Set([
   'CapsLock',
 ]);
 
-/** 设置页录制用: 纯修饰键事件返回 null (等用户按出主键)。 */
+export function isAppShortcutModifierCode(code: string): boolean {
+  return MODIFIER_CODES.has(code);
+}
+
 export function createAppShortcutComboFromEvent(event: {
   code: string;
   key: string;
@@ -1195,27 +1200,16 @@ export function createAppShortcutComboFromEvent(event: {
   };
 }
 
-/** Shift 单修饰时允许的非打印键 (Shift+字母/数字是正常输入, 不许占用)。 */
 const SHIFT_ONLY_ALLOWED_CODES = /^(Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|F([1-9]|1[0-9]|2[0-4]))$/;
 
-/**
- * 裸键限制: 无修饰键仅允许 F1-F24; 仅 Shift 时只允许非打印键 (如 Shift+Tab);
- * 含 meta/ctrl/alt 任意一个即合法。
- */
 export function isAppShortcutComboBindable(comboValue: AppShortcutCombo): boolean {
   if (comboValue.meta || comboValue.ctrl || comboValue.alt) return true;
   if (comboValue.shift) return SHIFT_ONLY_ALLOWED_CODES.test(comboValue.code);
   return /^F([1-9]|1[0-9]|2[0-4])$/.test(comboValue.code);
 }
 
-/** 单修饰 (mac ⌘ / 其它 Ctrl) + 这些键是所有应用的编辑惯例键, 全局占用会让别的应用失灵。 */
 const GLOBAL_EDITING_CODES = new Set(['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ']);
 
-/**
- * global scope 条目的额外约束: 必须能表达为 Electron accelerator (globalShortcut
- * 只认 accelerator, 表达不了 = 绑定了也永远不触发), 且不得占用编辑惯例键 ——
- * 全局快捷键会在所有应用里截走按键。系统保留键另由 keyboardReserved 判定。
- */
 export function isGlobalAppShortcutComboUsable(
   comboValue: AppShortcutCombo,
   platform: string,
@@ -1229,7 +1223,6 @@ export function isGlobalAppShortcutComboUsable(
   return !(editingModifier && !otherModifiers && GLOBAL_EDITING_CODES.has(comboValue.code));
 }
 
-/** Only keyboard shortcuts without Fn can collide with app shortcut listeners. */
 export function voiceInputShortcutToAppShortcutCombo(
   shortcut: VoiceInputShortcut,
 ): AppShortcutCombo | null {
@@ -1256,18 +1249,12 @@ export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo)
 
 const OVERLAPPING_SCOPE_PAIRS = new Set(['browser:workdir-doc', 'composer:workdir-doc']);
 
-/** 冲突检测域判定: app / global 与一切重叠; workdir-doc 与 browser / composer 同屏重叠。 */
 export function appShortcutScopesOverlap(a: AppShortcutScope, b: AppShortcutScope): boolean {
   if (a === 'app' || b === 'app' || a === 'global' || b === 'global' || a === b) return true;
   const pair = [a, b].sort().join(':');
   return OVERLAPPING_SCOPE_PAIRS.has(pair);
 }
 
-/**
- * A custom key kept for a session type that is not active now (an X11-only
- * shortcut while on Wayland) still owns its keys: it becomes active again when
- * the user returns to X11. Its default does not, so it may yield.
- */
 function matchesRetainedSessionOverride(
   def: AppShortcutDefinition,
   overrides: AppShortcutOverrides,
@@ -1284,11 +1271,6 @@ function matchesRetainedSessionOverride(
   );
 }
 
-/**
- * 跨 id 冲突检测: 给 id 绑 comboValue 时, 是否与其它 id 在重叠 scope 域内的
- * 生效组合 (默认 + overrides 合并后) 撞键。返回占用者 id, 无冲突返回 null。
- * renderer 设置页预检与 main store 写入兜底共用本函数, 校验口径不漂移。
- */
 export function findAppShortcutConflict(
   id: AppShortcutId,
   comboValue: AppShortcutCombo,
@@ -1302,11 +1284,6 @@ export function findAppShortcutConflict(
   for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
-    // 未被 override 的让位槽位默认不构成占用: 用户显式改绑获胜 ——
-    // getEffectiveAppShortcuts 会让该槽位的默认让位。否则用户想绑这些
-    // 组合时会被一个设置页里看不到、也无法解绑的条目永久卡死。范围严格
-    // 限定 yieldsToUserBindings, 不含 save-file 等惯例隐藏键 (那些仍占用,
-    // 新绑定照常报冲突)。
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
@@ -1315,11 +1292,6 @@ export function findAppShortcutConflict(
   return null;
 }
 
-/**
- * 设置页交互式冲突检测：检查所有当前实际生效的快捷键（包含可见的新增默认项与
- * 已展开的 switch-session-*），以及在当前会话保留但未激活的自定义键（如 Wayland
- * 下的 X11 截图自定义键），用于给出「已被 XXX 占用，可一键替换」或冲突拦截提示。
- */
 export function findInteractiveAppShortcutConflict(
   id: AppShortcutId,
   comboValue: AppShortcutCombo,
@@ -1345,10 +1317,6 @@ export type YieldedAppShortcutReason =
   | { kind: 'shortcut'; ownerId: AppShortcutId }
   | { kind: 'voice' };
 
-/**
- * 若某新增默认键因 yieldsToUserBindings（或 Linux X11 新增默认）对老用户已有改绑或
- * 语音快捷键让位导致生效组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
- */
 export function findYieldedAppShortcutReason(
   id: AppShortcutId,
   overrides: AppShortcutOverrides,

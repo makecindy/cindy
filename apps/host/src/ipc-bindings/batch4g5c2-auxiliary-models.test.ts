@@ -1,0 +1,727 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+
+import '../boot-settings.ts';
+import { createHostServer } from '../server.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { createHostAutoReview } from '../agent/auto-review.ts';
+import { createHostAuxiliaryModels, hostOneshotCredentials } from '../agent/auxiliary-models.ts';
+import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { createHostModelGroups } from '../agent/model-groups.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createCredentialStore } from '../credentials/store.mjs';
+import { mergeHostIpcBindings } from './index.ts';
+import { readHostClaudeOAuthStatus } from './maker-provider-auth.ts';
+import { assembleHostFamilies, createHostReplyScopes } from '../assembly/manifest.ts';
+import { makerAuxiliaryModelsFamily } from '../assembly/maker-auxiliary-models.ts';
+import { makerProviderAuthFamily } from '../assembly/maker-provider-auth.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { encodeAuxiliaryRouteRef } from '../../../desktop/src/shared/auxiliaryModelChain.ts';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
+import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.ts';
+import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
+import { bindNativeProviderAuth, isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import type { AuxiliaryModelHealth, AuxiliaryModelHealthSnapshot } from '../../../desktop/src/shared/auxiliaryModelHealth.ts';
+import type { AuxiliaryModelSettingsState } from '../../../desktop/src/shared/auxiliaryModelSettings.ts';
+
+type Maker = ReturnType<Parameters<typeof createHostAutoReview>[0]['getMaker']>;
+interface Push { channel: string; payload: any }
+interface Reply { status: number; location?: string }
+interface RouteEvent { channel: string; outcome: string }
+
+const TEST_TIMEOUT_MS = 120_000;
+const TOKEN = 'batch4g5c2-test-token';
+const OWNER = 'owner-batch4g5c2';
+const entry = (channel: string): HostIpcEntry => {
+  const found = Object.values(HOST_IPC_FAMILIES).flat().find(item => item.channel === channel);
+  assert.ok(found, channel);
+  return found;
+};
+const ENTRIES = [...HOST_IPC_FAMILIES['maker-auxiliary-models'], ...HOST_IPC_FAMILIES['maker-provider-auth']];
+const silent = { debug() {}, info() {}, warn() {}, error() {} };
+
+function treeFingerprint(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name);
+      const stat = fs.statSync(file);
+      if (stat.isDirectory()) walk(file);
+      else out.push(`${path.relative(root, file)}:${stat.size}:${stat.mtimeMs}:${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`);
+    }
+  };
+  if (fs.existsSync(root)) walk(root);
+  return out;
+}
+
+async function mockGateway(onCleanup: (cleanup: () => Promise<void>) => void) {
+  const requests: { path: string | undefined; model: unknown }[] = [];
+  let onRequest: (body: unknown, count: number) => Promise<Reply> = async () => ({ status: 200 });
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      const parsed = body ? JSON.parse(body) : null;
+      requests.push({ path: req.url, model: parsed?.model });
+      const reply = await onRequest(parsed, requests.length);
+      res.writeHead(reply.status, { 'content-type': 'application/json', ...(reply.location ? { location: reply.location } : {}) });
+      res.end(reply.status === 200
+        ? JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Fixture title' } }] })
+        : JSON.stringify({ error: { message: 'fixture failure' } }));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  onCleanup(() => closeServer(server));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, requests, set(fn: typeof onRequest) { onRequest = fn; } };
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
+async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string } = {}) {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-'));
+  const cleanups: Array<() => void | Promise<void>> = [];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.reverse()) {
+      try { await cleanup(); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Host auxiliary model fixture cleanup failed');
+  });
+  cleanups.push(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
+  cleanups.push(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+  setXdGatewayModels([
+    { id: 'fixture/first', name: 'Fixture First', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
+    { id: 'fixture/second', name: 'Fixture Second', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
+  ]);
+  cleanups.push(() => setXdGatewayModels([]));
+  const gateway = await mockGateway(cleanup => { cleanups.push(cleanup); });
+  getModelAccessCredentialsStore().setServerCredentials(gateway.url);
+
+  const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} }, sent() {}, readSession: async () => null });
+  const storeOptions = { userDataDir: profileDir, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 7)) };
+  const credentialStore = await createCredentialStore(storeOptions);
+  if (options.realRoutes) {
+    const layout = hostRuntimeLayout();
+    const opened = await openOwnerDatabase({
+      userDataDir: profileDir, ownerId: OWNER, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+    });
+    const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+    setCurrentDbClient(client, OWNER);
+    cleanups.push(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  }
+  const providerConfig = createHostProviderConfig({
+    profileDir, ownerId: OWNER, credentials: credentialStore,
+    openExternal: async () => { throw new Error('this fixture never opens a browser'); },
+    isProfileHeld: () => queue.isHeldForDesktop(),
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
+    ...(options.claudeBinary ? { getClaudeBinary: () => options.claudeBinary! } : {}),
+  });
+  cleanups.push(() => providerConfig.close());
+  const pushes: Push[] = [];
+  let review: ReturnType<typeof createHostAutoReview> | null = null;
+  const maker: Record<string, unknown> = { listAvailableAgents: () => [] };
+  const asMaker = () => maker as unknown as Maker;
+  const around: { oneShot: ReturnType<typeof createHostAutoReview>['oneShot'] | null } = { oneShot: null };
+  const modelGroups = { refreshes: 0 };
+  const views = { reads: 0, beforeRead: null as (() => void) | null, read: Promise.withResolvers<void>() };
+  const groups = options.realRoutes ? createHostModelGroups({
+    listProviderViews: async () => {
+      views.reads += 1;
+      views.beforeRead?.();
+      try { return await providerConfig.publicViews(true); }
+      finally { views.read.resolve(); }
+    },
+    listLocalAgents: () => ['claude-code'], runningSessions: () => [], readPricing: async () => ({ gateway: null, reference: null }),
+    createDbMessage: async () => undefined,
+    isProfileHeld: () => queue.isHeldForDesktop(),
+  }) : null;
+  if (groups) cleanups.push(() => groups.dispose());
+  const aux = createHostAuxiliaryModels({
+    userDataDir: profileDir,
+    expandRouteRef: routeId => groups?.expandAuxiliaryRouteRef(routeId) ?? [],
+    refreshModelGroups: () => {
+      modelGroups.refreshes += 1;
+      if (groups) return groups.refresh();
+      isNativeProviderAuthBound('openai');
+      return undefined;
+    },
+    getCatalog: () => getActiveCatalog(),
+    readModelDisableOverrides: () => readModelDisableOverrides(),
+    readProviderOrder: () => readProviderOrder(),
+    credentials: hostOneshotCredentials({
+      profileDir, providerConfig: () => providerConfig, hasCindyAiGateway: () => true, isHeld: () => queue.isHeldForDesktop(),
+    }),
+    isCindyAiPaymentRequired: (model, agentKind) => isXdGatewayPaymentRequiredRoute(model, agentKind as Parameters<typeof isXdGatewayPaymentRequiredRoute>[1]),
+    cindyAiProviderName: () => 'Cindy AI',
+    owner: { scopeKey: activeOwnerScopeKey, pushStamp: getActiveDataOwnerPushStamp, boundaryPending: isAppSessionBoundaryPending },
+    hold: { reason: () => queue.profileHoldReason(), generation: () => queue.profileHoldGeneration() },
+    agent: () => (review ? { oneShot: around.oneShot ?? review.oneShot, maker: asMaker() } : null),
+    publish: (channel, payload) => pushes.push({ channel, payload }),
+    log: silent,
+  });
+  review = createHostAutoReview({
+    userDataDir: profileDir, getMaker: asMaker,
+    gateway: { credential: 'fake-gateway-key', endpoint: gateway.url },
+    providerConfig,
+    bridge: () => null,
+    auxiliary: aux,
+    logger: silent,
+  });
+
+  const claude = { cachedLoggedIn: true, refreshes: 0 };
+  const assertWritable = () => { const held = queue.profileHoldReason(); if (held) throw holdError(held); };
+  const families = [makerAuxiliaryModelsFamily, makerProviderAuthFamily];
+  const assembly = testAssemblyContext({
+    profileDir, assertWritable,
+    auxiliaryModels: aux.ipc,
+    claudeOAuth: {
+      isProfileHeld: () => queue.isHeldForDesktop(),
+      isBound: ({ repair }: { repair: boolean }) => isNativeProviderAuthBound('anthropic', { repair }),
+      cachedLoggedIn: () => claude.cachedLoggedIn,
+      refresh: async () => { claude.refreshes += 1; },
+    },
+  });
+  const bindings = mergeHostIpcBindings(assembleHostFamilies(families, assembly));
+  const events: RouteEvent[] = [];
+  const eventListeners = new Set<(event: RouteEvent) => void>();
+  const route = createHostIpcRoute({
+    instanceId: 'host-batch4g5c2',
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    assertWritable,
+    log: (event: RouteEvent) => { events.push(event); for (const listener of eventListeners) listener(event); },
+    bindings,
+    entries: ENTRIES,
+    captureReplyScope: createHostReplyScopes(assembly, families, []),
+  });
+  let afterRoute: ((channel: string) => void | Promise<void>) | null = null;
+  const server = createHostServer({
+    token: TOKEN, instanceId: 'host-batch4g5c2', probe: () => ({ runtime: { state: 'ready' } }),
+    isOwnerReady: () => true, profileHold: queue.profileHoldReason,
+    ipcRoute: {
+      manifest: () => route.manifest(),
+      handle: async (request: { channel: string }) => {
+        const answered = await route.handle(request as Parameters<typeof route.handle>[0]);
+        await afterRoute?.(request.channel);
+        return answered;
+      },
+    },
+    getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+  });
+  const hostRequests: string[] = [];
+  server.on('request', (req: http.IncomingMessage) => hostRequests.push(req.url ?? ''));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => closeServer(server));
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`, token: TOKEN, instanceId: 'host-batch4g5c2',
+    readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }), applyAuthState: () => undefined,
+  });
+  const settingsFile = ownerScopedUserDataPath('auxiliary-model-settings.json');
+  return {
+    profileDir, gateway, queue, providerConfig, aux, review, pushes, events, claude, modelGroups, views, server, hostRequests, settingsFile, maker, asMaker, around,
+    invoke: <T = unknown>(channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args) as Promise<T>,
+    hold: () => queue.holdForDesktop('Fixture desktop owns the profile'),
+    setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
+    fingerprint: () => treeFingerprint(profileDir),
+    handled: (channel: string) => new Promise<RouteEvent>(resolve => {
+      const listener = (event: RouteEvent) => {
+        if (event.channel !== channel) return;
+        eventListeners.delete(listener);
+        resolve(event);
+      };
+      eventListeners.add(listener);
+    }),
+    async pins() {
+      const state = await proxy.invoke(entry('maker:auxiliary-model-settings:get'), []) as AuxiliaryModelSettingsState;
+      const ids = state.options.filter(option => option.providerId === 'xd' && option.available && option.agentKind === 'claude-code')
+        .map(option => option.id);
+      const first = ids.find(id => id.endsWith(':fixture/first'));
+      const second = ids.find(id => id.endsWith(':fixture/second'));
+      assert.ok(first && second, `gateway pins listed: ${ids.join(', ')}`);
+      return [first!, second!] as const;
+    },
+  };
+}
+
+const codeOf = (error: unknown) => (error as { code?: unknown }).code;
+const rejectsWithHold = (promise: Promise<unknown>, message?: string) =>
+  assert.rejects(promise, error => codeOf(error) === 'PRECONDITION_FAILED', message);
+
+test('the window tests, saves and reads the chain through the Host, which writes the one settings file', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first, second] = await h.pins();
+  assert.deepEqual(await h.invoke('maker:auxiliary-model-settings:test', { models: [first, second] }), { ok: true, tested: [first, second] });
+  assert.deepEqual(h.gateway.requests.map(request => request.model), ['fixture/first', 'fixture/second']);
+  assert.equal(fs.existsSync(h.settingsFile), false, 'a test saves nothing');
+
+  const saved = await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:set', { models: [first] });
+  assert.deepEqual(saved.models, [first]);
+  assert.equal(saved.isCustomized, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.settingsFile, 'utf8')).models, [first]);
+  assert.equal(h.gateway.requests.length, 3, 'the save runs its own connection test first');
+  assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
+  assert.deepEqual(await h.invoke('maker:auxiliary-model-health:get'), { status: 'ok' });
+  assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
+});
+
+for (const reader of ['a request', 'the auto-review fallback'] as const) {
+test(`the one health tracker sees every one-shot outcome and the window gets its pushes (edit read by ${reader})`, { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  await h.invoke('maker:auxiliary-model-settings:set', { models: [first] });
+  h.gateway.set(async () => ({ status: 500 }));
+  const before = h.gateway.requests.length;
+  let health: AuxiliaryModelHealth | undefined;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const result = await h.review.oneShot.requestUtilityText(h.asMaker(), 'Name this task', { source: 'title', sessionId: 'task-1' });
+    assert.equal(result.ok, false);
+    health = await h.invoke<AuxiliaryModelHealth>('maker:auxiliary-model-health:get');
+    if (health.status === 'unavailable') break;
+  }
+  assert.ok(h.gateway.requests.length > before, 'the chain reached the gateway');
+  assert.equal(health?.status, 'unavailable');
+  assert.equal(health.kind, 'runtime', 'chain outcomes reach the health service');
+  const routes = await h.invoke<AuxiliaryModelHealthSnapshot[]>('maker:auxiliary-model-route-health:get');
+  assert.ok(routes.some(row => row.model === 'fixture/first' && row.failureCount >= 1), 'route outcomes reach the route health');
+  assert.ok(h.pushes.some(push => push.channel === 'maker:auxiliary-model-health' && push.payload.model === 'fixture/first'));
+  assert.ok(h.pushes.some(push => push.channel === 'app-settings:changed' && push.payload.section === 'auxiliary-model-health'
+    && push.payload.ownerStamp.dataOwnerId === getActiveDataOwnerPushStamp().dataOwnerId));
+
+  const [, second] = await h.pins();
+  fs.writeFileSync(h.settingsFile, JSON.stringify({ models: [second] }));
+  h.gateway.set(async () => ({ status: 200 }));
+  const pushed = h.pushes.length;
+  if (reader === 'a request') {
+    assert.equal((await h.review.oneShot.requestUtilityText(h.asMaker(), 'Name this task', { source: 'title' })).ok, true);
+  } else {
+    assert.equal(typeof h.review.oneShot.createCustomAutoReviewFallback(), 'function');
+  }
+  assert.ok(h.pushes.slice(pushed).some(push => push.channel === 'maker:auxiliary-model-health'
+    && push.payload.model === 'fixture/first' && push.payload.removed === true));
+});
+}
+
+test('while held, test and save are refused before any request and reads write nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  h.hold();
+  const before = h.fingerprint();
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }));
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:set', { models: [first] }));
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-health:dismiss', 'task-1', 1));
+  await rejectsWithHold(h.aux.settings.writeAuxiliaryModelSettingsPatch({ models: [first] }));
+  await rejectsWithHold(h.aux.settings.resetAuxiliaryModelSettings());
+  assert.equal(h.gateway.requests.length, 0);
+  assert.equal((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models.length, 0);
+  assert.deepEqual(await h.invoke('maker:auxiliary-model-health:get'), { status: 'ok' });
+  assert.deepEqual(await h.invoke('maker:auxiliary-model-route-health:get'), []);
+  assert.equal(h.modelGroups.refreshes, 1, 'only the read before the hold refreshed the model groups');
+  assert.deepEqual(h.fingerprint(), before);
+});
+
+for (const release of [false, true]) {
+  const crossing = release ? 'held and released again' : 'held';
+  test(`a test the profile is ${crossing} during stops before its next send and reports the hold`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t);
+    const [first, second] = await h.pins();
+    h.gateway.set(async () => {
+      h.hold();
+      if (release) assert.equal(await h.queue.releaseDesktopHold(), true);
+      return { status: 200 };
+    });
+    await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: [first, second] }));
+    assert.deepEqual(h.gateway.requests.map(request => request.model), ['fixture/first'], 'no send after the hold began');
+  });
+}
+
+test('a hold that begins after the last asynchronous check still stops the send', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  let calls = 0;
+  let holdAfter = Infinity;
+  h.around.oneShot = { ...h.review.oneShot, requestUtilityText: (maker, prompt, opts) => h.review.oneShot.requestUtilityText(maker, prompt, {
+    ...opts,
+    beforeDispatch: async route => {
+      assert.ok(opts?.beforeDispatch, 'the settings test admits each send');
+      const admitted = await opts.beforeDispatch(route);
+      if (++calls === holdAfter) h.hold();
+      return admitted;
+    },
+  }) };
+  assert.deepEqual(await h.invoke('maker:auxiliary-model-settings:test', { models: [first] }), { ok: true, tested: [first] });
+  assert.equal(h.gateway.requests.length, 1);
+  holdAfter = calls * 2;
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }));
+  assert.equal(calls, holdAfter, 'every admission said yes');
+  assert.equal(h.gateway.requests.length, 1, 'the fetch port refused in the same step as the send');
+});
+
+test('on the Maker one-shot path a hold during the first test stops the second', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const dispatched: unknown[] = [];
+  Object.assign(h.maker, {
+    listAvailableAgents: () => ['codex'],
+    getAgentAuthState: async () => ({ authenticated: true }),
+    oneShot: async (_agentKind: string, _prompt: string, opts?: { model?: string; beforeDispatch?: () => Promise<boolean> }) => {
+      if (opts?.beforeDispatch && !(await opts.beforeDispatch())) throw new Error('not dispatched');
+      dispatched.push(opts?.model);
+      if (dispatched.length === 1) h.hold();
+      return 'Fixture title';
+    },
+  });
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: ['codex-gpt-5.4-mini', 'codex-gpt-5.4-nano'] }));
+  assert.equal(dispatched.length, 1, `sent: ${dispatched.join(', ')}`);
+});
+
+test('a save the profile is held and released during writes nothing and reports the hold', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  h.gateway.set(async () => {
+    h.hold();
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+    return { status: 200 };
+  });
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:set', { models: [first] }));
+  assert.equal(h.gateway.requests.length, 1);
+  assert.equal(fs.existsSync(h.settingsFile), false, 'the crossed save wrote nothing');
+});
+
+test('an answer lost after the Host took the test is RESULT_UNKNOWN and is not sent again', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  h.gateway.set(async () => {
+    h.server.closeAllConnections();
+    return { status: 200 };
+  });
+  const posts = () => h.hostRequests.filter(url => url.includes('auxiliary-model-settings')).length;
+  const before = posts();
+  const handled = h.handled('maker:auxiliary-model-settings:test');
+  await assert.rejects(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }), error => codeOf(error) === 'RESULT_UNKNOWN');
+  await handled;
+  assert.equal(posts() - before, 1, 'the proxy did not replay the test');
+  assert.equal(h.gateway.requests.length, 1, 'the model got one request');
+});
+
+test('claude-oauth:status answers from the cache while held, without the CLI or repairing the binding', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  bindNativeProviderAuth('anthropic');
+  bindNativeProviderAuth('openai');
+  const bindingFile = path.join(h.profileDir, 'native-provider-auth.json');
+  fs.renameSync(bindingFile, `${bindingFile}.bak`);
+  h.hold();
+  const before = h.fingerprint();
+  assert.deepEqual(await h.invoke('maker:claude-oauth:status'), { authorized: true });
+  await h.invoke('maker:auxiliary-model-settings:get');
+  assert.equal(h.claude.refreshes, 0, 'no CLI run while held');
+  assert.equal(h.modelGroups.refreshes, 0, 'no model-group refresh while held: it reads the full provider views');
+  assert.deepEqual(h.fingerprint(), before, 'the .bak binding is read in place');
+
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  assert.deepEqual(await h.invoke('maker:claude-oauth:status'), { authorized: true });
+  assert.equal(h.claude.refreshes, 1, 'released: the desktop answer, refreshed CLI status');
+  assert.equal(fs.existsSync(bindingFile), true, 'released: the binding is repaired as on the desktop');
+  await h.invoke('maker:auxiliary-model-settings:get');
+  assert.equal(h.modelGroups.refreshes, 1, 'released: the read refreshes the model groups first, as on the desktop');
+  h.claude.cachedLoggedIn = false;
+  assert.deepEqual(await h.invoke('maker:claude-oauth:status'), { authorized: false });
+});
+
+const ROUTE_ID = 'fixture-route';
+function saveSmartRoute(h: Awaited<ReturnType<typeof createHarness>>) {
+  fs.mkdirSync(path.dirname(h.settingsFile), { recursive: true });
+  fs.writeFileSync(ownerScopedUserDataPath('model-groups.json'), JSON.stringify({ routes: [{
+    id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: [{ agentKind: 'cc', providerId: 'xd', model: 'fixture/first' }],
+  }] }));
+  fs.writeFileSync(h.settingsFile, JSON.stringify({ models: [encodeAuxiliaryRouteRef(ROUTE_ID)] }));
+  bindNativeProviderAuth('openai');
+  const binding = path.join(h.profileDir, 'native-provider-auth.json');
+  fs.renameSync(binding, `${binding}.bak`);
+  const files = [h.settingsFile, ownerScopedUserDataPath('model-groups.json'), `${binding}.bak`];
+  const bytes = () => files.map(file => fs.readFileSync(file, 'utf8'));
+  return { binding, bytes, before: bytes() };
+}
+
+for (const channel of ['maker:auxiliary-model-settings:get', 'maker:auxiliary-model-route-health:get']) {
+  test(`while held, ${channel} expands a saved smart route without reading the full provider views`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t, { realRoutes: true });
+    const saved = saveSmartRoute(h);
+    h.hold();
+    const answer = await h.invoke<AuxiliaryModelSettingsState | AuxiliaryModelHealthSnapshot[]>(channel);
+    if (channel === 'maker:auxiliary-model-settings:get') {
+      assert.ok((answer as AuxiliaryModelSettingsState).options.some(option => option.id === encodeAuxiliaryRouteRef(ROUTE_ID)));
+    }
+    assert.equal(h.views.reads, 0, 'no dry-run pick while held');
+    assert.equal(fs.existsSync(saved.binding), false, 'the .bak binding is read in place');
+    assert.deepEqual(saved.bytes(), saved.before);
+  });
+}
+
+test('a hold that begins while a route pick reads the provider views keeps that read from repairing', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  const saved = saveSmartRoute(h);
+  h.views.read = Promise.withResolvers<void>();
+  h.views.beforeRead = () => { h.views.beforeRead = null; h.hold(); };
+  await h.invoke('maker:auxiliary-model-route-health:get');
+  await h.views.read.promise;
+  assert.equal(h.views.reads, 1, 'the pick started before the hold');
+  assert.equal(fs.existsSync(saved.binding), false, 'decided at the binding read: held, so read in place');
+  assert.deepEqual(saved.bytes(), saved.before);
+});
+
+for (const boundary of ['hold', 'owner switch'] as const) {
+  test(`${boundary === 'hold' ? 'a hold' : 'an owner switch'} while a one-shot request chooses its transport sends nothing`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t);
+    const [first] = await h.pins();
+    const gate = h.aux.assertDispatchAllowed.bind(h.aux);
+    let armed = true;
+    h.aux.assertDispatchAllowed = () => {
+      gate();
+      if (!armed) return;
+      armed = false;
+      queueMicrotask(() => {
+        if (boundary === 'hold') h.hold();
+        else configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch4g5c2-next' });
+      });
+    };
+    await assert.rejects(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }),
+      error => codeOf(error) === (boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED'));
+    assert.equal(armed, false);
+    assert.equal(h.gateway.requests.length, 0);
+  });
+}
+
+test('a hold that begins at a redirect stops the next hop', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  h.gateway.set(async (_body, count) => {
+    if (count > 1) return { status: 200 };
+    h.hold();
+    return { status: 307, location: '/v1/chat/completions?hop=2' };
+  });
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: [first] }));
+  assert.deepEqual(h.gateway.requests.map(request => request.path), ['/v1/chat/completions']);
+});
+
+test('on the Maker one-shot path the agent gets a synchronous admission for its writes', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const written: unknown[] = [];
+  Object.assign(h.maker, {
+    listAvailableAgents: () => ['codex'],
+    getAgentAuthState: async () => ({ authenticated: true }),
+    oneShot: async (_agentKind: string, _prompt: string, opts?: { model?: string; beforeDispatch?: () => Promise<boolean>; dispatchAdmitted?: () => boolean }) => {
+      if (opts?.beforeDispatch && !(await opts.beforeDispatch())) throw new Error('not dispatched');
+      h.hold();
+      if (opts?.dispatchAdmitted && !opts.dispatchAdmitted()) throw new Error('not admitted');
+      written.push(opts?.model);
+      return 'Fixture title';
+    },
+  });
+  await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:test', { models: ['codex-gpt-5.4-mini'] }));
+  assert.deepEqual(written, []);
+});
+
+for (const when of ['before the first launch', 'between two launches'] as const) {
+  test(`a hold ${when} of the Claude status probe launches nothing more`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-cli-'));
+    const originalNodeOptions = process.env.NODE_OPTIONS;
+    t.after(() => {
+      if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = originalNodeOptions;
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
+    const marker = path.join(bin, 'launches');
+    const go = path.join(bin, 'go');
+    const script = path.join(bin, 'claude-status.mjs');
+    fs.writeFileSync(script, `import { appendFileSync, existsSync, writeSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+appendFileSync(${JSON.stringify(marker)}, 'launch\\n');
+while (!existsSync(${JSON.stringify(go)})) await setTimeout(10);
+writeSync(1, JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'fixture@example.invalid', orgName: 'Fixture org' }));
+process.exit(0);
+`);
+    process.env.NODE_OPTIONS = [originalNodeOptions, `--import=${pathToFileURL(script).href}`].filter(Boolean).join(' ');
+    const launches = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).length : 0);
+    const h = await createHarness(t, { realRoutes: true, claudeBinary: process.execPath });
+    h.providerConfig.claudeNative.resetClaudeNativeCliForTest();
+    t.after(() => h.providerConfig.claudeNative.resetClaudeNativeCliForTest());
+    const read = (maxAgeMs: number) => h.providerConfig.claudeNative.readClaudeCliLoginStatus({ maxAgeMs });
+    const answer = await readHostClaudeOAuthStatus({
+      isProfileHeld: () => h.queue.isHeldForDesktop(),
+      cachedLoggedIn: () => false,
+      isBound: () => {
+        if (when === 'before the first launch') queueMicrotask(() => h.hold());
+        return true;
+      },
+      refresh: async maxAgeMs => {
+        const probe = read(maxAgeMs);
+        try {
+          if (when === 'between two launches') {
+            await waitFor(() => launches() === 1);
+            h.hold();
+          }
+        } finally {
+          fs.writeFileSync(go, '');
+          await probe;
+        }
+      },
+    });
+    assert.equal(h.queue.isHeldForDesktop(), true);
+    assert.equal(launches(), when === 'before the first launch' ? 0 : 1);
+    assert.deepEqual(answer, { authorized: false });
+    if (when === 'between two launches') return;
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+    await h.providerConfig.claudeNative.refreshClaudeCliLoginStatus({ force: true });
+    assert.equal(launches(), 2);
+  });
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 2_000 && !condition(); attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(condition(), 'condition met');
+}
+
+const NEXT_OWNER = 'owner-batch4g5c2-next';
+const sevenCalls = (first: unknown): Record<string, unknown[]> => ({
+  'maker:auxiliary-model-health:dismiss': ['task-1', 1],
+  'maker:auxiliary-model-health:get': [],
+  'maker:auxiliary-model-route-health:get': [],
+  'maker:auxiliary-model-settings:get': [],
+  'maker:auxiliary-model-settings:set': [{ models: [first] }],
+  'maker:auxiliary-model-settings:test': [{ models: [first] }],
+  'maker:claude-oauth:status': [],
+});
+for (const boundary of ['owner generation', 'owner switch'] as const) {
+  test(`all seven contracts refuse a reply overtaken by an ${boundary} before it is written`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t);
+    const [first] = await h.pins();
+    const calls = sevenCalls(first);
+    assert.deepEqual(Object.keys(calls).sort(), ENTRIES.map(item => item.channel).sort(), 'every contract of the two families');
+    let owner = OWNER;
+    for (const [channel, args] of Object.entries(calls)) {
+      await h.invoke(channel, ...args);
+      let changed = 0;
+      h.setAfterRoute(answered => {
+        if (answered !== channel) return;
+        changed += 1;
+        if (boundary === 'owner switch') owner = owner === OWNER ? NEXT_OWNER : OWNER;
+        configureHostOwner({ userDataDir: h.profileDir, ownerId: owner });
+      });
+      await assert.rejects(h.invoke(channel, ...args), error => codeOf(error) === 'OWNER_CHANGED', channel);
+      h.setAfterRoute(null);
+      assert.equal(changed, 1, channel);
+    }
+  });
+}
+
+test('a hold that begins after the answer, same owner, still delivers all seven replies; the save is reported once', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  const calls = sevenCalls(first);
+  for (const [channel, args] of Object.entries(calls)) {
+    const posts = h.gateway.requests.length;
+    let held = 0;
+    h.setAfterRoute(answered => {
+      if (answered !== channel) return;
+      held += 1;
+      h.hold();
+    });
+    const reply = await h.invoke<unknown>(channel, ...args);
+    h.setAfterRoute(null);
+    assert.equal(held, 1, channel);
+    assert.equal(h.queue.isHeldForDesktop(), true, channel);
+    if (channel === 'maker:auxiliary-model-settings:set') {
+      assert.deepEqual((reply as AuxiliaryModelSettingsState).models, [first], 'the window gets the saved settings');
+      assert.deepEqual(JSON.parse(fs.readFileSync(h.settingsFile, 'utf8')).models, [first], 'and the file has them');
+      assert.equal(h.gateway.requests.length, posts + 1, 'the save tested the model once');
+    }
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+  }
+  assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
+});
+
+for (const release of [false, true]) {
+test(`a hold${release ? ' cycle' : ''} that begins once the save is committed, before the handler answers, still reports the save`, { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  const owner = getActiveDataOwnerPushStamp();
+  let notified = 0;
+  const stop = h.aux.settings.getAuxiliaryModelSettingsStore().onChanged(() => {
+    notified += 1;
+    queueMicrotask(() => {
+      h.hold();
+      if (release) void h.queue.releaseDesktopHold();
+    });
+  });
+  t.after(stop);
+  const saved = await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:set', { models: [first] });
+  assert.equal(notified, 1);
+  assert.equal(h.queue.isHeldForDesktop(), !release);
+  assert.deepEqual(getActiveDataOwnerPushStamp(), owner);
+  assert.deepEqual(saved.models, [first], 'the window gets the saved settings');
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.settingsFile, 'utf8')).models, [first]);
+  assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
+  assert.equal(h.gateway.requests.length, 1, 'the model was tested once and nothing asks for a retry');
+  if (!release) await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:set', { models: [first] }), 'the hold still blocks the next save');
+  assert.equal(h.gateway.requests.length, 1);
+});
+}
+
+for (const endsAfterFirstResponse of [false, true]) {
+  test(`after a 421 the admitted fetch sends again only while still admitted (${endsAfterFirstResponse ? 'admission ends after the first response' : 'admitted throughout'})`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    let posts = 0;
+    const proxy = http.createServer((req, res) => {
+      assert.equal(req.url, 'http://transport-fixture.invalid/model');
+      req.resume();
+      posts += 1;
+      res.writeHead(posts === 1 ? 421 : 200);
+      res.end('ok');
+    });
+    await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); });
+    const transport = createOutboundTransport(() => `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, silent);
+    let checks = 0;
+    const send = transport.admittedOutboundUndiciFetch(() => {
+      checks += 1;
+      if (endsAfterFirstResponse && posts > 0) throw new Error('fixture admission ended');
+    });
+    const request = send('http://transport-fixture.invalid/model', { method: 'POST', body: 'fixture' });
+    if (endsAfterFirstResponse) {
+      await assert.rejects(request);
+      assert.equal(posts, 1, 'the replay after the 421 is not sent');
+    } else {
+      const response = await request;
+      await response.text();
+      assert.equal(response.status, 200);
+      assert.equal(posts, 2, 'admitted: the replay after the 421 is sent');
+    }
+    assert.equal(checks, 3, 'the check before the undici call, then the dispatcher admission for each dispatch');
+  });
+}

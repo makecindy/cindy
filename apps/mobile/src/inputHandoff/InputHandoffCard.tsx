@@ -1,10 +1,3 @@
-/**
- * 代输入 on the phone: a strip above the composer says where the computer
- * needs the owner, and 填写 opens the native sheet with just the fields to
- * type (system secure field + AutoFill hints so 1Password / Passwords can
- * fill them). Typed values stay in this component and leave only through the
- * sealed per-step channel.
- */
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, View, useWindowDimensions } from "react-native";
 import { AppWindow, Globe, Lock, QrCode, SquareTerminal } from "lucide-react-native";
@@ -65,7 +58,6 @@ export function InputHandoffCard({
   snapshot: InputHandoffSnapshot;
   decisionBusy: boolean;
   onDecision(decision: Record<string, unknown>): void;
-  /** Background decision that never marks the card busy (quiet claim). */
   onQuietDecision?(decision: Record<string, unknown>): void;
 }) {
   const { t } = useTranslation();
@@ -77,27 +69,19 @@ export function InputHandoffCard({
     deviceId: selfDeviceId,
   });
   const stepKey = inputHandoffStepKey(snapshot);
-  // Bumped when an answer clears the draft on the same screen, so native fields (which keep their own text) start empty too.
   const [fieldEpoch, setFieldEpoch] = useState(0);
   const started = useRef(false);
   const [draft, setDraft] = useState<InputHandoffValues>({});
   const [sending, setSending] = useState(false);
-  // The sealed receipt can arrive before the next screen snapshot. Never
-  // reopen a cleared form until a new step or an explicit retry arrives.
   const [acceptedStep, setAcceptedStep] = useState<{ key: string; revision: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Stays wanted across steps: after Continue the sheet hides while the
-  // computer types and comes back by itself for the next screen to fill.
   const [sheetWanted, setSheetWanted] = useState(false);
   useEffect(() => {
     if (snapshot.accountVerification) setSheetWanted(true);
   }, [snapshot.requestId, snapshot.accountVerification]);
-  // The owner chose the form over the live view (it could not be opened, or they prefer it).
   const [formFor, setFormFor] = useState<string | null>(null);
   const push = useGuardedPush();
   const devices = useRemoteDeviceIdentity();
-  // Every new screen starts from a clean draft; stale values are never reused.
-  // Holder changes on the same screen keep what the owner is typing.
   useEffect(() => {
     setDraft({});
     setError(null);
@@ -107,7 +91,6 @@ export function InputHandoffCard({
     if (snapshot.terminal) setSheetWanted(false);
   }, [snapshot.terminal]);
   const change = (id: string, value: string) => {
-    // Starting to type on an unheld screen takes the handoff quietly.
     if (!started.current) {
       started.current = true;
       if (!snapshot.holder)
@@ -159,7 +142,6 @@ export function InputHandoffCard({
   };
 
   const sheetContent = !awaitingNextStep && inputHandoffSheetHasContent(snapshot, heldElsewhere);
-  // Scan-to-sign-in: the code arrives sealed while the sheet is open, and follows refreshes by itself.
   const qrScan = snapshot.qr === "scan" && snapshot.picture === true;
   const [qrNotice, setQrNotice] = useState<string | null>(null);
   const qrView = useInputHandoffQr({
@@ -169,7 +151,6 @@ export function InputHandoffCard({
     onError: (kind) => setError(kind ? t(`interaction.inputHandoff.error.${kind}`) : null),
   });
   useEffect(() => setQrNotice(null), [snapshot.revision]);
-  // Large enough to scan from another screen, inside the sheet's margins.
   const qrSide = Math.min(260, useWindowDimensions().width - 96);
   const qrSheet: InputHandoffQrSheet | null = qrScan
     ? {
@@ -199,13 +180,10 @@ export function InputHandoffCard({
         },
       }
     : null;
-  // A live view of just the target window on the computer running the task.
-  // Navigation only: the computer picks the window from the request id.
   const openLiveView =
     snapshot.liveView && !snapshot.terminal
       ? () => {
           setSheetWanted(false);
-          // Working on the window is answering: take the card, so other devices show it as being handled.
           if (!snapshot.holder)
             onQuietDecision?.({
               kind: "input_handoff",
@@ -238,7 +216,6 @@ export function InputHandoffCard({
     onPress: () => decide("done"),
   };
 
-  // Inline actions sit on the strip's row; a status line moves them below it.
   let status: string | null = null;
   let spinner = false;
   let actions: MainWindowAction[] = [];
@@ -271,7 +248,6 @@ export function InputHandoffCard({
       },
     ];
   } else if (snapshot.phase === "ready" && snapshot.qr === "scanned") {
-    // The code was scanned; the sign-in finishes on the phone that scanned it.
     spinner = true;
     status = t("interaction.inputHandoff.qr.scanned");
     actions = [skip, handBack];
@@ -282,7 +258,6 @@ export function InputHandoffCard({
     openLiveView &&
     formFor !== snapshot.requestId
   ) {
-    // A sign-in happens on the window, here through its live view; without one, the form below finishes it.
     status = t("interaction.inputHandoff.directSignIn.hint");
     actions = [
       skip,
@@ -306,7 +281,6 @@ export function InputHandoffCard({
       },
     ];
   } else if (snapshot.phase === "ready") {
-    // Nothing left to type here (the owner stayed on, or an action did not take).
     status =
       inputHandoffWarnings(snapshot, t)[0] ??
       t("interaction.inputHandoff.nothingLeft");
@@ -429,11 +403,9 @@ export function InputHandoffCard({
         error={error}
         qr={qrSheet}
         embedded={
-          // Mounted only while the sheet shows: a hidden SwiftUI sheet still renders its children.
           !(sheetWanted && sheetContent) ? null : qrScan ? (
             <InputHandoffQrCode view={qrView} side={qrSide} onOpen={snapshot.accountVerification ? qrSheet?.onOpen : undefined} />
           ) : snapshot.picture ? (
-            // One screenshot per revision; no quiet claim here (it would bump the revision).
             <InputHandoffPictureStep
               key={`${snapshot.requestId}:${snapshot.revision}`}
               snapshot={snapshot}

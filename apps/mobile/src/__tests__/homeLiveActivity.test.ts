@@ -53,9 +53,6 @@ function buildLiveActivityIndex(sessions: readonly RemoteSession[]): Map<string,
 describe('mobile Home live activity', () => {
   beforeEach(() => remoteSessionStore.clear());
 
-  // Unit: the bridge's production synchronizer must distinguish an unavailable
-  // connection from an empty task list. Projection-only tests cannot exercise
-  // expiry/recovery or queued callbacks after an account switch (dispose).
   it('keeps disconnected activity stale, renews identical live state and ends only on an empty list', () => {
     vi.useFakeTimers();
     try {
@@ -130,9 +127,6 @@ describe('mobile Home live activity', () => {
     } finally { controller.dispose(); vi.useRealTimers(); }
   });
 
-  // Unit: real store -> ActivityKit projection. The previous test incorrectly
-  // preferred running over an unread result. Regress the reported 1 unread + 5
-  // running case, both result phases, waiting priority, and read acknowledgement.
   it.each(['completed', 'error'] as const)('prioritizes an unread %s result over running tasks, then clears it once read', (resultPhase) => {
     const runningIds = Array.from({ length: 5 }, (_, i) => `running-${i}`);
     const rows = [...runningIds, 'waiting', 'done'].map(id => session(id, { title: id }));
@@ -174,7 +168,6 @@ describe('mobile Home live activity', () => {
   it('keeps unread completed/error live activity for the right-slot dots and clears once read', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
 
-    // 完成未读:条目保留(右槽绿点靠 phase+attention 点亮),运行态收敛为 false
     remoteSessionStore.applyRemotePush('dev-1', SESSION_ACTIVITY_CHANNEL, {
       sessionId: 's1',
       phase: 'completed',
@@ -187,7 +180,6 @@ describe('mobile Home live activity', () => {
     });
     expect(remoteSessionStore.isSessionRunning('s1')).toBe(false);
 
-    // 出错未读同理(右槽红点)
     remoteSessionStore.applyRemotePush('dev-1', SESSION_ACTIVITY_CHANNEL, {
       sessionId: 's1',
       phase: 'error',
@@ -199,7 +191,6 @@ describe('mobile Home live activity', () => {
       attention: true,
     });
 
-    // 已读(attention=false 的收尾包)→ 条目清除,右槽回落时间
     remoteSessionStore.applyRemotePush('dev-1', SESSION_ACTIVITY_CHANNEL, {
       sessionId: 's1',
       phase: 'completed',
@@ -274,9 +265,6 @@ describe('mobile Home live activity', () => {
     }
   });
 
-  // Unit, mobile Live Activity filter parity: every Mobile Home filter, hide toggle,
-  // computer scope, archived-only status, project mute, and Inbox rule must apply to
-  // projectAgentActivity while keeping pinned tasks visible (unless device/archived excludes them).
   it('applies Mobile Home filters, hides, device scope, mute, inbox rules and error priority', () => {
     const nowMs = Date.parse('2026-06-10T12:00:00.000Z');
     const labels = { attention: 'Waiting', running: 'Working', completed: 'Done', error: 'Error' };
@@ -354,8 +342,6 @@ describe('mobile Home live activity', () => {
     activities.set(normalErr.id, { sessionId: normalErr.id, phase: 'error', compactDetail: '', attention: true });
     activities.set(normalDone.id, { sessionId: normalDone.id, phase: 'completed', compactDetail: '', attention: true });
 
-    // Hide toggles exclude automation / IM / task-created / teammates, keep pinned, exclude Orca worker,
-    // and rank error above completed.
     const hideScope = resolveMobileLiveActivityFilterScope({
       ...defaultHomeViewPreferences(),
       hideAutomations: true,
@@ -372,12 +358,11 @@ describe('mobile Home live activity', () => {
     expect(hideResult?.state).toMatchObject({
       status: 'error',
       title: 'Failed task',
-      count: 3, // normalErr + normalDone + pinnedAuto
-      runningCount: 1, // pinnedAuto
+      count: 3,
+      runningCount: 1,
       attentionCount: 0,
     });
 
-    // Selected device excludes tasks (even pinned) on other devices; vendor & lastActivity narrow further.
     const deviceScope = resolveMobileLiveActivityFilterScope({
       ...defaultHomeViewPreferences(),
       selectedDevice: { deviceId: 'mac-b', name: 'Mac B' },
@@ -392,7 +377,6 @@ describe('mobile Home live activity', () => {
     });
     expect(projectAgentActivity([codexOld], read, labels, url, 'Outdated', { scope: recentScope, nowMs })).toBeNull();
 
-    // Archived-only status hides all active sessions (including pinned).
     const archivedScope = resolveMobileLiveActivityFilterScope({
       ...defaultHomeViewPreferences(),
       statusFilter: 'archived',
@@ -401,7 +385,6 @@ describe('mobile Home live activity', () => {
     expect(projectAgentActivity([pinnedAuto, normalDone], read, labels, url, 'Outdated', { scope: archivedScope, nowMs }))
       .toBeNull();
 
-    // Project mute suppresses normal completed unread but still surfaces errors/running.
     const mutedAliases: ProjectAliasesByDevice = new Map([
       ['mac-a', { platform: 'darwin', aliases: [], mutedProjects: ['local:/repo/app'] }],
     ]);
@@ -410,7 +393,6 @@ describe('mobile Home live activity', () => {
     expect(projectAgentActivity([normalDone, normalErr], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs })?.state)
       .toMatchObject({ status: 'error', count: 1 });
 
-    // Inbox mode uses inboxFilters independently, excludes snoozed, idle teammate-own tasks, and optimistic completions.
     const snoozed = session('snoozed-1', {
       deviceLinkDeviceId: 'mac-a',
       title: 'Snoozed',
@@ -423,7 +405,7 @@ describe('mobile Home live activity', () => {
     const inboxScope = resolveMobileLiveActivityFilterScope({
       ...defaultHomeViewPreferences(),
       taskListMode: 'inbox',
-      hideAutomations: true, // belongs to tasks mode, must not affect inbox mode
+      hideAutomations: true,
       inboxFilters: {
         projectFilter: 'all',
         teammateFilter: 'all',
@@ -437,14 +419,11 @@ describe('mobile Home live activity', () => {
     expect(projectAgentActivity(
       [autoTask, imTask, snoozed, botTask, normalDone, normalErr],
       read, labels, url, 'Outdated',
-      // Unit, #15784 r4810054342: finishing a failed task hides it just like a completed task.
       { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
     )?.state).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
   });
 });
 
-// Unit, #13216. Continuous disconnection can re-read native expiry on every
-// completed store event. A read from before recovery must never end a new task.
 it('bounds expiry reads while offline and ignores a result from an earlier disconnect', async () => {
   vi.useFakeTimers();
   let value: string | null | undefined = 'first';

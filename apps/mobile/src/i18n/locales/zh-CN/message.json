@@ -433,6 +433,11 @@
     "waitingMessage": "等待发送的消息：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已从 {{from}} 移到 {{to}}",
+      "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "anotherComputer": "另一台电脑"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} 为这个任务选了 {{model}}",
       "kept": {
@@ -801,6 +806,13 @@
     "untitled": "未命名任务",
     "startedOne": "开了任务",
     "handedToOne": "交给任务",
+    "orcaHandedTo": "已交给",
+    "orcaSeparator": "、",
+    "orcaAnd": " 和 ",
+    "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
+    "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
+    "orcaMore": "等 {{count}}\u00a0位 Worker",
+    "orcaCollapse": "收起",
     "status": {
       "running": "运行中",
       "needsAction": "待确认",

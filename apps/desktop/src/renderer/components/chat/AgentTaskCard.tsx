@@ -65,7 +65,6 @@ import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
 
-// 徽标可显示的思考强度档:协议全部合法档(效果词表 effortLevels 四语齐)。
 const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
 function formatSubagentActivity(
@@ -90,6 +89,9 @@ function formatSubagentActivity(
   }
   if (toolName === 'view_image') {
     return { label: t('chat.agentActionRow.verb.read'), ...(detail ? { detail } : {}) };
+  }
+  if (toolName === 'sleep') {
+    return { label: t('chat.agentActionRow.verb.waited'), ...(detail ? { detail } : {}) };
   }
   const parsed = parseToolName(toolName);
   if (parsed.kind === 'mcp') {
@@ -119,21 +121,9 @@ interface AgentTaskCardProps {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
-  /** Host `subagent_runs` status for this call; see deriveAgentTaskStatus. */
   durableStatus?: AgentTaskStatus;
-  /**
-   * subagent-model-chip: 子代理实际跑的模型 raw id,由 MessageStream 用
-   * parentToolUseId→model 映射(从子消息 agentMeta 反查)解析后传入,作为
-   * 历史重载(此时 update 为空)时的兜底来源。实时态优先用 update.model。
-   */
   subagentModel?: string;
-  /**
-   * 当前会话 id。workflow 卡用于打开右栏后台任务面板并定位详情;stop 按钮
-   * 定位任务也依赖它。
-   */
   sessionId?: string;
-  /** Current owning harness. Pi's durable-detail sidebar must never surface
-   * after the session has switched to Claude Code or Codex. */
   sessionAgentKind?: 'cc' | 'codex' | 'pi';
 }
 
@@ -182,12 +172,6 @@ function statusIcon(status: AgentTaskUpdate['status']) {
   return LoaderCircle;
 }
 
-/**
- * workflow 历史卡文件终态读取的模块级共享(key = sessionId+taskId):历史会话
- * 可能同屏多张卡,各读一遍会把 main 侧跨目录扫描放大 N 倍。终态文件不可变,
- * 正结果永久有效;负结果(读不到)同样缓存 —— 历史卡的文件早已定型,与面板
- * 补读的 per-task 记忆同口径,不轮询不重试。
- */
 const MAX_HISTORY_FILE_STATUS_CACHE = 512;
 const historyFileStatusCache = new Map<
   string,
@@ -208,8 +192,6 @@ function readHistoryFileStatus(
   pending = getWorkflowProgressFor(sessionId, taskId)
     .then((progress) => {
       const mapped = fileStatusToTaskStatus(progress?.status);
-      // 只缓存终态:null(文件缺失/未收口)可能是终态通知先于落盘的窄窗口,
-      // 永久缓存会把这张卡钉死在推导状态 —— 让下次挂载重读。
       if (mapped === null && historyFileStatusCache.get(key) === pending) {
         historyFileStatusCache.delete(key);
       }
@@ -243,15 +225,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
 }: AgentTaskCardProps) {
   const { t } = useTranslation();
   const blockId = `task:${toolCall?.clientId ?? update?.taskId ?? 'unknown'}`;
-  // subagent-model-chip: 子代理模型 —— 实时态优先 update.model(progress 事件
-  // 带),历史重载(update 缺省)回退到从子消息反查的 subagentModel。Claude
-  // Agent/Task 的 input.model 只是请求值,可能被运行时个性化配置覆盖,不能冒充
-  // 实际模型；Codex collab spawn 沿用既有显式模型展示。`model: null` 是实时聚合卡
-  // 的显式清除指令,不能再落到历史/输入兜底,
-  // 否则多 receiver 模型冲突时旧徽标会被重新显示。V1 多 receiver 的实时聚合结论
-  // 不落库;重载后既无法证明所有 receiver 都已上报、也无法证明模型一致,所以历史态
-  // 同样不从首条子消息或 spawn 参数猜回单一徽标。默认继承主模型时 Codex live tracker
-  // 会按 spawn 当刻的运行时模型冻结到 update.model；历史态若没有这条事实仍不猜。
   const receiverThreadIds = readInputStringArray(toolCall?.toolInput, 'receiverThreadIds');
   const isPiDurableSubagent = update?.provider === 'pi' && update.taskType === 'pi_subagent';
   const codexSpawnModel = toolCall?.toolName?.startsWith('collab:') === true
@@ -266,10 +239,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         ? undefined
         : subagentModel ?? codexSpawnModel),
   );
-  // codex spawn 可为子代理显式指定思考强度(translator 透传 reasoningEffort);
-  // 已知档位才走 effortLevels 词表,未知值不显示。CC 无此参数,行为不变。
-  // 显示集合含 minimal:设置页白名单(CODEX_SUBAGENT_EFFORTS)刻意不含它,但
-  // seed/glm 系模型的 spawn 参数可显式给 minimal(协议合法档),徽标不静默降级。
   const effortRaw = isPiDurableSubagent
     ? update?.reasoningEffort ?? readInputString(toolCall?.toolInput, ['reasoningEffort', 'thinking'])
     : readInputString(toolCall?.toolInput, ['reasoningEffort']);
@@ -280,18 +249,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);
   const [piResultExpanded, setPiResultExpanded] = useState(false);
 
-  // workflow-card: Workflow 工具在父会话事件流里是单个 local_workflow 任务(内部子 agent
-  // 不发独立 task 事件,只有 workflow 级聚合进度)。按 taskType / toolName 识别:标题优先取
-  // workflowName、头像换 Workflow 图标、provider 标签显示 "Workflow"。workflow 卡不展开 ——
-  // 主视图在右栏「后台任务」面板,整卡是打开面板并定位详情的入口。
   const isWorkflow = update?.taskType === 'local_workflow' || toolCall?.toolName === 'Workflow';
-  // 历史重载(update 清空)从 tool_result 文本恢复任务 id —— 与面板
-  // listSessionTasks 同一提取实现,保证 focusTaskId 两边配得上。
   const workflowTaskId = update?.taskId ?? (isWorkflow ? extractWorkflowTaskId(result) : undefined);
 
-  // workflow 历史卡的状态真相:tool_result 只是启动回执(失败也存在),拿它断言
-  // completed 会给 failed/stopped 涂绿,与面板列表行(已做文件修正)同屏矛盾。
-  // 读一次 wf 文件终态覆盖(与面板同源);读不到(SSH 等声明过的降级边界)保持推导。
   const [historyFileStatus, setHistoryFileStatus] = useState<
     'completed' | 'failed' | 'stopped' | null
   >(null);
@@ -299,13 +259,11 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     if (!isWorkflow || update?.status || !sessionId || !workflowTaskId) return;
     let disposed = false;
     try {
-      // 经模块级缓存共享:同屏多张历史卡同 taskId 只读一次(见 readHistoryFileStatus)。
       void readHistoryFileStatus(sessionId, workflowTaskId).then((mapped) => {
         if (disposed) return;
         if (mapped) setHistoryFileStatus(mapped);
       });
     } catch {
-      // 静默:transport 不可用(极端环境)同样保持推导状态。
     }
     return () => {
       disposed = true;
@@ -314,19 +272,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
 
 
 
-  // bash-task-card: 后台 Bash(run_in_background)与子 Agent 共用本卡,但视觉上
-  // 是「后台命令」—— 终端图标 + shell provider 标签,避免用户把跑测试的 bash
-  // 误读成一个子 Agent。
   const isBash = update?.taskType === 'local_bash';
   const isSubagent = !isWorkflow && !isBash;
   const provider = update?.provider
     ?? (toolCall?.toolName?.startsWith('collab:')
       ? 'codex'
       : toolCall?.toolName === 'acp:subagent' ? 'acp' : toolCall?.toolName === PI_SUBAGENT_TOOL_NAME ? 'pi' : 'claude-code');
-  // `<tool_use_error>` 是 Claude SDK 协议级标记,只对 Claude 子任务(Agent/Task)的
-  // 结果有意义。后台 Bash、PI subagent 与 Codex `collab:*` 的成功产物可能合法地以
-  // 该前缀开头,无条件判定会把成功任务误标成 failed。工具名已知时按工具名收窄,
-  // 只有历史回放(update 卡无 toolCall)才退回 provider 判定。
   const claudeProtocolResult =
     isSubagent
     && (toolCall?.toolName !== undefined
@@ -361,21 +312,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     update?.description ??
       readInputString(toolCall?.toolInput, ['prompt', 'description', 'task']),
   );
-  // codex spawn 启动卡:translator 的 tool_result_full 只放结构化数据(agentPath
-  // 原文),用户可见句子在这里按 locale 组装。判据与 mobile 卡模型共用
-  // maker-shared 的 subagentSpawnReceiptName,不在端上内联复制。
   const spawnReceiptName = subagentSpawnReceiptName(toolCall?.toolName, toolCall?.toolInput, result);
   const resultIsPiLaunchReceipt = isPiDurableSubagent
     && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  // Claude's async receipt is internal metadata addressed to the model (agentId,
-  // output file); it is never the task's summary.
   const resultIsClaudeLaunchReceipt = !isPiDurableSubagent
     && provider === 'claude-code'
     && subagentSpawnResultIndicatesRunning(toolCall?.toolName, result);
-  // 判据与抑制规则同 maker-shared 的 buildAgentTaskCardModel:有 live update 时不显示
-  // 「已启动」句子(title + 状态已表达),否则 codex 卡会比 Claude 卡多一行冗余文案。
-  // PI/Claude detached tool_result 也是启动回执；终态卡必须优先显示后续 durable
-  // update.summary，不能把「已启动」错当最终答案。
   const summary = spawnReceiptName
     ? (update
         ? detailText(update.summary)
@@ -390,17 +332,11 @@ export const AgentTaskCard = memo(function AgentTaskCard({
       && summary
       && (summary.length > 320 || summary.split(/\r?\n/).length > 4),
   );
-  // 任务开始时间:本机会话优先取发起它的工具调用消息时间(重载后仍是真实启动时刻),
-  // 孤儿 update(workflow / 子 agent 内部启动)回退到 renderer 首次收到事件的时间。
-  // 远程会话的消息时间来自被控端时钟,与本机 Date.now() 相减会被两台电脑的时钟差放大,
-  // 改为优先用本机收到任务事件的时间(update.createdAt 由本机 store 盖章)。
   const toolCallStartedAtMs = parseTaskTimestamp(toolCall?.createdAt);
   const updateStartedAtMs = parseTaskTimestamp(update?.createdAt);
   const startedAtMs = sessionId && isRemoteSessionSticky(sessionId)
     ? updateStartedAtMs ?? toolCallStartedAtMs
     : toolCallStartedAtMs ?? updateStartedAtMs;
-  // 终态用时:provider 给了 durationMs 就用它;后台命令没有 usage,用首末事件时间差兜底。
-  // 运行中有开始时间时改为每秒刷新的「已运行」,不再显示 provider 上一帧的静态时长。
   const showLiveElapsed = status === 'running' && startedAtMs !== undefined;
   const endedAtMs = status === 'running' ? undefined : parseTaskTimestamp(update?.updatedAt);
   const duration = showLiveElapsed
@@ -423,12 +359,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
           ? t('chat.agentTask.provider.pi')
           : provider === 'acp' ? 'ACP' : t('chat.agentTask.provider.claude');
 
-  // 停止按钮:Claude 后台任务沿用 SDK stopTask；PI 只开放 Cindy durable runner
-  // 明确标成 taskType=pi_subagent 的异步任务。普通 PI 前台委派没有 durable 控制面，
-  // 不能仅凭 provider 猜测可停止。Codex 仍无 stopTask 通道。
-  // 点击后交给会话归属端的 stopAgentTask(device-link 远程会话隧道到被控端);成功与否
-  // 都由 task_notification / durable status 事件流收口(状态翻 stopped → 按钮自然消失),
-  // 这里只管在飞态防连点。
   const [stopping, setStopping] = useState(false);
   const providerCanStop = update?.provider === 'claude-code'
     || (update?.provider === 'pi' && update.taskType === 'pi_subagent');
@@ -443,19 +373,11 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     setStopping(true);
     void stopBackgroundTask(sessionId, update.taskId)
       .catch((error: unknown) => {
-        // 失败时卡片仍显示 running,用户可重试;只有远程电脑版本过旧时提示升级。
         reportBackgroundTaskStopFailure(error, t);
       })
       .finally(() => setStopping(false));
   }, [sessionId, update?.taskId, t]);
 
-  // workflow 卡整卡点击 → 打开右栏后台任务面板并定位本任务(workflowTaskId 在
-  // 组件顶部与状态修正共用同一次推导)。三者缺一就退回传统展开交互,让
-  // description/summary 就地可读,不做「点了没反应」的假入口。
-  //
-  // panelReachable:内嵌宿主(协同 worker 面板 / workdir-browse 窄 rail / Orca
-  // split)里右栏显示的是别的会话(或压根没在场),往本会话 bucket 写 tab 用户看
-  // 不到 —— 那里必须退回展开区,否则卡片既点不动、又因面板入口化丢掉了展开区。
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(workflowTaskId) && panelReachable;
   const subagentFocusId = update?.taskId ?? toolCall?.toolUseId;
@@ -478,8 +400,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     });
   }, [provider, sessionId, subagentFocusId]);
 
-  // workflow 摘要行:当前运行中 agent 的 phaseTitle + 已收口/总数。收口判定走
-  // workflowAgentVisualState 归一(与方块条 / 面板同一词表源,done 与 failed 都算收口)。
   const workflowSummary = useMemo(() => {
     if (!isWorkflow) return null;
     const entries = update?.workflowProgress;
@@ -500,7 +420,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     return total > 0 ? { phase, done, total } : null;
   }, [isWorkflow, update?.workflowProgress]);
 
-  // 方块条数据:workflow_agent 条目按 spawn 顺序透传(state/label)。
   const workflowAgentCells = useMemo(() => {
     if (!isWorkflow) return [];
     return (update?.workflowProgress ?? [])
@@ -564,17 +483,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   }, [isBash, isWorkflow, status, t, update?.lastToolName, update?.lastToolSummary, update?.recentActivities]);
 
   return (
-    // data-message-client-id:MessageStream 的消息级 focus(后台任务面板行点击 /
-    // 搜索跳转)靠该锚点滚动定位 —— 普通消息行有,任务卡也必须有,否则面板点
-    // Agent/Bash 行会静默无反应。
     <div
       data-render-item-key={renderItemKey}
       className="flex w-full justify-start"
       {...(toolCall?.clientId ? { 'data-message-client-id': toolCall.clientId } : {})}
     >
       <div className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2">
-        {/* 头部按钮:普通卡 = 展开 toggle;workflow 卡 = 打开后台任务面板入口。
-            button 不能嵌套,停止按钮以兄弟节点挂在右侧(仅 running 时出现)。 */}
         <div className="flex w-full items-start gap-2">
         <button
           type="button"
@@ -608,13 +522,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
               {meta.map((part) => (
                 <Fragment key={part.key}>
                   <span>{part.text}</span>
-                  {/* subagent-model-chip: 模型(codex 卡可另含思考强度)chip 紧跟在
-                      provider 之后,与 meta 文本同处第二行。 */}
                   {part.key === 'provider' && chipLabel && (
                     <span
                       data-agent-task-model-chip="true"
-                      // 字体不特殊处理:size / weight / color 全部继承 meta 行
-                      // (text-12 / normal / --text-tertiary),只保留 chip 的底色与圆角。
                       className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5"
                     >
                       {chipLabel}
@@ -656,7 +566,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
               </span>
             )}
             {workflowAgentCells.length > 0 && (
-              // 逐 agent 状态方块条:卡片紧凑场景截断到 40 格,总览细节进面板。
               <span className="mt-1 block">
                 <WorkflowAgentStrip cells={workflowAgentCells} maxVisible={40} />
               </span>
@@ -716,8 +625,6 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         )}
         </div>
 
-        {/* live workflow 卡不渲染展开区(详情在后台任务面板);历史 workflow 卡
-            (无 live taskId,面板无数据)保留展开区兜底展示 description/summary。 */}
         {!(isWorkflow && canOpenInPanel) && (
           <Collapse open={expanded}>
             <div className="mt-2 border-l-2 border-[var(--agent-actions-rail)] pl-3 text-13 leading-5 text-[var(--text-secondary)]">

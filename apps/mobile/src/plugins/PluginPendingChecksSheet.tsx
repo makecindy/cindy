@@ -10,16 +10,11 @@ import { samePluginSlotHolder, type PluginSlotEntry, type PluginSlotHolder } fro
 import { PLUGIN_NOT_OPENED_TEXT } from "./pluginOperationOpens";
 import { pluginConclusionSettled, retryPluginCheckReadback, stopPluginConclusion, tellPluginConclusion, type PluginCheckConclusion, type PluginPendingCheck } from "./usePluginManagement";
 
-/** One line of the list: an operation holding its computer's slot, a pending check, or both (the same operation). */
 export interface PluginOperationLine {
   key: string;
   entry: PluginSlotEntry;
   who: PluginSlotHolder;
   check?: PluginPendingCheck;
-  /**
-   * A success the person has not been shown yet (`key` is its operation id; maintainer review 03:52), with where its
-   * read of the computer is: shown as it ended so far ("could not read" with "Read again", reading, or the result).
-   */
   concluded?: PluginCheckConclusion["readback"];
 }
 const KIND: Record<PluginSlotEntry, string> = {
@@ -27,40 +22,20 @@ const KIND: Record<PluginSlotEntry, string> = {
   enable: "enable", "task-settings": "taskSettings",
 };
 
-/**
- * The page's unfinished operations (maintainer review 18:45), drawn from what each one kept (plugin, computer, entry,
- * operation), never from the directory or the market list: an item a filter, a later page or the installed filter
- * hides, a market removed since, or a computer not selected still has its line here. A pending check offers the two
- * things the person can do: look up the original operation ("Check result", unavailable while its computer is
- * offline, with the reason), or stop following it on this phone (nothing is sent to the computer). One whose receipt
- * the computer no longer has and that nothing on the computer can prove (`unprovable`: an uninstall, a page approval)
- * shows what the computer has now and offers only "Stop tracking": checking again could not settle it.
- */
 export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline, listed, onDecide, onClose, onShowInstalled }: {
   visible: boolean;
   lines: PluginOperationLine[];
   conclusions: PluginCheckConclusion[];
   isOnline(deviceId: string): boolean;
-  /** The computer is still listed for this account ("Go to Installed" goes to its installed list only then). */
   listed(deviceId: string): boolean;
-  /** "View and decide": opens the consent once its operation holds the computer's slot; false when it cannot. */
   onDecide(operationId: string): boolean;
   onClose(): void;
-  /**
-   * "Go to Installed": closes the list and shows the installed segment of the record's computer. A record never opens a
-   * particular instance (maintainer, 2026-11-26): what the installed list opens is the computer's current one.
-   */
   onShowInstalled(who: PluginSlotHolder): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles), { colors } = useTheme();
   const listArea = useScrollOverflow();
-  // Lines seen while open stay until it closes, so a check that ends here shows how it ended.
   const seen = useRef(new Map<string, PluginOperationLine>());
-  // A consent that could not be opened (another operation holds the computer's slot), per operation.
   const [blocked, setBlocked] = useState<string[]>([]);
-  // Successes drawn here as settled: the person has seen how they ended once the list closes (they leave the notice).
-  // Only what is still settled then counts (`tellPluginConclusion`): one being read again, or that could not be read
-  // after all, stays listed.
   const settledSeen = useRef(new Set<string>());
   if (!visible) seen.current.clear();
   useEffect(() => {
@@ -68,8 +43,6 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
     return () => { for (const operationId of settledSeen.current) tellPluginConclusion(operationId); settledSeen.current.clear(); };
   }, [visible]);
   for (const line of lines) seen.current.set(line.key, line);
-  // An operation listed while it was getting ready (before its begin) and that then began is one line, its check's:
-  // the earlier line is not kept beside it as "ended".
   for (const [key, line] of [...seen.current]) {
     if (key.startsWith("slot:") && !lines.includes(line) && lines.some((other) => other.check && samePluginSlotHolder(other.who, line.who))) seen.current.delete(key);
   }
@@ -80,47 +53,32 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
     if (!check) return t("plugins.checks.status.preparing");
     if (!isOnline(line.who.deviceId)) return t("plugins.checks.status.offline", { device: line.who.deviceName });
     if (check.awaitingYou) return t("plugins.checks.status.awaitingYou");
-    // The receipt is gone and nothing on the computer names this operation: what is there now, and why it stays open.
     if (check.unprovable) return t("plugins.checks.status.unprovable." + KIND[line.entry] + "."
       + (!check.unprovable.present ? "absent" : check.unprovable.pagesApproved === undefined ? "present"
         : check.unprovable.pagesApproved ? "approved" : "notApproved"));
     if (check.state.busy && check.state.outcome === "unknown") return t("plugins.checks.status.checking");
-    // The receipt is gone and the facts cannot settle it yet (the plugin is there, its installed record was not read).
     if (check.recordMissing) return t("plugins.checks.status.recordMissing");
     if (check.waiting || check.state.outcome === "unknown") return t("plugins.checks.status.waiting");
     return t(check.state.outcome === "confirmation" ? "plugins.checks.status.confirmation" : "plugins.checks.status.running");
   };
-  /**
-   * How a line that left the list ended (dispatcher L-1, L-3): a success says what the list's own read of the computer
-   * found (done, changed or not attributable since, an older computer, not there now), that it is still reading, or that
-   * it failed to read ("Read again"). A success whose plugin is there offers "Go to Installed" (the record's computer's
-   * installed list, while that computer is listed for this account; maintainer, 2026-11-26); an uninstall has none.
-   */
   const installedEntry = (deviceId: string) => listed(deviceId) ? { showInstalled: true } : { unlisted: true };
   const ended = (line: PluginOperationLine): { text: string; readAgain?: string; stop?: string; unlisted?: boolean; showInstalled?: boolean } => {
     const operationId = line.check?.operationId ?? (line.concluded ? line.key : undefined);
     const conclusion = operationId ? conclusions.find((item) => item.operationId === operationId) : undefined;
     if (!conclusion) return { text: t(line.check ? "plugins.checks.result.untracked" : "plugins.checks.result.ended") };
-    // Drawn with a known result (proven, why not, or not confirmed after its receipt was gone): seen once the list closes.
     if (pluginConclusionSettled(conclusion)) settledSeen.current.add(conclusion.operationId);
     if (conclusion.result === "notInstalled") return { text: t("plugins.market.unconfirmedNotInstalled") };
     if (conclusion.result === "mismatch") return { text: t("plugins.market.unconfirmedMismatch"), ...installedEntry(conclusion.who.deviceId) };
-    // "Go to Installed" only while its computer is in this account's list (maintainer review 14:25 #3): otherwise the
-    // record stays, says that computer is not available, and offers no way to another computer's list.
     if (conclusion.result === "legacy") return { text: t("plugins.market.unconfirmedLegacy"), ...installedEntry(conclusion.who.deviceId) };
     if (conclusion.result !== "succeeded" && conclusion.result !== "installed") return { text: t("plugins.checks.result." + conclusion.result) };
     if (conclusion.entry === "uninstall") return { text: t("plugins.checks.result.uninstalled") };
     const done = t("plugins.checks.result." + conclusion.result);
-    // "Stop tracking" on one that could not be read.
     if (conclusion.told && conclusion.readback === "failed") return { text: t("plugins.checks.result.untracked") };
     switch (conclusion.readback) {
       case "verified": return { text: done, ...installedEntry(conclusion.who.deviceId) };
-      // Being read: nothing to do but wait, or stop following it (the read is dropped; nothing is sent).
       case "pending": return conclusion.told ? { text: done } : { text: t("plugins.checks.result.readingBack"), stop: conclusion.operationId };
-      // The success stands as a past result; the computer's facts now do not name this operation's instance.
       case "unconfirmed": return { text: t(PLUGIN_NOT_OPENED_TEXT.unconfirmed), ...installedEntry(conclusion.who.deviceId) };
       case "gone": return { text: t(PLUGIN_NOT_OPENED_TEXT.gone) };
-      // An older computer gives no evidence (V2.10 ③): the person opens it from the installed list.
       case "legacy": return { text: t(PLUGIN_NOT_OPENED_TEXT.legacy), ...installedEntry(conclusion.who.deviceId) };
       case "failed": return { text: t("plugins.checks.result.succeededUnread"), readAgain: conclusion.operationId, stop: conclusion.operationId };
       default: return { text: done };
@@ -129,9 +87,7 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
   return (
     <SheetModal nativePresentation visible={visible} onRequestClose={onClose} onBackdropPress={onClose}>
       {visible ? <View style={styles.sheet} testID="plugins.checks">
-        {/* Says what is in it: unfinished operations while any is listed, how they ended once none is (dispatcher N-6). */}
         <Text style={styles.title} accessibilityRole="header">{t(live.size ? "plugins.checks.title" : "plugins.checks.titleEnded")}</Text>
-        {/* More lines than fit: a fade over the lower edge and a scroll thumb that stays visible (dispatcher Q-1). */}
         <View style={styles.listArea}>
         <ScrollView contentContainerStyle={[styles.list, listArea.thumbGutter]} showsVerticalScrollIndicator={false} testID="plugins.checks.list"
           onLayout={listArea.onLayout} onContentSizeChange={listArea.onContentSizeChange} onScroll={listArea.onScroll} scrollEventThrottle={64}>
@@ -148,7 +104,6 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
                   <>
                     <View style={styles.actions}>
                       {check.awaitingYou ? (
-                        // Read-only until the person opens it: the same confirmation sheet, after taking the slot.
                         <Pressable testID="plugins.checks.decide" accessibilityRole="button" disabled={!online || check.state.busy}
                           accessibilityState={{ disabled: !online || check.state.busy }}
                           onPress={() => { if (!onDecide(check.operationId)) setBlocked((current) => [...current, check.operationId]); }}
@@ -176,7 +131,6 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
                     <Text style={styles.hint}>{t("plugins.checks.stopHint")}</Text>
                   </>
                 ) : over?.showInstalled ? (
-                  // Only the installed list (its segment), never a particular instance: nothing proves which one it is.
                   <View style={styles.actions}>
                     <Pressable testID="plugins.checks.showInstalled" accessibilityRole="button" onPress={() => onShowInstalled(line.who)}
                       style={styles.button}>
@@ -192,7 +146,6 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
                         <Text style={[styles.label, styles.primaryText]}>{t("plugins.checks.readAgain")}</Text>
                       </Pressable>
                     ) : null}
-                    {/* One not read (yet, or its computer is away for good) can always be let go: nothing is sent. */}
                     <Pressable testID="plugins.checks.stop" accessibilityRole="button"
                       onPress={() => stopPluginConclusion(over.stop!)} style={styles.button}>
                       <Text style={styles.label}>{t("plugins.checks.stop")}</Text>
@@ -200,7 +153,6 @@ export function PluginPendingChecksSheet({ visible, lines, conclusions, isOnline
                   </View>
                 ) : null}
                 {!check && over?.readAgain && !online ? (
-                  // Why "Read again" is unavailable: the computer left this account's list, or is not connected now.
                   <Text testID="plugins.checks.unreachable" style={styles.hint}>{!listed(line.who.deviceId)
                     ? t("plugins.checks.unlisted", { device: line.who.deviceName })
                     : t("plugins.checks.status.offline", { device: line.who.deviceName })}</Text>
@@ -237,7 +189,6 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
   meta: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: c.textSecondary },
   status: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: c.textPrimary },
   hint: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: c.textSecondary },
-  // Wraps to a second row when both labels do not fit (large text, long translations).
   actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.xs },
   button: {
     flexGrow: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: spacing.md,

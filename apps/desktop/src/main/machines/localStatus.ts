@@ -1,4 +1,3 @@
-/** Desktop assembly for the shared machine status reader. */
 import { powerMonitor } from 'electron';
 import type { MachineStatus } from '@cindy/device-link';
 import { readLocalMachineStatusCore } from './localStatusCore.js';

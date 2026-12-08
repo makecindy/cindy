@@ -7,8 +7,6 @@ const message: HistoryMessageSource = { id: '1', clientId: 'c1', role: 'assistan
 const page: HistoryViewPage<HistoryMessageSource> = { version: 1, items: projectHistoryView([message], false), hasMore: true, nextCursor: 'older' };
 
 describe('offline history reading', () => {
-  // Large folded bodies can be reloaded online, but collapse must not destroy
-  // the only readable copy when offline. Existing tests covered prose only.
   it('keeps a large loaded detail readable after an offline collapse', async () => {
     const body = { ...message, role: 'thinking', content: 'x'.repeat(1024 * 1024) };
     const view = new HistoryViewController<HistoryMessageSource>({

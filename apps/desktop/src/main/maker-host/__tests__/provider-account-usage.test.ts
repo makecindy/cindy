@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, Provider } from '@cindy/model-providers';
+import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
+  invalidateBailianCodingSession,
+  invalidateChangedBailianCodingBinding,
+  mutateBailianPersonalUsage,
+  setBailianCodingUsageAdapter,
+  setBailianPersonalUsageAdapter,
   invalidateKimiAccountUsage,
   setAccountUsageOAuthReader,
+  setCopilotUsageCredentialReader,
   readKimiCodingAccountUsage,
   readMimoTokenPlanAccountUsage,
   readOpenCodeGoAccountUsage,
@@ -65,6 +72,219 @@ const DEEPSEEK_BALANCE = {
   ],
 };
 
+describe('Bailian Coding Plan binding', () => {
+  afterEach(() => {
+    setBailianCodingUsageAdapter(undefined);
+    setBailianPersonalUsageAdapter(undefined);
+    resetProviderAccountUsageForTest();
+  });
+
+  it('keeps the existing Token Plan authorization for a connection with both plans', async () => {
+    const provider = mkProvider({ id: 'mixed', routing: {
+      codex: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    const unavailable = { status: 'unavailable', error: 'no-credentials' } as const;
+    const personal = {
+      read: vi.fn(async () => unavailable), connect: vi.fn(async () => unavailable), disconnect: vi.fn(async () => unavailable),
+    };
+    const coding = { ...personal, connect: vi.fn(async () => unavailable), clear: vi.fn(async () => true) };
+    setBailianPersonalUsageAdapter(personal);
+    setBailianCodingUsageAdapter(coding);
+    await mutateBailianPersonalUsage('mixed', 'connect');
+    expect(personal.connect).toHaveBeenCalledTimes(1);
+    expect(coding.connect).not.toHaveBeenCalled();
+  });
+
+  it('keeps reading MiMo on a mixed connection when Coding Plan is not bound', async () => {
+    const provider = mkProvider({ id: 'mixed-mimo', routing: {
+      pi: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes({ object: 'token_plan', plan_code: 'pro',
+      quota: { total_credits: 100, used_credits: 20, remaining_credits: 80 } }));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage({ providerId: provider.id });
+    expect(fetcher).toHaveBeenCalledWith('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan', expect.anything());
+  });
+
+  it.each([false, true])('cleans up OAuth that finishes after a key change (first cleanup fails: %s)', async (cleanupFails) => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let active = false;
+    let failNextActiveDisconnect = cleanupFails;
+    const adapter = {
+      connect: vi.fn(async () => {
+        started.resolve();
+        await finish.promise;
+        active = true;
+        return { status: 'ready' as const, stale: false, snapshot: {
+          kind: 'bailian-coding-quota' as const, level: 'pro', fetchedAt: 1, windows: [],
+        } };
+      }),
+      read: vi.fn(async () => loggedOut),
+      disconnect: vi.fn(async () => {
+        if (active && failNextActiveDisconnect) {
+          failNextActiveDisconnect = false;
+          return { status: 'unavailable', error: 'unknown' } as const;
+        }
+        active = false;
+        return loggedOut;
+      }),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const connecting = mutateBailianPersonalUsage('coding', 'connect');
+    await started.promise;
+    modelKey = 'replacement-test-key';
+    invalidateChangedBailianCodingBinding();
+    expect(adapter.disconnect).toHaveBeenCalledTimes(2);
+    finish.resolve();
+    const result = await connecting;
+    expect(adapter.disconnect).toHaveBeenCalledTimes(3);
+    expect(result.status).toBe('unavailable');
+    if (cleanupFails) {
+      const blocked = { bailianCodingBinding: { state: 'disconnect-required' } };
+      expect(result).toMatchObject(blocked);
+      await expect(readProviderAccountUsage({ providerId: 'coding' })).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'connect')).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    } else {
+      expect(result).toMatchObject(loggedOut);
+      expect(result.bailianCodingBinding).toBeUndefined();
+    }
+    expect(active).toBe(false);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
+  });
+
+  it('does not publish account quota until confirmed, then hides it after the model key changes', async () => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(id => id === 'coding' ? provider : id === 'coding-b' ? { ...provider, id } : undefined);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1,
+      windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: null }],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      disconnect: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' } as const)),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const request = { providerId: 'coding' };
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    const pending = await mutateBailianPersonalUsage('coding', 'connect');
+    expect(pending).toMatchObject({ error: 'bailian-confirmation-required', bailianCodingBinding: { state: 'pending' } });
+    const obsoleteId = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    const fresh = await mutateBailianPersonalUsage('coding', 'connect');
+    const freshId = fresh.bailianCodingBinding?.state === 'pending' ? fresh.bailianCodingBinding.confirmationId : undefined;
+    expect(freshId).toBeDefined();
+    expect(freshId).not.toBe(obsoleteId);
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', obsoleteId)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    expect(adapter.read).not.toHaveBeenCalled();
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', freshId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'invalid-response' } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' },
+    });
+    adapter.disconnect.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown' } as never);
+    await expect(mutateBailianPersonalUsage('coding-b', 'connect')).resolves.toMatchObject({ error: 'unknown' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' },
+    });
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    const replacement = await mutateBailianPersonalUsage('coding', 'connect');
+    const replacementId = replacement.bailianCodingBinding?.state === 'pending' ? replacement.bailianCodingBinding.confirmationId : undefined;
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', replacementId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown', bailianCodingBinding: { state: 'disconnect-required' } } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ bailianCodingBinding: { state: 'disconnect-required' } });
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    const afterCleanup = await mutateBailianPersonalUsage('coding', 'connect');
+    const afterCleanupId = afterCleanup.bailianCodingBinding?.state === 'pending' ? afterCleanup.bailianCodingBinding.confirmationId : undefined;
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', afterCleanupId)).resolves.toMatchObject(receipt);
+    await expect(readProviderAccountUsage(request, undefined, false)).resolves.toEqual({ status: 'unsupported' });
+    const cleanup = Promise.withResolvers<{ status: 'unavailable'; error: 'unknown' }>();
+    adapter.disconnect.mockImplementationOnce(() => cleanup.promise as never);
+    modelKey = 'replacement-test-key';
+    invalidateChangedBailianCodingBinding();
+    const reading = readProviderAccountUsage(request);
+    cleanup.resolve({ status: 'unavailable', error: 'unknown' });
+    const blocked = { status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' } };
+    await expect(reading).resolves.toMatchObject(blocked);
+    const readCount = adapter.read.mock.calls.length;
+    modelKey = 'original-test-key';
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', afterCleanupId)).resolves.toMatchObject(blocked);
+    expect(adapter.read).toHaveBeenCalledTimes(readCount);
+    modelKey = '';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+    modelKey = 'original-test-key';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+  });
+  it('offers cleanup to the new local owner without carrying over old Coding Plan authorization', async () => {
+    const provider = mkProvider({ id: 'old-coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    let dataOwnerId = 'old-owner';
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation: 1 }));
+    setAccountUsageProviderReader(id => id === (dataOwnerId === 'old-owner' ? 'old-coding' : 'new-coding')
+      ? { ...provider, id } : undefined);
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1, windows: [],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      disconnect: vi.fn(async () => loggedOut),
+      clear: vi.fn(async () => true).mockResolvedValueOnce(false),
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const pending = await mutateBailianPersonalUsage('old-coding', 'connect');
+    const nonce = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    expect(nonce).toBeDefined();
+    await expect(mutateBailianPersonalUsage('old-coding', 'confirm', nonce)).resolves.toMatchObject(receipt);
+    adapter.read.mockClear();
+    dataOwnerId = 'new-owner';
+    invalidateBailianCodingSession();
+    const blocked = { status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' } };
+    await expect(readProviderAccountUsage({ providerId: 'new-coding' })).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'connect')).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    await expect(mutateBailianPersonalUsage('new-coding', 'confirm', nonce)).resolves.toMatchObject(loggedOut);
+    expect(adapter.clear).toHaveBeenCalledTimes(2);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
+  });
+});
+
 function jsonRes(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers });
 }
@@ -105,7 +325,6 @@ describe('parseDeepSeekAccountUsage', () => {
         1,
       ),
     ).toThrow(/invalid/);
-    // 非十进制字符串（如科学计数 / 注入）不得进入展示层。
     expect(() =>
       parseDeepSeekAccountUsage(
         {
@@ -160,8 +379,6 @@ describe('parseZhipuCodingPlanQuota', () => {
   });
 
   it('classifies unit-less limits by reset order (new plan variant), ignoring TIME_LIMIT', () => {
-    // 新套餐 unit 缺失变体：两条 TOKENS_LIMIT，nextResetTime 较近的归 5 小时、
-    // 较远的归周限；故意把周限放数组前面，验证不依赖输入顺序。
     const snapshot = parseZhipuCodingPlanQuota(
       {
         success: true,
@@ -237,7 +454,6 @@ describe('resolveProviderAccountUsage', () => {
       integrationId: 'zhipu-coding-plan-quota-v1',
       endpoint: 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
     });
-    // 按量付费（/api/paas）同域不认领。
     setAccountUsageProviderReader(() =>
       mkProvider({
         id: 'zhipu-glm',
@@ -379,7 +595,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const panel = readZhipuCodingPlanAccountUsage({ providerId: 'mixed' });
     const settings = readProviderAccountUsage({ providerId: 'mixed', agent: 'pi' });
-    await Promise.resolve(); // Both quota views now share the pending account read.
+    await Promise.resolve();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith('https://api.z.ai/api/monitor/usage/quota/limit', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'fake-pi-key' }),
@@ -430,7 +646,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const original = readZhipuCodingPlanAccountUsage({ providerId: 'original' });
     const alias = readZhipuCodingPlanAccountUsage({ providerId: 'alias' });
-    await Promise.resolve(); // Keep the original request in flight before changing its key.
+    await Promise.resolve();
     firstKey = 'fake-replacement-glm-key';
     reply(jsonRes({ data: { limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 35 }] } }));
     await expect(original).resolves.toEqual({ status: 'unavailable', error: 'updating' });
@@ -536,7 +752,6 @@ describe('readProviderAccountUsage', () => {
       seen.push(agent);
       return agent === 'codex' ? 'sk-codex' : null;
     });
-    // Pi 会话指定 pi：即使 claude-code/codex 有密钥也不借用，查不到就是 no-credentials。
     const resolution = resolveProviderAccountUsage('deepseek', 'pi');
     expect(resolution).toBeNull();
     expect(seen).toEqual(['pi']);
@@ -545,8 +760,6 @@ describe('readProviderAccountUsage', () => {
     ).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
   });
 
-  // PR #7031: CN and Global share an integration id, not an account/cache namespace.
-  // Unit: changing only the upstream must fetch the new endpoint, never return old quota.
   it('isolates CN and Global snapshots even when the stored key is unchanged', async () => {
     let upstream = 'https://open.bigmodel.cn/api/anthropic';
     setAccountUsageProviderReader(() => mkProvider({
@@ -569,8 +782,6 @@ describe('readProviderAccountUsage', () => {
     );
   });
 
-  // PR #7031 review: a delayed failure must neither replace a concurrent success
-  // nor discard its TTL/Retry-After state. Unit, promises control ordering without waits.
   it.each([false, true])('retains a concurrent fresh balance after a late failure (prior cache: %s)', async (seedCache) => {
     if (seedCache) {
       setAccountUsageFetch((async () => jsonRes(DEEPSEEK_BALANCE)) as typeof fetch);
@@ -591,8 +802,6 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // PR #7031: failure settlement preserves the latest snapshot/TTL and the longest
-  // active Retry-After, in either completion order. Unit; controlled promises, no I/O.
   it.each([
     { firstWait: 0, lateWait: 600 },
     { firstWait: 600, lateWait: 0 },
@@ -665,8 +874,6 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // The settings page may use a later engine's key; metadata follows the endpoint
-  // actually queried, including unavailable results, rather than the first route.
   it.each([200, 401])('returns the Global dashboard for the resolved engine (HTTP %s)', async (status) => {
     setAccountUsageProviderReader(() => mkProvider({ routing: {
       'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' },
@@ -684,7 +891,6 @@ describe('readProviderAccountUsage', () => {
     await readProviderAccountUsage({ providerId: 'deepseek' });
     setAccountUsageKeyReader(() => 'sk-other-account');
     await readProviderAccountUsage({ providerId: 'deepseek' });
-    // 换 key = 换账户：不得命中旧账户缓存。
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -698,10 +904,9 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(1);
-    nowMs += 31 * 60_000; // 空闲 TTL 过期，触发第二次拉取 → 429 + Retry-After。
+    nowMs += 31 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
-    // 429 失败后重置时间未到：不再发请求，回 stale 快照。
     const third = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
     expect(third).toMatchObject({ status: 'ready', stale: true, error: 'rate-limited' });
@@ -713,14 +918,12 @@ describe('readProviderAccountUsage', () => {
     await readProviderAccountUsage({ providerId: 'deepseek' });
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    // Idle reads stay cached past 2m until 30m.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     nowMs += 24 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    // Real turn activity switches to the 2m active cadence.
     recordProviderAccountActivity('deepseek');
     nowMs += 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
@@ -728,7 +931,6 @@ describe('readProviderAccountUsage', () => {
     nowMs += 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    // Without further turns, returns to the 30m idle cadence.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -777,7 +979,6 @@ describe('readProviderAccountUsage', () => {
     );
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
       expect(String(input)).toBe('https://open.bigmodel.cn/api/monitor/usage/quota/limit');
-      // 智谱不加 Bearer 前缀。
       expect((init?.headers as Record<string, string>).Authorization).toBe('sk-test');
       return jsonRes(ZHIPU_QUOTA);
     });
@@ -819,8 +1020,6 @@ describe('provider runtime key order', () => {
   });
 });
 
-// Kimi subscription request: unit tier. Existing balance tests do not cover OAuth,
-// optional rolling windows, or logout while a quota request is pending (#4287).
 describe('Kimi Code subscription quota', () => {
   let current: Provider;
   let key: string | null;
@@ -843,8 +1042,6 @@ describe('Kimi Code subscription quota', () => {
   afterEach(resetProviderAccountUsageForTest);
   const read = (forceRefresh = false) => readKimiCodingAccountUsage({ providerId: 'kimi-custom', forceRefresh });
 
-  // PR #7721: the dedicated remote/menu-bar reader must not return another
-  // integration when a mixed provider's earlier runtime points to DeepSeek.
   it('pins implicit reads to Kimi and preserves explicit runtime selection', async () => {
     current.routing['claude-code'] = mkProvider().routing['claude-code'];
     const readKey = vi.fn((_id: string, agent: AgentKind) => agent === 'pi' ? key : 'synthetic-deepseek');
@@ -866,7 +1063,6 @@ describe('Kimi Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: two engines sharing a token must share the official request but report their own agent.
   it('coalesces OAuth quota by token and fetches again after logout even if the token is reused', async () => {
     current.routing.codex = current.routing.pi;
     current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
@@ -943,7 +1139,7 @@ describe('Kimi Code subscription quota', () => {
     let release!: (response: Response) => void;
     fetcher.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = read();
-    await Promise.resolve(); // Let the quota read start before revoking its identity.
+    await Promise.resolve();
     if (change === 'logout') invalidateKimiAccountUsage();
     if (change === 'owner') owner++;
     if (change === 'key') key = 'synthetic-second-key';
@@ -991,8 +1187,6 @@ describe('OpenCode Go subscription quota', () => {
   const read = (forceRefresh = false) => readOpenCodeGoAccountUsage({ providerId: 'opencode-go', forceRefresh });
   const afterRejection = () => readOpenCodeGoAccountUsage({ providerId: 'opencode-go', agent: 'codex' }, 'after-limit');
 
-  // Unit: the real Go reader must not lend Goal a panel snapshot taken just
-  // before rejection. Existing tests only refreshed after the cache expired.
   it('refreshes once for concurrent rejected turns even after a recent successful panel read', async () => {
     const rolling = OPENCODE_GO_USAGE.usage.rolling;
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling } }));
@@ -1024,7 +1218,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling: { ...rolling, status: 'rate-limited', percent: 100 } } }));
     const panel = read(true);
     const goal = afterRejection();
-    await Promise.resolve(); // Keep the panel request in flight during the later refresh.
+    await Promise.resolve();
     finishPanel(jsonRes({ usage: { rolling } }));
     await panel;
     const result = await goal;
@@ -1050,7 +1244,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finishPanel = resolve; }));
     const panel = read(true);
     const goal = afterRejection();
-    await Promise.resolve(); // Rotate credentials while the panel request is in flight.
+    await Promise.resolve();
     setAccountUsageKeyReader(() => 'synthetic-replacement-key');
     finishPanel(jsonRes(OPENCODE_GO_USAGE));
     for (const result of await Promise.all([panel, goal])) {
@@ -1083,7 +1277,6 @@ describe('OpenCode Go subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: the caller's engine is independent of the shared credential and refresh window.
   it('shares cold and active-refresh reads only across engines with the same key', async () => {
     current.routing.pi = current.routing.codex;
     current.routing['claude-code'] = current.routing.codex;
@@ -1116,7 +1309,6 @@ describe('OpenCode Go subscription quota', () => {
   });
 });
 
-// Unit tier: Command Code official billing quota integration through readProviderAccountUsage (#14027).
 describe('Command Code subscription quota', () => {
   let current: Provider;
   const fetcher = vi.fn<typeof fetch>();
@@ -1198,7 +1390,6 @@ describe('Command Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: the production reader must coalesce aliases without mixing different keys or response agents.
   it('shares Command Code requests across aliases with the same key and isolates different keys', async () => {
     setAccountUsageKeyReader((providerId, agent) =>
       providerId === 'command-code' && agent === 'codex' ? 'other-fixture-key' : 'same-fixture-key',
@@ -1266,14 +1457,12 @@ describe('Command Code subscription quota', () => {
     expect(creditsCalls).toBe(1);
     expect(subCalls).toBe(1);
 
-    // 16s later: past manual refresh cooldown, still inside subscriptions 120s Retry-After.
     nowMs += 16_000;
     const second = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
     expect(second).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
     expect(creditsCalls).toBe(2);
     expect(subCalls).toBe(1);
 
-    // Past 120s Retry-After: resumes querying subscriptions.
     nowMs += 105_000;
     const third = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
     expect(third).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: 'goat' } });
@@ -1295,13 +1484,6 @@ describe('Command Code subscription quota', () => {
     expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：mimoTokenPlanUsageEndpoint / parseMimoTokenPlanUsage / readProviderAccountUsage /
-  //   readMimoTokenPlanAccountUsage 对官方三区端点按 Bearer 鉴权解析 UTC 周期与 credits，拒绝非官方/代理端点、
-  //   远端跨版本读取（allowLocalOnly=false），跨引擎共享缓存并在越过 resetsAt 或 401 时刷新/清缓存。
-  // - 需求依据：小米 MiMo Token Plan 个人版套餐余量与恢复时间接入。
-  // - 现有覆盖缺口：此前无 MiMo Token Plan 端点认领、UTC 无后缀日期解析及重置边界刷新单测。
-  // - 最小失败输入与 tier：官方 cn/sgp/ams 与伪造/按量端点、UTC 字符串、mixed route、401 与重置边界；unit。
   it('parses MiMo Token Plan UTC timestamps and quota edge cases strictly', () => {
     expect(mimoTokenPlanUsageEndpoint('https://token-plan-cn.xiaomimimo.com/v1')).toBe('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan');
     expect(mimoTokenPlanUsageEndpoint('https://token-plan-sgp.xiaomimimo.com/anthropic/')).toBe('https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan');
@@ -1416,12 +1598,9 @@ describe('Command Code subscription quota', () => {
 
     expect(await readProviderAccountUsage({ providerId: 'mimo-payg' })).toEqual({ status: 'unsupported' });
     expect(await readProviderAccountUsage({ providerId: 'mimo-proxy' })).toEqual({ status: 'unsupported' });
-    // Remote cross-version guard: disallow reading new snapshot kind over untrusted remote channel.
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' }, undefined, false)).toEqual({ status: 'unsupported' });
-    // Mixed-route provider prioritizes MiMo when agent omitted, and respects explicit agent pinning.
     expect(resolveProviderAccountUsage('mimo-mixed')?.integrationId).toBe('mimo-token-plan-quota-v1');
     expect(resolveProviderAccountUsage('mimo-mixed', 'claude-code')?.integrationId).toBe('deepseek-balance-v1');
-    // Unpinned reads fall through to the MiMo runtime that actually has a stored key (review #4811357331).
     setAccountUsageKeyReader((_id, agent) => (agent === 'codex' ? 'tp-codex-only-key' : null));
     expect(resolveProviderAccountUsage('mimo-cn')).toMatchObject({
       integrationId: 'mimo-token-plan-quota-v1',
@@ -1447,23 +1626,151 @@ describe('Command Code subscription quota', () => {
       snapshot: { kind: 'mimo-token-plan-quota', planCode: 'pro', usedPercent: 15, remainingCredits: 8_500_000 },
     });
     expect(codex).toMatchObject({ status: 'ready', stale: false, snapshot: { usedPercent: 15 } });
-    // Mixed Bailian + MiMo provider pinned to codex reads MiMo instead of falling into Bailian.
     expect(await readProviderAccountUsage({ providerId: 'mimo-bailian-mixed', agent: 'codex' })).toMatchObject({
       status: 'ready',
       agent: 'codex',
       snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 15 },
     });
 
-    // Crossing resetsAt refreshes immediately without manual forceRefresh.
     nowMs = Date.UTC(2026, 8, 21, 12, 1, 1);
     const refreshed = await readProviderAccountUsage({ providerId: 'mimo-cn', agent: 'pi' });
     expect(refreshed).toMatchObject({ status: 'ready', snapshot: { usedPercent: 0, remainingCredits: 10_000_000 } });
     expect(fetcher).toHaveBeenCalledTimes(2);
 
-    // 401 clears cached snapshot instead of serving stale data.
     nowMs += 20_000;
     const rejected = await readProviderAccountUsage({ providerId: 'mimo-cn', forceRefresh: true });
     expect(rejected).toMatchObject({ status: 'unavailable', error: 'auth' });
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' })).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+});
+
+describe('Copilot local account quota', () => {
+  const now = Date.parse('2026-12-06T00:00:00Z');
+  const reset = '2027-01-01T00:00:00Z';
+  const oauth = providerPresetOAuth('github-copilot')!;
+  const provider = mkProvider({
+    id: 'copilot-quota-test',
+    auth: { method: 'oauth', oauth },
+    routing: {
+      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' },
+    },
+  });
+  const req = { providerId: provider.id, agent: 'pi' as const };
+  const personal = {
+    copilot_plan: 'business',
+    token_based_billing: true,
+    quota_reset_date: reset,
+    quota_snapshots: { premium_interactions: {
+      entitlement: 100, remaining: 70.25, percent_remaining: 70.3, unlimited: false, has_quota: true,
+    } },
+  };
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    setAccountUsageProviderReader(id => id === provider.id ? provider : undefined);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'fixture-owner', generation: 1 }));
+    setAccountUsageNow(() => now);
+    setCopilotUsageCredentialReader(() => ({ key: 'fixture-github-oauth', generation: 1 }));
+  });
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('preserves AI Credits and expiry, and keeps legacy request units separate', () => {
+    const quota = parseCopilotUsage(personal, now);
+    expect(quota).toMatchObject({ unit: 'credits', state: 'personal', used: 29.75, remaining: 70.25, percentRemaining: 70.3 });
+    expect(currentCopilotUsage(quota, Date.parse(reset))).toBeNull();
+    expect(parseCopilotUsage({ ...personal, token_based_billing: false }, now).unit).toBe('premiumRequests');
+    expect(parseCopilotUsage({ copilot_plan: 'free', quota_snapshots: {
+      chat: { entitlement: 50, remaining: 30, unlimited: false },
+    } }, now)).toMatchObject({ unit: 'chatRequests', used: 20, remaining: 30, percentRemaining: null });
+  });
+
+  it('uses the finite allowance basis and the precise per-quota reset', () => {
+    expect(parseCopilotUsage({ ...personal, token_based_billing: undefined, quota_reset_date_utc: '2027-01-02T00:00:00Z', quota_snapshots: {
+      premium_interactions: { entitlement: '1000', credits_used: '32.5', quota_remaining: 870.25,
+        quota_reset_at: Date.parse(reset) / 1000, percent_remaining: 87, unlimited: false, has_quota: false, token_based_billing: true },
+    } }, now)).toMatchObject({ state: 'personal', unit: 'credits', used: 129.75, remaining: 870.25, resetsAt: Date.parse(reset) });
+  });
+
+  it('skips unallocated premium quota and does not guess a missing organization pool', () => {
+    expect(parseCopilotUsage({ copilot_plan: 'free', quota_snapshots: {
+      premium_interactions: { entitlement: '0', unlimited: false, remaining: 0 },
+      chat: { entitlement: 50, remaining: 30, unlimited: false },
+    } }, now)).toMatchObject({ unit: 'chatRequests', state: 'personal', used: 20, remaining: 30 });
+    expect(parseCopilotUsage({ ...personal, quota_snapshots: {} }, now)).toMatchObject({ state: 'unknown', percentRemaining: null });
+  });
+
+  it('keeps shared-pool status without inventing personal numbers', () => {
+    expect(parseCopilotUsage({ ...personal, quota_snapshots: {
+      premium_interactions: { unlimited: true, entitlement: -1, remaining: 0, percent_remaining: 100, has_quota: false },
+    } }, now)).toMatchObject({ state: 'shared', hasQuota: false, used: null, remaining: null, percentRemaining: null });
+    expect(() => parseCopilotUsage({ message: 'error' }, now)).toThrow();
+  });
+
+  it('only sends the existing OAuth credential to the fixed official endpoint, locally', async () => {
+    const fetch = vi.fn(async () => jsonRes(personal));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req, undefined, false)).toEqual({ status: 'unsupported' });
+    expect(await readProviderAccountUsage({ ...req, agent: 'codex' })).toEqual({ status: 'unavailable', error: 'no-credentials' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'ready', snapshot: { kind: 'copilot-quota' } });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(COPILOT_USAGE_ENDPOINT, expect.objectContaining({
+      headers: { Authorization: 'Bearer fixture-github-oauth', Accept: 'application/json' },
+      redirect: 'error',
+    }));
+  });
+
+  it('reads a GitHub Enterprise account from its own company domain', async () => {
+    const enterprise = mkProvider({
+      id: 'copilot-ghe-test',
+      auth: { method: 'oauth', oauth: githubCopilotOAuth('acme.ghe.com') },
+      routing: { pi: { upstream: 'https://copilot-api.acme.ghe.com', authStrategy: 'oauth-token' } },
+    });
+    setAccountUsageProviderReader(id => id === enterprise.id ? enterprise : undefined);
+    const fetch = vi.fn(async () => jsonRes(personal));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage({ providerId: enterprise.id, agent: 'pi' })).toMatchObject({
+      status: 'ready', dashboardUrl: 'https://acme.ghe.com/settings/copilot',
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.acme.ghe.com/copilot_internal/user', expect.anything());
+  });
+
+  it('discards a late response after the OAuth login generation changes', async () => {
+    let generation = 1;
+    setCopilotUsageCredentialReader(() => ({ key: 'fixture-github-oauth', generation }));
+    let complete!: (response: Response) => void;
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; }));
+    setAccountUsageFetch(fetch);
+    const pending = readProviderAccountUsage(req);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    generation++;
+    complete(jsonRes(personal));
+    expect(await pending).toEqual({ status: 'unavailable', error: 'updating' });
+    setAccountUsageFetch(async () => jsonRes({ message: 'Unauthorized' }, 401));
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+
+  it.each([
+    [{ 'retry-after': '120' }, now + 120_000],
+    [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 180) }, now + 180_000],
+  ] as const)('backs off from a GitHub 403 with throttling headers %j', async (headers, retryAt) => {
+    const fetch = vi.fn(async () => jsonRes({}, 403, headers));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt });
+    expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a GitHub 403 without throttling headers as an auth error', async () => {
+    setAccountUsageFetch(async () => jsonRes({}, 403));
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+
+  it('backs off after an upstream rate limit without inventing remaining quota', async () => {
+    const fetch = vi.fn(async () => jsonRes({}, 429, { 'retry-after': '120' }));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt: now + 120_000 });
+    expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: now + 120_000 });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });

@@ -1,8 +1,3 @@
-/** Test value: a timed-out checkout must not replay writes or expose another caller's receipt.
- * New IPC contract, no existing handler coverage. Minimal input: one pending switch and two scopes.
- * Tier: unit, fake timers and an injected Git service (no filesystem or Electron).
- * Measured execution: 4ms; imports the production handler once.
- */
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createCheckoutHandler } from '../checkoutHandler';
@@ -124,7 +119,6 @@ it('distinguishes timed-out git commands from generic git failures', async () =>
   ).rejects.toThrow('[INTERNAL] checkout:git');
 });
 
-// Regression #15515: status reaches the same host worktree probe.
 it('explains an unsupported worktree option in checkout status', async () => {
   mocks.status.mockRejectedValueOnce(new GitExecError({
     args: ['worktree', 'list', '--porcelain', '-z'],

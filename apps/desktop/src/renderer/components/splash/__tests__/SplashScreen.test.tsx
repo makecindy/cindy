@@ -12,15 +12,6 @@ import {
   type DownloadProgress,
 } from '../../../../shared/downloadProgress';
 
-/**
- * SplashScreen wave4 统一面板版测试(implementation-plan Step 3b WHAT1/WHAT3)。
- *
- * 承载 state-manifest slice=pr2b 的 Splash 行映射(六可见态 style 行 + 三失败
- * 弹窗 state 行 + splash-chain state/copy 行),测试名 = manifest testId。
- * 静态样式基准 = wave4 五帧(379:581/525/607/633/655,figma §10.3);
- * 文案 = 现网 splash.* / splash.tips.* key verbatim(t mock 回显 key,断言 key 名)。
- */
-
 const mocks = vi.hoisted(() => ({
   splash: {
     phase: 'splash_checking' as string,
@@ -61,9 +52,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// useSplash 模块整体 mock(避免传递性引入 AuthContext 重依赖;fixture helper 在
-// 本测试中不使用——显示 phase 直接经 mocks.splash.phase 驱动,与 dev fixture 通道
-// 的映射语义已由 useSplashFixture.test.ts 单独锚定)。
 vi.mock('@/hooks/useSplash', () => ({
   useSplash: () => mocks.splash,
   readSplashPhaseFixture: () => null,
@@ -153,7 +141,6 @@ function panel(): HTMLElement {
   return screen.getByTestId('splash-panel');
 }
 
-/** 面板承载几何:登录同款白面板(680×440 r36,wave4 描边 token)。 */
 function expectUnifiedPanel() {
   const p = panel();
   expect(p.style.width).toBe('680px');
@@ -163,7 +150,6 @@ function expectUnifiedPanel() {
   expect(p.style.boxShadow).toContain('inset 0 0 0 1px var(--login-panel-border)');
 }
 
-/** spinner 64×64 @面板内(308,188),内弧 token;动画挂 HTML wrapper(规则 7)。 */
 function expectSpinner() {
   const ring = screen.getByTestId('splash-loading-ring');
   expect(ring.tagName).toBe('SPAN');
@@ -241,8 +227,6 @@ describe('SplashScreen wave4 统一面板', () => {
     expect(stats.textContent).toContain('65.3 MB');
   });
 
-  // #9564: existing cases only supplied integers. Exercise the real component's
-  // visible label with Linux fallback telemetry; keep the underlying bar precise.
   it.each(['splash_downloading', 'splash_updating'])(
     '%s: rounds fractional percentage text without changing transfer details',
     (phase) => {
@@ -264,7 +248,6 @@ describe('SplashScreen wave4 统一面板', () => {
     },
   );
 
-  // Regression (2026-11-17): a retry left the bar frozen with stale speed and no reason.
   it.each<[Partial<DownloadProgress>, string]>([
     [
       { phase: 'retrying', retryReason: 'slow', attempt: 2 },
@@ -302,7 +285,6 @@ describe('SplashScreen wave4 统一面板', () => {
     expect(screen.getByTestId('splash-progress-stats').textContent).toBe(label);
   });
 
-  // PR #9566: rounding 99.5 must not announce completion before the transfer does.
   it.each(['splash_downloading', 'splash_updating'])(
     '%s: reserves 100 percent for completed progress',
     (phase) => {
@@ -349,7 +331,6 @@ describe('SplashScreen wave4 统一面板', () => {
     renderSplash('splash_downloading');
     expectUnifiedPanel();
     expectSpinner();
-    // D 场景 (x/2) 标签;文案 = 现网 splash.tips.waking verbatim(§8.1 延展,无专属帧)
     expect(screen.getByText('splash.tips.waking(1/2)')).toBeTruthy();
     expect(screen.getByTestId('splash-progress-track')).toBeTruthy();
     expect(screen.getByTestId('splash-progress-fill').style.width).toBe('12%');
@@ -358,7 +339,6 @@ describe('SplashScreen wave4 统一面板', () => {
   it('failed:标题「环境初始化失败」+ 主按钮「重试」540×80@70,300 → checkEnvironment(379:655 样式)', () => {
     renderSplash('splash_failed');
     expectUnifiedPanel();
-    // 取代旧白字下划线交互:无 spinner,标题 + 主按钮
     expect(screen.queryByTestId('splash-loading-ring')).toBeNull();
     expect(screen.getByText('splash.envFailed.title')).toBeTruthy();
 
@@ -404,7 +384,6 @@ describe('SplashScreen wave4 统一面板', () => {
     const cta = screen.getByTestId('splash-spawn-failed-cta');
     expect(cta.textContent).toContain('splash.spawnFailed.confirm');
     fireEvent.click(cta);
-    // spawn 的 CTA 语义沿现网「前往下载」:只走下载页动作,绝不触发任何 retry
     expect(mocks.splash.onSpawnFailedDownload).toHaveBeenCalledTimes(1);
     expect(mocks.splash.onRetryManifest).not.toHaveBeenCalled();
     expect(mocks.splash.onRetryDownload).not.toHaveBeenCalled();
@@ -431,7 +410,6 @@ describe('SplashScreen wave4 统一面板', () => {
       expect(screen.getByText(c.text, { exact: false })).toBeTruthy();
       expect(!!screen.queryByTestId('splash-progress-track')).toBe(c.bar);
       expect(!!screen.queryByTestId('splash-retry-button')).toBe(c.retry);
-      // 全程只有一块面板(统一面板化,无第二 panel)
       expect(screen.getAllByTestId('splash-panel').length).toBe(1);
       view.unmount();
     }
@@ -493,7 +471,6 @@ describe('SplashScreen wave4 统一面板', () => {
         expect((value as string).trim().length, `${locale} splash.${key} 非空`).toBeGreaterThan(0);
       }
     }
-    // spawn CTA 语义锚:现网「前往下载」verbatim,禁改重试(v6.14)
     const zhCN = JSON.parse(readFileSync(path.join(localesDir, 'zh-CN', 'common.json'), 'utf8'));
     expect(zhCN.splash.spawnFailed.confirm).toBe('前往下载');
   });
@@ -733,8 +710,6 @@ describe('SplashScreen wave4 统一面板', () => {
     await waitFor(() => expect(view.container.firstElementChild).toBeNull());
   });
 
-  // 测试价值：验证启动数据库迁移期间 Splash 展示备份字节与升级步骤，隐藏窗口关闭按钮，
-  // 并在迁移完成后清除进度让 Splash 正常卸载（保护大库升级时用户不再面对空白卡顿）。
   it('shows startup database migration backup and upgrade progress, then unmounts when cleared', async () => {
     let listener:
       | ((
@@ -797,8 +772,6 @@ describe('SplashScreen wave4 统一面板', () => {
     await waitFor(() => expect(view.container.firstElementChild).toBeNull());
   });
 
-  // 测试价值：防止初始化时在途的 getStartupProgress 晚于 onStartupProgress(null) 返回，
-  // 将旧进度写回状态并永久卡住 Splash，导致用户无法进入主界面。
   it('ignores a stale getStartupProgress reply after a null push clears database migration', async () => {
     let listener:
       | ((
@@ -851,7 +824,6 @@ describe('SplashScreen wave4 统一面板', () => {
     expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
   });
 
-  // 测试价值：验证小库快速备份+快速升级（<300ms）由渲染进程抑制闪烁，不展示数据库迁移面板。
   it('suppresses migration panel flicker when a small database finishes before the reveal delay', async () => {
     vi.useFakeTimers();
     try {
@@ -903,8 +875,6 @@ describe('SplashScreen wave4 统一面板', () => {
     }
   });
 
-  // 测试价值：验证小库快速备份后主进程被同步 SQL 迁移阻塞（不再推送事件）时，
-  // 渲染进程自身 300ms 计时器仍会按时揭示迁移进度面板，且不会因 phase 切换重置计时。
   it('reveals small-database migration progress after 300ms on renderer timer even without further pushes', async () => {
     vi.useFakeTimers();
     try {
@@ -929,7 +899,6 @@ describe('SplashScreen wave4 统一面板', () => {
       mocks.coverHeld = false;
       const view = renderSplash('splash_done');
 
-      // Fast backup (<32 MB) transitions quickly to migrating, then Main blocks in synchronous SQL.
       act(() => {
         listener?.({
           phase: 'backing-up',
@@ -957,7 +926,6 @@ describe('SplashScreen wave4 统一面板', () => {
       });
       expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
 
-      // 249ms later (299ms total) still hidden; at 300ms total it reveals with zero new pushes.
       act(() => {
         vi.advanceTimersByTime(249);
       });

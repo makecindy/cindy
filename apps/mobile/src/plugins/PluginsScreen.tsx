@@ -151,7 +151,6 @@ function PluginDirectory() {
   const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
   const [segment, setSegment] = useState<PluginDirectorySegment>("installed");
-  // DEV visual mock only: cindy://plugins?market=<scenario> opens a market demo state.
   useEffect(() => {
     if (setPluginMarketVisualScenario(marketPreview, pluginVisualDemosEnabled()))
       setSegment("market");
@@ -176,13 +175,11 @@ function PluginDirectory() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detail, setDetail] = useState<RemoteResource>();
   const [detailLoading, setDetailLoading] = useState(false);
-  /** Detail reads issued by this page (`showDetail`), counted. */
   const [detailFailed, setDetailFailed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [readmeOpen, setReadmeOpen] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  // The enable / disable write in flight (its token in the page slot): the detail is not read again meanwhile.
   const toggleToken = useRef<PluginSlotToken | null>(null);
   const [taskPicker, setTaskPicker] = useState(false);
   const [pageTitle, setPageTitle] = useState("");
@@ -220,30 +217,18 @@ function PluginDirectory() {
         marketItemMatchesPlugin(item, managed),
       )
     : undefined;
-  // This detail's own management operation (shown in its sheet and notices).
   const managementPending =
     !!management.state &&
     (management.state.busy ||
       ["running", "confirmation", "unknown"].includes(management.state.outcome));
-  // The management slots, one per computer (pluginManagementSlot.ts; maintainer reviews 15:37, 18:45): the six entries
-  // (market install, update, uninstall, enable switch, page approval, task settings save) take their computer's slot
-  // synchronously when pressed and only the holder's token releases it. Whether an entry may start is decided by
-  // `slot.tryAcquire`; the unavailable buttons below only show `slot.available`. The table of holders, releases and
-  // pending checks is in plugin-mobile-implementation.md.
   const { slot, holders, holderOn } = usePluginManagementSlot();
   const holder = holderOn(selected?.row.host.deviceId);
-  // The page's prompts (dispatcher J-2, M-2): the app's themed card on Android, a native sheet on iOS (buttons of their
-  // own height, the text scrolling above them at any size); light and dark follow the app's theme. A short title; the
-  // full explanation, when there is one, as its message.
   const { confirm: prompt, dialog: promptDialog } = usePluginPrompt();
   const tell = (title: string, message?: string) => { void prompt({ title: t(title), message: message ? t(message) : undefined, confirmLabel: t("plugins.gotIt") }); };
-  // Who an installed-detail entry holds the slot for (shown after the page is mounted again; see the notice at the top).
   const slotHolderOf = (row: HostedRemoteCollectionItem, name?: string): PluginSlotHolder => ({
     name: name ?? resolveRemoteText(row.item.display.title, i18n.language),
     deviceId: row.host.deviceId, deviceName: row.host.deviceName, instanceKey: row.item.ref.id, rowKey: row.key,
     ...(row.key === selected?.row.key && managed ? { ghostId: managed.manifest.id } : {}) });
-  // Market browsing and installs live in usePluginMarket; this screen only routes views. An install that ends never
-  // moves this page: its result is listed at the top (see the notice below).
   const market = usePluginMarket({
     visible: focused && (segment === "market" || !!query.trim()) && (wide || !selected),
     focused,
@@ -251,12 +236,8 @@ function PluginDirectory() {
     isOnline: list.isOnline,
     installedDeviceId: deviceId,
     query,
-    // Both platforms (reshoots m1, m2 Android; m2b iOS): the search field lets go of focus as an install starts, so the
-    // closed consent sheet gives it nothing to focus again. The typed search stays; tapping the field focuses it as before.
     onInstallStart: () => { searchBar.current?.blur(); Keyboard.dismiss(); },
   });
-  // Shown unavailable while anyone holds this computer's slot, this plugin has a pending check, or this detail's own
-  // operation is still open.
   const managementLocked = managementPending || (!!selected && !slot.available(slotHolderOf(selected.row, managed?.manifest.name)));
   const managementReady =
     management.state?.capability === "supported" &&
@@ -272,9 +253,6 @@ function PluginDirectory() {
       setSelected(undefined);
       market.openDetail(item);
     },
-    // Pull-to-refresh and "Retry" on the market alone also look for computers again: after a failed lookup the
-    // market has no target and its own refresh would do nothing. A search shows both lists; the installed
-    // refresh already does the lookup there.
     refresh: async () => {
       if (!query.trim()) devices.refresh();
       await market.refresh();
@@ -293,8 +271,6 @@ function PluginDirectory() {
       },
       set current(bar: SearchBarCommands | null) {
         current = bar;
-        // Stack options attach UISearchBar after the page effect has run.
-        // Initialize on attachment, never replay JS updates over native typing.
         bar?.setText(latestQuery.current);
       },
     };
@@ -351,7 +327,6 @@ function PluginDirectory() {
     } else if (marketDetail && !wide) market.closeDetail();
     else goBackGuarded(router);
   }, [detailOpen, readmeOpen, settingsOpen, selected, wide, router, marketDetail, market.closeDetail]);
-  // The introduction belongs to one plugin's detail page.
   useEffect(() => setReadmeOpen(false), [selected?.row.key, detailOpen]);
   useEffect(() => {
     if (!focused || (!selected && !marketDetail) || wide) return;
@@ -384,7 +359,6 @@ function PluginDirectory() {
               value.filter((key) => typeof key === "string").slice(0, 100),
             );
         } catch {
-          /* optional local history */
         }
       })
       .catch(() => {});
@@ -411,7 +385,6 @@ function PluginDirectory() {
   const scopedItems = list.items.filter(
     ({ host }) => !deviceId || host.deviceId === deviceId,
   );
-  // A device can remain in the picker without having returned a plugin list.
   const androidDirectoryUnconfirmed =
     Platform.OS === "android" &&
     !scopedItems.length &&
@@ -488,7 +461,6 @@ function PluginDirectory() {
         setDetailLoading(false);
     }
   };
-  // Returning from a task or reconnecting may invalidate the previous Host facts.
   const selectedOnline = selected ? list.isOnline(selected.row.host) : false;
   const previousFocus = useRef(focused);
   const previousConnection = useRef({
@@ -580,8 +552,6 @@ function PluginDirectory() {
     }
     setDeviceId(id);
   };
-  // Android only (iOS uses PluginDirectoryView's native menu). Holds the detail generation seen
-  // when the sheet opened; a choice made after the selection changed is ignored.
   const [devicePicker, setDevicePicker] = useState<number | null>(null);
   const selectDevice = () => setDevicePicker(detailGeneration.current);
   const closeDevicePicker = () => setDevicePicker(null);
@@ -598,7 +568,7 @@ function PluginDirectory() {
   const icon = (row: HostedRemoteCollectionItem) => {
     const uri = row.item.display.avatar?.value;
     return uri &&
-      /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+      /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
       <Image source={{ uri }} style={styles.icon} />
     ) : (
       <View style={[styles.icon, styles.fallback]}>
@@ -663,9 +633,6 @@ function PluginDirectory() {
       </Pressable>
     </View>
   );
-  // Unfinished operations (maintainer reviews 17:43, 18:45): every computer's slot holder and every pending check, one
-  // line per operation, in a notice at the top while any is open. "View" opens their list, drawn from what each kept,
-  // never from the directory or the market (PluginPendingChecksSheet).
   const targetOnline = (id: string) => { const host = targets.find((candidate) => candidate.deviceId === id); return !!host && list.isOnline(host); };
   const checks = usePluginPendingChecks(targetOnline, focused, targets.map((candidate) => candidate.deviceId));
   const conclusions = usePluginCheckConclusions();
@@ -674,23 +641,16 @@ function PluginDirectory() {
     ...checks.map((check) => ({ key: check.operationId, entry: check.entry, who: check.who, check })),
     ...holders.filter((token) => !checks.some((check) => samePluginSlotHolder(check.who, token.who)))
       .map((token) => ({ key: "slot:" + token.id, entry: token.entry, who: token.who })),
-    // A success the person has not been shown yet (maintainer review 03:52): its read of the computer is out or failed,
-    // or it settled. Listed until the person has seen it in the list of checks (and closed that list).
     ...conclusions.filter((item) => pluginConclusionListed(item) && !checks.some((check) => check.operationId === item.operationId))
       .map((item) => ({ key: item.operationId, entry: item.entry, who: item.who, concluded: item.readback })),
   ];
-  // Every line, also the one of the plugin on screen (dispatcher N-2: the page went unavailable with nothing saying why).
   const noticeLines = operationLines;
   const lone = noticeLines.length === 1 ? noticeLines[0] : undefined;
-  // What each line is: settled (its result is known and nobody has looked at it yet), waiting (needs checking: a pending
-  // check whose lookups stopped, a success whose read failed), or still under way (also a success being read).
   const settledLine = (line: PluginOperationLine) => !!line.concluded && line.concluded !== "failed" && line.concluded !== "pending";
   const waitingLine = (line: PluginOperationLine) => line.concluded === "failed"
     || (!!line.check && (line.check.waiting || line.check.state.outcome === "unknown"));
   const loneWaits = !!lone && waitingLine(lone);
   const loneSettled = !!lone && settledLine(lone);
-  // Several: "aren't finished" only while every one is still under way, "have a result" only when every one has;
-  // any other mix says they need a look.
   const manyTitle = noticeLines.every(settledLine) ? "plugins.checks.settledMany"
     : noticeLines.some((line) => settledLine(line) || waitingLine(line)) ? "plugins.checks.attentionMany" : "plugins.checks.many";
   const holderNoticeProps: PluginNoticeProps | undefined = noticeLines.length ? {
@@ -698,11 +658,8 @@ function PluginDirectory() {
     title: !lone ? t(manyTitle, { count: noticeLines.length })
       : t(loneWaits ? "plugins.checks.waitingOne" : loneSettled ? "plugins.checks.settledOne" : "plugins.slot.holder", { name: lone.who.name, device: lone.who.deviceName }),
     actions: [{ label: t("plugins.slot.show"), testID: "plugins.slotHolder.show", onPress: () => setChecksOpen(true) }],
-    // Anywhere on it opens the list (dispatcher P-2: at the largest text sizes its button can sit off screen).
     onPress: () => setChecksOpen(true),
   } : undefined;
-  // Wide screens (both platforms) and Android: above both panes. A narrow iOS screen: as the first row of the native
-  // list on screen (`pageNotice`), where the navigation bar and the search field never cover it (dispatcher M-1).
   const noticeInList = Platform.OS === "ios" && !wide;
   const holderNotice = holderNoticeProps && !noticeInList ? (
     <View style={[styles.holderNotice, wide && styles.holderNoticeWide]}>
@@ -805,7 +762,6 @@ function PluginDirectory() {
           keyboardDismissMode="on-drag"
           scrollEventThrottle={200}
           onScroll={({ nativeEvent: n }) => {
-            // Page the market when the end of the list comes into view.
             if (showMarket && n.layoutMeasurement.height + n.contentOffset.y >= n.contentSize.height - 240)
               market.loadMore();
           }}
@@ -897,7 +853,6 @@ function PluginDirectory() {
     const current = () =>
       generation === detailGeneration.current &&
       isMobileAuthOwnerCurrent(owner);
-    // The slot decides: a second tap, or a tap while another entry holds it, does nothing.
     const token = slot.tryAcquire("enable", slotHolderOf(row));
     if (!token) return;
     toggleToken.current = token;
@@ -907,7 +862,6 @@ function PluginDirectory() {
     } catch {
       if (current()) tell("plugins.notice.title.managementFailed", "plugins.actionFailed");
     } finally {
-      // A failed reply may follow an applied write; confirm by reading, never replaying it.
       if (current()) await showDetail(row);
       if (toggleToken.current === token) toggleToken.current = null;
       slot.release(token);
@@ -934,7 +888,6 @@ function PluginDirectory() {
         detailFailed || demoScenario?.state === "loadFailed",
       )
     : undefined;
-  // One bounded read per target/connection resolves uncertain facts without replacing the author page.
   const uncertainFactsRead = useRef<string | undefined>(undefined);
   const uncertainConfiguration = model?.status === "setupUnknown" || model?.configuration?.items.some((item) => item.state === "unknown");
   useEffect(() => {
@@ -945,27 +898,19 @@ function PluginDirectory() {
     uncertainFactsRead.current = key;
     void getRemoteResource(invoke, row.host, row.item.ref, i18n.language, ["plugin-capabilities"]).then((resource) => {
       if (generation === detailGeneration.current && liveSelection.current.epoch === epoch && isMobileAuthOwnerCurrent(owner) && liveSelection.current.key === row.key && liveSelection.current.focused && liveSelection.current.online) setDetail(resource);
-    }).catch(() => { /* Existing author page stays usable; an uncertain background read needs no second notice. */ });
+    }).catch(() => { });
   }, [uncertainConfiguration, selected?.row.key, focused, online, detailLoading, detailFailed, connectionEpoch, auth.accountGeneration]);
   const renderedGeneration = detailGeneration.current;
-  // The record's computer is still listed for this account ("Go to Installed" goes to its list only then).
   const knownTarget = (deviceId: string) => targets.some((candidate) => candidate.deviceId === deviceId);
-  // The page never moves, and prompts nothing, for a result (pre-push review 2026-11-26, four rounds: every way of
-  // opening or announcing a result by itself took the person away from something, and leaving a consent cancels it).
-  // However an operation ended, its result is listed at the top and its record says it in the list of checks. Here only
-  // the installed list is read again, once per operation, so it shows what the result says.
   const refreshedFor = useRef<Set<string> | undefined>(undefined);
   refreshedFor.current ??= new Set(conclusions.map((item) => item.operationId));
   useEffect(() => {
     for (const conclusion of conclusions) {
       if (refreshedFor.current!.has(conclusion.operationId)) continue;
       refreshedFor.current!.add(conclusion.operationId);
-      // The installed detail reads the list again itself for its own operations.
       if (conclusion.entry === "market-install" || !conclusion.shown) void list.refresh();
     }
   }, [conclusions]);
-  // "View and decide" (dispatcher L-2): a consent a lookup found that this phone never showed opens in the same
-  // confirmation sheet, after its operation took its computer's slot; while it is open the check counts as shown.
   const [deciding, setDeciding] = useState<string | null>(null);
   const decidingCheck = deciding ? checks.find((check) => check.operationId === deciding) : undefined;
   useEffect(() => {
@@ -973,13 +918,8 @@ function PluginDirectory() {
     return decidingCheck.view();
   }, [decidingCheck?.operationId]);
   useEffect(() => {
-    // The sheet goes once the consent is no longer what the computer shows (answered, a final result, or unknown for
-    // now: the computer dropped, the app was in the background). That is not the person leaving a consent: the
-    // controller no longer counts it as shown then, so the same consent found again is read-only in the list
-    // ("View and decide") and nothing cancels it.
     if (decidingCheck && decidingCheck.state.outcome !== "confirmation" && !decidingCheck.state.busy) setDeciding(null);
   }, [decidingCheck?.state.outcome, decidingCheck?.state.busy]);
-  // DEV visual mock only: cindy://plugins?checks=<state> opens the list of pending checks in that state.
   useEffect(() => {
     if (!checksPreview || !pluginVisualDemosEnabled()) return;
     let live = true;
@@ -1023,8 +963,6 @@ function PluginDirectory() {
     const reportPreflightFailure = () => {
       const state = controller.getState();
       if (!current() || state.outcome !== "failed" || state.operationId) return;
-      // The controller's last detail read before begin: a source not named (refresh or update on the computer) is
-      // told apart from a source that really changed.
       if (state.errorCode === "PLUGIN_SOURCE_UNVERIFIED") tell("plugins.management.sourceUnverifiedTitle", "plugins.management.sourceUnverified");
       else if (state.errorCode === "PLUGIN_SOURCE_CHANGED") tell("plugins.management.sourceChangedTitle", "plugins.management.sourceChanged");
       else if (state.errorCode === "PLUGIN_CONSENT_CHANGED") tell("plugins.notice.title.managementFailed", "plugins.notice.consentSource.consentChanged");
@@ -1040,7 +978,6 @@ function PluginDirectory() {
         confirmLabel: t("plugins.management.uninstall"),
         destructive: true,
         cancelable: true,
-        // Taken in the tap that confirms (the prompt itself sends nothing), so no other entry can start in that frame.
         onConfirm: () => {
           if (!current()) return;
           const token = slot.tryAcquire("uninstall", slotHolderOf(row, plugin.manifest.name));
@@ -1049,7 +986,6 @@ function PluginDirectory() {
       });
     } else if (action === "update" && marketItem && managed) {
       const displayed = marketItem;
-      // The slot is taken now, before the preparing read: another entry pressed in the same frame cannot start.
       const token = slot.tryAcquire("update", slotHolderOf(row, managed.manifest.name));
       if (!token) return;
       const hold = pluginOperationHold(slot, token);
@@ -1069,17 +1005,13 @@ function PluginDirectory() {
           return;
         }
         if (next.sourceType !== "server") {
-          // No source named (older Host, or a Git market not refreshed since the Host was updated): the consent could
-          // not be tied to a source, so the update continues on the computer.
           if (!next.sourceIdentity) { tell("plugins.management.sourceUnverifiedTitle", "plugins.management.sourceUnverified"); return; }
-          // The plugin's market now points to another source than the one listed here: not the same update.
           if (displayed.sourceIdentity && !samePluginMarketSourceIdentity(next.sourceIdentity, displayed.sourceIdentity)) {
             await controller.refresh();
             if (current()) tell("plugins.management.sourceChangedTitle", "plugins.management.sourceChanged");
             return;
           }
         }
-        // From here the controller holds the slot for this update and releases it when the update is over.
         handedOver = true;
         await controller.install(next, managed, hold);
         reportPreflightFailure();
@@ -1095,7 +1027,6 @@ function PluginDirectory() {
       ? [
           {
             id: "update",
-            // The computer's own label for this action ("Update to v1.4.2").
             title: t("plugins.management.updateTo", { version: marketItem.version }),
             disabled: !managementAvailable,
           },
@@ -1122,20 +1053,13 @@ function PluginDirectory() {
       completedOperation.current = { operationId: state.operationId, row, generation: detailGeneration.current,
         owner: getMobileAuthOwner(), settled: false };
       void list.refresh();
-      // The market beside it (wide screen) or on the next visit must not keep that computer's old pages and counts.
       if (row) market.invalidate(row.host.deviceId);
     }
-    // The detail on screen is brought up to date once, on the controller's snapshot read after the result (its
-    // `finalReadback`, settled where a snapshot is published): the instance shown is read again, or the detail closes
-    // when it is gone (an uninstall). Only this detail's display: what an update or a page approval concluded (proven
-    // as this operation's, or why not) is the list's one read of the success. While the snapshot read is out nothing
-    // happens; a failed one leaves the detail as it is (as before this operation; the result is listed at the top).
     const done = completedOperation.current!;
     if (done.settled || state.finalReadback !== "read") return;
     done.settled = true;
     const { row, generation, owner } = done;
     if (!row || liveManagement.current !== controller || !isMobileAuthOwnerCurrent(owner)) return;
-    // The selection moved on since the result was known: nothing to bring up to date.
     if (generation !== detailGeneration.current) return;
     const refreshed = controller.getState();
     if (!refreshed.online) return;
@@ -1143,8 +1067,6 @@ function PluginDirectory() {
     const viewed = snapshot?.ghosts.find(
       (item) => item.instanceKey === row.item.ref.id,
     );
-    // Read again only while this detail is what is shown: from the plugin's own page (the person went back to it
-    // meanwhile) nothing is put over it; its details button reads the detail when it is shown again.
     if (viewed) {
       if (!selected?.surface || detailOpen) void showDetail(row);
     } else if (snapshot) {
@@ -1167,17 +1089,9 @@ function PluginDirectory() {
         : undefined;
     tell("plugins.notice.title.managementFailed", detailKey);
   }, [management.state?.outcome, management.state?.operationId, management.state?.errorCode, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
-  /**
-   * "Go to Installed" (a record whose plugin may still be there; maintainer review 16:53): back to the directory the way its
-   * back step goes (the readme, settings, the installed detail and the market detail close; an installed detail's late
-   * reads are fenced), on the record's computer, in the installed segment. Nothing particular opens.
-   */
   const showInstalledOf = (who: { deviceId: string }) => {
-    // Its computer left this account's list: nothing to go to (the list of checks offers no entry then).
     if (!knownTarget(who.deviceId)) return;
     setChecksOpen(false);
-    // A search typed earlier would filter the installed list (the plugin may not match it); the native search field
-    // (iOS) is cleared with it.
     setQuery("");
     searchBar.current?.setText("");
     setReadmeOpen(false);
@@ -1223,8 +1137,6 @@ function PluginDirectory() {
       case "enable":
         void enable(true);
         break;
-      // Not reached from the status row today: it offers only "connect" and "retry" (main's existing choice, both
-      // platforms); kept for when a settings action is offered there (dispatcher Q-2, follow-up outside #12684).
       case "reconnect":
       case "settings":
         if (originalSettings) setSettingsOpen(true);
@@ -1415,10 +1327,8 @@ function PluginDirectory() {
           active={focused && market.confirmation.state.online}
         />
       ) : null}
-      {/* Above both panes (a row on wide screens): one line across, never a column of its own. */}
       {holderNotice}
       {promptDialog}
-      {/* Not while the installed detail's own sheet shows the same operation's consent (one sheet for one consent). */}
       {decidingCheck && !(selected && detailOpen && focused && online && management.controller === decidingCheck.controller) ? (
         <PluginManagementConfirmation
           key={JSON.stringify(["check", decidingCheck.operationId, auth.accountGeneration, connectionEpoch])}
@@ -1431,7 +1341,6 @@ function PluginDirectory() {
       <PluginPendingChecksSheet visible={checksOpen} lines={operationLines} conclusions={conclusions} isOnline={targetOnline}
         listed={knownTarget} onDecide={decide}
         onClose={() => setChecksOpen(false)}
-        // The record's computer's installed list: the person manages the plugin from its current instance there.
         onShowInstalled={showInstalledOf} />
       <View style={styles.layout}>
         {wide || (!selected && !marketDetail) ? directory : null}
@@ -1489,7 +1398,6 @@ function PluginDirectory() {
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
     holderNotice: { paddingHorizontal: spacing.lg + spacing.xs, paddingTop: spacing.sm },
-    // Wide screens: as wide as the directory column's content, at the start, so it reads with the list it explains.
     holderNoticeWide: { maxWidth: 560 },
     toast: {
       position: "absolute",

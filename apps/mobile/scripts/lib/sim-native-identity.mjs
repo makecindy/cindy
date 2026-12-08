@@ -9,8 +9,6 @@ function fingerprint(value) {
     : null;
 }
 
-// Use the same Expo Updates workflow as the native build. The CI/cache hash
-// uses a different entrypoint and must not be compared with the embedded hash.
 export function computeSimulatorNativeFingerprint(
   projectDir,
   env = process.env,
@@ -74,8 +72,6 @@ export function inspectSimulatorNativeIdentity({
       readInstalledFingerprint(),
     );
   } catch (error) {
-    // A failed read is not evidence of an incompatible build. Keep a bounded
-    // reason, never the child output; a genuinely missing file can be rebuilt.
     const reason = error?.code === 'ENOENT' ? 'installed-fingerprint-missing'
       : error?.code === 'ANDROID_PROBE_TIMEOUT' || error?.code === 'ETIMEDOUT'
         ? 'installed-fingerprint-timeout' : 'installed-fingerprint-unreadable';
@@ -92,8 +88,6 @@ export function inspectSimulatorNativeIdentity({
     result.code = result.healthy ? "native-matched" : "native-mismatch";
     return result;
   } catch (error) {
-    // Unknown is never compatibility evidence. Keep CLI output free of config
-    // contents or child-process diagnostics that may contain local secrets.
     return { ...result, reason: error.code === "NATIVE_FINGERPRINT_TIMEOUT"
       ? "native-fingerprint-timeout" : "native-fingerprint-unavailable" };
   }

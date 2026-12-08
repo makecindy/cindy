@@ -1,11 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
-/** One store per LegendList lifetime; only rows whose visibility changes are notified. */
 export class MessageListVisibility {
   private readonly viewportListeners = new Set<() => void>();
   constructor(readonly viewport?: () => { top: number; bottom: number } | undefined) {}
 
-  // Only quota-blocked inline pages subscribe. Normal list scrolling performs no measurements.
   onViewportChange(listener: () => void): () => void {
     this.viewportListeners.add(listener);
     return () => { this.viewportListeners.delete(listener); };
@@ -49,10 +47,6 @@ export class MessageListVisibility {
 }
 
 export const MessageListVisibilityContext = createContext<MessageListVisibility | null>(null);
-/**
- * Whether the message row is really in view (unlike heavy-content visibility, the focused row does not count unless it
- * is). null outside a message list, where the content is the screen itself.
- */
 export const MessageListItemViewableContext = createContext<boolean | null>(null);
 
 export function useMessageListItemVisible(key: string, override?: MessageListVisibility | null): boolean {
@@ -60,13 +54,9 @@ export function useMessageListItemVisible(key: string, override?: MessageListVis
   const store = override ?? parent;
   const subscribe = useCallback((listener: () => void) => store?.subscribe(key, listener) ?? (() => {}), [store, key]);
   const getSnapshot = useCallback(() => store?.isVisible(key) ?? false, [store, key]);
-  // LegendList's useViewability reads during render, then subscribes in an effect
-  // without replaying the latest value. useSyncExternalStore closes that gap,
-  // including the first layout notification arriving before this row subscribes.
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** ScrollView rows report content coordinates; reuse the list's per-row subscriptions. */
 export class ScrollViewMessageVisibility extends MessageListVisibility {
   private layouts = new Map<string, { y: number; height: number }>();
   private offsetY = 0;

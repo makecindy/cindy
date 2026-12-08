@@ -12,8 +12,6 @@ import { isTransientRemoteError } from '@/features/device-link/refreshRemoteSess
 
 const CHECK_INTERRUPTED = 'remoteDesktop.shortcut.checkInterrupted';
 const OFFLINE = 'remoteDesktop.shortcut.offline';
-// Probe outcomes that may change without a presence edge: repeat them when the
-// shortcut is revealed instead of keeping a stale failure.
 const RETRYABLE_PROBE_REASONS = new Set([CHECK_INTERRUPTED, OFFLINE]);
 
 export function remoteDesktopUnavailableReason(value: unknown): string | null {
@@ -55,8 +53,6 @@ export function remoteDesktopAvailabilityError(error: unknown): string {
   if (code.includes('CHANNEL_NOT_ALLOWED')) return 'remoteDesktop.upgrade';
   if (code.includes('DESKTOP_DISABLED')) return 'remoteDesktop.disabled';
   if (code.includes('PEER_OFFLINE') || code.includes('DEVICE_OFFLINE')) return OFFLINE;
-  // A link that is reconnecting, congested or behind an open circuit says
-  // nothing about the remote desktop itself; the user can check again.
   if (
     isTransientRemoteError(code) ||
     code.includes('DEVICE_UNRESPONSIVE') ||
@@ -98,10 +94,6 @@ export function useRemoteDesktopAvailability(deviceId: string) {
                 : unresponsive.has(deviceId)
                   ? 'remoteDesktop.shortcut.unresponsive'
                   : null;
-  // Presence/permission/responsiveness/link-reset changes invalidate a check;
-  // hover, directory object refreshes, and routine 30-minute directory budget
-  // renewals (list -> null/loading -> same list) do not, except that `retry`
-  // repeats a probe the link interrupted. Keep this scoped to the mounted row.
   const version = device?.appVersion ?? '';
   const platform = device?.platform ?? '';
   const remoteDesktopFlag =
@@ -121,9 +113,6 @@ export function useRemoteDesktopAvailability(deviceId: string) {
   } | null>(null);
   const checkedRef = useRef(checked);
 
-  // Invalidate any cached probe on real disconnect, directory invalidation, or
-  // negative presence edge (even if a quick status/presence flip collapses
-  // before React renders an intermediate blocked frame).
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
     const invalidate = () => {
@@ -158,8 +147,6 @@ export function useRemoteDesktopAvailability(deviceId: string) {
     };
   }, [deviceId]);
 
-  // Probe when an eligible device first appears (or its eligibility epoch
-  // genuinely changes), independently of pointer/focus.
   useEffect(() => {
     if (blockedReason) {
       checkedRef.current = null;

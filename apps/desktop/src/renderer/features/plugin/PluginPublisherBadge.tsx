@@ -16,7 +16,6 @@ function publisherIdentity({ kind, origin }: PluginPublisherProps) {
           : origin === 'public' && kind === 'personal' ? 'community' : null;
 }
 
-/** Display provenance only; package trust and runtime privileges remain separate. */
 export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
   const { t } = useTranslation();
   if (sourceLabel) {

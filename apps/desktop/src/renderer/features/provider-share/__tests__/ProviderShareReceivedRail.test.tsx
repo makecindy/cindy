@@ -13,6 +13,7 @@ import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
 import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
 import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
+import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -247,6 +248,33 @@ describe('ProviderShareReceivedDetail', () => {
     }
   });
 
+  it.each([
+    ['no guest changes', undefined],
+    ['the guest changes the device runs', () => true],
+  ] as const)('offers no note on a read-only page, where the note would land on this computer: %s', async (_, allows) => {
+    const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
+    });
+    setDataOwnerGeneration('invitee-A');
+    const readOnly: ProviderShareSource = {
+      received: { received: [share], loaded: true }, command, readOnly: true, ...(allows ? { allows } : {}),
+    };
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
+      });
+      expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /providerShare\.received\.leaveAria/ }) !== null).toBe(!!allows);
+      const consent = await screen.findByRole('switch', { name: /providerShare\.received\.credentialConsent\.ariaLabel/ });
+      await waitFor(() => expect(consent.hasAttribute('disabled')).toBe(!allows));
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('refreshes an active share whose catalog is empty without an error', async () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsEmpty')).toBeTruthy();
@@ -454,7 +482,6 @@ describe('ProviderShareReceivedDetail', () => {
     });
     render(<ProviderShareReceivedDetail share={share} />);
     const toggle = await consentSwitch();
-    // 标题写「信任 {分享者}」：信任的是分享给我的人。
     expect(screen.getByText('providerShare.received.credentialConsent.label:{"name":"Magi"}')).toBeTruthy();
     expect(screen.getByText('providerShare.received.credentialConsent.description')).toBeTruthy();
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
@@ -484,7 +511,6 @@ describe('ProviderShareReceivedDetail', () => {
   });
 });
 
-/* 真实详情组件验证两开关组合及轮询/身份切换时清空；不覆盖已有模型目录测试。tier: unit。 */
 const insights = (quota = true, usage = true, includeUsage = true): ProviderShareInsights => ({
   version: 1, capabilities: { quota, usage }, status: { quota: quota ? 'ready' : 'disabled', usage: !usage ? 'disabled' : includeUsage ? 'ready' : 'not-requested' },
   quota: quota ? { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: null, windows: [], balance: { remaining: 12.34, total: null, currency: 'USD', resetsAt: null, pools: [] } }] } : null,
@@ -513,7 +539,6 @@ describe('shared read-only insights', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(screen.queryByText('$12.34')).toBeNull(); expect(screen.queryByText('Shared Owner')).toBeNull();
   });
-  // 默认收起不挡模型；轮询不改变用户选择，切换身份不能继承展开状态。tier: unit。
   it('keeps usage collapsed by default and preserves explicit toggles across polling', async () => {
     vi.useFakeTimers();
     command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
@@ -534,7 +559,6 @@ describe('shared read-only insights', () => {
     expect(screen.queryByText('Shared Owner')).toBeNull();
     expect(screen.getByText('$12.34')).toBeTruthy();
   });
-  // 明细请求失败后仍可看额度和重新展开；仅折叠轮询不能伪装成重试成功。
   it('keeps quota and the actual usage failure until an explicit retry', async () => {
     vi.useFakeTimers();
     let fail = true;
@@ -573,8 +597,6 @@ describe('shared read-only insights', () => {
     expect(command.mock.calls.filter(([cmd]) => cmd.action === 'insights').at(-1)?.[0].includeUsage).toBe(false);
     setDataOwnerGeneration(null);
   });
-  // 分享余额曾把剩余比例当普通余额条，缺少低余额预警。经真实分享组件验证剩余/已用转换；
-  // 最小输入15%剩余应warn，未知总额不得预警。沿用QuotaBar阈值测试，不复制阈值算法。tier: unit。
   it.each([
     { remaining: 100, total: 100, expected: '100', severity: 'normal' },
     { remaining: 64.8, total: 100, expected: '65', severity: 'normal' },
@@ -607,7 +629,6 @@ describe('shared read-only insights', () => {
       'quotaCard.remainingPercent:{"percent":72}',
     );
   });
-  // 新只读通道的旧版/离线错误必须清旧数据并显示原因，不能看起来仍有额度。tier: unit。
   it.each([
     ['UNSUPPORTED_CAPABILITY', 'needs-update'],
     ['DEVICE_LINK_DEVICE_OFFLINE', 'offline'],

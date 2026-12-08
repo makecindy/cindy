@@ -51,7 +51,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en', resolvedLanguage: 'en' } }),
 }));
 
-// Project grouping runs for real; only its IPC-backed inputs are stubbed.
 vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
   useProjectAliases: () => ({ aliases: new Map(), updateAlias: vi.fn() }),
 }));
@@ -134,18 +133,15 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
 
     expect(screen.getByText('Fix login redirect')).toBeTruthy();
 
-    // Switching to > prefix hides tasks and shows commands only, including Inbox complete wording.
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: '>completeTask' } });
     expect(screen.queryByText('Fix login redirect')).toBeNull();
-    // The matched part of a title is highlighted in its own element, so read whole titles.
     expect(optionLabels()).toContain('shortcuts.palette.completeTask');
 
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  // DESIGN.md §4: Escape must remain reachable and Enter must activate the focused result.
   it('traps Tab in the palette and activates the focused result with Enter', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
@@ -178,7 +174,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
       </MemoryRouter>,
     );
     act(() => screen.getAllByRole('option')[0].focus());
-    // A pending background permission card must not also interpret Escape as Deny.
     const backgroundKeyDown = vi.fn();
     window.addEventListener('keydown', backgroundKeyDown);
     try {
@@ -190,8 +185,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     }
   });
 
-  // Project search (2026-12): Enter on a project locates it in the sidebar; the inbox view has no project
-  // tree, so there Enter shows the project's tasks inside the palette and leaves the user's view alone.
   it.each([
     { listMode: 'tasks' as const, closes: true },
     { listMode: 'inbox' as const, closes: false },
@@ -205,7 +198,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     );
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'alpha' } });
-    // Projects come first, grouped the same way as the sidebar (two tasks share project-alpha).
     expect(optionLabels()[0]).toBe('project-alpha');
 
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -225,7 +217,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     }
   });
 
-  // Review 2026-12-05: the sidebar also lists recently used projects that have no tasks yet.
   it('finds a recent project that has no tasks, as the sidebar lists it', () => {
     render(
       <MemoryRouter>
@@ -248,31 +239,26 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     await user.type(input, '@alpha');
     expect(optionLabels()).toEqual(['project-alpha']);
 
-    // Tab stays in the input and scopes the list to the project.
     await user.keyboard('{Tab}');
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('');
     expect(screen.getByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeTruthy();
     expect(optionLabels()).toEqual(['Fix login redirect', 'Tidy auth helpers']);
 
-    // Backspace on the empty input restores the previous search with the project still selected.
     await user.keyboard('{Backspace}');
     expect(input.value).toBe('@alpha');
     expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true');
 
-    // → only enters when the caret is at the end, so it never steals ordinary cursor movement.
     await user.keyboard('{ArrowLeft}{ArrowRight}');
     expect(screen.queryByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeNull();
     await user.keyboard('{ArrowRight}');
     expect(screen.getByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeTruthy();
 
-    // ⇧Tab mirrors Tab: it leaves the project even with a search typed, and focus stays in the input.
     await user.keyboard('fix{Shift>}{Tab}{/Shift}');
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('@alpha');
     expect(screen.queryByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeNull();
 
-    // A focused result row answers the same keys as the input: → / Tab enter, ← returns.
     act(() => screen.getAllByRole('option')[0].focus());
     await user.keyboard('{ArrowRight}');
     expect(document.activeElement).toBe(input);
@@ -288,7 +274,6 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onClose).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-gamma'));
-    // The sidebar expands the task's project; the task row then scrolls itself into view.
     expect(getPendingProjectFocus()).toMatchObject({
       workingDir: expect.stringMatching(/project-alpha$/),
       sessionId: 'sess-gamma',
@@ -304,7 +289,16 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     );
 
     expect(screen.getByText('settings.shortcuts.groups.navigation')).toBeTruthy();
-    expect(screen.getByText('⌘K')).toBeTruthy();
+    const cmdKCombo = screen.getByLabelText('⌘K');
+    expect(Array.from(cmdKCombo.querySelectorAll('kbd')).map((el) => el.textContent)).toEqual([
+      '⌘',
+      'K',
+    ]);
+
+    const searchBox = screen.getByLabelText('shortcuts.cheatsheet.searchPlaceholder');
+    fireEvent.change(searchBox, { target: { value: 'cmd k' } });
+    expect(screen.getByLabelText('⌘K')).toBeTruthy();
+    expect(screen.queryByLabelText('⌘B')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'shortcuts.cheatsheet.customize' }));
     expect(onClose).toHaveBeenCalledTimes(1);

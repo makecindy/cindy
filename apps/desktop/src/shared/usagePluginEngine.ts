@@ -20,7 +20,6 @@ export function decodePluginUsageModel(model: string): { model: string } & Usage
         return { model: value[0], providerId: value[1] ?? undefined, engineName: value[2] ?? undefined };
       }
     } catch {
-      // A historical model id may start with the same prefix.
     }
   }
   return { model };

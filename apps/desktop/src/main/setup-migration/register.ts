@@ -1,8 +1,3 @@
-/**
- * Wires new-computer setup to the real installers, stores and device link
- * (docs/product-rules/new-device-setup-migration.md). Business rules live in
- * service/plan/apply/snapshot; this file only adapts existing host modules.
- */
 import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -91,8 +86,8 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
-import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import * as skillInstallService from '../skillhub/installService.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
+import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
@@ -114,17 +109,12 @@ import { BUILTIN_SECRET_NAMES } from '../../shared/setupMigration.js';
 const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
+  hostClient?: boolean;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
   getBuiltInSkills(): readonly BuiltInSkillDescriptor[];
-  /**
-   * Joins the shared Skill preparation before installed Skills are scanned, for both the
-   * snapshot this computer sends and the plan it builds. Startup only warms it up.
-   */
   prepareSharedSkills?(): Promise<void>;
-  /** Window the keys/SSH question is shown over on this computer. */
   getMainWindow(): BrowserWindow | null;
-  /** Earlier-version data was brought over during this process's sign-in. */
   getLegacyMigrated(): boolean;
 }
 
@@ -269,25 +259,21 @@ function broadcastSkillsChanged(): void {
     try {
       win.webContents.send('skillhub:local-state-changed');
     } catch {
-      // Window closed.
     }
   }
 }
 
-/** `SHA256:…` of an OpenSSH public key line, as `ssh-keygen -lf` prints it. */
 function sshPublicKeyFingerprint(line: string): string | null {
   const blob = line.split(' ')[1];
   if (!blob) return null;
   return `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}`;
 }
 
-/** Key comment the other computer and the servers show for this computer's new key. */
 function setupSshKeyComment(): string {
   const host = osHostname().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 100) || 'computer';
   return `cindy-setup@${host}`;
 }
 
-/** Built-in OAuth/subscription providers connected on this computer (read-only, no side effects). */
 async function listConnectedBuiltinOAuthProviders(): Promise<Array<{ id: string; name: string }>> {
   try {
     const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
@@ -305,7 +291,6 @@ async function listConnectedBuiltinOAuthProviders(): Promise<Array<{ id: string;
   }
 }
 
-/** IM channels configured on this computer (personal secrets, bot connections, and official hooks). */
 function configuredImChannels(): string[] {
   const channels = new Set<string>();
   for (const [channel, key] of IM_CHANNEL_SECRETS) {
@@ -316,27 +301,22 @@ function configuredImChannels(): string[] {
       if (connection.channel) channels.add(connection.channel);
     }
   } catch {
-    // Ignore unreadable/unavailable bot IM store during setup hint collection.
   }
   try {
     for (const channel of readConfiguredOfficialImChannelsForSetup()) {
       channels.add(channel);
     }
   } catch {
-    // Ignore uninitialized hook control store during setup hint collection.
   }
   return [...channels];
 }
 
-/** Other computer: copies only keys of the requested items that it actually has. */
 async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promise<SetupSecretBundle> {
   const bundle: SetupSecretBundle = { providers: [], mcpServers: [], builtinKeys: [], plugins: [] };
   if (request.providers.length > 0) {
     const wanted = new Set(request.providers);
     for (const config of await listCustomProviders()) {
       if (!wanted.has(config.id) || !isUserProvider(config.id)) continue;
-      // OAuth and subscription connections are signed in again; nothing of theirs is copied.
-      // `auth.method === 'none'` is still allowed so URL credentials and custom headers can move.
       if (config.auth && config.auth.method !== 'apiKey' && config.auth.method !== 'none') continue;
       const keys: Record<string, string> = {};
       for (const agent of CUSTOM_PROVIDER_AGENTS) {
@@ -378,7 +358,6 @@ async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promis
   return bundle;
 }
 
-/** Other computer: the names its person is asked about, from its own data only. */
 async function describeSetupSecrets(request: SetupTransferSecretsRequest): Promise<string[]> {
   const names: string[] = [];
   if (request.providers.length > 0) {
@@ -525,7 +504,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           if (item.ref === 'xai' && hasGrokOAuthLogin(item.ref)) return true;
           return getConnectedBuiltinOAuthIds().then((ids) => (ids.has(item.ref!) ? true : null));
         case 'mcp-token':
-          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
           return item.mcpCredentialsCopied === true;
         case 'builtin-key':
           return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
@@ -544,8 +522,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           return getBuiltinTools().then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
         }
         case 'ssh-host': {
-          // Configured here since (by the user, or a later setup run). If an earlier run left
-          // an unverified entry after rollback failure, require a live ready connection.
           if (!item.ref) return null;
           const host = getRemoteSshPool().get(item.ref);
           if (!host) return null;
@@ -707,6 +683,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       setSkillEnabled,
     }),
     settingsGroups: SETUP_SETTINGS_GROUPS,
+    hostClient: options.hostClient,
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {
@@ -724,7 +701,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         const result = await market().install(
           pluginId,
           { ...installOptions, allowSourceReplacement: false },
-          { consent: { prompt, initiator: 'user' } },
+          { consent: { prompt, initiator: 'user' }, installSource: 'migration_restore' },
         );
         return ghostRef(result.ghost);
       },
@@ -761,7 +738,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     createChecklistDoneChecker,
     legacyMigrated: () => options.getLegacyMigrated(),
     looksNew: async () => {
-      // A cloud instance is set up by its provisioning, not as a new computer; Settings still opens migration.
       if (getInstanceConfig() !== null) return false;
       const ghosts = listGhosts().filter((ghost) => ghost.builtin !== true);
       if (ghosts.length > 0) {
@@ -772,8 +748,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           );
           if (ghosts.some((ghost) => !defaults.has(ghost.manifest.id))) return false;
         } else {
-          // If the official catalog is temporarily unreachable right after first sign-in, avoid
-          // treating default-installed plugins as user-installed; only reject on positive evidence.
           const knownNonDefaults = new Set(
             snapshot.items.filter((item) => !item.defaultInstall).map((item) => item.ghostId),
           );
@@ -792,8 +766,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       readRendererPrefs: () => rendererHost.read(),
       readPlugins: async () => {
         const snapshot = await market().snapshot({ discoveryOnly: true });
-        // Without the official catalog only custom-market items come back; the local
-        // install records still know which plugins came from the official market.
         const catalogUnavailable = snapshot.unavailableReason !== null;
         const installedServerRecords = catalogUnavailable
           ? await market().installedServerMarketRecords().catch((error: unknown) => {
@@ -861,8 +833,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       readHints: async () => {
         const secretStore = getProviderSecretStore();
         const installedGhostIds = new Set(listGhosts().map((ghost) => ghost.manifest.id));
-        // xAI is a built-in OAuth subscription (reported via builtinOAuthProviders), not an API key.
-        // Legacy brave/tavily/mivo keys migrated to plugins are omitted when that plugin is installed.
         const builtinKeys = PROVIDER_SECRET_IDS.filter((id) => {
           if (id === 'xd' || id === 'xai') return false;
           if ((id === 'brave' || id === 'tavily') && installedGhostIds.has('cindy-web-search')) return false;

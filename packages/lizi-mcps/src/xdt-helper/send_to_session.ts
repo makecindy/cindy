@@ -11,46 +11,29 @@ import type {
   LiziMcpSessionContext,
 } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
+import { failedDelivery, movedFields, type TaskMovedReceipt } from "./_taskMoved.js";
 
-/**
- * Host 注入的 session handoff 回调。把一条控制层消息投递到一个 session:
- *  - 传 targetSessionId → jump(投递到既有 session,必要时自动 resume)
- *  - 不传 targetSessionId → create(为业务对象新建一个专属 session)
- *
- * 从 lizi_xdtHelperMcpServer.ts 随 send_to_session 工具一起迁来(顶层注册 → registry
- * 注册,归 handoff 类目)。注:`ControlDispatchOutcome` 仍留在原文件——它被
- * create_worker / orca server 引用,与本工具无关,不随迁。
- */
+export type { TaskMovedReceipt } from "./_taskMoved.js";
+
 export type SendToSessionCallback = (params: {
   expiresAtMs?: number;
   targetSessionId?: string;
-  /** Create on this Cindy computer; omitted/local keeps existing local behavior. */
+  filePaths?: string[];
   device?: string;
   message: string;
   dispatcherSessionId?: string;
   title?: string;
-  /** create 模式可选:true = 为新 session 预建独立 git worktree 并以其为 workingDir(jump 忽略)。 */
   useWorktree?: boolean;
-  /** create + useWorktree 可选:worktree 的显式基线(分支、远端引用或提交);jump 不传。 */
   baseRef?: string;
-  /** create 模式可选:新 session 的工作目录覆盖(绝对路径,须已存在;jump 忽略)。#811 */
   workingDir?: string;
-  /** Omitted inherits source membership; null explicitly creates a projectless task. */
   projectDir?: string | null;
-  /** create 模式可选:显式目标 Agent；缺省继承 dispatcher。acp = 插件引擎(需配 provider_id)。jump 忽略。 */
   agentKind?: ControlWorkerEngine;
-  /** create 模式可选:显式目标模型；缺省继承 dispatcher。jump 忽略。 */
   model?: string;
   providerId?: string;
-  /** create 模式可选:显式推理强度；缺省继承 dispatcher。jump 忽略。 */
   effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
-  /** create 模式可选:显式 Fast 开关；缺省继承 dispatcher。jump 忽略。 */
   fast?: boolean | 'ultrafast';
-  /** create 模式可选:显式模型组(智能路由) id，取 list_available_models 的 model_groups[].id；省略时若来源任务绑定了本机模型组且未改写模型/来源则自动继承。jump 忽略。 */
   modelGroup?: string;
-  /** create 模式可选:新任务的 Agent 所在电脑；null = 本机，缺省继承 dispatcher。jump 不传。 */
   agentDeviceId?: string | null;
-  /** 可选:true = 静默投递，本轮静默完成时不发通知、不亮未读绿点、不顶置列表，且不放入收件箱待处理。 */
   silent?: boolean;
 }) => Promise<
   ControlResult<
@@ -58,29 +41,20 @@ export type SendToSessionCallback = (params: {
       targetDeviceId?: string;
       responsibilityRecorded?: false;
       targetSessionId: string;
-      /** 'acp' for plugin-engine standalone tasks and plugin-engine Workers. */
       agentKind: ControlWorkerEngine;
       wakeKind: "resumed" | "already-active" | "created" | "provisioning" | "queued";
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
-      /** jump 进入队列时的可寻址句柄，可用于本人编辑/撤回。 */
       queuedMessageId?: string;
-      /** create + useWorktree 成功时为新 session 的 worktree 绝对路径;异步准备中时为 null。 */
       worktreePath?: string | null;
-      /** create + useWorktree:worktree 实际切出的基线;旧版本的目标电脑不回报。 */
       worktreeBaseRef?: string;
-      /** 基线没能从远端刷新的原因:取自任务所在电脑上已有的副本,可能落后远端。 */
       worktreeBaseStaleReason?: string;
-      /** create + useWorktree:仓库位于会被系统自行清空的临时目录。旧版本与远程创建不回报。 */
       worktreeTemporaryLocation?: true;
-      /** create:模型由哪台电脑提供;null = 任务所在电脑自己。省略 = 未知(旧版本目标电脑)或不适用(SSH)。 */
+      worktreeMultiboxWarnings?: string[];
       providerDeviceId?: string | null;
-      /** create:供应电脑继承自来源任务,不是调用方点名的。 */
       providerDeviceInherited?: true;
-      /** create + useWorktree 后台异步准备中时为 'provisioning'。 */
       worktreeStatus?: 'provisioning';
       projectDir?: string | null;
-      /** The project was chosen because the requested execution directory is inside it. */
       projectFromWorkingDir?: true;
       workspaceKind?: 'project' | 'dialogue';
       workingDir?: string;
@@ -109,13 +83,11 @@ export type SendToSessionCallback = (params: {
     | "WORKTREE_UNAVAILABLE"
     | "TASK_ACTION_AUTHORIZATION_EXPIRED"
     | "HOST_NOT_READY"
-  > & { recoverySessionId?: string }
+    | "TASK_MOVED"
+    | "TASK_MOVING"
+  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt }
 >;
 
-/**
- * Host 注入的跨电脑投递回调:把消息交给 deviceId 那台电脑,由它投递到自己的既有任务。
- * 只有 jump 语义;结果里的错误码区分「没有发出」与「结果未知」。
- */
 export type SendToRemoteSessionCallback = (params: {
   deviceId: string;
   sessionId: string;
@@ -131,10 +103,9 @@ export type SendToRemoteSessionCallback = (params: {
       targetLastUserSendAt: string | null;
     },
     string
-  >
+  > & { movedTo?: TaskMovedReceipt }
 >;
 
-/** `deviceId::sessionId` → 两段;不含设备前缀的本机 id 返回 null。 */
 export function parseQualifiedSessionId(
   value: string | undefined,
 ): { deviceId: string; sessionId: string } | null {
@@ -146,15 +117,11 @@ export function parseQualifiedSessionId(
 
 export interface SendToSessionDeps {
   supportsExpiry?: boolean;
-  /** 解析当前 MCP 调用绑定的 session ctx(取 dispatcherSessionId)。 */
   getSessionContext: () => LiziMcpSessionContext;
-  /** Host 注入的 handoff 实现(jump / create 在 host 侧按 targetSessionId 有无判定)。 */
   sendToSession: SendToSessionCallback;
-  /** 缺省 = host 不支持跨电脑投递;deviceId::sessionId 目标返 REMOTE_UNSUPPORTED。 */
+  supportsFileHandoff?: boolean;
   sendToRemoteSession?: SendToRemoteSessionCallback;
-  /** Host-built task link; accepts local ids or deviceId::sessionId. No lookup or permission grant. */
   sessionUrl?: (sessionId: string) => string;
-  /** Uses the signed-in user's existing guest membership, never same-account control. */
   sendToSharedTask?: (params: {
     target: string; message: string; deliveryId?: string; context: LiziMcpSessionContext;
   }) => Promise<
@@ -182,8 +149,6 @@ function buildTargetSessionUrl(
   return { sessionUrl: sessionUrl(linkKey) };
 }
 
-// 这是 LLM 点进 handoff 类目、看到本工具后的行为说明;选类目阶段的协同规避另见
-// lizi_xdtHelperMcpServer.ts 的 D_LIST_TOOLS(handoff 类目介绍)。
 export const sessionDeliveryScope = (supportsRemote: boolean, supportsShared = false): string =>
   (supportsRemote ? '本机或已授权电脑' : supportsShared ? '本机' : '仅本机') + (supportsShared ? '，以及当前账号已加入的共享任务' : '');
 
@@ -217,6 +182,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "【use_worktree(仅 create 模式)】use_worktree=true 时,host 会先从**新 session 的 workingDir**(即 working_dir 覆盖后的目录;未覆盖时为选中或继承的项目目录)解析出 base git 仓库,为新 session 预建一个正规 session worktree(<baseRepo>/.cindy-worktrees/<自动名> + cindy/<自动名> 分支,UI 有徽标,session 关闭时自动 stash 未提交改动后回收),新 session 的 workingDir 即该 worktree 路径,返回里带 worktree_path，项目归属保持不变，包括不绑项目的任务。历史 xdt/<自动名> 分支仍可恢复与回收。大型或 Multibox 仓库创建耗时较长时,host 会先建任务并将首条消息入队,立即返回 wake_kind=provisioning、worktree_status=provisioning、worktree_path=null 与 target_session_id,后台建好 worktree 后自动在其中启动首轮(无需重发或重复新建;可用 get_task_digest 查看准备进展,失败时任务保持阻断不降级到 base 仓库)。适用:新 session 要改代码 / checkout 分支,不能污染当前工作树时(如 PR 修复跟进)。workingDir 不是 git 仓库 / git 未装 / 同步预检或创建失败 → 返 WORKTREE_UNAVAILABLE(不静默降级);调用方可视情况去掉该参数重试(新 session 将直接使用 working_dir 或默认执行目录)。jump 模式忽略此参数。",
   "【base_ref(仅 create + use_worktree=true)】worktree 从哪里切出。省略时:本机创建且当前任务自己在 worktree 里、没换 working_dir → 跟随它当前检出的分支；其余情况(含在另一台电脑上创建) → 刚拉取的远端默认分支。项目的工作分支不是默认分支时(例如长期在 release/2.x 上开发)要显式传 base_ref，否则新任务从默认分支起步、还得自己再切一次分支。写法与 create_task_worktree 的 base_ref 相同:远端分支写 \"origin/release/2.x\"(创建前先向远端拉取这一条分支，另一台电脑刚 push 的提交也能拿到)，本地分支写 \"release/2.x\"(按任务所在电脑上现有的状态，不联网)，也可以是提交 SHA。引用解析不了 → WORKTREE_UNAVAILABLE，不回退默认分支；没传 use_worktree=true → INVALID_ARGS；远程创建时目标电脑版本不支持 → REMOTE_UNSUPPORTED；三种情况都不创建任务。回执的 worktree_base_ref 是实际切出的基线；远端分支没能拉取时仍用任务所在电脑上已有的副本创建，并返回 worktree_base_fetched=false 与 worktree_warning，要转告用户。jump 模式忽略此参数。",
   "当前 dispatcher session 不会被本工具关闭或改写,消息投递成功后立即返回。",
+  "【等待回复】若发完消息后需要等目标任务回报结果，请直接结束本轮，不要在同一轮里用 sleep + get_chat_history 循环轮询：当前轮未结束时，对方回传的消息会被排在队列里无法投递；结束本轮后，对方回复会自动唤醒本任务。确需定时复查时改用 cindy_scheduler。",
   "",
   "【典型场景】首次处理外部业务对象时，选择已有项目并传 project_path 新建任务，保存返回的 id；再次处理时传 target_session_id 回到原任务。",
   "",
@@ -240,10 +206,6 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "【重要】这不是 chat 对话工具,而是 session 间 handoff 的控制层入口。不要拿它替代普通的 user→agent 对话。",
 ].join("\n");
 
-/**
- * create 模式成功返回附带的说明:明确告诉调用方「这是新建、不是投给既有任务」以及
- * 后果(本轮已触发),避免调用方漏传 target_session_id 时把 created 误读为投递成功(#4884)。
- */
 export function createdNote(targetSessionId: string): string {
   return (
     `已新建任务 ${targetSessionId}(wake_kind=created),本条消息作为其首条输入,本轮已触发。` +
@@ -251,10 +213,6 @@ export function createdNote(targetSessionId: string): string {
   );
 }
 
-/**
- * create + use_worktree 异步准备中附带的说明:明确告知任务已建、首条消息已入队等待
- * worktree 就绪后自动运行，避免调用方误以为未发出而重复创建或重发。
- */
 export function provisioningNote(targetSessionId: string): string {
   return (
     `已新建任务 ${targetSessionId}(wake_kind=provisioning),worktree 正在后台准备中,首条消息已入队并将在 worktree 就绪后自动开始执行。` +
@@ -262,10 +220,6 @@ export function provisioningNote(targetSessionId: string): string {
   );
 }
 
-/**
- * 新建任务回执里的归属说明。只在调用方省略 project_path 时出现：归属由宿主代为决定，
- * 调用方要能看出任务落在哪里、为什么，以及下次怎样改。显式选择（路径或 null）不加说明。
- */
 export function projectMembershipNote(input: {
   requested: string | null | undefined;
   resolved: string | null | undefined;
@@ -282,14 +236,10 @@ export function projectMembershipNote(input: {
 }
 
 const queuedNote = "消息已入队，尚未确认目标已消费或处理。请勿重复投递。";
+
 const localQueueCheck = "用 list_session_queue 查询 target_session_id，可按返回的 queued_message_id 核对。consuming=true 表示正在投递，条目消失也不能证明处理完成。用 get_chat_history 核对对应输入和回复。";
 const remoteQueueCheck = "在支持跨机历史读取时，用 get_chat_history 查询完整的 target_session_id 并核对对应输入和回复。需要查看队列时，在目标电脑上查询本机队列。";
 
-/**
- * 新建任务回执里的供应电脑。调用方省略 provider_device_id 时位置由宿主决定(本机继承来源任务、
- * 远程用目标电脑自己的)，不回报就看不出新任务用的是哪台电脑的账号额度。不是任务所在电脑时
- * 附一句说明；目标电脑版本较旧没回报时如实说未知，不猜成 local。
- */
 export function providerLocationReceipt(input: {
   providerDeviceId: string | null | undefined;
   inherited: boolean;
@@ -312,19 +262,17 @@ export function providerLocationReceipt(input: {
   };
 }
 
-/**
- * 新建任务回执里的 worktree 基线:实际切出的引用，没能从远端刷新时的提示，以及仓库位于系统
- * 临时目录(会被系统自行清空)时的提示。文案与 create_task_worktree 的 base_fetched / warning 同义。
- */
 export function worktreeBaseReceipt(input: {
   baseRef: string | undefined;
   staleReason: string | undefined;
   requested: boolean;
   temporaryLocation?: boolean;
+  multiboxWarnings?: string[];
 }): {
   worktree_base_ref?: string;
   worktree_base_fetched?: false;
   worktree_temporary_location?: true;
+  worktree_multibox_warnings?: string[];
   worktree_warning?: string;
 } {
   const warnings: string[] = [];
@@ -344,15 +292,17 @@ export function worktreeBaseReceipt(input: {
     receipt.worktree_temporary_location = true;
     warnings.push(TEMPORARY_LOCATION_WARNING);
   }
+  const multiboxWarnings = input.multiboxWarnings?.filter((w) => w.trim().length > 0) ?? [];
+  if (multiboxWarnings.length > 0) {
+    receipt.worktree_multibox_warnings = multiboxWarnings;
+    for (const w of multiboxWarnings) {
+      warnings.push(`Multibox: ${w}`);
+    }
+  }
   if (warnings.length > 0) receipt.worktree_warning = warnings.join(' ');
   return receipt;
 }
 
-/**
- * 注册 send_to_session 到 XdtHelperToolRegistry(handoff 类目),经 call_tool 调用。
- * 范式对齐 set_current_session_title.ts:host 通过 deps 注入 getSessionContext +
- * sendToSession 回调,工具层只做 ctx 解析 + 结果整形,不持有业务逻辑。
- */
 export function registerSendToSessionTool(
   registry: XdtHelperToolRegistry,
   deps: SendToSessionDeps,
@@ -389,6 +339,7 @@ export function registerSendToSessionTool(
       ...(deps.sendToSharedTask ? { delivery_id: z.string().min(1).max(256).optional().describe(
         '仅共享任务：先前投递回执的 delivery_id。提供时只查询该消息是否排队/已接受，绝不再次发送；结果不明时保留原 ID。首次发送省略。',
       ) } : {}),
+      file_paths: z.array(z.string().min(1).max(4096)).min(1).max(4).optional().describe('仅本机已有任务：移交来源任务工作目录内的授权产物绝对路径。宿主保存快照并随消息持久入队；不授予目标读取来源目录的权限。旧宿主明确拒绝。'),
       message: z
         .string()
         .min(1)
@@ -478,6 +429,7 @@ export function registerSendToSessionTool(
     handler: async ({
       target_session_id,
       delivery_id,
+      file_paths,
       expires_at,
       device,
       provider_device_id,
@@ -498,7 +450,6 @@ export function registerSendToSessionTool(
     }) => {
       if (target_session_id && device !== undefined)
         return errorPayload("INVALID_ARGS", "已有目标请只传 target_session_id；device 仅用于新建任务。");
-      // 基线只对新建的 worktree 有意义。悄悄忽略会让调用方以为新任务在点名的分支上。
       if (!target_session_id && base_ref !== undefined && use_worktree !== true)
         return errorPayload("INVALID_ARGS", "base_ref 只在 use_worktree=true 时有效；请同时传 use_worktree=true，或去掉 base_ref。");
       if (!target_session_id && provider_device_id !== undefined && agent_device_id !== undefined
@@ -516,13 +467,12 @@ export function registerSendToSessionTool(
         );
       }
       const ctx = deps.getSessionContext();
-      // URLs and scoped references must never reach local lookup/create or the
-      // same-account remote handoff. The Host validates the full shared target.
       const sharedTarget = target_session_id && (/^[a-z][a-z0-9+.-]*:\/\//i.test(target_session_id) || target_session_id.startsWith('['));
       if (expires_at !== undefined && (!target_session_id || sharedTarget || (parseQualifiedSessionId(target_session_id)?.deviceId ?? "local") !== "local" || !ctx.sessionId)) {
         return errorPayload("INVALID_ARGS", "expires_at 需要从当前任务发往本机既有任务。");
       }
       if (sharedTarget) {
+        if (file_paths) return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交仅支持本机已有任务；未发送消息或附件。');
         if (silent === true) {
           return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 silent=true 静默投递。');
         }
@@ -537,7 +487,8 @@ export function registerSendToSessionTool(
       }
       if (delivery_id !== undefined) return errorPayload('INVALID_ARGS', 'delivery_id 只能用于共享任务对账。');
       const qualified = parseQualifiedSessionId(target_session_id);
-      // 设备目录里本机的 id 是 "local":local::<id> 就是本机任务。
+      if (file_paths && (!deps.supportsFileHandoff || !ctx.sessionId || !target_session_id || (qualified && qualified.deviceId !== 'local')))
+        return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交需要支持此功能的本机宿主、来源任务和本机已有目标任务。未发送消息或附件。');
       const localTargetId = qualified?.deviceId === "local" ? qualified.sessionId : target_session_id;
       if (qualified && qualified.deviceId !== "local") {
         if (!deps.sendToRemoteSession) {
@@ -553,12 +504,14 @@ export function registerSendToSessionTool(
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
-        if (!remote.ok) return errorPayload(remote.errorCode, remote.message);
-        const qualifiedId = `${qualified.deviceId}::${qualified.sessionId}`;
+        if (!remote.ok) return errorPayload(remote.errorCode, remote.message, movedFields(remote.movedTo, failedDelivery(remote.errorCode)));
+        const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
+        const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
         return okPayload({
           target_session_id: qualifiedId,
-          target_device_id: qualified.deviceId,
-          ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, qualified.deviceId),
+          ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
+          ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, targetDeviceId),
+          ...movedFields(remote.movedTo, "delivered"),
           agent_kind: remote.agentKind,
           wake_kind: remote.wakeKind,
           ...(silent === true ? { silent: true } : {}),
@@ -569,13 +522,13 @@ export function registerSendToSessionTool(
       }
       const result = await deps.sendToSession({
         targetSessionId: localTargetId,
+        ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,
         dispatcherSessionId: ctx.sessionId,
         title,
         useWorktree: use_worktree,
-        // jump 不建 worktree：只在 create 时传。
         ...(localTargetId === undefined && base_ref !== undefined ? { baseRef: base_ref } : {}),
         workingDir: working_dir,
         ...(project_path !== undefined ? { projectDir: project_path } : {}),
@@ -585,7 +538,6 @@ export function registerSendToSessionTool(
         ...(effort !== undefined ? { effort } : {}),
         ...(fast !== undefined ? { fast } : {}),
         ...(localTargetId === undefined && model_group !== undefined ? { modelGroup: model_group } : {}),
-        // jump 不改既有任务的位置：只在 create 时传。
         ...(localTargetId === undefined ? toHostAgentDeviceId(provider_device_id ?? agent_device_id) : {}),
         ...(silent === true ? { silent: true } : {}),
       });
@@ -597,10 +549,13 @@ export function registerSendToSessionTool(
             `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`,
           );
         }
-        return errorPayload(result.errorCode, result.message, result.recoverySessionId ? {
-          target_session_id: result.recoverySessionId,
-          ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
-        } : {});
+        return errorPayload(result.errorCode, result.message, {
+          ...(result.recoverySessionId ? {
+            target_session_id: result.recoverySessionId,
+            ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
+          } : {}),
+          ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
+        });
       }
 
       const isCreated = result.wakeKind === "created" || result.wakeKind === "provisioning";
@@ -611,7 +566,10 @@ export function registerSendToSessionTool(
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind,
         ...(silent === true ? { silent: true } : {}),
-        ...(result.wakeKind === "queued" ? { note: queuedNote + localQueueCheck } : {}),
+        ...(result.wakeKind === "queued"
+          ? { note: queuedNote + (result.targetDeviceId ? remoteQueueCheck : localQueueCheck) }
+          : {}),
+        ...movedFields(result.movedTo, "delivered"),
         ...(result.worktreeStatus ? { worktree_status: result.worktreeStatus } : {}),
         ...(result.responsibilityRecorded === false ? { responsibility_recorded: false, responsibility_note: "Task creation succeeded, but the responsibility record could not be saved. Do not recreate or resend this task; reconcile the responsibility with the host." } : {}),
         ...(result.wakeKind === "created"
@@ -629,6 +587,7 @@ export function registerSendToSessionTool(
               staleReason: result.worktreeBaseStaleReason,
               requested: base_ref !== undefined,
               temporaryLocation: result.worktreeTemporaryLocation === true,
+              multiboxWarnings: result.worktreeMultiboxWarnings,
             })
           : {}),
         ...(result.wakeKind === "created"

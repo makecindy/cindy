@@ -1,7 +1,3 @@
-/**
- * sessionModelMirror 单测:会话隔离、增量 push 应用(非法 payload 忽略)、clearSessionMirror、
- * accessors 乐观写 + onWrite 触发。node env,mock react(只用非 hook API)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react', () => ({ useSyncExternalStore: vi.fn() }));
@@ -51,7 +47,7 @@ describe('sessionModelMirror', () => {
       sessionId: 's1', agent: 'codex', providerId: 'xd', model: 'gpt-5.5', fast: true,
     });
     expect(acc.getFast('codex', 'xd', 'gpt-5.5')).toBe(true);
-    expect(acc.getEffort('codex', 'xd', 'gpt-5.5')).toBe('medium'); // 增量不清旧值
+    expect(acc.getEffort('codex', 'xd', 'gpt-5.5')).toBe('medium');
 
     applySessionModelPrefPush({
       sessionId: 's1', agent: 'pi', providerId: 'openai', model: 'gpt-5.6', effort: 'high', fast: true,

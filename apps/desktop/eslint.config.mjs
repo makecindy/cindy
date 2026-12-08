@@ -11,9 +11,6 @@ export default tseslint.config(
   },
   {
     files: ['src/main/**/*.{ts,tsx}'],
-    // watcher-host、Review PDF、Skill discovery、Ghost Node broker 与 Pi Subagent
-    // 后台宿主是受测的 utilityProcess 基建，和 localDb 一样属于“进程边界基建”，
-    // 只对精确入口豁免导入限制。
     ignores: [
       'src/main/localDb/**/*.{ts,tsx}',
       'src/main/watcher-host/**/*.{ts,tsx}',

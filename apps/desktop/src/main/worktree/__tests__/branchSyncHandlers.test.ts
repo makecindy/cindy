@@ -1,8 +1,3 @@
-/** Test value: new privileged IPC endpoints must reject untrusted frames and invalid
- * payloads before invoking Git, and never leak credential-bearing Git stderr.
- * No existing handler covers this capability. Minimal inputs: untrusted event,
- * option-shaped ref, credential URL in failure. Tier: unit, injected identity.
- */
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { branchSyncFailureMessage, createBranchSyncHandlers } from '../branchSyncHandlers';
@@ -62,9 +57,6 @@ it('returns a readable reason without leaking Git credentials or output', async 
   await expect(handlers.sync({}, req)).rejects.not.toThrow('secret');
 });
 
-// Regression: a healthy download outlives the 90s device-link invoke. Exercise
-// the real IPC handlers with fake time; previous cases only await final replies.
-// Minimum input: one pending sync and continuations from two controller scopes.
 it('waits across multiple bounded replies without rerunning Git, scoped to owner, device and repository', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;
@@ -128,9 +120,6 @@ it('retains a sanitized failure for continuations without unhandled rejections o
   await vi.advanceTimersByTimeAsync(5 * 60_000);
 });
 
-// PR #7464: completed results consumed the active-operation quota. Unit tier:
-// keep one real handler operation pending while 65 others finish (including
-// failures); completed cache pressure must neither block starts nor evict it.
 it('does not let retained terminal results block new work or evict an active operation', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;
@@ -182,8 +171,6 @@ it('validates and forwards explicit rebase strategy on sync requests', async () 
   expect(calls.sync).toHaveBeenCalledWith({ ...req, strategy: 'rebase' });
 });
 
-// Regression #15515: Git 2.34 rejects -z and prints "worktree lock" in the usage.
-// The IPC status and explicit pull must both distinguish this from contention.
 it.each(['status', 'sync'] as const)('explains an unsupported worktree option through %s', async (action) => {
   calls[action].mockRejectedValueOnce(new GitExecError({
     args: ['worktree', 'list', '--porcelain', '-z'],
@@ -194,7 +181,6 @@ it.each(['status', 'sync'] as const)('explains an unsupported worktree option th
   await expect(handlers[action]({}, req)).rejects.toThrow('branch-sync:unsupportedGit');
 });
 
-// Host read-only Git injects configuration before the worktree subcommand.
 it('classifies a Host-prefixed Git error at the shared error boundary', () => {
   const error = new GitExecError({
     args: ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.fsmonitor=false',

@@ -8,11 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoLightbox } from '@/components/chat/VideoLightbox';
 import { useNativePopupSurface } from '../useNativePopupSurface';
 
-// Unit regression: Mivo's native canvas covered the MP4 preview. The existing
-// BrowserTabBody tests mock this hook and only cover the browser's own menu.
-// Mount the production hook and video preview; fake only layout/hit testing
-// (jsdom has no compositor) and the Electron IPC boundary. The observable result
-// is setBounds.visible, without recreating or navigating the native page.
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const snapshot = {
@@ -72,8 +67,6 @@ describe('native popup visibility beneath global previews', () => {
     const computedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
       const style = computedStyle(element);
-      // jsdom does not load Tailwind. Current PreviewScrim's positioning comes
-      // from its classes, while its sibling panel has inline 40px margins.
       return element.classList.contains('fixed')
         ? new Proxy(style, { get: (target, key) => key === 'position' ? 'fixed' : Reflect.get(target, key) })
         : style;
@@ -115,9 +108,6 @@ describe('native popup visibility beneath global previews', () => {
     else Reflect.deleteProperty(document, 'elementsFromPoint');
   });
 
-  // Unit regression #10449: a native menu restore must accompany showing the
-  // real page, occur once, and be discarded on hiding; geometry-only tests
-  // could not detect a lost native keyboard focus request.
   it('sends native focus once with restored visibility and discards a hidden request', async () => {
     const view = render(<NativeTab visible={false} />);
     await flushFrame();
@@ -146,7 +136,6 @@ describe('native popup visibility beneath global previews', () => {
     await flushFrame();
     expectVisible(false);
 
-    // The production player suppresses Escape just after a context menu closes.
     await act(async () => { vi.advanceTimersByTime(150); });
     fireEvent.keyDown(document, { key: 'Escape' });
     await flushFrame();
@@ -174,9 +163,6 @@ describe('native popup visibility beneath global previews', () => {
   });
 
   it('finds the sibling scrim beneath an inset panel, and restores after closing', async () => {
-    // PR #10346 review: the slot center hits panel content, whose ancestors do
-    // not include PreviewScrim. Treating every element as viewport-sized hid
-    // this failure; preserve the real 40px panel inset in the layout double.
     render(<NativeTab />);
     await flushFrame();
     const preview = render(<Preview open />);
@@ -226,9 +212,6 @@ describe('native popup visibility beneath global previews', () => {
   });
 
   it('keeps a canvas-owned preview visible and editable after closing it inside the guest document', async () => {
-    // The canvas has its own document: hiding the native view for a fixed
-    // overlay inside that document would hide the preview itself. This boundary
-    // is distinct from a host portal and is not covered by the local-content case.
     render(<NativeTab />);
     const slot = document.querySelector('[data-native-slot]')!;
     const guest = document.createElement('iframe');

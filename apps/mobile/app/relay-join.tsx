@@ -1,15 +1,3 @@
-/**
- * 加入自建中转(docs/self-hosted-relay-plan.md §5.1):手机用系统相机扫电脑上的加入二维码,
- * 深链经 +native-intent 把链接留在内存(加入码不进路由状态),这里不带参数打开。
- *
- * 流程:探测中转(relay/info)→ 用户点「加入」→ 生成本机签名密钥,提交加入申请(上报与官方登录相同的
- * 设备 ID、当前账号、签名公钥和用链接里的配对秘密做的证明)→ 显示 4 位配对码,等主人在中转所在的电脑上
- * 核对并同意 → 用链接里的主人公钥核对证书(不是主人签发的就不加入,§16)→ 凭证与签名种子存进安全存储、
- * 切换到这个中转。凭证和种子只交给 saveSelfHostedRelay,不进状态、日志或界面。
- *
- * 同账号加入(设置页里点了自己电脑正在用的中转,§5.4):先登记事先生成的签名公钥、等那台电脑回写
- * 一次性链接,之后同上,但不用再点「加入」、不显示配对码——那台电脑核对公钥后自动放行。
- */
 import Constants from 'expo-constants';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
@@ -59,7 +47,6 @@ import { monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 
-/** 探测与提交是小请求;等待同意是长轮询(中转最多挂 20 秒),每轮留出余量。 */
 const REQUEST_TIMEOUT_MS = 12_000;
 const APPROVAL_POLL_TIMEOUT_MS = 35_000;
 
@@ -67,7 +54,6 @@ type JoinErrorCode = RelayJoinErrorCode | RelayAccountJoinErrorCode | 'SAVE_FAIL
 
 type Phase =
   | { kind: 'idle' }
-  /** 同账号加入:等那台电脑回写链接。 */
   | { kind: 'requesting' }
   | { kind: 'probing' }
   | { kind: 'ready'; info: RelayInfo }
@@ -94,7 +80,6 @@ const ERROR_MESSAGE_KEYS: Record<JoinErrorCode, string> = {
   ACCOUNT_DIRECTORY_UNAVAILABLE: 'relay.errors.accountDirectoryUnavailable',
 };
 
-/** 加入码还没交给中转时,这些失败可以原样重试;交出去之后中转已作废它,只能在电脑上重新生成。 */
 const RETRYABLE_BEFORE_SUBMIT: ReadonlySet<JoinErrorCode> = new Set(['UNREACHABLE', 'RATE_LIMITED', 'FAILED']);
 
 function joinErrorCode(error: unknown): JoinErrorCode {
@@ -102,7 +87,6 @@ function joinErrorCode(error: unknown): JoinErrorCode {
 }
 
 function errorMessageKey(code: JoinErrorCode, link: RelayJoinLink | null): string {
-  // 手机正式包只能用受信任的 https 连接中转(§1):明文地址连不上时直接说清原因。
   if (code === 'UNREACHABLE' && link?.baseUrl.startsWith('http:')) return 'relay.errors.insecureUnreachable';
   return ERROR_MESSAGE_KEYS[code];
 }
@@ -116,11 +100,8 @@ export default function RelayJoinScreen() {
   const currentRelay = useSelfHostedRelay();
   const intent = usePendingRelayJoinIntent();
   const chat = useChatClient();
-  // 页面自己留一份链接:加入码一交给中转就清掉内存里的待处理链接,但等待同意还要用地址。
   const [link, setLink] = useState<RelayJoinLink | null>(() => intent?.link ?? null);
-  // 同账号加入:要加入的是哪台电脑的哪个中转;链接由那台电脑回写。
   const [account, setAccount] = useState<RelayAccountOffer | null>(() => intent?.account ?? null);
-  // 同账号加入时事先生成、已登记给那台电脑的签名密钥;只在内存。
   const presetKeyRef = useRef<RelaySigningKey | null>(null);
   const intentIdRef = useRef(intent?.id ?? 0);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
@@ -136,7 +117,6 @@ export default function RelayJoinScreen() {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // 页面开着时又扫了一个新链接:放弃当前流程,换成新链接。
   useEffect(() => {
     if (!intent || intent.id === intentIdRef.current) return;
     intentIdRef.current = intent.id;
@@ -147,7 +127,6 @@ export default function RelayJoinScreen() {
     setPhase({ kind: 'idle' });
   }, [intent]);
 
-  // 同账号加入:登记签名公钥,等那台电脑回写一次性链接;拿到后照常探测、加入。
   const requestInvite = useCallback(async (offer: RelayAccountOffer) => {
     const deviceId = auth.deviceId;
     if (!deviceId) {
@@ -157,7 +136,6 @@ export default function RelayJoinScreen() {
     const controller = restartFlow();
     setPhase({ kind: 'requesting' });
     try {
-      // 先看中转连不连得上:连不上就不用去等那台电脑回话(电脑当中转时,连不上就是那台电脑不在线)。
       await fetchRelayInfo(createRelayJoinFetch(8_000), offer.baseUrl, controller.signal).catch((error: unknown) => {
         if (controller.signal.aborted) throw error;
         const code = joinErrorCode(error);
@@ -192,7 +170,6 @@ export default function RelayJoinScreen() {
   }, [restartFlow]);
 
   const signedIn = auth.isAuthenticated;
-  // 别的账号分享的链接只在电脑上用,手机不探测、不申请(见下方提示)。
   const forOtherAccount = Boolean(link && !account && auth.user?.id && isRelayLinkForOtherAccount(mobileRelayAuthCrypto, link, auth.user.id));
   useEffect(() => {
     if (!signedIn || phase.kind !== 'idle' || forOtherAccount) return;
@@ -214,7 +191,6 @@ export default function RelayJoinScreen() {
     let codeSubmitted = false;
     try {
       if (!link.code) {
-        // 只走 V2 的网络(别人分享给本账号、由本账号电脑建的):没有旧版凭证,拿到 V2 证书就保存。
         const seed = presetKeyRef.current?.seed ?? createRelaySigningKey(mobileRelayAuthCrypto).seed;
         const name = account?.name ?? info.name;
         const membership = await joinMobileAgentNetNetwork({
@@ -237,8 +213,6 @@ export default function RelayJoinScreen() {
         if (!controller.signal.aborted) setPhase({ kind: 'joined', info: { ...info, name } });
         return;
       }
-      // 本机签名密钥:公钥连同用链接里配对秘密做的证明一起提交,中转换不掉它。
-      // 同账号加入用事先登记给那台电脑的那把,那台电脑据此自动放行。
       const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, info.relayId, deviceId, presetKeyRef.current ?? undefined);
       const agentNet = await prepareMobileAgentNetPairing({
         owner, link, relayId: info.relayId, deviceId, seed: identity.seed, signingKey: identity.publicKey,
@@ -259,7 +233,6 @@ export default function RelayJoinScreen() {
         },
         controller.signal,
       );
-      // 中转已作废这个加入码:内存里不再留它。
       codeSubmitted = true;
       clearRelayJoinIntent();
       if (controller.signal.aborted) return;
@@ -270,14 +243,12 @@ export default function RelayJoinScreen() {
         request,
         { signal: controller.signal },
       );
-      // 证书必须出自链接里的主人、发给本机这把公钥;否则中转可能被人替换,不加入(抛 OWNER_MISMATCH)。
       acceptRelayDeviceCert(mobileRelayAuthCrypto, link, {
         relayId: info.relayId,
         deviceId,
         publicKey: identity.publicKey,
         cert: approved.cert,
       });
-      // 凭证只返回一次:拿到就保存,哪怕页面刚好被关掉。
       try {
         await saveSelfHostedRelay({
           owner,
@@ -295,8 +266,6 @@ export default function RelayJoinScreen() {
         return;
       }
       if (agentNet) {
-        // The one-shot V1 credential is already safe. Best effort completion
-        // stores the public V2 certificate while its approval receipt is fresh.
         void ensureMobileAgentNetIdentity({ deviceId,
           deviceName: buildMobileDeviceName({ constantsDeviceName: Constants.deviceName, platform: Platform.OS }),
           getAccessToken: auth.getAccessToken }).catch(() => undefined);
@@ -314,10 +283,8 @@ export default function RelayJoinScreen() {
     }
   }, [account, auth.deviceId, auth.user?.id, link, mobileDeviceName, restartFlow]);
 
-  // 同账号加入在设置页里已经确认过:探测到中转就直接申请;中转不是目录里那一个就不加入。
   useEffect(() => {
     if (!account || phase.kind !== 'ready') return;
-    // 别人分享来的中转:目录里的 ID 是本账号在上面的网络,核对回写的链接而不是中转本身的 ID。
     const target = account.kind === 'shared' ? link?.relayId : phase.info.relayId;
     if (target !== account.relayId) setPhase({ kind: 'failed', info: phase.info, code: 'RELAY_UNAVAILABLE', retry: null });
     else void join(phase.info);
@@ -370,7 +337,6 @@ export default function RelayJoinScreen() {
       />
     );
   } else if (otherAccountLink) {
-    // 别的账号分享的中转要在电脑上加入:电脑在中转上建本账号的网络,手机之后在设置里一键加入(§5.5)。
     content = (
       <Notice
         icon={<Server size={iconSize.xl} color={colors.textSecondary} />}
@@ -379,7 +345,6 @@ export default function RelayJoinScreen() {
       />
     );
   } else if (account && phase.kind !== 'failed' && phase.kind !== 'joined') {
-    // 同账号加入:不用点「加入」、不显示配对码,只说清在等哪台电脑放行。
     content = (
       <>
         <AccountRelayIdentity offer={account} />
@@ -489,7 +454,6 @@ export default function RelayJoinScreen() {
   );
 }
 
-/** 中转名称与地址:名称来自 relay/info,地址来自加入链接,让用户在点加入前看清连的是谁。 */
 function RelayIdentity({ info, baseUrl }: { info: RelayInfo; baseUrl: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -504,7 +468,6 @@ function RelayIdentity({ info, baseUrl }: { info: RelayInfo; baseUrl: string }) 
   );
 }
 
-/** 同账号加入时还没探测到中转:名称和地址来自账号里的中转目录。 */
 function AccountRelayIdentity({ offer }: { offer: RelayAccountOffer }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -567,28 +530,24 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: spacing.xs,
     width: 48,
   },
-  // 页面大标题:20/25 600 textPrimary。
   heading: {
     color: colors.textPrimary,
     fontSize: typeScale.title,
     fontWeight: fontWeight.semibold,
     lineHeight: lineHeight.title,
   },
-  // 次级正文:15/20 400 textSecondary。
   body: {
     color: colors.textSecondary,
     fontSize: typeScale.bodySmall,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.bodySmall,
   },
-  // 说明 / 提示:13/18 400 textSecondary。
   note: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
   },
-  // 分组小标签:13/18 600 textTertiary。
   sectionLabel: {
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
@@ -605,7 +564,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
-  // 配对码是要和电脑逐位核对的大数字:30/36 600 textPrimary,等宽字体对齐每一位。
   pairingCode: {
     color: colors.textPrimary,
     fontFamily: monoFont,

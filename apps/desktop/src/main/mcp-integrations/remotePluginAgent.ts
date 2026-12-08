@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { DeviceLinkError, REMOTE_RESOURCE_INVOKE_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
+import type { PluginUninstallTarget } from 'cindy-tools';
 import { isGhostInstallApprovalToken } from '../../shared/ghost.js';
 import { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent.js';
 import type { PluginMarketDetail, PluginMarketPage } from '../../shared/pluginMarket.js';
-import { AGENT_PLUGIN_OPERATION_TIMEOUT_MS, type PluginManagementReceipt } from '../../shared/pluginManagement.js';
+import { AGENT_PLUGIN_OPERATION_TIMEOUT_MS, type PluginManagementReceipt, type PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
-import { catalogItem } from '../plugin-market/agentTools.js';
+import { type AgentPluginUninstallRequest, pluginUninstallConfirmationSchema } from '../cindy-brain/agentPluginUninstall.js';
+import { catalogItem } from '../plugin-market/agentCatalogItem.js';
 
 export type PluginAgentTarget = { ghostId: string; namespace: string | null };
+type ConfirmAgentWrite = (signal: AbortSignal, uninstallTarget?: PluginUninstallConfirmation) => Promise<boolean>;
 
 class RemotePluginError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -53,8 +56,13 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
   }
   const invokePlugin = (target: PluginAgentTarget, request: AgentPluginOperation) =>
     call<Record<string, unknown>>('agent-plugin', { ...target, request });
+  const readCapabilities = () => call<{
+    agentPluginManagement?: boolean;
+    agentPluginWriteReceipts?: boolean;
+    agentPluginUninstall?: boolean;
+  }>('snapshot', { read: 'capabilities' });
   const assertSupported = async () => {
-    const capabilities = await call<{ agentPluginManagement?: boolean; agentPluginWriteReceipts?: boolean }>('snapshot', { read: 'capabilities' });
+    const capabilities = await readCapabilities();
     if (capabilities?.agentPluginManagement !== true) throw new RemotePluginError('REMOTE_UNSUPPORTED');
     return capabilities;
   };
@@ -71,7 +79,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         ? error.code : 'REMOTE_UNAVAILABLE');
   }
 
-  return {
+  const agent = {
     async inspectOperation(operationId: string) {
       try {
         const result = await receipt(operationId);
@@ -99,28 +107,51 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         };
       } catch (error) { return { ok: false, errorCode: errorCode(error) }; }
     },
-    async plugin(target: PluginAgentTarget, request: AgentPluginOperation, confirm?: (signal: AbortSignal) => Promise<boolean>) {
+    async plugin(
+      target: PluginAgentTarget | null,
+      request: AgentPluginOperation | AgentPluginUninstallRequest,
+      confirm?: ConfirmAgentWrite,
+    ): Promise<Record<string, unknown>> {
       let operationId: string | undefined;
       let accepted = false;
       let approvalMayHaveBeenSent = false;
       const selectingHost = request.kind === 'automation-host' && request.operation.action === 'select';
       try {
-        const capabilities = await assertSupported();
-        const writing = selectingHost || (request.kind === 'settings' && request.operation.action === 'update');
-        if (!writing) return await invokePlugin(target, request);
-        if (capabilities.agentPluginWriteReceipts !== true) throw new RemotePluginError('REMOTE_UNSUPPORTED');
-        const before = await invokePlugin(target, { kind: 'inspect' });
-        if (!before.ok || typeof before.instanceId !== 'string' || !isGhostInstallApprovalToken(before.approval)) {
-          throw new RemotePluginError('PRECONDITION_FAILED');
+        let binding: { instanceId: string; approval: string } | undefined;
+        if (request.kind === 'uninstall') {
+          const capabilities = await readCapabilities();
+          if (capabilities?.agentPluginUninstall !== true) throw new RemotePluginError('REMOTE_UNSUPPORTED');
+        } else {
+          if (!target) throw new RemotePluginError('INVALID_PARAMS');
+          const capabilities = await assertSupported();
+          const writing = selectingHost || (request.kind === 'settings' && request.operation.action === 'update');
+          if (!writing) return await invokePlugin(target, request);
+          if (capabilities.agentPluginWriteReceipts !== true) throw new RemotePluginError('REMOTE_UNSUPPORTED');
+          const before = await invokePlugin(target, { kind: 'inspect' });
+          if (!before.ok || typeof before.instanceId !== 'string' || !isGhostInstallApprovalToken(before.approval)) {
+            throw new RemotePluginError('PRECONDITION_FAILED');
+          }
+          binding = { instanceId: before.instanceId, approval: before.approval };
         }
         operationId = randomUUID();
         let result = await call<PluginManagementReceipt>('begin', {
-          kind: 'agent-write', operationId, expectedInstalledApproval: before.approval, agentRequest: request,
-        }, before.instanceId);
+          kind: 'agent-write', operationId, agentRequest: request,
+          ...(binding ? { expectedInstalledApproval: binding.approval } : {}),
+        }, binding?.instanceId);
         accepted = true;
         while (result.operationId === operationId) {
           if (result.phase === 'confirmation' && result.writeConfirmationId) {
-            const confirmed = await confirm?.(signal) ?? false;
+            let uninstallTarget: PluginUninstallConfirmation | undefined;
+            if (request.kind === 'uninstall') {
+              const parsed = pluginUninstallConfirmationSchema.safeParse(result.uninstallTarget);
+              if (!parsed.success || parsed.data.ghost_id !== request.target.ghostId ||
+                  (request.target.namespace !== undefined && parsed.data.namespace !== request.target.namespace) ||
+                  (request.target.instanceId !== undefined && parsed.data.instance_id !== request.target.instanceId)) {
+                throw new RemotePluginError('INVALID_REMOTE_RESPONSE');
+              }
+              uninstallTarget = parsed.data;
+            }
+            const confirmed = await confirm?.(signal, uninstallTarget) ?? false;
             result = await call<PluginManagementReceipt>('answer', {
               operationId, requestId: result.writeConfirmationId, confirmed,
             }, undefined, {
@@ -142,8 +173,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         const notSent = !accepted && error instanceof DeviceLinkError && error.inFlight === false;
         const rejected = !accepted && error instanceof RemotePluginError
           && ['INVALID_PARAMS', 'NOT_FOUND', 'UNSUPPORTED_CAPABILITY'].includes(code);
-        // Once a positive answer may have reached the target, retain its actual outcome.
-        if (operationId && selectingHost && !approvalMayHaveBeenSent && !notSent && !rejected) {
+        if (operationId && (selectingHost || request.kind === 'uninstall') && !approvalMayHaveBeenSent && !notSent && !rejected) {
           void call('cancel', { operationId }, undefined, {
             preSend: options.assertCleanupCurrent ?? options.assertCurrent,
           }).catch(() => {});
@@ -153,6 +183,8 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           ...(notSent ? { delivery: 'not-sent' } : rejected ? { delivery: 'rejected' } : {}) };
       }
     },
+    uninstall: (target: Omit<PluginUninstallTarget, 'device'>, confirm: ConfirmAgentWrite) =>
+      agent.plugin(null, { kind: 'uninstall', target }, confirm),
     async update(target: PluginAgentTarget & { pluginId: string; releaseId: string }, consent: GhostInstallConsentPrompt) {
       const operationId = randomUUID();
       let started = false;
@@ -188,7 +220,6 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
             if (receipt.value?.status === 'update-committed') {
               return { ...receipt.value, ok: true, operation_id: operationId };
             }
-            // Older targets return only the phase and need a separate runtime read.
             const after = await invokePlugin(identity, { kind: 'inspect', observeRuntime: true });
             const observed = after.ok === true && after.installed_version === detail.version;
             return {
@@ -222,7 +253,6 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           return { ok: false, errorCode: code, delivery: 'not-sent' };
         }
         if (started) {
-          // Cancel the exact operation if it is still open. A committed update remains committed.
           void call('cancel', { operationId }, undefined, { preSend: options.assertCurrent }).catch(() => {});
           return { ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: code, operation_id: operationId };
         }
@@ -231,4 +261,5 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
       }
     },
   };
+  return agent;
 }
