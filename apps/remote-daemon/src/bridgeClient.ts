@@ -338,12 +338,13 @@ export class RemoteDaemonBridgeClient {
           if (msg.ok) {
             waiter.resolve(msg.result);
           } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
-            waiter.reject(
-              new DeviceLinkError(
-                msg.errorCode as DeviceLinkErrorCode,
-                msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
-              ),
+            const failure = new DeviceLinkError(
+              msg.errorCode as DeviceLinkErrorCode,
+              msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
             );
+            const mayHaveDispatched = msg.type === 'outbound-invoke-result' && failure.code === 'DEVICE_OFFLINE';
+            if (mayHaveDispatched) failure.inFlight = true;
+            waiter.reject(failure);
           } else {
             waiter.reject(new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
           }

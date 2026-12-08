@@ -13,6 +13,7 @@ import {
   MAX_FRAME_BYTES,
   DeviceLinkError,
   PROTOCOL_VERSION,
+  REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   SERVER_CAPABILITY_NOTIFY,
   decodeTransportJson,
@@ -856,6 +857,67 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       });
       desktop.disconnect();
       await expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
+  it.each(['link-open', 'invoke'] as const)('assumes a daemon offline reply may have dispatched an invoke, but not a link open (%s)', async (phase) => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'outbound-offline');
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async () => ({}),
+    });
+    await desktop.connect();
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Loopback Controller',
+      wsUrl: relay.url,
+      accessToken: 'loopback-fixture',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      const target = 'remote-mac';
+      const open = desktop.openOutboundLink(target, {
+        controllerName: 'Controller-Mac',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '2.0.0',
+        capabilities: [],
+      });
+      const linkFrame = await relay.nextFrame((frame) => frame.kind === 'link-open' && frame.dst === target);
+      let failedRequest: Promise<unknown> = open;
+      let failedFrame = linkFrame;
+      if (phase === 'invoke') {
+        relay.sendToDaemon({
+          v: PROTOCOL_VERSION, kind: 'link-accept', id: linkFrame.id, src: target, dst: 'daemon-dev-1',
+          payload: { appVersion: '2.0.0', allowlistHash: 'h', capabilities: [] },
+        });
+        await open;
+        failedRequest = desktop.invokeOutbound(target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'open' }] });
+        failedFrame = await relay.nextFrame((frame) => frame.kind === 'invoke' && frame.dst === target);
+      }
+      const rejected = expect(failedRequest).rejects.toMatchObject({
+        code: 'DEVICE_OFFLINE',
+        inFlight: phase === 'invoke' ? true : undefined,
+      });
+      relay.sendToDaemon({
+        v: PROTOCOL_VERSION, kind: 'relay-error', id: failedFrame.id,
+        payload: { code: 'DEVICE_OFFLINE', message: 'target went offline', dst: target },
+      });
+      await rejected;
     } finally {
       edgeManager.dispose();
     }
