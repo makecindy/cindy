@@ -2109,8 +2109,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') {
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        const closeEpoch = getRemoteLinkCloseEpoch(env.src) + 1;
+        openLinkCloseEpochs.set(env.src, closeEpoch);
         invalidateProviderMetadataContinuity(env.src);
+        if (reason !== 'revoked') {
+          broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src, closeEpoch });
+        }
       }
       if (reason === 'revoked') {
         if (!revokedByRemote.has(env.src)) peerAccessRevision++;
@@ -3214,7 +3218,7 @@ export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIde
   return readWolPeerLinkIdentity(client, deviceId);
 }
 
-export function closeRemoteLink(deviceId: string): void {
+export function closeRemoteLink(deviceId: string, closeToken?: string): number {
   orcaCatalogAuthority.noteChanged(deviceId);
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
@@ -3222,8 +3226,10 @@ export function closeRemoteLink(deviceId: string): void {
   linkedShareUpgrade?.cancelPeer(deviceId);
   transportTimeoutReopen.cancel(deviceId);
   cancelSubscriptionReplay(deviceId);
-  openLinkCloseEpochs.set(deviceId, (openLinkCloseEpochs.get(deviceId) ?? 0) + 1);
+  const closeEpoch = getRemoteLinkCloseEpoch(deviceId) + 1;
+  openLinkCloseEpochs.set(deviceId, closeEpoch);
   openLinkInFlight.delete(deviceId);
+  broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId, closeEpoch, ...(closeToken && { closeToken }) });
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { }
   }
@@ -3232,6 +3238,7 @@ export function closeRemoteLink(deviceId: string): void {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
   }
   client?.closeLink(deviceId, 'user');
+  return closeEpoch;
 }
 
 function assertRemoteControlTargetEnabledAfterReopen(deviceId: string): void {

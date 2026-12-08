@@ -500,6 +500,7 @@ export interface XdtHelperMcpDeps {
   turnNotification?: TurnNotificationCallbacks;
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
+  supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
@@ -782,6 +783,7 @@ function createXdtHelperCore(
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),

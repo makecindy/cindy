@@ -1080,6 +1080,7 @@ export interface InstalledGhost {
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
+  approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1522,6 +1523,19 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
         ids: harnesses.map((harness) => harness.id).join(','),
       },
       detailKey: 'harnessesDetail',
+    });
+  }
+  const byokRelayHarnesses = harnesses.filter(harness => harness.byokModelRelay);
+  if (byokRelayHarnesses.length) {
+    items.unshift({
+      key: 'harnesses:byok-model-relay',
+      kind: 'agent',
+      labelKey: 'byokModelRelay',
+      labelArgs: {
+        names: byokRelayHarnesses.map(harness => harness.name).join(', '),
+        ids: byokRelayHarnesses.map(harness => harness.id).join(','),
+      },
+      detailKey: 'byokModelRelayDetail',
     });
   }
   for (const skillItem of [...(manifest.skill?.items ?? [])].reverse()) {
@@ -1995,7 +2009,13 @@ function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], insta
 
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
   const harnesses = installed.manifest.harnesses?.filter((harness) =>
-    installed.approvedHarnesses?.includes(harness.id) === true);
+    installed.approvedHarnesses?.includes(harness.id) === true).map(harness => {
+      if (!harness.byokModelRelay || installed.approvedByokModelRelay?.includes(harness.id)) {
+        return harness;
+      }
+      const { byokModelRelay: _unapproved, ...ordinary } = harness;
+      return ordinary;
+    });
   return harnesses?.length ? harnesses : undefined;
 }
 
@@ -4349,7 +4369,7 @@ function validateGhostManifestInput(
   }
   let harnesses: GhostHarnessDecl[] | undefined;
   if (prepared.schemaVersion === 3 && raw.harnesses !== undefined) {
-    const parsed = parseGhostHarnesses(raw.harnesses, node);
+    const parsed = parseGhostHarnesses(raw.harnesses, node, preserveHistoricalParameterSize);
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }

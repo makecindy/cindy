@@ -1346,12 +1346,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
   const permissionOverride = useSyncExternalStore(subscribePermissionOverride, getPermissionOverride);
   const draftPermissionPreference = permissionOverride ?? getDraftPermissionPreference(draft);
+  const {
+    providers: localProviders,
+    loading: localProvidersLoading,
+    loadFailed: localProvidersLoadFailed,
+  } = useProviders();
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
-      return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice);
+      return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice, deviceLinkHostProviders);
     }
     if (pluginEnginesAllowed) {
-      return resolveActivePluginEngine(pluginEngineChoices, draft.pluginEngine, draftPermissionPreference);
+      return resolveActivePluginEngine(pluginEngineChoices, draft.pluginEngine, draftPermissionPreference, localProviders);
     }
     return null;
   }, [
@@ -1362,6 +1367,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDraftPermissionForDevice,
     draft.pluginEngine,
     draftPermissionPreference,
+    deviceLinkHostProviders,
+    localProviders,
   ]);
   const pluginEnginesProps = useMemo(
     () => {
@@ -1924,11 +1931,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     loading: capabilitiesLoading,
     error: capabilitiesError,
   } = useAgentCapabilities(capabilityAgentKind, catalogDeviceId);
-  const {
-    providers: localProviders,
-    loading: localProvidersLoading,
-    loadFailed: localProvidersLoadFailed,
-  } = useProviders();
   localProvidersForGroupNoteRef.current = localProviders;
   const modelEnginePrefsVersion = useModelEnginePrefsVersion();
   const modelPresetVersion = useProviderModelMemoryVersion();
@@ -2872,7 +2874,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (!isDeviceLinkDraft) {
                 const currentPluginEngine = currentDraft.pluginEngine;
                 if (currentPluginEngine) {
-                  const resolved = resolveActivePluginEngine(pluginEngineChoices, currentPluginEngine);
+                  const resolved = resolveActivePluginEngine(pluginEngineChoices, currentPluginEngine, undefined, localProviders);
                   if (resolved) {
                     if (
                       !attachedSourceRouteForPluginEngine(modelGroupsConfig, selection, {
@@ -2953,7 +2955,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, localProviders, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId

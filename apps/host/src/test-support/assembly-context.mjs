@@ -18,9 +18,11 @@ export function testAssemblyContext(sources = {}) {
   return createHostAssemblyContext({
     runtime: { owner: null },
     eventHub: { publish() {} },
+    getGhostsIpcService: () => null,
     assertWritable: () => {
       throw new Error('testAssemblyContext: pass the admission the route uses to write through the assembly context');
     },
+    profileHoldGeneration: () => 0,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
