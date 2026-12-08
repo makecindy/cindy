@@ -402,3 +402,152 @@ export function getActiveOrcaWorkersForLead(
   }
   return merged;
 }
+
+const ORCA_DISPATCH_TOOLS = ['send_to_worker', 'create_worker', 'create_workers', 'interrupt_worker', 'list_workers'] as const;
+export type OrcaDispatchTool = typeof ORCA_DISPATCH_TOOLS[number];
+
+function receiptRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return undefined; }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export function orcaDispatchToolFromCall(name: string, input: unknown): { tool: OrcaDispatchTool; input: unknown } | undefined {
+  const prefix = ['mcp__cindy_orca__', 'mcp:cindy_orca:'].find(prefix => name.startsWith(prefix));
+  if (!prefix) return;
+  const direct = name.slice(prefix.length);
+  const envelope = direct === 'call_tool' ? receiptRecord(input) : undefined;
+  const tool = ORCA_DISPATCH_TOOLS.find(candidate => candidate === (direct === 'call_tool' ? envelope?.name : direct));
+  if (tool) return { tool, input: direct === 'call_tool' ? envelope?.args : input };
+}
+
+const receiptText = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
+export const orcaDispatchWorkerTitle = (title: string | null): string | null => title?.replace(/^Worker · /, '').trim() || null;
+
+function unwrapOrcaReceipt(value: unknown, depth = 0, error = false): Record<string, unknown> | undefined {
+  if (depth > 4) return;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const open = '<tool_use_error>';
+    const close = '</tool_use_error>';
+    if (text.startsWith(open) && text.endsWith(close)) {
+      const record = receiptRecord(text.slice(open.length, -close.length));
+      return record?.ok === false && receiptText(record.errorCode) ? record : undefined;
+    }
+    try { return unwrapOrcaReceipt(JSON.parse(value), depth + 1, error); } catch { return; }
+  }
+  if (Array.isArray(value)) {
+    const part = value.length === 1 ? receiptRecord(value[0]) : undefined;
+    if (part?.type === 'text') return unwrapOrcaReceipt(part.text, depth + 1, error);
+    return;
+  }
+  const record = receiptRecord(value);
+  if (!record) return;
+  const hasError = error || record.isError === true;
+  if (record.ok === true) return hasError ? undefined : record;
+  if (record.ok === false) return receiptText(record.errorCode) ? record : undefined;
+  if (record.type === 'text') return unwrapOrcaReceipt(record.text, depth + 1, hasError);
+  if (record.content !== undefined) return unwrapOrcaReceipt(record.content, depth + 1, hasError);
+}
+
+export interface OrcaDispatchTask {
+  sessionId: string;
+  title: string | null;
+  created: boolean;
+  orcaDispatch: true;
+  orcaWorkerRef?: true;
+  orcaWorkerId?: string;
+}
+
+export interface OrcaDispatchEvidence {
+  tasks: OrcaDispatchTask[];
+  pendingBatchId?: string;
+  waitedBatchId?: string;
+}
+
+function confirmedBatchTasks(values: unknown, single = false): OrcaDispatchTask[] {
+  if (!Array.isArray(values)) return [];
+  return values.flatMap(value => {
+    const item = receiptRecord(value);
+    if (!item || (!single && item.status !== 'created') ||
+        (item.initial_task_state !== 'delivered' && item.initial_task_state !== 'queued')) return [];
+    const sessionId = receiptText(item.worker_session_id);
+    const orcaWorkerId = receiptText(item.worker_id);
+    return sessionId ? [{
+      sessionId, title: receiptText(item.label) ?? receiptText(item.role), created: true, orcaDispatch: true as const,
+      ...(orcaWorkerId && { orcaWorkerId }),
+    }] : [];
+  });
+}
+
+export function projectOrcaDispatchReceipt(call: { tool: OrcaDispatchTool; input: unknown }, content: unknown): OrcaDispatchEvidence | undefined {
+  const receipt = unwrapOrcaReceipt(content);
+  if (!receipt) return;
+  if (call.tool === 'create_workers') {
+    const batch = receipt.ok === false ? receiptRecord(receipt.data) : receipt;
+    const id = receipt.ok === true && receipt.status === 'in_progress' ? receiptText(receipt.batch_id) : null;
+    return { tasks: confirmedBatchTasks(batch?.results ?? receiptRecord(batch?.data)?.results), ...(id && { pendingBatchId: id }) };
+  }
+  if (receipt.ok !== true) return;
+  if (call.tool === 'list_workers') {
+    const id = receiptText(receiptRecord(call.input)?.wait_for_batch);
+    if (!id || !Array.isArray(receipt.creation_batches)) return;
+    const batch = receipt.creation_batches.map(receiptRecord).find(item => item?.batch_id === id &&
+      (item.status === 'completed' || item.status === 'in_progress' || item.status === 'interrupted'));
+    if (batch) return { tasks: confirmedBatchTasks(batch.results), waitedBatchId: id };
+    return;
+  }
+  if (call.tool === 'create_worker') return { tasks: confirmedBatchTasks([receipt], true) };
+  const sessionId = receiptText(receipt.target_session_id);
+  if (sessionId) return { tasks: [{
+    sessionId, title: orcaDispatchWorkerTitle(receiptText(receipt.target_title)), created: false, orcaDispatch: true, orcaWorkerRef: true,
+  }] };
+}
+
+export function collectOrcaDispatchEvidence(
+  evidence: OrcaDispatchEvidence | undefined, pending: Set<string>,
+): readonly OrcaDispatchTask[] {
+  if (!evidence) return [];
+  if (evidence.pendingBatchId) pending.add(evidence.pendingBatchId);
+  if (evidence.waitedBatchId && !pending.has(evidence.waitedBatchId)) return [];
+  return evidence.tasks;
+}
+
+export interface OrcaDispatchWorkerRef {
+  workerId: string;
+  sessionId: string;
+  label: string | null;
+  role: string;
+}
+
+export function resolveOrcaDispatchTargets(tasks: readonly Pick<OrcaDispatchTask, 'sessionId' | 'title' | 'orcaWorkerRef' | 'orcaWorkerId'>[], workers: readonly OrcaDispatchWorkerRef[]): { key: string; sessionId?: string; title: string | null }[] {
+  const targets = new Map<string, { key: string; sessionId?: string; title: string | null }>();
+  const createdSessions = new Set<string>();
+  const createdByWorkerId = new Map<string, string>();
+  for (const task of tasks) {
+    if (task.orcaWorkerRef) continue;
+    createdSessions.add(task.sessionId);
+    if (task.orcaWorkerId) createdByWorkerId.set(task.orcaWorkerId, task.sessionId);
+  }
+  for (const task of tasks) {
+    const worker = workers.find(worker => worker.sessionId === task.sessionId)
+      ?? (task.orcaWorkerRef ? workers.find(worker => worker.workerId === task.sessionId) : undefined);
+    const sessionId = worker?.sessionId ?? (!task.orcaWorkerRef || createdSessions.has(task.sessionId)
+      ? task.sessionId : createdByWorkerId.get(task.sessionId));
+    const key = sessionId ?? task.sessionId;
+    const previous = targets.get(key);
+    const title = receiptText(worker?.label) ?? receiptText(worker?.role) ?? task.title;
+    targets.set(key, {
+      key, sessionId: sessionId ?? previous?.sessionId, title: orcaDispatchWorkerTitle(title ?? previous?.title ?? null),
+    });
+  }
+  return [...targets.values()];
+}
+
+export const ORCA_DISPATCH_NAME_LIMIT = 3;
+
+export function truncateOrcaDispatchName(title: string): string {
+  const chars = Array.from(title);
+  return chars.length > 24 ? `${chars.slice(0, 24).join('')}…` : title;
+}

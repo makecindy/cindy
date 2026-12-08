@@ -764,6 +764,17 @@ describe('CloudCompanionOfflineView', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
+  it.each(['peer', 'host'] as const)('shows the unknown result of a take-over without replaying it (%s)', async boundary => {
+    maker.getCompanionTranscript.mockResolvedValue(page);
+    if (boundary === 'peer') maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'REMOTE_RESULT_UNKNOWN' });
+    else maker.takeOverCompanion.mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    renderView();
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText(/bots.cloud.operationResultUnknown/)).toBeTruthy();
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
   it('explains a failed take-over inline and lets the user try again', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
     maker.takeOverCompanion.mockResolvedValueOnce({ ok: false, code: 'OFFLINE' }).mockResolvedValueOnce({ ok: true });
@@ -1078,8 +1089,12 @@ describe('CompanionShadowBanner', () => {
     expect(await screen.findByText('bots.cloud.takeOverOffline:{"name":"Mia"}')).toBeTruthy();
     act(() => resetCompanionCloudStoreForTests({ ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) }));
     expect(screen.getByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
     act(() => resetCompanionCloudStoreForTests(cloud));
     expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
   });
 
   it('explains the local Cindy conflict on the shadowed copy', async () => {

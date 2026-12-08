@@ -3068,7 +3068,8 @@
           "zoomOut": "Reduzir",
           "exportFailed": "Não foi possível exportar o avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "O meu código QR"
     },
     "contactChange": {
       "phone": {
@@ -8389,7 +8390,35 @@
         "activityTasksAndBackground_other": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
         "activityBackgroundOnly": "Não existem tarefas de conversa em curso, mas existem comandos, gerações ou execuções agendadas em segundo plano que serão terminados ao reiniciar.",
         "activityTasksOnly_many": "Existem {{count}} tarefas em curso. Reiniciar para atualizar irá pausá-las temporariamente; pode clicar em «Continuar tarefa» em cada tarefa após a atualização.",
-        "activityTasksAndBackground_many": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados."
+        "activityTasksAndBackground_many": "Existem {{count}} tarefas em curso e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão terminados.",
+        "cloudHost": {
+          "statusUpdating": "A atualizar",
+          "statusBlocked": "Não é possível atualizar agora",
+          "availableNote": "É possível atualizar de {{current}} para {{target}}. A atualização reinicia o serviço em segundo plano do Cindy durante cerca de 1–2 minutos.",
+          "availableNoteNoCurrent": "É possível atualizar para {{target}}. A atualização reinicia o serviço em segundo plano do Cindy durante cerca de 1–2 minutos.",
+          "updatingNote": "A atualizar para {{version}}. O serviço em segundo plano do Cindy vai reiniciar. Pode fechar esta janela.",
+          "updatingNoteNoVersion": "A atualizar. O serviço em segundo plano do Cindy vai reiniciar. Pode fechar esta janela.",
+          "readFailed": "Não foi possível obter o estado da atualização. Tente novamente mais tarde.",
+          "reasonNotRunning": "Ligue o computador na nuvem para o atualizar.",
+          "reasonNotDelivered": "Será possível atualizar quando o computador na nuvem for entregue.",
+          "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
+          "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
+          "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "outcomeUpdated": "Atualizado para {{version}}.",
+          "outcomeAlreadyCurrent": "Já está atualizado.",
+          "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",
+          "outcomeNotChanged": "A atualização não foi concluída. A versão atual continua em execução.",
+          "outcomeRolledBack": "A nova versão não arrancou corretamente, por isso foi reposta a versão anterior.",
+          "outcomeFailed": "A atualização falhou. Tente novamente mais tarde.",
+          "outcomeUnreachable": "Não foi possível ligar a este computador na nuvem. Verifique se está ligado e tente novamente.",
+          "forceUpdate": "Atualizar mesmo assim",
+          "confirmDescription": "Será atualizado de {{from}} para {{to}}. O serviço em segundo plano do Cindy reinicia durante cerca de 1–2 minutos; não atualiza enquanto houver uma tarefa em execução.",
+          "confirmDescriptionNoCurrent": "Será atualizado para {{to}}. O serviço em segundo plano do Cindy reinicia durante cerca de 1–2 minutos; não atualiza enquanto houver uma tarefa em execução.",
+          "forceConfirmDescription": "O serviço em segundo plano do Cindy reinicia de imediato e as tarefas em execução são interrompidas.",
+          "toastUnavailable": "Não é possível atualizar agora. Verifique novamente e tente outra vez.",
+          "toastResultUnknown": "A atualização pode já ter sido pedida. Consulte o resultado daqui a pouco.",
+          "toastFailed": "Não foi possível pedir a atualização. Tente novamente mais tarde."
+        }
       },
       "remotePowerControl": "Permitir suspensão e reinício remotos",
       "remotePowerControlHint": "Desativado por predefinição para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem pedir a suspensão ou o reinício deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
@@ -15031,6 +15060,7 @@
       "switchDescription": "A partir de agora, {{name}} é executado em «{{device}}», juntamente com o histórico da conversa. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
       "switchAction": "Mover para «{{device}}»",
       "switched": "{{name}} é agora executado em “{{device}}”",
+      "operationResultUnknown": "Não foi possível confirmar o resultado. Atualiza o estado do companheiro antes de tentares novamente.",
       "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
       "switchOffline": "Não foi possível ligar. O computador principal de {{name}} não mudou",
       "switchFailed": "Não foi possível transferir {{name}} para “{{device}}”",
@@ -16313,6 +16343,7 @@
         },
         "agent": {
           "completedNoText": "✅ Concluído (o Agent não disse nada neste turno)",
+          "deliveryUnconfirmed": "Não foi possível confirmar a entrega no Feishu. O resultado permanece nesta tarefa. Verifique a conversa original e o comprovativo de receção antes de voltar a enviar.",
           "runtimeError": "⚠️ O Agent encontrou um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
           "apiKeyMissing": "⚠️ A Cindy AI Key ainda não está configurada~\nBasta ligar o Cindy AI na aplicação para computador, em Definições → Fornecedores, e depois enviar uma nova mensagem",
@@ -19608,6 +19639,14 @@
       "untitled": "Tarefa sem título",
       "startedOne": "Iniciada",
       "handedToOne": "Entregue a",
+      "orcaHandedTo": "Atribuído a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " e ",
+      "orcaUnnamed_one": "{{count}} Worker sem nome",
+      "orcaUnnamed_many": "{{count}} Workers sem nome",
+      "orcaUnnamed_other": "{{count}} Workers sem nome",
+      "orcaMore": "{{count}} Workers no total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "Em execução",
         "needsAction": "A aguardar por si",

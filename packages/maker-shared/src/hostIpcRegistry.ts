@@ -7,7 +7,7 @@ import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
-export { isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
@@ -63,6 +63,7 @@ export interface HostIpcHandlerContext {
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
+  readonly onReplyFinished?: (release: () => void) => void;
 }
 
 export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';

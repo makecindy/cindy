@@ -3017,7 +3017,8 @@
           "zoomOut": "Perkecil",
           "exportFailed": "Tidak dapat mengekspor avatar yang disesuaikan"
         }
-      }
+      },
+      "myQrCode": "Kode QR saya"
     },
     "contactChange": {
       "phone": {
@@ -8284,7 +8285,35 @@
         "activityTasksOnly_other": "Saat ini ada {{count}} tugas yang sedang berlangsung. Mulai ulang untuk pembaruan akan menjedanya sementara, dan Anda dapat mengklik “Lanjutkan tugas” di tiap tugas setelah selesai.",
         "activityTasksAndBackground_one": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
         "activityTasksAndBackground_other": "Saat ini ada {{count}} tugas dan proses latar belakang (perintah, pembuatan, atau jadwal). Tugas percakapan dapat dilanjutkan setelah pembaruan, sedangkan perintah latar belakang dan pembuatan yang sedang berjalan akan dihentikan.",
-        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang."
+        "activityBackgroundOnly": "Tidak ada tugas percakapan yang berlangsung, tetapi perintah latar belakang, pembuatan, atau tugas terjadwal sedang aktif dan akan dihentikan saat mulai ulang.",
+        "cloudHost": {
+          "statusUpdating": "Memperbarui",
+          "statusBlocked": "Belum bisa diperbarui",
+          "availableNote": "Dapat diperbarui dari {{current}} ke {{target}}. Pembaruan memulai ulang layanan latar belakang Cindy selama sekitar 1–2 menit.",
+          "availableNoteNoCurrent": "Dapat diperbarui ke {{target}}. Pembaruan memulai ulang layanan latar belakang Cindy selama sekitar 1–2 menit.",
+          "updatingNote": "Memperbarui ke {{version}}. Layanan latar belakang Cindy akan dimulai ulang. Anda dapat menutup jendela ini.",
+          "updatingNoteNoVersion": "Memperbarui. Layanan latar belakang Cindy akan dimulai ulang. Anda dapat menutup jendela ini.",
+          "readFailed": "Tidak dapat mengambil status pembaruan. Coba lagi nanti.",
+          "reasonNotRunning": "Nyalakan komputer cloud untuk memperbaruinya.",
+          "reasonNotDelivered": "Pembaruan dapat dilakukan setelah komputer cloud selesai disiapkan.",
+          "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
+          "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
+          "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
+          "outcomeUpdated": "Diperbarui ke {{version}}.",
+          "outcomeAlreadyCurrent": "Sudah versi terbaru.",
+          "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
+          "outcomeNotChanged": "Pembaruan tidak berhasil. Versi saat ini tetap berjalan.",
+          "outcomeRolledBack": "Versi baru tidak berjalan dengan benar, jadi versi sebelumnya dipulihkan.",
+          "outcomeFailed": "Pembaruan gagal. Coba lagi nanti.",
+          "outcomeUnreachable": "Tidak dapat terhubung ke komputer cloud ini. Pastikan sudah menyala, lalu coba lagi.",
+          "forceUpdate": "Tetap perbarui",
+          "confirmDescription": "Akan diperbarui dari {{from}} ke {{to}}. Layanan latar belakang Cindy dimulai ulang selama sekitar 1–2 menit; tidak diperbarui selama ada tugas yang berjalan.",
+          "confirmDescriptionNoCurrent": "Akan diperbarui ke {{to}}. Layanan latar belakang Cindy dimulai ulang selama sekitar 1–2 menit; tidak diperbarui selama ada tugas yang berjalan.",
+          "forceConfirmDescription": "Layanan latar belakang Cindy akan langsung dimulai ulang dan tugas yang sedang berjalan akan terputus.",
+          "toastUnavailable": "Belum bisa diperbarui. Periksa lagi, lalu coba kembali.",
+          "toastResultUnknown": "Permintaan pembaruan mungkin sudah terkirim. Periksa hasilnya sebentar lagi.",
+          "toastFailed": "Tidak dapat meminta pembaruan. Coba lagi nanti."
+        }
       },
       "remotePowerControl": "Izinkan tidur dan mulai ulang jarak jauh",
       "remotePowerControlHint": "Nonaktif secara default untuk mencegah gangguan daya yang tidak disengaja. Jika diaktifkan, perangkat lain di akun Anda dapat meminta komputer ini masuk mode tidur atau mulai ulang setelah konfirmasi. Wake-on-LAN tetap berfungsi tanpa mengaktifkan ini.",
@@ -14881,6 +14910,7 @@
       "switchDescription": "Mulai sekarang {{name}} berjalan di “{{device}}”, dan riwayat obrolan ikut terbawa. Direktori kerja, koneksi, dan berkas lokal tetap di komputer asalnya.",
       "switchAction": "Pindah ke “{{device}}”",
       "switched": "{{name}} sudah berjalan di “{{device}}”",
+      "operationResultUnknown": "Hasilnya belum dapat dikonfirmasi. Muat ulang status rekan sebelum mencoba lagi.",
       "switchConflict": "Komputer utama {{name}} sudah berubah, jadi kali ini tidak dipindahkan",
       "switchOffline": "Tidak dapat terhubung; komputer utama {{name}} tidak berubah",
       "switchFailed": "Tidak dapat memindahkan {{name}} ke “{{device}}”",
@@ -16150,6 +16180,7 @@
         },
         "agent": {
           "completedNoText": "✅ Selesai (Agent tidak bicara apa pun di giliran ini)",
+          "deliveryUnconfirmed": "Pengiriman ke Feishu belum dapat dikonfirmasi. Hasilnya tetap tersimpan dalam tugas ini. Periksa obrolan asal dan tanda terima pesan sebelum mengirim ulang.",
           "runtimeError": "⚠️ Agent mengalami masalah: {{error}}",
           "sendInternalError": "❌ Terjadi bug internal: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key belum diatur~\nSambungkan Cindy AI di Settings → Penyedia di desktop, lalu ping lagi ke sini",
@@ -19389,6 +19420,13 @@
       "untitled": "Tugas tanpa judul",
       "startedOne": "Dimulai",
       "handedToOne": "Diserahkan ke",
+      "orcaHandedTo": "Diserahkan kepada",
+      "orcaSeparator": ", ",
+      "orcaAnd": " dan ",
+      "orcaUnnamed_one": "{{count}} Worker tanpa nama",
+      "orcaUnnamed_other": "{{count}} Worker tanpa nama",
+      "orcaMore": "total {{count}} Worker",
+      "orcaCollapse": "Ciutkan",
       "status": {
         "running": "Berjalan",
         "needsAction": "Menunggu kamu",

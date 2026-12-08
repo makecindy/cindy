@@ -51,6 +51,7 @@ function run(status: ScheduleRun['status']): ScheduleRun {
 }
 
 function createNotifier(opts?: {
+  shouldSendFeishuOwnerNotification?: (schedule: Schedule) => Promise<boolean>;
   hasUnrecoveredMatchingFailure?: (run: ScheduleRun) => Promise<boolean>;
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   sendMarkdownText?: ReturnType<typeof vi.fn>;
@@ -67,6 +68,7 @@ function createNotifier(opts?: {
   const warn = vi.fn();
   const publishMarkdown = opts?.publishMarkdown ?? vi.fn(async () => undefined);
   const notifier = new DesktopNotifier({
+    shouldSendFeishuOwnerNotification: opts?.shouldSendFeishuOwnerNotification,
     hasUnrecoveredMatchingFailure: opts?.hasUnrecoveredMatchingFailure,
     sendFeishuSessionNotification: opts?.sendFeishuSessionNotification,
     getMainWindow: () => null as BrowserWindow | null,
@@ -350,6 +352,17 @@ describe('DesktopNotifier desktop status mapping', () => {
 
 
 describe('Feishu notification origin receipt', () => {
+  it.each(['bound', 'unknown'] as const)('never substitutes an owner DM for %s channel output', async state => {
+    const sendFeishuSessionNotification = vi.fn(async () => undefined);
+    const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification,
+      shouldSendFeishuOwnerNotification: async () => {
+        if (state === 'unknown') throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        return false;
+      } });
+    await notifier.notify({ ...schedule, targetSessionId: 'original', notify: { desktop: false, feishu: true } }, run('success'));
+    expect(sendFeishuSessionNotification).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+  });
   it('passes the original run session to the receipt writer', async () => {
     const sendFeishuSessionNotification = vi.fn(async () => undefined);
     const { notifier, sendMarkdownText } = createNotifier({ sendFeishuSessionNotification });
