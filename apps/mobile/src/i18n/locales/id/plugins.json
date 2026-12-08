@@ -52,6 +52,7 @@
   "notConnected": "Tidak tersambung",
   "loadFailed": "Gagal memuat informasi Plugin. Coba lagi nanti.",
   "actionFailed": "Tindakan belum selesai. Periksa koneksi lalu coba lagi.",
+  "mailSending": "Mengirim…",
   "reinstallCleanupPending": "Pencopotan sebelumnya belum selesai. Coba pasang Plugin lagi nanti.",
   "reinstallStartupCleanupPending": "Pencopotan sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dimulai. Kamu bisa memasang ulang Plugin setelah pembersihan selesai.",
   "noResults": "Tidak ada Plugin yang cocok.",
