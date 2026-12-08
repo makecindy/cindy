@@ -105,7 +105,6 @@ afterEach(() => {
   actEnvironment.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
-// Unit: a submit can fail after its preview closed. An async recovery may only take over a still-blank form.
 it.each([false, true])('opens a live failed draft only while the new form is empty (new input: %s)', async typed => {
   outbox.findFailed.mockReturnValue({ sessionId: 'warm', startedAt: 2 });
   let finish!: () => void;
@@ -244,8 +243,6 @@ it('uses the latest device after a route change while storage is pending', async
   expect(outbox.listeners.size).toBe(0);
 });
 
-// Cold recovery now waits for queued messages to join the draft. That await
-// must not restore stale content, swallow a write failure, or claim twice.
 it.each(['storage', 'merge'] as const)('preserves input entered while waiting for %s and leaves the saved draft unclaimed', async waitingFor => {
   const saved = outbox.records[0];
   let finish!: (record: DurableOutboxRecord) => void;
@@ -258,12 +255,10 @@ it.each(['storage', 'merge'] as const)('preserves input entered while waiting fo
   expect(outbox.claim).not.toHaveBeenCalled();
   expect(outbox.saveEdit).not.toHaveBeenCalled();
   expect(outbox.records).toEqual([saved]);
-  // Clearing the protection later cannot restart this abandoned restoration.
   hasInput = false;
   await notify();
   expect(container.textContent).toBe('New inputEdit');
   expect(outbox.claim).not.toHaveBeenCalled();
-  // A separate blank form can still recover the saved record.
   await act(async () => root.render(null));
   await renderEdit();
   expect(container.textContent).toBe('Saved draftModel unavailableEdit');
@@ -298,7 +293,6 @@ it.each(['complete', 'unmount', 'owner-switch', 'save-fails', 'prepared', 'resum
   },
 );
 
-// #6281: leaving during a delete must not let a blank form claim the old revision.
 it.each(['edited', 'cleared', 'failed'] as const)('keeps the edit claim through pending persistence: %s', async outcome => {
   let claimed = false;
   outbox.claim.mockImplementation(() => {
@@ -332,7 +326,6 @@ it.each(['edited', 'cleared', 'failed'] as const)('keeps the edit claim through 
   }
 });
 
-// Unit: a share for another screen must not claim this form or suppress recovery.
 it.each([undefined, 'device/task', 'companion/task', 'new'])(
   'only protects the new-task draft for its selected share destination: %s', async destination => {
     const received = { current: false };
@@ -340,7 +333,6 @@ it.each([undefined, 'device/task', 'companion/task', 'new'])(
     await renderBlank();
     markNewSessionIncomingShare({}, received);
     if (destination) markNewSessionIncomingShare({ destination }, received);
-    // Cancellation or successful handoff removes the global batch.
     markNewSessionIncomingShare(null, received);
     await act(async () => ready());
     await notify();

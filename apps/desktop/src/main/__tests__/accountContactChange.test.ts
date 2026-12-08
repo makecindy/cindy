@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:createAccountContactChangeHandlers 的 IPC 业务体;renderer 看到的
- *   是成功值或 auth-server 错误码,服务端看到的是带 account token 的四步请求。
- * - 规则依据:engineering-conventions §3(main 业务逻辑带主路径与关键错误路径测试)、
- *   server-channel-review(一次换绑只轮换一次 Passport 凭据,不按步骤重复轮换)。
- * - 现有覆盖缺口:换绑是新流程;账号注销 IPC 测试不覆盖票据留在 main、登录态变化作废流程。
- * - 最小失败输入:流程中途切换账号(epoch 变化)后继续提交新联系方式;另一窗口取消弹窗;
- *   服务端 429 带 Retry-After;旧账号请求在切换账号后才返回 ACCOUNT_UNAVAILABLE。
- * - tier:unit(内存 fake,无 Electron、无网络)。
- * - 实测耗时:单独运行约 1 秒。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -22,7 +10,6 @@ import {
   type ContactChangeSession,
 } from '../accountContactChange';
 
-/** 发起换绑的窗口(webContents id)。 */
 const W = 1;
 
 function harness(options: { realm?: 'cn' | 'global'; contacts?: AccountContact[] } = {}) {
@@ -95,7 +82,6 @@ describe('account contact change handlers', () => {
     expect(handlers.getAvailability()).toEqual({ available: true, type });
     const codeSent = await handlers.requestCurrentCode(W);
     expect(codeSent.success).toBe(true);
-    // 同类型多条时换最近验证的那条
     const expectedContact = type === 'phone' ? 'phone-new' : 'email-1';
     expect(client.requestCurrentContactChangeCode).toHaveBeenCalledWith('account-token-1', expectedContact);
     await expect(handlers.verifyCurrentCode(W, '123456')).resolves.toEqual({ success: true, value: { type } });
@@ -110,7 +96,6 @@ describe('account contact change handlers', () => {
     expect(deps.issueAccountToken).toHaveBeenCalledTimes(1);
     expect(deps.reloadProfile).toHaveBeenCalledTimes(reload);
 
-    // 完成后流程清空,不能拿旧票据再提交
     await expect(handlers.confirm(W, { value, code: '654321' })).resolves.toEqual({
       success: false,
       code: 'CONTACT_CHANGE_TICKET_INVALID',
@@ -128,7 +113,6 @@ describe('account contact change handlers', () => {
       code: 'AUTH_FLOW_SUPERSEDED',
     });
     expect(client.requestNewContactChangeCode).not.toHaveBeenCalled();
-    // 切回原账号也不能复用被作废的票据
     setSession({ realm: 'cn', passportId: 'passport-1', epoch: 1 });
     await expect(handlers.confirm(W, { value: '13700006666', code: '654321' })).resolves.toEqual({
       success: false,
@@ -210,7 +194,6 @@ describe('account contact change handlers', () => {
     await handlers.requestCurrentCode(W);
     await handlers.verifyCurrentCode(W, '123456');
 
-    // 另一窗口打开弹窗、发码后取消:只作废它自己的流程
     await expect(handlers.requestCurrentCode(2)).resolves.toMatchObject({ success: true });
     handlers.cancel(2);
     await expect(handlers.requestNewCode(2, '13700006666')).resolves.toEqual({
@@ -260,10 +243,6 @@ describe('account contact change handlers', () => {
   });
 });
 
-/**
- * authManager 依赖 Electron,不能在 node 测试环境直接 import;沿用
- * authSessionExpiredDetection.test.ts 的做法,从源码取出真实函数转译后执行。
- */
 describe('account-unavailable handling for contact change requests', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8');
   const file = ts.createSourceFile('authManager.ts', source, ts.ScriptTarget.Latest, true);

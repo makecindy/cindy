@@ -7,7 +7,6 @@ const log = createLogger('pi-auth');
 const PI_API_KEY_ENV = 'CINDY_PI_API_KEY';
 const PI_PROVIDER_AUTH_PLACEHOLDER_KEY = 'cindy-pi-provider-auth-placeholder';
 const PI_OAUTH_SUBSCRIPTION_PROVIDERS = new Set(['openai']);
-/** One auth verdict for Desktop and Node; the launcher owns credential I/O. */
 export function createPiAuthAdapter(ports: {
 subscriptionAccountKind: typeof import('./subscription-account-auth.js').subscriptionAccountKind;
 subscriptionAccountState: typeof import('./subscription-account-auth.js').subscriptionAccountState;
@@ -26,7 +25,6 @@ class DesktopPiAuthAdapter implements AuthAdapter {
       return options.nativeSubscriptionAccount.readState();
     const providerId = options?.providerId?.trim() || null;
     if (providerId && subscriptionAccountKind(providerId)) return subscriptionAccountState(providerId);
-    // Claude 订阅只供内置 Claude Code CLI 使用,Pi 会话不能选它(旧会话在此明确拒绝)。
     if (providerId === 'anthropic') {
       return { authenticated: false, errorReason: 'anthropic_oauth_unavailable' };
     }
@@ -50,8 +48,6 @@ class DesktopPiAuthAdapter implements AuthAdapter {
         if (custom) {
           const method = custom.auth?.method ?? 'apiKey';
           if (method === 'none') {
-            // AuthState 只有 oauth/api-key 两种“子进程凭证族”；keyless native provider
-            // 归入 provider-key 族即可，实际 models.json 使用固定 dummy key。
             return { authenticated: true, identity: custom.name, authSource: 'api-key' };
           }
           if (method === 'apiKey') {
@@ -82,25 +78,19 @@ class DesktopPiAuthAdapter implements AuthAdapter {
   }
 
   async triggerLogin(): Promise<AuthState> {
-    // pi 无独立登录面;网关 key 随 Cindy 账号凭据同步下发。
     return this.getState();
   }
 
   async logout(): Promise<void> {
-    // 网关 key 生命周期归账号体系管,pi 侧无可清理凭证。
   }
 
   async getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>> {
     options?.nativeSubscriptionAccount?.assertCurrent();
-    // 共用 cindy provider 的订阅 OAuth 路由用占位符(真凭证由 compat proxy 注入)。
     if (options?.providerId && (PI_OAUTH_SUBSCRIPTION_PROVIDERS.has(options.providerId)
       || isOpenAiSubscriptionProviderId(options.providerId))) {
       return { [PI_API_KEY_ENV]: PI_PROVIDER_AUTH_PLACEHOLDER_KEY };
     }
     const key = readClaudeApiKey();
-    // xAI/BYOM 不依赖 Cindy 登录。models.json 始终包含 gateway `cindy` 块，
-    // 有网关 key 就保留给会话内切回 Cindy/XD；无 key 时才用不可用占位值。
-    // xAI 原生块自身使用 PI_XAI_PROXY_API_KEY_ENV，不再与网关块争用此变量。
     return { [PI_API_KEY_ENV]: key ?? PI_PROVIDER_AUTH_PLACEHOLDER_KEY };
   }
 }

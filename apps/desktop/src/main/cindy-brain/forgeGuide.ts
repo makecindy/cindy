@@ -1,6 +1,3 @@
-/** Compatibility view for ghost_forge_guide. Authoring docs live only in the built-in Skill.
- * Raw imports embed the same shipped Markdown in dev, tests and packaged builds.
- */
 import overview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-overview.md?raw';
 import sourceVerification from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-source-verification.md?raw';
 import routineEvents from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-routine-events.md?raw';
@@ -110,5 +107,4 @@ export const FORGE_GUIDE = [
   compatibility,
 ].join('\n');
 
-/** ghost_forge_guide section "pages": the same PAGE-GENERATION.md the MCP Apps manual header hashes. */
 export const FORGE_PAGE_MANUAL = pageGeneration;

@@ -1,7 +1,3 @@
-/**
- * DiscordIM 的多实例契约: 伙伴自有连接带凭证键名前缀、不注册设置卡 IPC、不广播状态;
- * setConfig / disconnect 作为公开方法可被宿主按实例调用。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { IMHost, IMMessageEvent, IMStatus } from '../../types.js';
@@ -129,10 +125,7 @@ describe('DiscordIM teammate instance', () => {
   });
 });
 
-// unit: true ingress -> terminal persistence -> restart. Streaming and pure ledger tests cannot verify
-// that the original inbound identity is retained or that completed gateway messages never re-enter the model.
 describe('Discord completed-input delivery identity', () => {
-  // #10002: the event must carry its original grant to the host, rather than capture a new one after an await.
   it('keeps the original ingress grant on emitted channel messages', async () => {
     const h = terminalHarness(); const im = h.create(); await im.init();
     try {
@@ -165,7 +158,7 @@ describe('Discord completed-input delivery identity', () => {
       const next = new Promise<void>(resolve => im.onMessage(() => resolve()));
       h.trigger(true, '9');
       release.resolve();
-      await next; // Same-lane queue: the second event is the completion barrier for normalization of the first.
+      await next;
       expect(events.map(event => event.messageId)).toEqual(['30|9']);
       expect(fetch).toHaveBeenCalledOnce();
     } finally { release.resolve(); await im.dispose(); fetch.mockRestore(); }
@@ -199,8 +192,6 @@ describe('Discord completed-input delivery identity', () => {
     const trigger = (mention = true, id = '8', attachments: unknown[] = []) => events.onGuildMessage({ id, guildId: '10', channelId: '30', channel, author: { id: '1', username: 'Owner' }, content: '<@2> question', mentions: { has: () => mention }, attachments } as never);
     return { create, trigger, post, secrets, fail: (value: typeof failure) => { failure = value; }, revoke: () => { grant = 'grant-2'; }, offline: () => events.onStatus({ kind: 'connecting' }), get json() { return contents ? JSON.parse(contents) : null; } };
   }
-  // #10002: real ingress/terminal/config rollback must retain pending text and an in-flight final,
-  // including metadata revisions from partial credential writes. Unit; fake gateway, no credentials/network.
   it.each(['token-save', 'owner-save', 'login'] as const)('preserves pending and in-flight finals after failed %s', async failure => {
     const h = terminalHarness(); const im = h.create(); await im.init();
     try {

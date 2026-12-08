@@ -40,7 +40,6 @@ function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail();
   return value as Record<string, unknown>;
 }
-/** These URLs come only from the encrypted, registered Host transaction. */
 export function parseOauthOffer(raw: unknown): PluginOauthOffer {
   const v = object(raw);
   if (
@@ -101,15 +100,12 @@ export function parseOauthOffer(raw: unknown): PluginOauthOffer {
 }
 
 export interface OauthControllerDeps {
-  /** Supplied only by the dedicated local input IPC, never generic assist or a Node adapter. */
   secretValue?: string;
   secretPresentation?: PluginSecretPresentation;
   connectionValue?: PluginConnectionInput;
   connectionPresentation?: PluginConnectionPresentation;
-  /** 代输入 step values; only from the dedicated local input IPC. */
   inputSubmission?: InputHandoffSubmission;
   inputPresentation?: InputHandoffPresentation;
-  /** 代输入 screenshot step: show the sealed picture, then return the owner's tap or typing. */
   inputPicture?(picture: InputHandoffPicture): Promise<InputHandoffSubmission>;
   invoke(request: PluginOauthRequest): Promise<unknown>;
   openExternal(url: string): Promise<void>;
@@ -126,7 +122,6 @@ export interface OauthControllerDeps {
   now?: () => number;
   pause?: () => Promise<void>;
 }
-/** Runs only behind the trusted Desktop click IPC. Returns status, never URL/code/token. */
 export async function assistPluginOauth(
   deps: OauthControllerDeps,
   action: PluginOauthAction,
@@ -134,7 +129,6 @@ export async function assistPluginOauth(
   try {
     return await runAuthorization(deps, action);
   } finally {
-    // Capability/handshake failures happen before a transaction exists too.
     deps.secretValue = undefined;
     deps.connectionValue = undefined;
     deps.inputSubmission = undefined;
@@ -219,14 +213,12 @@ async function runAuthorization(
         if (rawOffer.kind === 'input-entry') {
           if ((deps.inputSubmission === undefined && !deps.inputPicture) || !deps.inputPresentation) throw fail();
           const offer = parseInputHandoffOffer(rawOffer);
-          // The owner answered exactly this step; anything else is a newer step.
           if (
             JSON.stringify(offer.presentation) !==
             JSON.stringify(parseInputHandoffPresentation(deps.inputPresentation))
           )
             throw fail();
           if (offer.picture) {
-            // Only a caller that asked for this step's picture receives it; a prepared form answer never does.
             if (!deps.inputPicture || deps.inputSubmission !== undefined) throw fail();
             deps.inputSubmission = await deps.inputPicture(offer.picture);
             deps.assertCurrent();
@@ -243,7 +235,6 @@ async function runAuthorization(
           opened = true;
           continue;
         }
-        // A step form is never reinterpreted as another mode.
         if (deps.inputSubmission !== undefined || deps.inputPicture) throw fail();
         if (rawOffer.kind === 'connection-entry') {
           if (caps.connectionSubmission !== true || deps.connectionValue === undefined)
@@ -266,7 +257,6 @@ async function runAuthorization(
           opened = true;
           continue;
         }
-        // A connection form cannot be reinterpreted as a free-form secret or OAuth action.
         if (deps.connectionValue !== undefined) throw fail();
         if (rawOffer.kind === 'secret-entry') {
           if (caps.secretSubmission !== true || deps.secretValue === undefined) throw fail();
@@ -289,7 +279,6 @@ async function runAuthorization(
           opened = true;
           continue;
         }
-        // Never send an input secret to a transaction that asks for another mode.
         if (deps.secretValue !== undefined) throw fail();
         if (rawOffer.kind === 'authorization') {
           if (caps.authorizationV1 !== true) throw fail();
@@ -325,7 +314,7 @@ async function runAuthorization(
           deps.assertCurrent();
           await deliverCallback({ kind: 'device-opened', state: offer.state });
           opened = true;
-          continue; // Browser open is not authorization completion. Keep observing the cloud operation.
+          continue;
         }
         const offer = parseOauthOffer(rawOffer);
         listener = await listenForOauthCallback(

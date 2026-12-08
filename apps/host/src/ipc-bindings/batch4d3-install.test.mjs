@@ -1,11 +1,3 @@
-/*
- * 测试价值：真实 Desktop 代理、回环 HTTP、生产 binding 和下载器。
- * 依据：暂存目录换位与 registry 在断连后必须由持久凭据结算。
- * 覆盖缺口和最小失败输入：一个受信窗口、两个版本的小 ZIP、一次在 rename 后进入 hold。
- * 2026-12-06：同一下载或已暂存的安装跨越账号排空与桌面监视器 hold。
- * 回归：换位后追加用户文件、冷启动补发现链接、安装后刷新项目缓存、已提交但丢失 HTTP 答复。
- * tier：进程内集成。所有 SkillHub 响应均由回环替身提供，窗口选择为函数替身。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -288,7 +280,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
         assert.equal(isDraining(), true);
         resume.resolve();
         await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
-        // While admission is closed, recovery cannot consume the existing receipt either.
         await assert.rejects(recover(getActiveDataOwnerPushStamp()), { code: 'PRECONDITION_FAILED' });
         assert.equal(fingerprint(true), bytes, phase);
         assert.equal(skillMd(), original);
@@ -363,8 +354,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
       }
     });
   }
-  // If the first rename completes just as hold begins, retain its journal
-  // and stop before publishing the staged replacement.
   let hook = interrupt((from, to) => from === target('example') && path.basename(to).startsWith('.xdt-replacing-'));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
   hook.mock.restore();
@@ -374,7 +363,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   assert.equal(skillMd(), original);
   await scan();
 
-  // A lost reply after swapping files but before the commit intent restores version one.
   hook = interrupt((from, to) => path.basename(from).startsWith('.xdt-installing-') && to === target('example'));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });
   hook.mock.restore();
@@ -413,7 +401,6 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   fs.unlinkSync(discoveryLink);
   assert.deepEqual(fs.readdirSync(journals), []);
 
-  // Once the intent is durable, recovery completes the new registry without downloading again.
   await scan();
   hook = interrupt((from, to) => path.dirname(to) === journals && Boolean(JSON.parse(fs.readFileSync(to, 'utf8')).entry));
   await assert.rejects(install('2', { force: true }), { code: 'PRECONDITION_FAILED' });

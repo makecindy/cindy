@@ -98,8 +98,6 @@ describe('capped Review workspace fingerprint', () => {
   it.skipIf(!canLinkFile)(
     'symlinkMode link-text binds the link text without resolving the target (#2463 review)',
     async () => {
-      // 悬空 / 指向仓库外的 symlink 是合法 Git 改动(Git 记录的内容就是链接
-      // 文本);resolve 语义下会 fail closed 中止,link-text 语义绑定文本本身。
       const repoRoot = await makeTempDir();
       const link = path.join(repoRoot, 'link.ts');
       await fs.symlink('../shared/lib', link);
@@ -120,8 +118,6 @@ describe('capped Review workspace fingerprint', () => {
   it.skipIf(process.platform === 'win32')(
     'symlinkMode link-text distinguishes non-UTF-8 target bytes (#2463 review)',
     async () => {
-      // readlink 默认按 UTF-8 解码,0xff / 0xfe 等非法字节都坍缩成替换字符:
-      // 原始字节不同的两个链接文本必须产生不同指纹。
       const repoRoot = await makeTempDir();
       const link = path.join(repoRoot, 'raw-link');
       const opts = { symlinkMode: 'link-text' as const };
@@ -139,8 +135,6 @@ describe('capped Review workspace fingerprint', () => {
   it.skipIf(!canLinkFile)(
     'symlinkMode link-text never reads target bytes (#2463 review)',
     async () => {
-      // 指向敏感文件的链接:只绑定文本,目标内容变化不得进入指纹 ——
-      // 反证目标字节从未被读取。
       const repoRoot = await makeTempDir();
       const sensitive = path.join(repoRoot, '.env.local');
       await fs.writeFile(sensitive, 'TOKEN=first');
@@ -169,8 +163,6 @@ describe('git 路径词法校验的平台语义 (#2463 review)', () => {
   it.skipIf(process.platform === 'win32')(
     'accepts POSIX filenames containing backslashes (C:\\notes, dir\\..\\file)',
     async () => {
-      // 反斜杠在 POSIX 上是普通文件名字符,git 会原样输出 —— 不能按 win32
-      // 语义误判为绝对路径/越界而中止 Review。
       const repoRoot = await makeTempDir();
       await fs.writeFile(path.join(repoRoot, 'C:\\notes'), 'a');
       await fs.writeFile(path.join(repoRoot, 'dir\\..\\file'), 'b');

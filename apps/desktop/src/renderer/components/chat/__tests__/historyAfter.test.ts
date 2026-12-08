@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { HistoryMessageSource, HistoryViewSnapshot, HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { historyAfter } from '../historyAfter';
 
-// Unit regression: real side-chat UI showed copied parent rows through the history projection,
-// even with an empty filtered raw transcript. Cover both prose and deferred tool groups.
 describe('fork history display boundary', () => {
   const row = (id: string, time: number): HistoryMessageSource => ({ id, clientId: id, role: 'assistant', content: id, createdAt: new Date(time).toISOString() });
   const old = row('parent-answer', 99);

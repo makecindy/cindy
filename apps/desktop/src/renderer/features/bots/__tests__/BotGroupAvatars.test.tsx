@@ -7,9 +7,6 @@ import type { BotGroupMemberView, BotGroupPlanView } from '../../../../shared/bo
 
 afterEach(cleanup);
 
-// #5759 acceptance: the real plan card and next-step row must retain cloud artwork.
-// Existing stack tests use initials only. Minimal failing input: avatar='' with avatarUrl set.
-// Unit tier; render the actual BotAvatar so dropping the URL becomes a visible missing image.
 it('shows the member artwork in plan steps and next-step prompts, with a removed-member fallback', async () => {
   const member: BotGroupMemberView = {
     botId: 'filo', name: 'Filo', avatar: '', avatarColor: 'violet', status: 'active',
@@ -36,13 +33,10 @@ it('shows the member artwork in plan steps and next-step prompts, with a removed
   expect(container.querySelector('[data-testid="bot-group-plan-follow-up"]')?.textContent).toContain('Filo');
 });
 
-// Deliberately not alphabetical: the group's order must survive rendering.
 const members = ['Zulu', 'Alpha', 'Mike', 'Quebec', 'Bravo', 'Echo', 'Charlie', 'Delta'].map(
   (name) => ({ botId: name, name, avatar: '', avatarColor: 'violet' }),
 );
 
-// Positioned siblings paint back to front in DOM order. Read the visible stack
-// from the complete foreground avatar backwards, not left to right in the DOM.
 function frontToBackInitials(container: HTMLElement) {
   return Array.from(container.firstElementChild!.children)
     .reverse()

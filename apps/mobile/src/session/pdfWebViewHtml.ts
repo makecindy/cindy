@@ -7,7 +7,6 @@ import {
 const scriptValue = (value: unknown) =>
   JSON.stringify(value).replace(/</g, "\\u003c");
 
-/** All bytes and fonts are local. PDF actions/links never get a navigation or native bridge. */
 export function buildPdfWebViewHtml(
   base64: string,
   colors: { surface: string; textPrimary: string },

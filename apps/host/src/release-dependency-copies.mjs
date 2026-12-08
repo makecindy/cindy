@@ -26,8 +26,6 @@ export function redundantCopies(copies, root) {
     const name = parts.slice(at + 1).join('/');
     const parent = parts.slice(0, at).join(path.sep);
     for (let dir = path.dirname(parent); dir === root || dir.startsWith(root + path.sep); dir = path.dirname(dir)) {
-      // The release only creates node_modules inside package roots, never directly
-      // under a `node_modules` or `@scope` directory, so there is nothing to find.
       const base = path.basename(dir);
       if (base !== 'node_modules' && !base.startsWith('@')) {
         const candidate = path.join(dir, 'node_modules', ...name.split('/'));

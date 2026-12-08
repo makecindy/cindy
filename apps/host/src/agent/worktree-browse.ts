@@ -50,7 +50,6 @@ function boundedStatusGit(budget: ReadOnlyGitBudget, checkoutFor: (dir: string) 
     const checkout = checkoutFor(cwd);
     if (!checkout) throw new Error('Worktree status requires an admitted checkout');
     const status = await readOnlyWorktreeStatusArgs(checkout, budget);
-    // Cleanup requests submodule recursion on Desktop. Keep the shared Host policy instead.
     const flags = args.slice(1).filter(arg => !arg.startsWith('--ignore-submodules'));
     return exec([...status, ...flags], cwd, opts);
   };

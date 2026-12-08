@@ -1,4 +1,3 @@
-/** Development-only interactive trial client. Never connected to a real owner or disk. */
 import { createTrialMcpAuthorization } from './trialMcpAuthorization';
 import { createTrialAuthorization } from './trialAuthorization';
 import type { CloudSettingsClient } from './client';

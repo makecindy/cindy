@@ -43,10 +43,6 @@ vi.mock("@react-native-menu/menu", () => ({
 }));
 
 describe("native menu symbol colors", () => {
-  // PR #7642: a reminder used to replace the whole UIMenu and lose its SF Symbols.
-  // Exercise the real presenter/conversion; the image preparation hook is isolated.
-  // Existing color tests did not cover presenter replacement or loss of row icons.
-  // Unit tier, minimum input: an on/off reminder beside a normal symbol and a checked row.
   it.each([false, true])('keeps UIMenu, row icons and checks with reminder=%s', (active) => {
     native.actions = [];
     renderToStaticMarkup(createElement(NativePullDownMenu, {

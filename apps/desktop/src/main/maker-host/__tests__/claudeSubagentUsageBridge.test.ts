@@ -434,7 +434,6 @@ it.each([
     if (mode !== 'early-response') launch();
     if (mode === 'sdk-and-proxy' || mode === 'middle-delta' || cache?.name.startsWith('SDK ')) sdkRequest('msg-child', model, 'tool-a');
     if (mode === 'sdk-and-proxy') {
-      // A second SDK block shares this provider request with the first block and both proxy receipts.
       sdkRequest('msg-child', model, 'tool-a');
     }
     if (mode === 'same-response-cycles') {
@@ -554,7 +553,6 @@ it.each([
   },
 );
 
-// #12626: a proxy-only request can be reported again by the SDK in a later turn.
 it.each(['late', 'new request', 'late after gap', 'new request after gap', 'active gap', 'missing delta', 'other session'])(
   'reconciles previously priced proxy requests with later SDK usage (%s)', async mode => {
     const { bridge, queue, ctx, sdkSessionId } = billingFixture();
@@ -653,7 +651,6 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
     launch('first-parent');
     settle(0);
 
-    // The existing task continues without an Agent/Task call in turn two.
     const finishOld = reserve(1, 'old');
     if (mode !== 'late-finish') finishOld();
     for (const event of [
@@ -753,8 +750,6 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
   },
 );
 
-// #12615 unit regression: existing reused-ID coverage forwards both requests through
-// the SDK. Price two observed HTTP receipts with one or zero SDK boundaries instead.
 it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-later', 'larger-old-receipt', 'old-model-partial', 'old-model-complete', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
   'settles same-ID receipts using their owner and unambiguous usage (%s)', async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
@@ -820,7 +815,6 @@ it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-la
         inputPerMtok: oldModel ? 40 : 20, outputPerMtok: 0, priority: { inputPerMtok: 40, outputPerMtok: 0 },
       }])) }, { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' }, segments, done.usageSegmentsComplete);
       if (mode === 'ambiguous-tariff') {
-        // An independently reported model cost still follows the existing non-opaque SDK route.
         const reported = resolveClaudeTurnCostSinks([{
           model: 'model-a', inputTokensDelta: 200, outputTokensDelta: 20,
           cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0, costUsdDelta: 0.007,
@@ -836,7 +830,6 @@ it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-la
   },
 );
 
-// #12615 unit regression: equal aggregate buckets do not identify a tariff or cache TTL.
 it.each(['tariff', 'positive 1h split', 'zero 1h split'])(
   'prices the SDK request when an earlier same-ID receipt differs only in %s', async dimension => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();

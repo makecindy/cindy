@@ -1,14 +1,3 @@
-/**
- * DeviceViewToggle — 主任务列表段头右侧的展示方式开关。
- * ---------------------------------------------------------------------------
- * 只在连着多台设备时由段头画出（2026-12-06 用户定稿）：
- *   - 「一个列表」（默认）：与加入开关前一致，所有设备的任务在一个垂直列表里；
- *   - 「按设备查看」：段头下出现设备标签（DeviceChipStrip），点哪台看哪台。
- *
- * 切到「按设备查看」时停在当前打开的任务所在的设备，没有就停在本机；切回
- * 「一个列表」时回到全部设备。两种方式共用同一份设备范围（selectedMachineStore），
- * 范围标题和它的下拉菜单照常工作。
- */
 import { useMemo, type ReactNode } from 'react';
 import { List, PanelTop } from 'lucide-react';
 import { useMatch } from 'react-router-dom';
@@ -33,7 +22,6 @@ export function DeviceViewToggle(): ReactNode {
   const { dataOwnerId } = useAuth();
   const view = useSidebarDeviceView();
   const { devices, select } = useMachineSwitcher();
-  // 侧栏渲染在 :sessionId 路由之外，取当前任务要用 useMatch（同 CCAgentSidebarUpper）。
   const taskMatch = useMatch('/cc-agent/:sessionId');
   const orcaMatch = useMatch('/cc-agent/orca/:sessionId');
   const ensureConversationListVisible = useEnsureConversationListVisible();

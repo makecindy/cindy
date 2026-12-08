@@ -1,7 +1,3 @@
-// Test value: approved restart plan O1–O10. Public Main command/send entries with real atomic
-// files cover the durable FIFO/claim/edit races that renderer transport mocks cannot exercise.
-// Minimal failures: B prepares before A; renderer dies during Main send; hold/receipt ENOSPC;
-// two windows consume the same hold. Unit tier: isolated tmp files, no network/SQLite/process.
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -201,9 +197,6 @@ it('persists cooldowns across restart, fences both windows and leaves a second P
   expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({ status: 'sent', messageId: 'receipt' });
 });
 
-// Regression (Gatekeeper P1): after a 429 cooldown expires and the automatic retry fails for a
-// non-429 reason (e.g. AUTH_REQUIRED without retryAt), the stale retryAt must be cleared so
-// auth recovery can claim and resend without wedging the room's FIFO queue.
 it('clears expired 429 retryAt when the post-cooldown retry fails with AUTH_REQUIRED', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
   const storage = make();
@@ -228,7 +221,6 @@ it('clears expired 429 retryAt when the post-cooldown retry fails with AUTH_REQU
   expect(failed.retryAt).toBeUndefined();
   expect(failed.postRateLimited).toBeUndefined();
 
-  // Recovery can immediately claim and send once authenticated, without needing a manual action='retry'.
   await storage.send(a, input, await claim(storage, a, row), post);
   expect((await command(storage, a, { action: 'snapshot' })).entries[0]).toMatchObject({
     status: 'sent', messageId: 'sent-after-auth',

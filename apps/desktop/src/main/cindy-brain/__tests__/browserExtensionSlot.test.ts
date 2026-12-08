@@ -1,16 +1,3 @@
-/**
- * browserExtensionSlot.test — 浏览器扩展槽(browserExtension)的假 deps 单测。
- *
- * 测试价值
- * - 生产入口与可观察结果:GhostBrowserExtensionSlot.reconcile / handleRequest / getPageControl;
- *   桥接按插件启停、native host 注册、策略持久化与恢复、转交事件投递与离线回退。
- * - 规则依据:docs/dev-rules/plugin-security-and-authoring.md(能力声明即授权边界;
- *   停用/卸载即休眠)与 2026-10-27 桥接迁入宿主的决定(翻译等转交必须到达插件)。
- * - 现有覆盖缺口:新槽。
- * - 最小失败输入:未声明能力的插件发请求;策略文件存在但桥接未恢复;逻辑页离线且拉起失败。
- * - tier:unit(假桥接、临时目录);Windows 单文件 2.14 秒、用例执行 1.20 秒(2026-10-30)。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -175,7 +162,6 @@ async function makeSlot(
     ...overrides,
   };
   const slot = new GhostBrowserExtensionSlot(deps);
-  // 桥接就绪链里有真实文件读取(恢复策略),给几个事件循环周期让它落定。
   const settle = () => new Promise((r) => setTimeout(r, 25));
   return { slot, deps, bridges, natives, sent, dir, ghosts, settle };
 }
@@ -204,10 +190,8 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
       instanceId: '_root__my-browser',
       pluginName: 'Ext Ghost',
     });
-    // 幂等:同一份花名册不重建。
     slot.reconcile(ghosts);
     expect(bridges).toHaveLength(1);
-    // 换版:关旧开新。
     ghosts[0] = extGhost({ version: '1.1.0' });
     slot.reconcile(ghosts);
     expect(await slot.handleRequest('_root__my-browser', { kind: 'status' })).toMatchObject({ ok: true });
@@ -215,7 +199,6 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
     expect(natives[0].close).toHaveBeenCalledOnce();
     expect(bridges).toHaveLength(2);
     expect(bridges[1].options.installedVersion).toBe('1.1.0');
-    // 停用:关掉,不再提供页面控制。
     ghosts[0] = extGhost({ version: '1.1.0', enabled: false });
     slot.reconcile(ghosts);
     await vi.waitFor(() => expect(natives[1].close).toHaveBeenCalledOnce());
@@ -223,8 +206,6 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
     expect(slot.getPageControl()).toBeNull();
   });
 
-  // Review 2026-10-29 (re-review): on an update the old bridge's stop and the new one's start ran
-  // concurrently, so the old binding saw no live connection and withdrew the new registration.
   it('换版时新桥接等旧桥接与 native 注册关完后才安装', async () => {
     const order: string[] = [];
     const { slot, natives } = await makeSlot();
@@ -253,13 +234,10 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
     expect(order.indexOf('close0')).toBeLessThan(order.indexOf('install1'));
   });
 
-  // Native hosts require the declared Node capability, not an official plugin identity.
   it('声明 node 的普通插件也可安装自己的 native host', async () => {
     const ghosts = [extGhost({ id: 'impostor' })];
     const { slot, bridges, natives } = await makeSlot({}, ghosts);
     slot.reconcile(ghosts);
-    // PR #11114 Linux CI: restoring pairings from disk can outlast a fixed 25 ms wait.
-    // The public status request awaits startup, including native host registration.
     expect(await slot.handleRequest('_root__impostor', { kind: 'status' })).toMatchObject({ ok: true });
     expect(bridges).toHaveLength(1);
     expect(bridges[0].started).toBe(true);
@@ -279,7 +257,6 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
     expect(slot.getPageControl()).toBeNull();
   });
 
-  // The shared provider seam accepts any approved pageControl implementation.
   it('普通插件声明 pageControl 后可成为「我的浏览器」', async () => {
     const ghosts = [extGhost({ id: 'other-browser', nativeHost: false })];
     const { slot, bridges, settle } = await makeSlot({}, ghosts);
@@ -290,8 +267,6 @@ describe('browserExtensionSlot · 桥接随花名册启停', () => {
   });
 });
 
-// Regression 2026-11-07: receipt commits before market provenance. The transient source
-// must not overwrite pairings; completion must restore the selected provider (unit).
 describe('browserExtensionSlot · 更新来源收敛', () => {
   it('preserves pairings across unavailable provenance and restores control on completion', async () => {
     const ghosts = [extGhost({ nativeHost: false })];
@@ -317,8 +292,6 @@ describe('browserExtensionSlot · 更新来源收敛', () => {
     ghosts[0] = { ...ghosts[0], publishingSource: { kind: 'public-market', pluginId: 'market-browser' } };
     complete();
     h.slot.reconcile(ghosts);
-    // PR #10357 Windows CI: restoring the saved pairings can outlast a 25 ms sleep.
-    // The public status request waits for startup, including the real cache read.
     expect(await h.slot.handleRequest('_root__my-browser', { kind: 'status' })).toMatchObject({ ok: true });
     expect(h.slot.getPageControl()?.instanceId).toBe('_root__my-browser');
     expect(h.bridges.at(-1)?.calls).toContainEqual(['setTrustedClients', [clients]]);
@@ -415,7 +388,6 @@ describe('browserExtensionSlot · 管子上行', () => {
       }),
     ).toMatchObject({ ok: true, text: 'hello' });
     expect(bridges[0].calls.at(-1)).toEqual(['act', ['text', { url: 'https://example.test' }]]);
-    // Site lists were removed (2026-10-30): a plugin that still pushes one gets an acknowledgement.
     const policy = {
       read: { block: ['blocked.test'] },
       interact: { allow: ['example.test'], block: [] },
@@ -452,7 +424,6 @@ describe('browserExtensionSlot · 管子上行', () => {
       ok: false,
       errorCode: 'INVALID_REQUEST',
     });
-    // 重启(新槽、同目录):先恢复配对再 start,不再向插件索要;旧版本存下的名单被忽略。
     await fs.writeFile(
       path.join(dir, encodeURIComponent(id) + '.json'),
       JSON.stringify({ version: 1, policy, trustedClients: [] }),
@@ -468,11 +439,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     ).toBe(false);
   });
 
-  // Regression 2026-11-16: EPERM during initial registration left Chrome disconnected until
-  // the user refreshed plugin settings. Existing tests only exercise status-triggered recovery.
-  // Unit: reconcile + failed native install, then time alone must restore registration;
-  // revocation before the retry must leave the registration untouched.
-  // Standalone file: 2.40 s on macOS (2026-11-16).
   it.each(['recover', 'disable', 'owner-change', 'update', 'dispose'] as const)(
     'failed native registration recovers without opening settings: %s', async scenario => {
       let owner = 'owner-a';
@@ -545,8 +511,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     }
   });
 
-  // Regression 2026-11-17: fixed retries waste writes for permanent failures; status polling
-  // must not bypass backoff. Unit entry: reconcile/handleRequest/activate, injected native install.
   it.each([
     { reason: 'NATIVE_HOST_IN_USE', recovery: 'activation' },
     { reason: 'NATIVE_PATH_UNSAFE', recovery: 're-enable' },
@@ -565,7 +529,6 @@ describe('browserExtensionSlot · 管子上行', () => {
         slot.reconcile(ghosts);
         await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(3_600_000);
-        // #12633: plugins need the registration failure code to explain a blocked connection.
         expect(await slot.handleRequest('_root__my-browser', { kind: 'status' }))
           .toMatchObject({ ok: true, nativeBinding: 'unavailable', nativeBindingReason: reason });
         expect(install).toHaveBeenCalledOnce();
@@ -588,9 +551,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     },
   );
 
-  // PR #10929: retry results could stop recovery while logs still showed only the initial error.
-  // Unit: reconcile + automatic retries + activate expose current failure reasons via the logger.
-  // Existing backoff tests cover scheduling, not diagnostic changes or duplicate log suppression.
   it('logs changed native failure reasons and logs the same reason again after recovery', async () => {
     let reason: string | undefined = 'EPERM';
     const log = { info: vi.fn(), warn: vi.fn() };
@@ -676,10 +636,7 @@ describe('browserExtensionSlot · 管子上行', () => {
       }),
     });
     slot.reconcile(ghosts);
-    // CI run 41580150352: policy I/O can outlast settle's 25 ms on Windows.
-    // Wait for the initial installation before testing status-driven retries.
     await vi.waitFor(() => expect(installs).toBe(1));
-    // A manually paired bridge remains usable while optional native registration is unavailable.
     expect(slot.getPageControl()).toMatchObject({ bridge: bridges[0], instanceId: '_root__my-browser' });
     expect(await slot.handleRequest('_root__my-browser', { kind: 'status' }))
       .toMatchObject({ ok: true, nativeBinding: 'unavailable', nativeBindingReason: 'EBUSY' });
@@ -692,7 +649,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     expect(installs).toBe(2);
   });
 
-  // Review 2026-10-30 (Codex P1): stopping waits for a native install retry, so it cannot write after the close.
   it('原生安装重试进行中停用插件时,等重试结束后才撤销注册', async () => {
     const order: string[] = [];
     let now = 1_000_000;
@@ -721,8 +677,6 @@ describe('browserExtensionSlot · 管子上行', () => {
       }),
     });
     slot.reconcile(ghosts);
-    // CI run 46753252784: policy I/O or the first install can outlast settle's 25 ms.
-    // Status waits for startup and nativeInstallFinished to establish the retry deadline.
     expect(await slot.handleRequest('_root__my-browser', { kind: 'status' }))
       .toMatchObject({ ok: true, nativeBinding: 'unavailable', nativeBindingReason: 'EBUSY' });
     expect(installs).toBe(1);
@@ -737,7 +691,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     await vi.waitFor(() => expect(order).toEqual(['install-done', 'close']));
   });
 
-  // Review 2026-10-30 (Codex P1): a request that waited for startup must not act after the plugin went away.
   it('等待启动期间插件被停用时,旧请求不再执行', async () => {
     let finishStart: () => void = () => undefined;
     const { slot, bridges, settle, ghosts } = await makeSlot();
@@ -755,12 +708,10 @@ describe('browserExtensionSlot · 管子上行', () => {
     expect(bridges[0].calls.some(([name]) => name === 'setTrustedClients')).toBe(false);
   });
 
-  // Review 2026-10-30 (Codex P2): a failed startup is rebuilt by the next request instead of staying failed.
   it('启动失败后下一次请求重建整套启动流程', async () => {
     const { slot, bridges, natives, settle, ghosts } = await makeSlot();
     slot.reconcile(ghosts);
     await vi.waitFor(() => expect(bridges).toHaveLength(1));
-    // The first start fails (for example every compatible port is busy).
     bridges[0].start = async () => {
       throw new Error('ports busy');
     };
@@ -769,7 +720,6 @@ describe('browserExtensionSlot · 管子上行', () => {
       ok: false,
       errorCode: 'HOST_NOT_READY',
     });
-    // The request rebuilt the whole sequence: a new bridge started and the native binding was installed.
     await vi.waitFor(() => expect(bridges.at(-1)?.started).toBe(true));
     expect(bridges.length).toBeGreaterThan(1);
     expect(natives.length).toBeGreaterThan(0);
@@ -778,7 +728,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     });
   });
 
-  // Review 2026-10-30 (Codex P1): a package that only claims the official id cannot pair browsers.
   it('任何批准实例都能保存自己的配对', async () => {
     const clients = [
       {
@@ -797,7 +746,6 @@ describe('browserExtensionSlot · 管子上行', () => {
       ok: true,
     });
     expect(bridges[0].calls.some(([name]) => name === 'setTrustedClients')).toBe(true);
-    // Another plugin id is not an official claimant: its pairings work as before.
     const other = [extGhost({ id: 'other-browser', nativeHost: false })];
     const b = await makeSlot({ isVerifiedOfficial: () => false }, other);
     b.slot.reconcile(other);
@@ -810,7 +758,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     ).toEqual({ ok: true });
   });
 
-  // Review 2026-10-30 (Codex P1): raw DevTools commands from a plugin that is not the verified official one.
   it('没有 node 的沙箱插件不能经管子发原始 DevTools 命令', async () => {
     const payload = {
       kind: 'act',
@@ -840,7 +787,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     expect(official.bridges[0].calls.some(([name]) => name === 'act')).toBe(true);
   });
 
-  // Review 2026-10-30 (Codex P1): a plugin cannot name host paths for Chrome to open.
   it('插件管子不能按路径上传', async () => {
     const { slot, bridges, settle, ghosts } = await makeSlot();
     slot.reconcile(ghosts);
@@ -854,8 +800,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     expect(bridges[0].calls.some(([name]) => name === 'act')).toBe(false);
   });
 
-  // Review 2026-10-30 (Codex P1): a manifest that merely claims the official id must not get the native
-  // host, My browser or saved pairings.
   it('普通插件可提供浏览器能力，但不继承其它来源的配对', async () => {
     const clients = [
       {
@@ -877,10 +821,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     expect(bridges[0].calls.some(([name]) => name === 'setTrustedClients')).toBe(false);
   });
 
-  // A pairing cache written before sources were recorded is stamped when first read.
-  // Windows CI #41050204850: polling the destination races the background rename
-  // (and may hold the file open during replacement). Wait for the real rename,
-  // then verify both provenance and retained clients without another write request.
   it('没有来源记录的旧配对缓存读到后立即补上来源', async () => {
     const clients = [
       {
@@ -924,7 +864,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     }
   });
 
-  // Review 2026-10-29 (Codex P1): a package from another source reused the old package's pairings.
   it('换成其它来源的包时不沿用旧配对', async () => {
     const { slot, bridges, sent, dir } = await makeSlot();
     const clients = [
@@ -952,8 +891,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     ]);
   });
 
-  // Review 2026-10-29 (Codex P2): disabling the plugin while its bridge was still starting left queued
-  // jobs deliverable until startup finished.
   it('启动未完成就停用时立即关闭桥接', async () => {
     let finishStart: () => void = () => undefined;
     const { slot, bridges } = await makeSlot();
@@ -961,7 +898,6 @@ describe('browserExtensionSlot · 管子上行', () => {
     slot.reconcile([ghost]);
     await vi.waitFor(() => expect(bridges).toHaveLength(1));
     bridges[0].start = () => new Promise<void>((resolve) => (finishStart = resolve));
-    // The slot awaits the cached read before start; give it time to reach the held start.
     await new Promise((r) => setTimeout(r, 25));
     const stopping = slot.reconcile([]);
     expect(bridges[0].closed).toBe(true);
@@ -1054,8 +990,6 @@ describe('browserExtensionSlot · 转交扩展请求', () => {
   });
 });
 
-// Host delivery is asynchronous. An old owner or uncertain transport result must
-// not turn the shared slot's offline wake into a duplicate/cross-account request.
 describe('browserExtensionSlot · asynchronous host delivery', () => {
   it('waits for a known offline result before waking and delivering once', async () => {
     let answer!: (online: boolean) => void;
@@ -1139,8 +1073,6 @@ describe('browserExtensionSlot · asynchronous host delivery', () => {
   });
 });
 
-// Regression: reconcile removes the entry before its asynchronous transport
-// close completes. Host shutdown must still drain that retired entry.
 it('dispose waits for a transport already being retired by reconcile', async () => {
   const f = await makeSlot();
   f.slot.reconcile(f.ghosts);
@@ -1159,9 +1091,6 @@ it('dispose waits for a transport already being retired by reconcile', async () 
   expect(f.natives[0].close).toHaveBeenCalledOnce();
 });
 
-// Production entry: GhostBrowserExtensionSlot.reconcile + handleRequest(kind:'act').
-// Protects open-task-v1 wiring: slot forwards host onOpenTask to bridges and never forwards
-// plugin-supplied taskId through the untrusted plugin pipe. Unit tier.
 it('forwards onOpenTask to created bridges and keeps plugin act requests free of taskId', async () => {
   const onOpenTask = vi.fn(async () => true);
   const f = await makeSlot({ onOpenTask });
@@ -1184,9 +1113,6 @@ it('forwards onOpenTask to created bridges and keeps plugin act requests free of
   }
 });
 
-// Regression (#2): activate 跨越 entry.ready / nativeRetry 之后才真正安装与写
-// .page-control.json。准入（owner/hold/取消）在每一步之前复核；拒绝时只清理
-// 本次自己的临时文件，不留下注册或页面控制选择。
 describe('browserExtensionSlot · 准入复核', () => {
   it('准入撤销后既不注册 native，也不写页面控制选择', async () => {
     let refuse = false;
@@ -1216,7 +1142,6 @@ describe('browserExtensionSlot · 准入复核', () => {
     expect(install).toHaveBeenCalledTimes(1);
     expect(await fs.stat(pageControl).catch(() => null)).toBeNull();
 
-    // The refusal lands after activate's own pre-check, inside the real install.
     refuse = false;
     refuseInsideInstall = true;
     expect(await slot.activate('_root__my-browser')).toBe(false);

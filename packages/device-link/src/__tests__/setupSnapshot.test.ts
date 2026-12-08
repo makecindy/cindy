@@ -37,7 +37,6 @@ describe('setup snapshot protocol', () => {
       SETUP_SNAPSHOT_TIMEOUT_MS,
     );
     expect(parseSetupSnapshotRequest({ action: 'snapshot', path: '/etc' })).toEqual({ action: 'snapshot' });
-    // There is no write action: applying always happens on the computer being set up.
     for (const action of ['apply', 'import', 'write', 'secrets']) {
       expect(() => parseSetupSnapshotRequest({ action })).toThrow('SETUP_SNAPSHOT_INVALID');
     }
@@ -70,9 +69,7 @@ describe('setup snapshot protocol', () => {
           setupReady: true,
           hasUserSecrets: true,
         },
-        // A market plugin must carry its market id to be reinstallable.
         { ghostId: 'broken', namespace: null, pluginId: null, source: 'market', enabled: true },
-        // Manual installs never claim a market id.
         { ghostId: 'local', namespace: null, pluginId: 'plg_x', source: 'manual', enabled: true },
         { ghostId: 'local-ok', namespace: 'xd', pluginId: null, source: 'manual', enabled: true },
       ],
@@ -209,7 +206,6 @@ describe('optional v1 MCP credential kinds', () => {
       { id: 'openai', name: 'OpenAI' },
       { id: 'xai', name: 'xai' },
     ]);
-    // Absent or empty stays omitted so older peers see identical wire shapes.
     expect(Object.hasOwn(parseSetupSnapshot(base).hints, 'builtinOAuthProviders')).toBe(false);
   });
 });

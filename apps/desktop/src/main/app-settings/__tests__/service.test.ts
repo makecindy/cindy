@@ -11,9 +11,6 @@ import {
 import { runMemoryChangeWithCodexRestart } from '../../maker-ipc/deferredCodexRestart';
 import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 
-// Unit: settings tools must retain unspecified overrides, reject unknown fields,
-// and recheck caller authority before committing. The previous UI-only surface
-// had no reusable domain contract to exercise these conditions.
 describe('app settings service', () => {
   it('discovers fields, preserves unrelated settings and reads committed state after reset', async () => {
     let value = { font: 14, animation: true };
@@ -40,10 +37,6 @@ describe('app settings service', () => {
   });
 });
 
-// R1 P1: a combined maker:false/codex:false patch must not hot-update a busy
-// host or later restore its previous codex:true snapshot. The generic service
-// tests above cannot exercise the native persistence/idle-boundary callback.
-// Unit: production memory updater + real restart executor, in-memory settings.
 describe('combined memory settings', () => {
   it.each([false, true])('keeps the final native flags when Codex busy=%s', async busy => {
     let value = { maker: true, claudeCode: true, codex: true, pi: true };
@@ -87,10 +80,6 @@ describe('combined memory settings', () => {
   });
 });
 
-// #8930, unit: production section -> runtime registry -> real Desktop service ->
-// registered MCP handler. Old tests stubbed section.update/settings.call and missed
-// the throwing guard and wrapped result. Minimal failure: all-off then all-on.
-// In-memory persistence/restart ports; no Electron boot or user settings writes.
 function memoryEntry() {
   let value = { maker: true, claudeCode: true, codex: true, pi: true };
   let enabled = true;
@@ -171,7 +160,6 @@ describe('registered memory settings through Desktop service and MCP', () => {
   });
 });
 
-// Unit: a settings save based on an earlier read is checked before memory is persisted.
 describe('memory settings saved from an earlier read', () => {
   const stale = { assertUnchanged: () => { throw new Error('CONFLICT'); } };
   it('persists nothing for the Cindy memory switch once the read is out of date', async () => {

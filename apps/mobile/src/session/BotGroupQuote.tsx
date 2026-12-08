@@ -1,4 +1,3 @@
-/** 群聊与伙伴私聊共用的引用摘要：默认 `plain` 沿用私聊中性引用条；群聊显式传 `card`/`inline` 使用 Telegram 轻量风格。 */
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupQuoteDisplay } from '@cindy/maker-shared/botGroupChat';
@@ -72,7 +71,6 @@ export function BotGroupQuote({ display, align = 'left', surface = 'plain', onPr
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // Same neutral rail as companion DM quotes (and Markdown quotes in BotGroupMessageText).
   plain: { maxWidth: '86%', borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: spacing.md, gap: 2 },
   card: { position: 'relative', overflow: 'hidden', maxWidth: '92%', minHeight: 44, justifyContent: 'center', borderRadius: radius.control, backgroundColor: `${colors.botUnread}0A`, paddingHorizontal: spacing.sm + 2, paddingVertical: 5 },
   inline: { flexDirection: 'row', alignItems: 'stretch', gap: spacing.sm },

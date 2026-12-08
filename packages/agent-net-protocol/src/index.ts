@@ -1,25 +1,14 @@
-/** V2 control-plane contract. Business payloads remain end-to-end encrypted datagrams. */
 export const AGENT_NET_VERSION = 2;
 export * from './sharingOrigins.js';
 export const API = '/api/agent-net';
 export const MAX_FRAME_BYTES = 64 * 1024;
-/** A directory contains signed device certificates; it is larger than a datagram batch. */
 export const MAX_CONTROL_BYTES = 1024 * 1024;
-/** Preserve V1's 2 GiB attachment allowance, plus space for the encrypted envelope. */
 export const MAX_MEDIA_OBJECT_BYTES = 2 * 1024 * 1024 * 1024 + MAX_FRAME_BYTES;
-/** Binary HTTP uploads are bounded independently of small signed JSON controls. */
 export const MAX_MEDIA_BINARY_CHUNK_BYTES = 8 * 1024 * 1024;
 export const MEDIA_PLAINTEXT_CHUNK_BYTES = 1024 * 1024;
 export const MEDIA_ENCRYPTED_HEADER_BYTES = 221;
-/**
- * Direct media transfer: the relay authorizes every storage request and the ciphertext goes to the storage itself.
- * A client offers it when it creates an upload (`transfer` in the request body) and when it reads (request header);
- * a relay that stores the object where clients can reach it answers with presigned storage requests, any other
- * relay ignores both and moves the bytes itself, as before.
- */
 export const MEDIA_TRANSFER_DIRECT = 'direct-v1';
 export const MEDIA_TRANSFER_HEADER = 'x-agent-net-media-transfer';
-/** One presigned storage request. `headers` are part of the signature and must be sent exactly as given. */
 export interface DirectMediaRequest { method: 'GET' | 'PUT' | 'POST'; url: string; headers: Record<string, string>; expiresAt: number }
 export function directMediaRequestValid(value: unknown): value is DirectMediaRequest {
   if (!value || typeof value !== 'object') return false;
@@ -48,8 +37,6 @@ export function buildAgentNetMediaKey(value: AgentNetMediaKey): string {
   if (value.sharedTask) {
     const { sharedTaskId, deviceId } = value.sharedTask;
     if (![sharedTaskId, deviceId].every(id => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))) throw new Error('INVALID_MEDIA_SCOPE');
-    // Reuse the existing task-owned attachment namespace. The opaque ASCII
-    // receipt is hex, so a path segment needs no codec/polyfill on Hermes.
     const receipt = Array.from(key, c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
     key = `cindy/device-link/shared-task/${sharedTaskId}/${deviceId}/an3-${receipt}`;
   }
@@ -76,7 +63,6 @@ export function parseAgentNetMediaKey(key: string): AgentNetMediaKey | null {
 }
 export const MEDIA_NETWORK_QUOTA_BYTES = 8 * 1024 * 1024 * 1024;
 export const CERT_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
-/** Owner-paired private networks retain V1 membership until explicit revocation. */
 export const PRIVATE_MEMBERSHIP_EXPIRES_AT = Number.MAX_SAFE_INTEGER;
 export const MAX_GRANT_LIFETIME_MS = 30 * 60 * 1000;
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
@@ -110,7 +96,6 @@ export interface GuestAuthorization {
   delegation: Delegation;
   proof: RequestProof;
 }
-/** A provider/task host delegates only its own endpoint to the holder of this signing key. */
 export interface Delegation {
   v: 2;
   id: string;
@@ -124,9 +109,7 @@ export interface Delegation {
   issuedAt: number;
   expiresAt: number;
   issuerCertificate: DeviceCertificate;
-  /** App-scoped authorization, signed by the host. Absence keeps the original datagram-only contract. */
   scope?: DelegationScope;
-  /** O endorses exact same-account executor certificates for this guest only. */
   executors?: DelegatedExecutor[];
   signature: string;
 }
@@ -153,8 +136,6 @@ export interface DelegationScope {
   guestSubject: string;
   memberVersion: number;
 }
-/** Public CSR admitted by the resource's account membership. Only the physical
- * resource host may turn it into a signed transport delegation. */
 export interface DelegationRequest {
   id: string;
   kind: GrantKind;
@@ -196,7 +177,6 @@ export interface JoinRequest {
   signingKey: string;
   transportKey: string;
   signature: string;
-  /** HMAC made with the out-of-band pairing secret. The owner verifies it before approving. */
   pairingProof: string;
 }
 export interface EnrollmentRequest {
@@ -215,7 +195,6 @@ export interface TransportModeProof {
 export function transportModePayload(p: Omit<TransportModeProof, 'signature'>): string {
   return JSON.stringify(['cindy-agent-net/transport-mode/2', p.v, p.deviceId, p.to, p.requestId, p.enabled, p.at]);
 }
-/** Self-reported App/platform labels are for presentation and routing, never authorization. */
 export interface DeviceMetadata { platform?: string; app?: string; appVersion?: string; busy?: boolean; deviceName?: string; remoteDesktopEnabled?: boolean; }
 export interface DeviceView extends DeviceMetadata {
   certificate: DeviceCertificate;
@@ -225,20 +204,16 @@ export interface DeviceView extends DeviceMetadata {
   remoteControlEnabled: boolean;
   capabilities: string[];
   lastSeenAt?: number;
-  /** Device-signed independent notification key; never the Noise identity key. */
   notificationKey?: NotificationKeyBinding;
 }
 export interface RelayInfo {
   protocolVersion: 2;
   mode: 'official' | 'self-hosted';
-  /** STUN port of the relay's UDP listener; null when UDP is disabled. */
   udpPort: number | null;
-  /** Host that serves `udpPort` when UDP is published apart from the HTTPS host (for example a separate L4 load balancer). */
   stunHost?: string;
   features: string[];
 }
 const STUN_HOST_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
-/** A DNS name or IPv4 literal only: no port, path, userinfo or IPv6 literal (clients resolve STUN over IPv4). */
 export function isAgentNetStunHost(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 253) return false;
   const labels = value.split('.');
@@ -246,7 +221,6 @@ export function isAgentNetStunHost(value: unknown): value is string {
   if (!labels.every(label => /^\d+$/.test(label))) return true;
   return labels.length === 4 && labels.every(label => Number(label) <= 255 && (label === '0' || !label.startsWith('0')));
 }
-/** `host:port` to query for STUN from an `/info` body: its `stunHost`, else the API host (relays without one). */
 export function agentNetStunServer(apiBase: string, info: unknown): string | null {
   if (!info || typeof info !== 'object') return null;
   const { udpPort, stunHost } = info as { udpPort?: unknown; stunHost?: unknown };
@@ -271,7 +245,6 @@ export interface NotificationKeyBinding {
 export function notificationKeyPayload(k: Omit<NotificationKeyBinding, 'signature'>): string {
   return JSON.stringify(['cindy-agent-net/notification-key/2', k.v, k.networkId, k.deviceId, k.encryptionKey]);
 }
-/** Signed bytes are carried verbatim, avoiding platform-dependent JSON canonicalization. */
 export function notificationPayload(networkId: string, from: string, to: string, id: string, at: number, payload: unknown): string {
   return JSON.stringify(['cindy-agent-net/notification/2', 2, networkId, from, to, id, at, at + 5 * 60_000, payload]);
 }
@@ -279,7 +252,6 @@ export function certificatePayload(c: Omit<DeviceCertificate, 'signature'>): str
   return JSON.stringify(['cindy-agent-net/certificate/2', c.v, c.networkId, c.subject,
     c.deviceId, c.signingKey, c.transportKey, c.role, c.issuedAt, c.expiresAt, c.serial]);
 }
-/** Shared shape/lifetime policy; hosts supply their platform's Ed25519 verifier. */
 export function certificatePolicyValid(value: unknown, now = Date.now()): value is DeviceCertificate {
   if (!value || typeof value !== 'object') return false;
   const c = value as DeviceCertificate;
@@ -301,12 +273,9 @@ export function delegationPayload(d: Omit<Delegation, 'signature'>): string {
 export function sharingIdentityPayload(networkId: string, rootPublicKey: string, deviceId: string, signingKey: string): string {
   return JSON.stringify(['cindy-agent-net/sharing-identity/2', networkId, rootPublicKey, deviceId, signingKey]);
 }
-/** Compact guest proof is still bound to its exact network/grant, including
- * media bytes. The signed delegation is read from the pinned relay directory. */
 export function guestRequestPath(path: string, networkId: string, delegationId: string): string {
   return JSON.stringify(['cindy-agent-net/guest-request/2', path, networkId, delegationId]);
 }
-/** Shared delegation policy; hosts authenticate the root and host signatures. */
 export function delegationPolicyValid(value: unknown, now = Date.now()): value is Delegation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const d = value as Delegation;
@@ -335,9 +304,7 @@ export function requestPayload(method: string, path: string, bodyHash: string, p
   return JSON.stringify(['cindy-agent-net/request/2', method.toUpperCase(), path, bodyHash, p.at, p.nonce]);
 }
 
-/** Same framing on official, user-deployed and embedded relays; source is rewritten by the relay. */
 export function encodeDatagrams(deviceId: string, datagrams: readonly Uint8Array[]): Uint8Array {
-  // IDs are ASCII by contract; Hermes does not require a text-codec polyfill.
   if (!ID_PATTERN.test(deviceId)) throw new Error('INVALID_DATAGRAM_FRAME');
   const id = Uint8Array.from(deviceId, character => character.charCodeAt(0));
   if (!ID_PATTERN.test(deviceId) || id.length > 255 || datagrams.length === 0) throw new Error('INVALID_DATAGRAM_FRAME');

@@ -13,7 +13,6 @@ import type {
   SubscriptionPoolView,
 } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context UUIDs; these only correlate mock logins.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -44,7 +43,6 @@ const claude = (
           },
         ],
 });
-// Every account carries its own quota, including the login in the official CLI directory.
 const defaultSnapshot = claude(2, 92, 16, [3.6, 76]);
 const usage = (snapshot: ClaudeSubscriptionUsageSnapshot): SubscriptionAccountUsage => ({
   claude: snapshot,
@@ -64,7 +62,6 @@ const codex = (primary: number, secondary: number): SubscriptionAccountUsage => 
   },
 });
 
-/** A plugin engine provider with accounts (plugin engine accounts, 2026-11-23). */
 const PLUGIN_PROVIDER = 'acp-plugin:zcode-plugin:zcode';
 const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage => ({
   plugin: { updatedAt: now, windows: [
@@ -73,7 +70,6 @@ const pluginUsage = (fiveHour: number, weekly: number): SubscriptionAccountUsage
   ] },
 });
 
-/** Mirrors ProvidersSection: the old provider card is only an unavailable-endpoint fallback. */
 function Section({ codexPool, signedOut, plugin }: { codexPool: boolean; signedOut: boolean; plugin: boolean }) {
   const { t } = useTranslation();
   if (plugin) return <SubscriptionAccountsSection providerId={PLUGIN_PROVIDER} providerName="ZCode" />;
@@ -81,7 +77,6 @@ function Section({ codexPool, signedOut, plugin }: { codexPool: boolean; signedO
   return (
     <SubscriptionAccountsSection
       providerId="anthropic"
-      // Signed out, the provider has no usage card to hand over.
       defaultUsage={
         signedOut ? undefined : (
           <QuotaHoverCard
@@ -179,14 +174,11 @@ void mountPage({
       view.pluginEngine!.methods = [];
       if (ctx.case === 'plugin-engine-read-only') view.pluginEngine!.statusReadOnly = true;
     }
-    // 2026-11-29: the second account signed in, but its provider wants it verified in a browser first.
     if (ctx.case.startsWith('plugin-engine-verification'))
       view.accounts[1] = { ...view.accounts[1], identity: 'new.account@example.com', plan: undefined, usage: undefined,
         status: 'unavailable', authIssue: 'verification-required', verificationUrl: 'https://accounts.example.test/verify' };
     if (ctx.case === 'expiry-past')
       view.accounts[1].loginExpiresAt = new Date(now - 86_400_000).toISOString();
-    // Two accounts moved onto a long-lived token: one checked with its ordinary sign-in still
-    // active, one nearing the token's end after the ordinary sign-in has gone.
     if (ctx.case.startsWith('long-lived-token')) {
       view.accounts[0].longLivedToken = {
         expiresAt: new Date(now + 300 * 86_400_000).toISOString(), storedLogin: true, verification: 'verified',
@@ -196,7 +188,6 @@ void mountPage({
         expiresAt: new Date(now + 20 * 86_400_000).toISOString(), storedLogin: false, verification: 'pending',
       };
     }
-    // Nothing signed in yet: the host lists only the unbound CLI default slot.
     if (ctx.case === 'empty')
       view = {
         providerId: 'anthropic',
@@ -216,7 +207,6 @@ void mountPage({
       };
     return {
       openPath: async () => ({ success: true }),
-      // Providers an account may move to; none of the same kind in these cases.
       maker: { listProviders: async () => ({ providers: [] }), usage: {
         getCodexRateLimits: async (providerId = 'openai'): Promise<MobileCodexRateLimitsResult> => ({
           providerId, account: { email: 'ac***@example.com', accountId: '…account', planType: 'pro' },
@@ -238,7 +228,6 @@ void mountPage({
             if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
           }
           if (ctx.case === 'error') throw new Error('Fixture read failure');
-          // The first read never lands, so the placeholder stays for the capture.
           if (ctx.case === 'loading' && command.action === 'read') return new Promise<never>(() => {});
           if (ctx.case === 'provider-auth-preview' && command.action === 'preview')
             return {

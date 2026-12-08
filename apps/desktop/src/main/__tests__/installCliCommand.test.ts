@@ -1,9 +1,3 @@
-/**
- * installCliCommand 纯函数单测:symlink 目标路径推导、install/uninstall shell 命令拼装、
- * shell/AppleScript 转义、权限与「用户取消授权」判定,以及随包分发的启动器脚本自检。
- * 不触发真实 symlink 或 osascript(那些路径需 packaged + 用户授权,见模块头注释,
- * 端到端只能打包验证)。
- */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +21,6 @@ describe('CLI_COMMAND_NAME 跟随 edition 品牌', () => {
   });
 
   it('由区域可执行名小写化:global / cn → cindy,内部 dev → cindydev', () => {
-    // global 与 cn 展示名统一为 Cindy(2026-07-26 决策),故命令名同为 cindy。
     expect(brandExecutableName('global').toLowerCase()).toBe('cindy');
     expect(brandExecutableName('cn').toLowerCase()).toBe('cindy');
     expect(brandExecutableName('dev').toLowerCase()).toBe('cindydev');
@@ -145,7 +138,6 @@ describe('随包分发的启动器脚本 resources/cli/cindy', () => {
     fileURLToPath(import.meta.url),
     '../../../../resources/cli/cindy',
   );
-  // Git checkout 可能按平台写成 CRLF；这里验证的是 shell 内容，不是工作区换行策略。
   const script = readFileSync(scriptPath, 'utf8').replaceAll('\r\n', '\n');
 
   it('是 sh 脚本', () => {
@@ -155,13 +147,11 @@ describe('随包分发的启动器脚本 resources/cli/cindy', () => {
   it('跟随 symlink 自定位并反推 .app', () => {
     expect(script).toContain('while [ -h "$SELF" ]; do');
     expect(script).toContain('readlink "$SELF"');
-    // BIN_DIR/../../.. : cli → Resources → Contents → *.app
     expect(script).toContain('APP=$(cd "$BIN_DIR/../../.." >/dev/null 2>&1 && pwd)');
   });
 
   it('无参数仅唤起 app,单参数用 open -a 打开', () => {
     expect(script).toContain('if [ "$#" -eq 0 ]; then\n  exec open -a "$APP"');
-    // -- 结束选项解析,避免以 - 开头的路径被 open 当成自身选项。
     expect(script).toContain('exec open -a "$APP" -- "$abs"');
   });
 

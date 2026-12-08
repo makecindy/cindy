@@ -36,7 +36,6 @@ import {
 import type { AgentEvent, Session } from "@cindy/maker-core";
 import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.js";
 
-/** Node presentation and IO around the SAME message event reducer as Desktop. */
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
   isCurrent: () => boolean;
@@ -126,10 +125,6 @@ export function createHostEventPersistence(deps: {
         content,
         answer,
       );
-      // The desktop updateMessageContent (localDb/ipc/messages.ts): a correction of a final answer settles
-      // the original row's derived state (reconcileAssistantDerivedState) even when the row is gone on
-      // readback: the images of the original content no live message uses any more leave the task, then
-      // its PR references are recomputed.
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {
           try {
@@ -187,8 +182,6 @@ export function createHostEventPersistence(deps: {
         stillCurrent,
       );
       if (!row) return false;
-      // The deletion has committed. Derived cleanup is best-effort, just as on
-      // Desktop: retrying the deletion would now find no row and lose its receipt.
       try {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(
           row.content,
@@ -198,7 +191,6 @@ export function createHostEventPersistence(deps: {
             client.drizzle,
           );
         }
-        // The desktop reconcileAssistantDerivedState: settle this row's PR record, then recompute.
         await reconcileCorrectedMessagePrRefs(row, client, stillCurrent);
         const latest = await latestVisiblePreviewRow(sessionId, client);
         if (deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner)) {

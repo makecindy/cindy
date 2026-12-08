@@ -1,9 +1,3 @@
-/**
- * 供应商组里一台电脑这个账号的剩余额度(docs/product-rules/provider-groups.md §10，2026-10-10 用户要求：
- * 组里展开看每台的用量)。与任务底部的用量条、供应商详情页底部的用量卡同一份数据：本机读本机账号，
- * 我的其他电脑经 device-link 查询那台的额度，OpenAI 优先原生查询。别人分享来的电脑只显示分享者开放的额度
- * (2026-11-19 用户裁决)，与分享详情同一读取与权限；开放了用量明细时给入口去分享详情。只在展开时挂载，收起的行不读任何电脑。
- */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -27,24 +21,19 @@ import type { ProviderView } from '@cindy/model-providers';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
 
-/** 这台电脑的额度从哪读。 */
 export type GroupMemberQuotaTarget =
   | { kind: 'local'; providerId: string }
   | { kind: 'device'; deviceId: string; providerId: string }
   | { kind: 'share'; shareId: string | null };
 
-/** 读了这么久还没有额度就不再写「正在读取」：那台可能较旧或这个账号暂时没有额度数据。 */
 const LOADING_GRACE_MS = 8_000;
-/** 快速读取不闪过加载文字；慢读取仍及时反馈。 */
 const LOADING_REVEAL_MS = 200;
 type QuotaRelayStatus = 'stopped' | 'connecting' | 'online';
 
 interface GroupMemberQuotaProps {
   id: string;
   target: GroupMemberQuotaTarget;
-  /** 组里缓存的离线状态；远端须核验设备证据，本机直接使用当前本地账号。 */
   offline: boolean;
-  /** 左侧缩进，让卡片内容与行里的电脑名对齐(卡片自带 16px 内边距)。 */
   inset?: string;
 }
 
@@ -54,14 +43,12 @@ export function GroupMemberQuota(props: GroupMemberQuotaProps) {
     : <GroupMemberDeviceQuota {...props} />;
 }
 
-/** 分享来的电脑：额度经该分享自己的授权读取，分享者没开放、离线或旧版本时说明原因。 */
 function GroupMemberShareQuota({ id, shareId, inset }: { id: string; shareId: string | null; inset: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { received } = useProviderShareReceived();
   const share = shareId ? received.find((entry) => entry.shareId === shareId) : undefined;
   return (
-    // 读到之前没有内容：负边距放在有内容的那一层，空的时候不把点击的格子拉矮。
     <div id={id} data-testid="provider-group-member-quota" className={inset}>
       {share ? (
         <ProviderShareInsightsSection
@@ -83,9 +70,6 @@ function GroupMemberDeviceQuota({
   inset = 'pl-11',
 }: GroupMemberQuotaProps) {
   const { t } = useTranslation();
-  // Keep observing presence while offline, independently of quota/provider hooks.
-  // The group's cached status can lag a reconnect; the shared device list lets
-  // quota reads recover without waiting for that cache and the next group poll.
   const devices = useDeviceLinkDeviceList();
   const directoryRequest = useDeviceLinkDeviceListRequestState();
   const directoryRef = useRef(devices);
@@ -111,8 +95,6 @@ function GroupMemberDeviceQuota({
     const current = relayRef.current;
     if (current?.owner === owner && current.status === 'online' && current.recovery &&
       devices !== current.recovery.directory && directoryRequest.status === 'ready') {
-      // A successful new-generation directory remains valid through later
-      // transient refresh failures, until the next relay interruption.
       relayRef.current = { ...current, recovery: null };
       setRelay(relayRef.current);
     }
@@ -126,8 +108,6 @@ function GroupMemberDeviceQuota({
     remoteControlEnabled: boolean;
   } | null>(null);
   useLayoutEffect(() => {
-    // A newly offline group poll is newer than previously confirmed directory
-    // or presence evidence. Initial cached offline state still permits recovery.
     if (groupWentOffline) {
       confirmedDirectory.current = null;
       setPresence(null);
@@ -146,8 +126,6 @@ function GroupMemberDeviceQuota({
     const applyControl = (disabledDeviceIds: string[]) => {
       if (!disposed && isDataOwnerGenerationCurrent(owner)) setControl({ owner, disabledDeviceIds });
     };
-    // This local preference push is authoritative even if listDevices fails;
-    // target presence cannot restore a permission revoked on this computer.
     const offControl = deviceLink.onControlTargetChanged?.(({ disabledControlDeviceIds }) => {
       controlRevision++;
       applyControl(disabledControlDeviceIds);
@@ -166,7 +144,6 @@ function GroupMemberDeviceQuota({
         setPresence(null);
       }
     };
-    // Subscribe before reading: a newer push must beat a delayed initial reply.
     const offStatus = deviceLink.onStatusChanged?.(({ status }) => {
       revision++;
       apply(status);
@@ -199,31 +176,17 @@ function GroupMemberDeviceQuota({
     }) : undefined;
     return () => { offPresence?.(); };
   }, [targetDeviceId, devices, owner]);
-  // listDevices preserves its old array after a failed refresh. A target push
-  // remains fresher until the directory changes; local control permission comes
-  // from the local preference snapshot, falling back to directory data only when
-  // that snapshot is unavailable and this mount has current directory evidence,
-  // never from a remote online announcement.
   const currentPresence = !groupWentOffline && presence?.deviceId === targetDeviceId && presence.directory === devices &&
     isDataOwnerGenerationCurrent(presence.owner) ? presence : null;
   const device = target.kind === 'device' ? devices?.find((entry) => entry.deviceId === target.deviceId) : undefined;
-  // A stopped relay clears the shared directory to null. Keep the stop signal
-  // across that update instead of falling back to a stale online group row.
   const relayStatus = relay && isDataOwnerGenerationCurrent(relay.owner) ? relay.status : null;
-  // A relay reconnect does not prove that its peers returned. Accept only a
-  // target push or a ready directory published after this relay generation.
   const awaitingPeer = relay?.owner === owner && relay.recovery &&
     (devices === relay.recovery.directory || directoryRequest.status !== 'ready') && currentPresence?.online !== true;
-  // A new offline group poll also invalidates an old ready/online directory.
-  // Keep that snapshot fenced until a subsequent successful list or target push.
   const recovery = groupWentOffline ? { directory: devices } : offline &&
     offlineRecovery.current?.owner === owner && offlineRecovery.current.deviceId === targetDeviceId
       ? offlineRecovery.current : null;
   const awaitingGroupPeer = recovery && (devices === recovery.directory || directoryRequest.status !== 'ready') &&
     currentPresence?.online !== true;
-  // Keep this target's successful directory evidence through unrelated refresh
-  // loading/errors. It belongs to this owner/target/relay generation, and explicit
-  // target offline/remote-control evidence invalidates it immediately.
   const directoryConfirmed = !groupWentOffline && confirmedDirectory.current?.owner === owner &&
     confirmedDirectory.current.deviceId === targetDeviceId;
   useLayoutEffect(() => {
@@ -240,24 +203,17 @@ function GroupMemberDeviceQuota({
     if (!targetDeviceId || !device?.controlEnabled) confirmedControl.current = null;
     else if (directoryRequest.status === 'ready') confirmedControl.current = { owner, deviceId: targetDeviceId };
   }, [owner, targetDeviceId, device, directoryRequest.status]);
-  // A local grant confirmed while mounted survives unrelated list failures and
-  // remote liveness changes. A new mount cannot inherit an unconfirmed old grant.
   const hasDirectoryControl = directoryRequest.status === 'ready' ||
     (confirmedControl.current?.owner === owner && confirmedControl.current.deviceId === targetDeviceId);
   const controlEnabled = targetDeviceId !== null && control?.owner === owner
     ? !control.disabledDeviceIds.includes(targetDeviceId)
     : hasDirectoryControl && device?.controlEnabled;
-  // A group row or remote presence cannot supply a local control grant.
-  // A matching directory row is still required for provider and quota reads.
-  // During an unknown/failed directory refresh, an offline group row also wins
-  // over unconfirmed retained online data until this target sends fresh evidence.
   const quotaOffline = remoteTarget
     ? (relayStatus !== null && relayStatus !== 'online') || !device || awaitingPeer || awaitingGroupPeer ||
       (offline && directoryRequest.status !== 'ready' && !directoryConfirmed && currentPresence?.online !== true) ||
       !(currentPresence?.online ?? device.online) ||
       !(currentPresence?.remoteControlEnabled ?? device.remoteControlEnabled) || !controlEnabled
     : target.kind === 'local' ? false : offline;
-  // Unknown initial state cannot authorize a remote read from a cached group row.
   const remoteDeviceId = target.kind === 'device' && relayStatus === 'online' && !quotaOffline ? target.deviceId : null;
   const { providers: localProviders } = useProviders();
   const deviceCatalog = useDeviceProviders(remoteDeviceId ?? undefined);
@@ -269,10 +225,6 @@ function GroupMemberDeviceQuota({
         : target.kind === 'device' && remoteDeviceId
           ? deviceCatalog.providers.find((entry) => entry.id === target.providerId)
           : undefined;
-  // A liveness gate pauses structured-quota observation without replacing an already
-  // authorized query identity. Provider-list reads still stop while offline.
-  // Retain through catalog recovery loading/errors, then use its fresh
-  // identity (or removal). Explicit permission revocation cancels retention.
   const retainedStructuredQuota = useRef<{ owner: typeof owner; deviceId: string; provider: ProviderView } | null>(null);
   const controlDenied = targetDeviceId !== null && (
     (control?.owner === owner ? control.disabledDeviceIds.includes(targetDeviceId)
@@ -295,11 +247,9 @@ function GroupMemberDeviceQuota({
     pausedStructuredQuota?.deviceId ?? remoteDeviceId,
     { live: true, active: !quotaOffline && !!provider },
   );
-  // 每个账号使用自身额度；只有一个时省略重复的账号名。
   const { accounts, loading: accountsLoading } = useGroupMemberAccounts(
     target.kind === 'share' ? null : target.providerId,
     remoteDeviceId,
-    // 枚举账号不要求已有登录有效，否则全部掉登录时连「需要登录」也看不到。
     !quotaOffline && !!provider && !provider.removed && provider.auth?.method === 'oauth' &&
       (!provider.access || provider.access.kind === 'subscription'),
   );
@@ -317,8 +267,6 @@ function GroupMemberDeviceQuota({
       window.clearTimeout(timer);
     };
   }, [waitKey]);
-  // 先确定账号列表，避免先显示默认账号，随后整块换成多账号布局。沿用原来的等待上限，
-  // 旧电脑不支持列表或长时间不回包时，仍可查看已有的默认账号额度。
   const visibleCard = (accountsLoading && !waitedOut) || accounts?.length === 0 ? null : card;
 
   let note: string | null = null;
@@ -335,8 +283,6 @@ function GroupMemberDeviceQuota({
   }
 
   return (
-    // 紧贴在电脑这一行下面：行本身已说明是哪台电脑，卡片不再出「Claude · 套餐」标题行。
-    // 空内容不能带负边距，否则它会折叠到外层，把点击的格子先拉矮 4px。
     <div id={id} data-testid="provider-group-member-quota" className={cn((listedAccounts || visibleCard || note) && '-mt-1', inset)}>
       {listedAccounts && target.kind !== 'share' ? (
         <GroupMemberAccountList accounts={listedAccounts} providerId={target.providerId} hideAccountNames={listedAccounts.length === 1} />
@@ -349,10 +295,6 @@ function GroupMemberDeviceQuota({
   );
 }
 
-/**
- * 组内一台电脑的额度从哪读。`ownerDeviceId` 是组所在电脑(null = 本机的组)，`selfDeviceId` 是本机：
- * 组里的「组所在电脑自己」读组所在电脑，组员就是本机时读本机账号。
- */
 export function groupMemberQuotaTarget(
   member: Pick<ProviderGroupMember, 'kind' | 'agentDeviceId' | 'providerId'>,
   ownerDeviceId: string | null,

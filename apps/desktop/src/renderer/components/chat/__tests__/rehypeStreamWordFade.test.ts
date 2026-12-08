@@ -1,11 +1,3 @@
-/**
- * rehypeStreamWordFade.test.ts
- * ---------------------------------------------------------------------------
- * 流式分段淡入插件的行为测试：切词、连续时间线、稳定 key（不重播）、结构
- * 变化下的 key 稳定性、render candidate 提交、inline-code 原子淡入、
- * pre/KaTeX 跳过,以及 CSS 侧动画本体的静态回归。
- */
-
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -62,7 +54,6 @@ function nodeText(node: Root | Element): string {
   return out;
 }
 
-/** 收集树里所有 stream-word span 的 (text, delay, key)。inline code 取整体文本。 */
 function collectWords(node: Root | Element): { text: string; delay: number; key: string }[] {
   const out: { text: string; delay: number; key: string }[] = [];
   for (const child of node.children) {
@@ -97,8 +88,6 @@ function schedule(state: WordFadeState, key: string): number {
   return delay;
 }
 
-// 2026-11-25 黑盒基准 turbo 场景（~4000 字/秒）：500ms 淡入让数百个词同时动画，
-// 绘制开销随出字速度线性增长。段越密淡入越短（下限 --motion-fast），慢速仍是长淡入。
 describe('scheduleWordFadeSegment 的自适应淡入时长', () => {
   function durationsAt(segmentsPerSecond: number): number[] {
     const state = createWordFadeState();
@@ -206,17 +195,13 @@ describe('rehypeStreamWordFade', () => {
     const keys1 = collectWords(tree1).map((w) => w.key);
     expect(keys1.map((key) => schedule(state, key))).toEqual([0, 16]);
 
-    // 下一个 tick(100ms 后):全文重建 + 新词到达。
     const tree2 = root(el('p', [textNode('one two three four')]));
     run(tree2, state, 100);
     const words = collectWords(tree2);
-    // 旧词 key 不变、开播时刻不重排:本 tick 视角发负 delay(CSS 从中途续播,
-    // react-markdown 位置 key remount 后跳回正确进度 —— remount 免疫)。
     expect(words[0].key).toBe(keys1[0]);
     expect(words[1].key).toBe(keys1[1]);
     expect(words[0].delay).toBe(-100);
     expect(words[1].delay).toBe(-84);
-    // 真实 ref 在 paint 前把新词接到当前时刻，不继承已经消化完的历史积压。
     expect(words.slice(2).map((word) => schedule(state, word.key))).toEqual([0, 16]);
   });
 
@@ -247,22 +232,16 @@ describe('rehypeStreamWordFade', () => {
 
   it('结构变化吃掉前置词(列表标记)后,后续词按内容找回旧 key —— 不重淡', () => {
     const state = createWordFadeState();
-    // tick 1:"2. " 还是普通文本,占了词位。
     const tree1 = root(el('p', [textNode('2. alpha beta gamma')]));
     run(tree1, state);
     const words1 = collectWords(tree1);
     const keyOf = new Map(words1.map((w) => [w.text, w.key]));
 
-    // tick 2:markdown 闭合成列表,"2. " 变成列表标记,不再是词 —— 全体词序号前移。
     const tree2 = root(el('ol', [el('li', [textNode('alpha beta gamma delta')])]));
     run(tree2, state);
     const words2 = collectWords(tree2);
-    // 平移后的词按内容拿回旧 key(delay 同步找回,不会当新词重淡)。
-    // (tick 1 的末词 "gamma" 在 tick 2 长成 "gamma ",错位 + 内容变化,允许拿
-    // 新 key —— 它是最新的词,本就可能还在播。稳定的中部词绝不能重淡。)
     expect(words2[0].key).toBe(keyOf.get('alpha '));
     expect(words2[1].key).toBe(keyOf.get('beta '));
-    // 真正的新词才拿新 key。
     expect(words1.map((w) => w.key)).not.toContain(words2[3].key);
   });
 
@@ -272,14 +251,10 @@ describe('rehypeStreamWordFade', () => {
     run(tree1, state);
     const keys1 = collectWords(tree1).map((w) => w.key);
 
-    // 加粗闭合:同一段文字劈成 text + strong + text 三个节点。
     const tree2 = root(el('p', [textNode('aa '), el('strong', [textNode('bb')]), textNode(' cc')]));
     run(tree2, state);
     const words2 = collectWords(tree2);
-    // " cc" 的段首空白独立保留为文本节点,词本体是 "cc"。
     expect(words2.map((w) => w.text)).toEqual(['aa ', 'bb', 'cc']);
-    // "aa " 同位同内容直接复用;"bb"/"cc" 内容变了(标记剥离)拿新 key 属预期,
-    // 但绝不能反过来把 "aa " 当新词。
     expect(words2[0].key).toBe(keys1[0]);
   });
 
@@ -342,7 +317,6 @@ describe('rehypeStreamWordFade', () => {
     expect(codeSegment.tagName).toBe('span');
     expect(codeSegment.properties?.className).toContain('stream-word');
     expect(codeSegment.children).toEqual([code]);
-    // fenced code block 仍保持整体，不进入流式淡入。
     expect((pre.children[0] as Element).tagName).toBe('code');
     expect((pre.children[0] as Element).properties?.className).toBeUndefined();
   });
@@ -372,7 +346,6 @@ describe('rehypeStreamWordFade', () => {
     const tr = el('tr', [td]);
     const tree = root(el('table', [el('tbody', [tr])]));
     run(tree, state);
-    // Codex 模型:结构即时出现,文字与正文共用同一淡入时机。
     expect(collectWords(tree).map((w) => w.text)).toEqual(['早晚 ', '跑步 ', '最佳']);
     expect(tr.properties?.dataStreamBlock).toBeUndefined();
     expect(tr.properties?.dataStreamMarker).toBeUndefined();
@@ -387,14 +360,11 @@ describe('rehypeStreamWordFade', () => {
     run(tree, state);
     const words = collectWords(tree);
     expect(words.map((w) => w.text)).toEqual(['alpha ', 'beta', 'quoted']);
-    // 圆点与 li 内第一个段共 key 共 delay(同帧出现,不额外占段位)。
     expect(li.properties?.dataStreamMarker).toBe(true);
     expect(li.properties?.dataWfKey).toBe(words[0].key);
     expect(String(li.properties?.style)).toContain(`--wf-delay:${words[0].delay}ms`);
-    // 块结构不淡入；动效对象只有文本词、inline-code 原子和圆点。
     expect(hr.properties?.dataStreamMarker).toBeUndefined();
     expect(quote.properties?.dataStreamMarker).toBeUndefined();
-    // 打标不覆盖已有属性。
     const li2 = el('li', [textNode('x')], { className: ['task-list-item'] });
     run(root(el('ul', [li2])), createWordFadeState());
     expect(li2.properties?.className).toEqual(['task-list-item']);
@@ -408,14 +378,12 @@ describe('rehypeStreamWordFade', () => {
     expect(li.properties?.dataStreamMarker).toBe(true);
     expect(li.properties?.dataWfKey).toBeUndefined();
     expect(String(li.properties?.style)).toContain('--wf-delay:0ms');
-    // tick 2:文字到达,圆点挂到第一个词的 key/delay 上。
     const li2 = el('li', [textNode('four')]);
     run(root(el('p', [textNode('one two three')]), el('ul', [li2])), state, 0);
     const words = collectWords(root(li2));
     expect(words.map((w) => w.text)).toEqual(['four']);
     expect(li2.properties?.dataWfKey).toBe(words[0].key);
     expect(String(li2.properties?.style)).toContain(`--wf-delay:${words[0].delay}ms`);
-    // tick 3:第一个词 settled 后圆点不再打标(remount 无从重播)。
     state.timeline.settled.add(words[0].key);
     const li3 = el('li', [textNode('four')]);
     run(root(el('p', [textNode('one two three')]), el('ul', [li3])), state, 0);
@@ -444,14 +412,12 @@ describe('rehypeStreamWordFade', () => {
     const tree1 = root(el('p', [textNode('one two three')]), el('p', [textNode('tail')]));
     run(tree1, state);
     const words1 = collectWords(tree1);
-    // 第一段全部播完落袋;第二段仍在播。
     state.timeline.settled.add(words1[0].key);
     state.timeline.settled.add(words1[1].key);
     state.timeline.settled.add(words1[2].key);
 
     const tree2 = root(el('p', [textNode('one two three')]), el('p', [textNode('tail more')]));
     run(tree2, state, 100);
-    // settled 节点仍在原位，避免后续兄弟因包装拆除而换身份。
     const p1 = tree2.children[0] as Element;
     expect(p1.children).toHaveLength(3);
     expect(
@@ -460,7 +426,6 @@ describe('rehypeStreamWordFade', () => {
       ),
     ).toEqual([undefined, undefined, undefined]);
     expect(nodeText(p1)).toBe('one two three');
-    // 在播槽位照常:tail 保住原 key(续播),more 拿新 key。
     const words2 = collectWords(tree2);
     expect(words2.map((w) => w.text)).toEqual(['tail ', 'more']);
     expect(words2[0].key).toBe(words1[3].key);
@@ -471,7 +436,6 @@ describe('rehypeStreamWordFade', () => {
     const tree1 = root(el('p', [textNode('one two three')]));
     run(tree1, state);
     const words1 = collectWords(tree1);
-    // 只有 0 号播完。
     state.timeline.settled.add(words1[0].key);
 
     const tree2 = root(el('p', [textNode('one two three four')]));
@@ -509,9 +473,6 @@ describe('globals.css 的 stream-word 动画本体', () => {
     'utf8',
   );
 
-  // chat-surfaces.md「Stream pacing」(2026-11-25):匀速放出每帧只交出几个词,淡入必须是
-  // --motion-stream-word 的线性长淡入,才能形成连续渐显前沿。改回 --motion-fast
-  // (150ms ease-out)会让每次发布重新变成「一批词同时闪现」。
   it('引用 --motion-stream-word token(可被 --wf-duration 按段覆盖) + linear + both 填充', () => {
     const rule = /\.stream-word\s*\{[\s\S]*?\}/.exec(css)?.[0] ?? '';
     expect(rule).toContain('var(--wf-duration, var(--motion-stream-word)) linear');
@@ -533,24 +494,16 @@ describe('globals.css 的 stream-word 动画本体', () => {
     expect(rule).toContain('var(--wf-duration, var(--motion-stream-word)) linear');
     expect(rule).toContain('var(--wf-delay');
     expect(rule).toContain('both');
-    // ::marker 只支持 color/font 系属性,关键帧必须动 color 而不是 opacity。
     const kf = /@keyframes stream-marker-in\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? '';
     expect(kf).toContain('color: transparent');
     expect(kf).not.toMatch(/opacity|transform/);
-    // 块级整体淡入已废弃(Codex 模型:结构即时出现,只有词与圆点淡入)。
     expect(css).not.toContain('data-stream-block');
-    // 与 .stream-word 同在 reduced-motion 的 animation:none 关停清单里
-    // (文件里有多个 reduce 块,按同规则相邻断言而不是抓第一个块)。
     expect(css).toMatch(
       /\.stream-word,\s*\[data-stream-marker\]::marker,[\s\S]{0,300}?animation: none !important/,
     );
   });
 });
 
-// Performance regression: 500 entries could retain hundreds of long streaming
-// versions. Existing fade tests cover output/key semantics, not retained payload.
-// Exercise real segmentation/cache behavior without an ICU timing or process-heap
-// assertion: text stays exact, cold large entries are evicted, hot ones survive.
 it('bounds retained word payload while keeping hot small entries and exact text', () => {
   const cold = 'cold-' + 'a'.repeat(60_000);
   const first = splitWords(cold);
@@ -570,9 +523,6 @@ it('bounds retained word payload while keeping hot small entries and exact text'
   expect(splitWords(hot)).toBe(hotWords);
 });
 
-// Regression (P0-4.4): candidate creation must not clone committed Map/Set per chunk,
-// adaptive shortened durations must settle on their own duration (not 500ms), and
-// sustained high-throughput bursts must degrade new segments without stream-word layers.
 describe('rehypeStreamWordFade zero-clone candidate & high-throughput degradation', () => {
   it('shares committed Map/Set on candidate without cloning and merges only candidateSettled on commit', () => {
     const committed = createWordFadeState();
@@ -586,7 +536,6 @@ describe('rehypeStreamWordFade zero-clone candidate & high-throughput degradatio
     expect(abandoned.timeline.startAtByKey).toBe(committed.timeline.startAtByKey);
     expect(abandoned.timeline.settled).toBe(committed.timeline.settled);
 
-    // At 160ms (> 150ms adaptive duration, < 500ms default), wf-0 settles in candidate only.
     run(root(el('p', [textNode('old new')])), abandoned, 160);
     expect(committed.timeline.settled.has('wf-0')).toBe(false);
 
@@ -601,18 +550,15 @@ describe('rehypeStreamWordFade zero-clone candidate & high-throughput degradatio
 
   it('degrades newly arriving segments to settled spans during sustained high throughput and recovers after', () => {
     const state = createWordFadeState();
-    // Simulate 140 recently started segments within 100ms (exceeds WORD_FADE_MAX_ACTIVE = 120).
     for (let i = 0; i < 140; i += 1) {
       state.timeline.recentStarts.push(900 + Math.floor((i * 80) / 140));
     }
 
     const burstTree = root(el('p', [textNode('fast burst words here')]));
     run(burstTree, state, 1000);
-    // All text is preserved, but zero new .stream-word compositor animation layers are created.
     expect(nodeText(burstTree)).toBe('fast burst words here');
     expect(collectWords(burstTree)).toEqual([]);
 
-    // Once the rate window drains (600ms later), new segments animate normally again.
     const calmTree = root(el('p', [textNode('fast burst words here resumed')]));
     run(calmTree, state, 1700);
     expect(collectWords(calmTree).map((w) => w.text)).toEqual(['resumed']);

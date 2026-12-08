@@ -35,7 +35,6 @@ export interface HomeSectionOptionsSheetProps {
   onClosed?(): void;
 }
 
-/** Shared Android (Compose bottom sheet) and non-iOS options sheet for Home section headers. */
 export function HomeSectionOptionsSheet({
   visible,
   title,
