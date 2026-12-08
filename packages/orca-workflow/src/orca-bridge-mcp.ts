@@ -1330,10 +1330,11 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
         if (forwarded) {
+          const requestedReportId = (args as Record<string, unknown>).report_id;
           if (
             name === 'read_lead_history'
-            && typeof args.report_id === 'string'
-            && args.report_id.trim().length > 0
+            && typeof requestedReportId === 'string'
+            && requestedReportId.trim().length > 0
             && !forwarded.isError
           ) {
             const payloadText = forwarded.content[0]?.text;
@@ -1350,7 +1351,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               return text({
                 error: 'Lead does not support reading a report by report_id yet; call read_lead_history without report_id to page through Lead history instead.',
                 code: 'REPORT_READ_UNSUPPORTED',
-                report_id: args.report_id,
+                report_id: requestedReportId,
               }, true);
             }
           }

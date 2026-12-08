@@ -7,6 +7,7 @@ import {
   isAutomationHiddenSidebarSession,
   isImSidebarSession,
   resolvePluginPageListActivity,
+  type RemoteSessionLiveActivityPhase,
 } from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
@@ -58,14 +59,18 @@ export interface SidebarDisplayFilterRules {
   lastActivity: FilterLastActivity;
 }
 
+export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['liveActivity']>, 'phase'> & {
+  phase: RemoteSessionLiveActivityPhase;
+};
+
 export interface SidebarTaskAttentionSignals {
   attentionKinds?: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds?: ReadonlySet<string>;
-  localActivities?: ReadonlyMap<string, SidebarRightStatusInput['liveActivity']>;
+  localActivities?: ReadonlyMap<string, SidebarTaskLiveActivity | null>;
   remoteActivities?: (
     sessionId: string,
     deviceId: string,
-  ) => SidebarRightStatusInput['liveActivity'] | undefined;
+  ) => SidebarTaskLiveActivity | null | undefined;
   remoteWaitingRows?: ReadonlySet<string>;
   remoteFailedScheduleRows?: ReadonlySet<string>;
   failedWorktreeSessionIds?: ReadonlySet<string>;
