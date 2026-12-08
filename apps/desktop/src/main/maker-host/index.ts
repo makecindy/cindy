@@ -1813,8 +1813,13 @@ export function getMaker(): Maker {
       // Resolve settings by the actual provider route. Model specifications never
       // overwrite a native usage report; explicit settings configure the CLI itself.
       resolveModelContextLimit: (providerId, modelId) => {
-        const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'codex', providerId, modelId);
-        return source ? readModelContextLimit('codex', source, modelId) : null;
+        const catalog = getDesktopSelectableCatalog();
+        const source = resolveDesktopModelContextProviderId(catalog, 'codex', providerId, modelId);
+        const configured = source ? readModelContextLimit('codex', source, modelId) : null;
+        const bounds = source
+          ? resolveRouteContextWindowBounds(catalog, 'codex', source, modelId)
+          : null;
+        return clampManagedOllamaContextWindow(source ?? '', configured, bounds?.maxWindow);
       },
       resolveModelCompactionPct: (providerId, modelId) => {
         const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'codex', providerId, modelId);
