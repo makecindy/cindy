@@ -23,6 +23,10 @@ import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSi
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
 import { getStickySessionDeviceId } from './stickySessionOrigin';
+import {
+  completePendingRemoteCreation,
+  failPendingRemoteCreation,
+} from '@/lib/desktopRemoteOutbox';
 
 export type RemoteSessionStatus = Exclude<ListStatusFilter, 'all'>;
 
@@ -640,6 +644,9 @@ const actions = {
     const previous = creationPreviews.get(preview.row.id);
     if (preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
+    if (preview.editAfterFailure) {
+      failPendingRemoteCreation(preview.row.id);
+    }
     if (previous?.row === preview.row) subs.forEach(fn => fn());
     else recompute();
   },
@@ -647,7 +654,9 @@ const actions = {
     return sessionId ? creationPreviews.get(sessionId) : undefined;
   },
   clearCreationPreview(sessionId: string): void {
-    if (creationPreviews.delete(sessionId)) recompute();
+    const deleted = creationPreviews.delete(sessionId);
+    completePendingRemoteCreation(sessionId);
+    if (deleted) recompute();
   },
   beginInitialDiscovery(): () => void {
     const generation = ++initialDiscoveryGeneration;

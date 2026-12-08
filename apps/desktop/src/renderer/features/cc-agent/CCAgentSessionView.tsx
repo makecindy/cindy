@@ -456,10 +456,12 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
+  syncRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
+import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
@@ -824,7 +826,13 @@ function computeSideChatVisibleMessages(
       : deferredCreationOptimisticMessage;
     return [clamped, ...visible];
   }
-  if (!sideChatCreatedAt && firstMessagePreview && !visible.some(m => m.role === 'user') && pendingQueueLength === 0) {
+  if (
+    !sideChatCreatedAt &&
+    firstMessagePreview &&
+    !visible.some(m => m.clientId === firstMessagePreview.clientId) &&
+    ((!visible.some(m => m.role === 'user') && pendingQueueLength === 0) ||
+      visible.every(m => m.isPendingPersist))
+  ) {
     return [
       firstMessagePreview.isPendingPersist ? firstMessagePreview : { ...firstMessagePreview, isPendingPersist: true },
       ...visible,
@@ -1588,6 +1596,10 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  useEffect(() => {
+    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -3607,7 +3619,7 @@ function CCAgentSessionContent({
             throw enableErr;
           }
           if (composerDraftKey && companionLaunchContext?.initialDraft) {
-            clearComposerDraftAndNotify(composerDraftKey);
+            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
@@ -4248,7 +4260,7 @@ function CCAgentSessionContent({
           return false;
         }
         updateSucceeded = true;
-        clearComposerDraftAndNotify(edit.draftKey);
+        clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
@@ -4628,10 +4640,29 @@ function CCAgentSessionContent({
       if (cindyMakeInputLocked) return false;
       if (creationFailed) return false;
       if (awaitingSessionCreation) {
+        if (remoteDeviceId && sessionId && hasPendingRemoteCreation(sessionId)) {
+          const pendingWorkingDir =
+            session?.workingDir ?? remoteProjectsStore.getCreationPreview(sessionId)?.row.workingDir ?? '';
+          const accepted = await sendMessage(
+            message,
+            model,
+            effort,
+            permissionMode,
+            pendingWorkingDir,
+            files,
+            mentions,
+            opts,
+          );
+          if (accepted) {
+            typedWhileAwaitingCreationRef.current = false;
+            opts?.onDeferredAccepted?.();
+          }
+          return accepted;
+        }
         if (deferredCreationSendRef.current || onPendingSendStateChange?.(true) === false) return false;
         const owner = getDataOwnerGeneration();
         const nowIso = new Date().toISOString();
-        const attachmentPayload = buildUserMessageAttachmentPayload(files);
+        const attachmentPayload = buildUserMessageAttachmentPayload(files, remoteDeviceId);
         const optimisticMessage: ChatMessage = {
           clientId: crypto.randomUUID(),
           role: 'user',
