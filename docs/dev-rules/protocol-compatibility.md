@@ -14,6 +14,11 @@
 - 以 `agentKind: 'acp'` 打开，传入精确的 `options.providerId`、`virtualWorkspace: true`、`options.localApplication: { mcpName, hostToolsOnly: true, storageKey }`，以及 `mcpServers: [mcpName]`。控制端在反向 `/mcp/<mcpName>` 提供工具。按原协议生成 `storageKey`（64 位小写十六进制字符串）。宿主按控制端、应用及引擎派生历史目录。跨账号分享、组分配与中转不支持此模式。
 - 宿主对不支持的运行方式返回 `REMOTE_AGENT_UNSUPPORTED`，对额外或不匹配的 MCP 名称返回 `REMOTE_AGENT_INVALID`，对未开放的来源或模型返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`。启动确认与运行中工具越界的错误分别为 `ACP_HOST_TOOLS_ONLY_UNCONFIRMED` 和 `ACP_HOST_TOOLS_ONLY_VIOLATION`。
 
+## Orca Worker 归档原因
+
+- `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
+- `maker:orca:remote-worker:caps` 追加 `archiveReasons: true`。执行设备归档失败且缺少该位时，Lead 在原提示后补充更新 Worker 所在电脑的建议；探测失败时不补充，不改变保留结论。
+
 ## 消息来源定位
 
 - 任务来源锚点 `senderMessageClientId`、`createdBySession.messageClientId` 和群聊来源的 `messageId` / `threadRootId` 均为可选字段。宿主只选发送侧可见对话中的消息；向共享任务访客脱敏时不保留任务来源锚点。缺失或无效时仍可打开有权访问的来源任务或群聊。

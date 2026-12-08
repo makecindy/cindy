@@ -11650,7 +11650,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         remoteBackgroundInvoke(target, channel, args, { preSend: () => {
           if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
         }, noResultCache: true }));
-      return invoke([{ op: 'worker-archive', sessionId }]);
+      return invoke([{ op: 'worker-archive', sessionId, acceptsArchiveReasons: true }]);
     },
     providerArchive: async (deviceId, sessionId, runId) => {
       const owner = getCurrentDbClientSnapshot();
@@ -11671,15 +11671,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const invoke = remoteAgentInvoker(deviceId, (target, channel, args) =>
         remoteBackgroundInvoke(target, channel, args, { preSend: assertRun, noResultCache: true }));
       try {
-        return await invoke([{ op: 'worker-archive', sessionId, runId }]);
+        return await invoke([{ op: 'worker-archive', sessionId, runId, acceptsArchiveReasons: true }]);
       } catch (error) {
         const code = /^\[([A-Z_]+)\]/.exec(error instanceof Error ? error.message : '')?.[1];
         log.warn('Orca Worker provider archive failed', { deviceId, sessionId, operation: 'worker-archive', code });
-        if (code === 'REMOTE_AGENT_BUSY') throwIpcError('WORKER_STATE_CHANGED', '供应电脑上的 Worker 仍在执行任务，请稍后重试归档。');
-        if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD') {
-          throwIpcError('UNSUPPORTED_CAPABILITY', '请更新供应电脑上的 Cindy 后重试归档。');
-        }
-        throwIpcError('UNSUPPORTED_CAPABILITY', '供应电脑尚未确认此 Worker 已停止，Worker 已保留。');
+        throw error;
       }
     },
     closeRuntime: async (sessionId, providerRun) => {
