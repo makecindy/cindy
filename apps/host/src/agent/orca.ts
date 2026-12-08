@@ -913,9 +913,17 @@ export function createHostOrca(ports: HostOrcaPorts) {
       });
     }
   }
+  async function seedWorkerPermissionMode(mode: unknown) {
+    if (mode !== 'auto') return false;
+    const assertCurrent = captureAuthority();
+    const seeded = await permissions.createIfMissing(mode, assertCurrent);
+    assertCurrent();
+    if (seeded) permissionMode = mode;
+    return seeded;
+  }
   return {
     initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers,
+    remoteWorkers, seedWorkerPermissionMode,
     selfDeviceId: ports.selfDeviceId,
     startRemoteWorkers: () => remoteWorkers.start(),
     bindRemoteWorkerBridge(invokeTool: Parameters<typeof createOrcaRemoteWorkerBridge>[0]['invokeTool']) {

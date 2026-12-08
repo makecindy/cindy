@@ -19,6 +19,7 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from '@cindy/device-link';
 import { toolAutoReviewAction } from '@cindy/maker-core';
+import { HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createOrcaMcpServer } from '@cindy/mcps';
 
 import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
@@ -49,6 +50,8 @@ import { createHostDeviceLink } from '../device-link.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostService } from '../service.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
@@ -780,6 +783,42 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     defaultMode: 'bypassPermissions', canSkipFullAccessConfirmation: true, followsLeadPermissionDefault: true, override: null,
   });
   await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+
+  await t.test('a client-mode auto preference seeds an empty Host file and the Lead then creates auto Workers', async () => {
+    const [entry] = HOST_IPC_FAMILIES['maker-worker-permission'];
+    const stamp = { dataOwnerId: ownerId, ownerGeneration: 3 };
+    const route = createHostIpcRoute({ instanceId: 'seed-host', entries: [entry], readOwnerStamp: () => stamp, assertWritable() {},
+      bindings: makerWorkerPermissionIpcBindings({ getWorkerPermissionSeed: () => runtime.orca }) });
+    const sync = async snapshot => {
+      const reply = await route.handle({ channel: entry.channel, caller: 'local-api:test', body: { args: [snapshot], owner: stamp },
+        headers: { 'x-cindy-host-instance': 'seed-host', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
+      assert.equal(reply.body.ok, true, JSON.stringify(reply.body));
+    };
+    await sync({ workerPermissionMode: 'bypassPermissions', ownerStamp: stamp, selection: null, roles: null });
+    await sync({ workerPermissionMode: 'auto', ownerStamp: { ...stamp, dataOwnerId: 'other-owner' }, selection: null });
+    await sync({ workerPermissionMode: 'auto', ownerStamp: { ...stamp, ownerGeneration: 2 } });
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    for (const existing of ['null\n', '"bypassPermissions"\n', '{"mode":"auto"}\n']) {
+      await fs.writeFile(preferencePath, existing);
+      await sync({ workerPermissionMode: 'auto', ownerStamp: stamp });
+      assert.equal(await fs.readFile(preferencePath, 'utf8'), existing);
+      await fs.rm(preferencePath);
+    }
+    await sync({ workerPermissionMode: 'auto', ownerStamp: stamp, selection: null, roles: null });
+    assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
+    await insert('seed-lead');
+    const started = await fromAgent(runtime.mcp, 'seed-lead', 'start_team', {});
+    assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+    const worker = await fromAgent(runtime.mcp, 'seed-lead', 'create_worker', {
+      role: 'developer', label: 'seed-w', agent: 'codex', model: model.id, provider_id: provider.id,
+    });
+    assert.equal(worker.ok, true, JSON.stringify(worker));
+    assert.equal(sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(worker.worker_session_id).permission_mode, 'auto');
+    await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+    assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, 'seed-lead')).ok, true);
+    await call(desktop, preferenceChannel, resetPreference);
+    await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+  });
 
   await runtime.input.closeRuntime(second.workerSessionId);
   await t.test('set_worker_runtime rejects ACP Workers before staging a switch or resolving a model group', async () => {

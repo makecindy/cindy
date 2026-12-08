@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 export interface AsyncJsonSettings<T> {
   read(): Promise<T>;
   update<R>(change: (current: T) => { next: T; result: R }): Promise<R>;
+  createIfMissing(value: T, assertCurrent: () => void): Promise<boolean>;
   reset(assertCurrent?: () => void, validateCurrent?: (value: T) => void): Promise<void>;
 }
 
@@ -67,6 +68,19 @@ export function createAsyncJsonSettings<T>(options: {
       const { next, result } = change(await load(file));
       await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`);
       return result;
+    }),
+    createIfMissing: (value, assertCurrent) => inOrder(async () => {
+      assertCurrent();
+      const file = options.filePath();
+      try {
+        await fs.access(file);
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      assertCurrent();
+      await replaceFile(file, `${JSON.stringify(value, null, 2)}\n`);
+      return true;
     }),
     reset: (assertCurrent, validateCurrent) => inOrder(async () => {
       assertCurrent?.();

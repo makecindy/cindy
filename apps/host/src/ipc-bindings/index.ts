@@ -113,6 +113,7 @@ import {
   makerUsageIpcBindings,
   type MakerUsageDeps,
 } from './maker-usage.js';
+import { makerWorkerPermissionIpcBindings, type MakerWorkerPermissionDeps } from './maker-worker-permission.js';
 
 import { OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps } from './owner-location-reads.js';
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
@@ -202,6 +203,7 @@ export type HostIpcBindingsDeps =
   & MakerTaskProjectionsDeps
   & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
+  & MakerWorkerPermissionDeps
   & OwnerLocationReadsDeps
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
@@ -237,6 +239,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings(deps),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
+    'maker-worker-permission': makerWorkerPermissionIpcBindings(deps),
     'owner-location-reads': ownerLocationIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
