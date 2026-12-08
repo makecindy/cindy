@@ -145,6 +145,30 @@ test('Markdown link labels remain excluded when adjacent to prose', () => {
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+// Test value
+// - Production entry: inspectFile must continue excluding PR labels after a division expression.
+// - Bug basis: member property `in` was treated as the regex-prefix keyword, hiding later link text.
+// - Existing gap: no property-name division before a Markdown PR label.
+// - Minimal input: `stats.in / 2` followed by `[#4022](...)`.
+// - Tier: unit; assert matcher and production added-line audit.
+test('member property names do not turn division into a regex that hides a PR label', () => {
+  const source = 'const ratio = stats.in / 2; const label = "[#4022](https://example.org)";';
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
+// Test value
+// - Production entry: inspectFile should not block a CSS ID selector with a long whitespace run before `{`.
+// - Bug basis: bounded forward context used to drop the selector's opening brace after 1024 spaces.
+// - Existing gap: selector look-ahead had no long-whitespace regression.
+// - Minimal input: a CSS `#face` ID followed by 1025 spaces and a declaration block.
+// - Tier: unit; assert matcher and production added-line audit.
+test('CSS ID selector lookahead crosses long whitespace without reporting a color', () => {
+  const source = 'const css = "#face' + ' '.repeat(1025) + '{ color: var(--x); }";';
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
@@ -757,4 +781,5 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   // The hyphenated form inside prose / embedded CSS strings stays a report.
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
 });
+
 
