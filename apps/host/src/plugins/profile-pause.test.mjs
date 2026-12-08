@@ -25,6 +25,7 @@ import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts'
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
+import { SCRIPT_CAPABILITIES } from '@cindy/maker-scheduler';
 import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -1328,8 +1329,11 @@ async function scheduleGhostFixture(t) {
     owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
   }).statuses;
   const initial = statuses();
-  assert.equal(initial.length, 7);
-  assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
+  assert.equal(initial.length, SCRIPT_CAPABILITIES.length);
+  assert.deepEqual(initial.map(status => status.capability), [...SCRIPT_CAPABILITIES]);
+  for (const capability of ['feishu.read', 'state.get', 'state.set', 'notify', 'github.read', 'sessions.dispatch', 'settings.read', 'usage.read']) {
+    assert.deepEqual(initial.find(status => status.capability === capability), { capability, state: 'ok' });
+  }
   assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
     { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
   const registry = pluginInstanceRegistryPath(f.manager.approvalStateRoot());
