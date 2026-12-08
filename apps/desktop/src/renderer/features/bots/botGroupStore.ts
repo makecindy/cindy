@@ -1,3 +1,4 @@
+import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { useCallback, useSyncExternalStore } from 'react';
 import { seedBotGroupReadState } from './botReadState';
@@ -40,6 +41,7 @@ let generation = 0;
 const personalList = new Map<string, { hidden: boolean; revision: number }>();
 const visibleGroups = (groups: readonly BotGroupSummary[]) => groups.filter(group => !personalList.get(group.id)?.hidden);
 let inFlight: Promise<void> | null = null;
+let detailsDuringListRead: Map<string, BotGroupSummary> | null = null;
 let pendingRefresh: 'none' | 'passive' | 'explicit' = 'none';
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -73,6 +75,7 @@ function ensureOwner(): void {
   owner = getDataOwnerGeneration();
   generation += 1;
   inFlight = null;
+  detailsDuringListRead = null;
   pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
@@ -160,14 +163,16 @@ function summaryFromDetail(detail: BotGroupDetail): BotGroupSummary {
   return summary;
 }
 
-export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail): void {
+export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail, source: 'live' | 'cache' = 'live'): void {
   ensureOwner();
   if (detail.conversationKind === 'direct') return;
+  const nextSummary = summaryFromDetail(detail);
+  if (source === 'live' && detail.serverBacked) detailsDuringListRead?.set(detail.id, nextSummary);
   const index = snapshot.groups.findIndex(group => group.id === detail.id);
   if (index < 0) return;
   const current = snapshot.groups[index]!;
+  if (newerGroupSummary(current, detail) || Boolean(current.archived) !== Boolean(detail.archived)) return;
   if (!detail.archived && !detail.dissolvedAt && !(current.members.length === 0 && detail.members.length > 0)) return;
-  const nextSummary = summaryFromDetail(detail);
   if (JSON.stringify(current) === JSON.stringify(nextSummary)) return;
   const groups = snapshot.groups.slice();
   groups[index] = nextSummary;
@@ -262,6 +267,8 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
     retryHaltedAuthCode = null;
     scheduleRetryRefresh(retryAt);
   };
+  const concurrentDetails = new Map<string, BotGroupSummary>();
+  detailsDuringListRead = concurrentDetails;
   const request = (async () => {
     try {
       const result = await api.listBotGroups();
@@ -277,6 +284,12 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
           nextGroups,
           snapshot.groups.length > 0 ? [...restoredGroups, ...snapshot.groups] : restoredGroups,
         );
+        if (concurrentDetails.size) nextGroups = nextGroups.map(group => {
+          const detail = concurrentDetails.get(group.id);
+          if (!detail || !group.serverBacked || group.conversationKind === 'direct' || newerGroupSummary(group, detail)) return group;
+          if (!newerGroupSummary(detail, group)) return withBotGroupMembership(group, detail);
+          return { ...detail, serverUnread: group.serverUnread, lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
+        });
         seedBotGroupReadState(nextGroups);
       }
       if (result.ok && snapshot.loaded) {
@@ -306,6 +319,7 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
   void request.finally(() => {
     if (inFlight !== request) return;
     inFlight = null;
+    detailsDuringListRead = null;
     const next = pendingRefresh;
     pendingRefresh = 'none';
     if (next === 'explicit' || (next === 'passive' && !isInRetryCooldown())) {
@@ -452,6 +466,7 @@ export function resetBotGroupStoreForTests(): void {
   syncUsers = 0;
   generation += 1;
   inFlight = null;
+  detailsDuringListRead = null;
   pendingRefresh = 'none';
   cancelPushRefresh();
   cancelRetryRefresh();
