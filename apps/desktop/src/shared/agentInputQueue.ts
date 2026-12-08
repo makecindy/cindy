@@ -317,6 +317,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
   agentOmitsTriggerPrefix?: true;
