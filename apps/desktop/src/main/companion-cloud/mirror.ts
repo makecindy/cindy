@@ -154,18 +154,25 @@ export function createCompanionMirror(deps: {
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
   log?: CompanionLog;
 }) {
-  async function ensureRoom(botId: string, actorId: string, name: string): Promise<string> {
+  async function ensureRoom(botId: string, actorId: string, name: string, assertWritable?: () => void): Promise<string> {
     const known = deps.state.bot(botId);
-    if (known?.actorId === actorId && known.roomId) return known.roomId;
+    if (known?.actorId === actorId && known.roomId) {
+      if (assertWritable && !/^[0-9a-f-]{1,64}$/i.test(known.roomId)) throw new Error('INVALID_ROOM_ID');
+      return known.roomId;
+    }
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
+      assertWritable?.();
       room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
+      assertWritable?.();
       room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
     }
+    if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
+    assertWritable?.();
     deps.state.update(botId, actorId, entry => { entry.roomId = room.id; });
     return room.id;
   }

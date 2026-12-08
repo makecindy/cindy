@@ -12,6 +12,7 @@ import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import { LEGACY_ATTACH_OSS_SCHEME, type AttachmentIntegrity, type AttachmentOssRef } from '../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety.js';
+import { collectQueuedAttachmentRefs } from '../../shared/queuedAttachmentRefs.js';
 import { readReviewRunOwner, type ReviewRunOwner } from '../../shared/reviewRun.js';
 import {
   reviewRunOwnerStatus,
@@ -874,35 +875,6 @@ async function materializeQueuedOssAttachmentsDeferred(
   materializedParts?: MaterializedAttachmentPart[];
 }> {
   return materializeQueuedOssAttachmentsInternal(sessionId, item);
-}
-
-function collectQueuedAttachmentRefs(item: unknown): Set<string> {
-  const refs = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === 'string' && value) refs.add(value);
-  };
-  const it = (item && typeof item === 'object' ? item : {}) as {
-    files?: unknown;
-    persistedContent?: unknown;
-  };
-  for (const file of Array.isArray(it.files) ? it.files : []) {
-    if (!file || typeof file !== 'object') continue;
-    add((file as SerializedFileLike).url);
-    add((file as SerializedFileLike).path);
-  }
-  if (typeof it.persistedContent === 'string') {
-    try {
-      const parsed = JSON.parse(it.persistedContent) as { images?: unknown; files?: unknown };
-      for (const image of Array.isArray(parsed?.images) ? parsed.images : []) {
-        if (image && typeof image === 'object') add((image as { url?: unknown }).url);
-      }
-      for (const file of Array.isArray(parsed?.files) ? parsed.files : []) {
-        if (file && typeof file === 'object') add((file as { path?: unknown }).path);
-      }
-    } catch {
-    }
-  }
-  return refs;
 }
 
 async function materializeDirectSendOssAttachments(
