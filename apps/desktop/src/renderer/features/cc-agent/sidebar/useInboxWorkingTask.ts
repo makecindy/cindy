@@ -11,11 +11,14 @@ import {
 } from '@/lib/silencedSessionDoneStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isRemoteTaskRunning } from '../lib/sidebarPriorityContext';
+import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
 import { sessionRowKey } from './sessionRowKey';
 
 export function useInboxWorkingTask(session: Session, inboxMode: boolean, localRunning: boolean): boolean {
   const workingFromInbox = useInboxWorkingRow(sessionRowKey(session));
+  const workerRunning = useRemoteLeadWorkerRunning(session.id,
+    inboxMode && workingFromInbox === null && session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);
   const remotePhase = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase;
   const starting = useStartingSessionIds().has(session.id);
   const islandPhase = useAgentIslandActivity(session.id)?.phase;
@@ -40,7 +43,7 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
   const remote = Boolean(session.deviceLinkDeviceId);
   const phase = remote ? remotePhase : islandPhase;
   return taskInboxSection(session, {
-    running: remote ? isRemoteTaskRunning(remotePhase, starting) : localRunning || starting,
+    running: remote ? isRemoteTaskRunning(remotePhase, starting) || workerRunning : localRunning || starting,
     waiting: phase === 'needs-interaction' || phase === 'error' || (!remote && localWaiting),
     unread: phase === 'completed',
     following: followingSessions.has(session),
