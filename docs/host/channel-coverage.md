@@ -1066,7 +1066,7 @@
 | `maker:plugins:set-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` |
 | `maker:plugins:set-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` |
 | `maker:predict-prompt` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
-| `maker:project-automation:list-consents` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
+| `maker:project-automation:list-consents` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:remove-schedule` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
@@ -1167,17 +1167,17 @@
 | `maker:schedule:group-delivery` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:group-delivery-targets` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-cost-summaries` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-cost-summaries` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-runs` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-sidebar-index-runs` | invoke | contract | — | 2 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-templates` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-templates` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-all-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-run-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-schedule-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:pause` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:resume` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:run-now` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:schedule:script-capability-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:script-capability-status` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:test-pre-run-hook` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:update` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-account` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |

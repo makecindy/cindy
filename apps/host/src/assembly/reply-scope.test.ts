@@ -42,6 +42,7 @@ test('the registry answers each claimed channel with its own captured scope and 
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
     ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
+      'maker:schedule:list-cost-summaries', 'maker:schedule:list-templates', 'maker:schedule:script-capability-status',
       'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
@@ -166,8 +167,16 @@ const REQUIRED_REPLY_CHANNELS = {
     'maker:auxiliary-model-settings:set',
     'maker:auxiliary-model-settings:test',
   ],
+  'maker-project-automation': [
+    'maker:project-automation:list-consents',
+  ],
   'maker-provider-auth': [
     'maker:claude-oauth:status',
+  ],
+  'maker-schedule': [
+    'maker:schedule:list-cost-summaries',
+    'maker:schedule:list-templates',
+    'maker:schedule:script-capability-status',
   ],
   'owner-location-resets': [
     'buddy-workspace:choose',
