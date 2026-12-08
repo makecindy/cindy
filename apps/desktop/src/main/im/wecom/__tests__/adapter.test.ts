@@ -46,6 +46,30 @@ describe('wecom teammate-owned connection', () => {
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
   });
 
+  it('rejects stale connections, other recipients and malformed group routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'aibot-1' });
+    const owner = vi.fn().mockReturnValue('user-1');
+    const bot = vi.fn().mockReturnValue('buddy');
+    const adapter = buildWecomAdapter({ getOwnerUserId: owner, getStatus: status } as unknown as WecomIM,
+      interactions, CONFIG, { companionBotId: bot });
+    const input = { im: 'wecom', wecomDirectReply: { botContextId: 'aibot-1', companionId: 'buddy', userId: 'user-1' } };
+    const key = 'im:wecom:aibot-1:g:wrk-group';
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBe('user-1');
+    expect(adapter.connectedChatForLane?.('buddy', key)).toBe(encodeWecomGroupLane('wrk-group'));
+    for (const invalid of ['im:feishu:aibot-1:g:wrk-group', 'im:wecom:other:g:wrk-group',
+      'im:wecom:aibot-1:g:', key + ':t:x', key + '/x', 'im:wecom:aibot-1:dm:user-1']) {
+      expect(adapter.connectedChatForLane?.('buddy', invalid)).toBeUndefined();
+    }
+    owner.mockReturnValue('new-user');
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    for (const change of [() => owner.mockReturnValue(''), () => bot.mockReturnValue('other'), () => status.mockReturnValue({ kind: 'disconnected' })]) {
+      owner.mockReturnValue('user-1'); bot.mockReturnValue('buddy');
+      change();
+      expect(adapter.connectedChatForLane?.('buddy', key)).toBeUndefined();
+      expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    }
+  });
+
   it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
     const im = { getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM;
     const adapter = buildWecomAdapter(im, interactions, CONFIG, { companionBotId: 'bot-mia' });

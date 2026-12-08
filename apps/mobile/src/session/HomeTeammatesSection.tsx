@@ -1,4 +1,5 @@
 import { HomeReadingRow } from './HomeReadingRow';
+import { HiddenChatGroups } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
@@ -464,6 +465,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         </HomeReadingRow> : null}
       </DisclosureItem>}
     </>}
+    {canInvite && !collapsed && !search && <HiddenChatGroups key={owner} refresh={groups.refresh} />}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (

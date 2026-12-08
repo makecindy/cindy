@@ -91,8 +91,6 @@ export class MailCardService {
     }
     if (!mail || mail.supersededBy || (priorMail && (priorMail.accountId !== mail.accountId || priorMail.draftId !== mail.draftId))) return { ok: false };
     if (priorMail && ['sent', 'deleted'].includes(priorMail.state) && mail.state !== priorMail.state) return { ok: false };
-    const rows = await this.deps.list(info.sessionId);
-    if (!current()) return { ok: false };
     const html = renderMailCard(mail);
     if (Buffer.byteLength(html) > MAIL_CARD_MAX_BYTES) return { ok: false };
     const result = this.deps.cards.handleCardUpdate(sender, {
@@ -101,14 +99,17 @@ export class MailCardService {
     }, true);
     if (!result.accepted) return { ok: false };
     await this.deps.cards.flushWrites();
-    for (const row of rows) {
-      if (!current()) return { ok: false };
-      if (row.callId === p.callId || row.ghostId !== sender) continue;
-      const old = readMailCard(row.html);
-      if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
-      const html = renderMailCard({ ...old, supersededBy: p.callId });
-      await this.deps.persist({ ...row, html, updatedAt: Date.now() });
-      if (current()) this.deps.broadcast({ ...row, html, toolUseId: null, animatedHtml: null, state: 'done' });
+    if (!priorMail) {
+      const rows = await this.deps.list(info.sessionId);
+      for (const row of rows) {
+        if (!current()) return { ok: false };
+        if (row.callId === p.callId || row.ghostId !== sender) continue;
+        const old = readMailCard(row.html);
+        if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
+        const oldHtml = renderMailCard({ ...old, supersededBy: p.callId });
+        await this.deps.persist({ ...row, html: oldHtml, updatedAt: Date.now() });
+        if (current()) this.deps.broadcast({ ...row, html: oldHtml, toolUseId: null, animatedHtml: null, state: 'done' });
+      }
     }
     return { ok: current() };
   }

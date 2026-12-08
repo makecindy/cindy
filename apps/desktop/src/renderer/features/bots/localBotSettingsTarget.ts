@@ -47,23 +47,22 @@ async function loadCatalog(
       dbToMakerEngineKind(session.agentKind),
     botSessionId: bot.canonicalSessionId,
     modelChain,
-  });
+  }).catch(() => undefined);
   if (!isCurrent()) return {};
-  const agentKind = mcpResult.agentKind;
-  if (!agentKind) throw new Error('Missing next-turn route');
+  const agentKind = mcpResult?.agentKind;
   const skillParams = {
     forceReload: true,
     workingDir: session.workingDir ?? undefined,
     remoteHostId: session.remoteHostId ?? undefined,
   };
-  const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
+  const skillEngines = [mcpResult?.engineKind, agentKind].filter((kind) => kind !== undefined);
   const results = await Promise.allSettled([
     api().listSkills(bot.id),
-    maker.plugins.list(session.workingDir ?? undefined, true, {
+    agentKind ? maker.plugins.list(session.workingDir ?? undefined, true, {
       botId: bot.id,
       agentKind,
       remoteHostId: session.remoteHostId,
-    }),
+    }) : undefined,
     ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
   ] as const);
   const [personalResult, toolsetResult, ...skillResults] = results;
@@ -91,8 +90,9 @@ async function loadCatalog(
       ...personalResult.value.map((item) => ({ id: `personal:${item.slug}`, name: item.name, description: item.description || undefined, available: item.enabled !== false, personal: true })),
       ...(next.skill ?? []),
     ];
-  next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
-  if (toolsetResult.status === 'fulfilled')
+  if (mcpResult && agentKind)
+    next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
+  if (toolsetResult.status === 'fulfilled' && toolsetResult.value)
     next.toolset = toolsetResult.value
       .filter((item) => !['memory', 'xdt_helper', 'scheduler', 'lsp'].includes(item.id))
       .map((item) => ({ id: item.id, name: item.name, description: item.description, available: item.available === true }));

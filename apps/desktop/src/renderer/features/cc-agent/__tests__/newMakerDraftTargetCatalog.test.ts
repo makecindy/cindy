@@ -450,8 +450,9 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const dlSeedKeyRef = { current: null as string | null };
     const dlRuntimeTouchedRef = { current: false };
     const patchDraft = vi.fn();
+    const pushActiveDraftPref = vi.fn();
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-      localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true,
+      localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true, pushActiveDraftPref,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
@@ -466,6 +467,11 @@ describe('Agent location chosen on a controlled new-task draft', () => {
       favoriteUid: null, agentDevice: { deviceId: 'controller-device', name: 'Controller' },
     });
     expect(patchDraft).toHaveBeenCalledWith({ agentDeviceId: 'controller-device', agentDeviceName: 'Controller' });
+    expect(pushActiveDraftPref).toHaveBeenCalledWith(
+      { effort: 'high', fast: false },
+      { explicitModelChoice: true, agent: 'codex', providerId: 'source', modelId: 'chosen', effort: 'high' },
+      { agentDevice: { deviceId: 'controller-device', name: 'Controller' } },
+    );
     expect(shouldReseedDeviceLinkDraftDefaults({
       currentSeedKey: dlSeedKeyRef.current,
       nextSeedKey: `${modelCatalogKey('controller-device', 'task-device')}:codex`,
@@ -1706,6 +1712,7 @@ describe('the seed keeps a restored explicit choice', () => {
       dlSeedDefaultsRef: { current: null as unknown },
       dlSeedProvidersRef: { current: null as unknown },
       deviceProvidersError: null,
+      controlledLeadAgentPending: false,
       isCloudDeviceId,
       dlRuntimeTouchedRef,
       dlExplicitChoiceRef,

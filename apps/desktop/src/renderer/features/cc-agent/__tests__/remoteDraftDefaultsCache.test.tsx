@@ -16,7 +16,7 @@ import {
 } from '../remoteDraftDefaultsCache';
 
 type ProviderCatalog = { providers?: ProviderView[]; providersError?: string };
-function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] & { capabilities: AgentCapabilities } & ProviderCatalog) {
+function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] & { capabilities: AgentCapabilities; controlledLeadAgentPending?: boolean } & ProviderCatalog) {
   const remoteDefaults = useRemoteDraftDefaults(bindings);
   useRemoteDraftSelection({
     remoteDefaults, usesDeviceCatalog: true, catalogDeviceId: bindings.effectiveDeviceLinkDeviceId,
@@ -25,6 +25,7 @@ function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] 
     deviceDraftDefaultsReady: remoteDefaults.remoteDraftState.status === 'ready',
     deviceDraftDefaults: remoteDefaults.remoteDraftState.value, isAgentDeviceDraft: false,
     deviceProvidersError: bindings.providersError ?? null,
+    controlledLeadAgentPending: bindings.controlledLeadAgentPending ?? false,
   });
   useRemoteDraftPush({ ...bindings, remoteDefaults, effectiveAgentDeviceId: undefined, agentCatalogProviders: [] });
   return { ...remoteDefaults, touch: () => { remoteDefaults.dlRuntimeTouchedRef.current = true; } };
@@ -46,6 +47,7 @@ function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderC
   const bindings = {
     isDeviceLinkDraft: true, effectiveDeviceLinkDeviceId: deviceId,
     capabilityAgentKind: agent,
+    controlledLeadAgentPending: false,
     wtPreferenceTransactionRef: { current: null as { deviceId: string; status: string; enabled?: boolean } | null },
     dataOwnerId: getDataOwnerGeneration().dataOwnerId,
     dataOwnerGeneration: getDataOwnerGeneration().generation,
@@ -93,6 +95,18 @@ it.each(['pull', 'null', 'push', 'unsupported'] as const)('reverts a stale previ
   expect(getCachedRemoteSelectedAgentKind('host')).toBeUndefined();
   expect(mount('host', 'pi').state.remoteDraftState).toEqual({ status: 'ready', value: defaults(source === 'push' ? 'new-choice' : 'chosen') });
   resetRemoteDraftEngineFollow();
+});
+
+it('holds the built-in seed while the controlled computer still leads to another Agent device', async () => {
+  const page = mount();
+  page.bindings.controlledLeadAgentPending = true;
+  page.render();
+  await act(async () => page.resolveRead(defaults('chosen')));
+  expect(page.state.remoteDraftState.status).toBe('ready');
+  expect(page.state.remoteDraftState.value?.model).toBe('chosen');
+  expect(page.state.dlSel).toBeNull();
+  act(() => { page.bindings.controlledLeadAgentPending = false; page.render(); });
+  expect(page.state.dlSel?.model).toBe('chosen');
 });
 
 it.each(['empty pull', 'error', 'empty push', 'partial push'] as const)('does not confirm a missing engine from %s', async (source) => {
