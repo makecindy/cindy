@@ -10,6 +10,7 @@ import {
   type BillingOperation,
   type BillingServerFetch,
 } from './billingCore.js';
+import { assertBillingMainWindowSender } from './admission.js';
 
 const EXTERNAL_BROWSER_LAUNCH_TIMEOUT_MS = 10_000;
 
@@ -25,21 +26,6 @@ export type BillingIpcDependencies = {
 
 type BillingInvokeEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
 type BillingHandler = (event: BillingInvokeEvent, payload?: unknown) => Promise<unknown>;
-
-export function assertBillingMainWindowSender(
-  event: BillingInvokeEvent,
-  getMainWindow: () => BrowserWindow | null,
-): void {
-  const mainWindow = getMainWindow();
-  if (
-    !mainWindow ||
-    mainWindow.isDestroyed() ||
-    event.sender !== mainWindow.webContents ||
-    event.senderFrame !== mainWindow.webContents.mainFrame
-  ) {
-    throwIpcError('PERMISSION_DENIED', 'billing IPC is only available to the main window');
-  }
-}
 
 function openExternalWithTimeout(
   openExternal: (url: string) => Promise<void>,

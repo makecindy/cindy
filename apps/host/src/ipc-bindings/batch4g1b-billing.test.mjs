@@ -17,13 +17,15 @@ import { initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
+import { billingFamily } from '../assembly/billing.ts';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import { createHostServer } from '../server.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { billingIpcBindings } from './billing.ts';
 
 const BEARER = 'Bearer synthetic-host-bearer';
 const GIFT_CODE = 'G0Q7-3456-789A-BCDE';
@@ -109,6 +111,7 @@ test('billing reads use the Host bearer, match the Desktop core, and stay within
   let membership = 'personal';
   let override;
   let beforeReply;
+  let beforeWrite;
   const calls = [];
   const upstream = http.createServer(async (request, reply) => {
     const chunks = [];
@@ -138,23 +141,30 @@ test('billing reads use the Host bearer, match the Desktop core, and stay within
     const held = queue.profileHoldReason();
     if (held) throw holdError(held);
   };
-  const bindings = billingIpcBindings({
+  const assembly = testAssemblyContext({ billing: {
     request, token: () => token, membershipKind: () => typeof membership === 'function' ? membership() : membership,
     baseUrl: () => configuredEndpoint, shareBaseUrl: () => SHARE,
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     now: () => Date.now(),
-  });
+  } });
+  const bindings = billingFamily.bind(assembly);
   assert.deepEqual(Object.keys(bindings).sort(), READS.map(([channel]) => channel).sort());
   const routeLogs = [];
   const ipcRoute = createHostIpcRoute({
     entries: HOST_IPC_FAMILIES.billing, bindings, instanceId: '4g1b-host',
     readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
     isOwnerBoundaryPending: isAppSessionBoundaryPending, log: event => routeLogs.push(event),
+    captureReplyScope: createHostReplyScopes(assembly),
   });
+  const deliveredRoute = { ...ipcRoute, async handle(request) {
+    const routed = await ipcRoute.handle(request);
+    await beforeWrite?.();
+    return routed;
+  } };
   const localToken = 'synthetic-local-api-token';
   const hostUrl = await listen(t, createHostServer({
     token: localToken, instanceId: '4g1b-host', probe: () => ({}), isOwnerReady: () => true,
-    ipcRoute, getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+    ipcRoute: deliveredRoute, getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
   }));
   let ownerView = { ...getActiveDataOwnerPushStamp(), canEnterApp: true };
   const proxy = createHostIpcProxy({
@@ -221,7 +231,9 @@ test('billing reads use the Host bearer, match the Desktop core, and stay within
   override = () => [401, { error: { code: 'UNAUTHORIZED', message: 'untrusted diagnostic' } }];
   await assert.rejects(invoke('billing:get-catalog'), reauth);
   await assert.rejects(invoke('billing:get-balance'), reauth);
-  assert.equal(calls.length - beforeRejected, 2);
+  override = () => [401, { error: { code: 'ACCOUNT_UNAVAILABLE', message: 'untrusted diagnostic' } }];
+  await assert.rejects(invoke('billing:get-catalog'), reauth);
+  assert.equal(calls.length - beforeRejected, 3);
   assert.equal(renewals, 0);
   assert.equal(invalidations, 0);
 
@@ -233,14 +245,35 @@ test('billing reads use the Host bearer, match the Desktop core, and stay within
   await assert.rejects(invoke('billing:get-credit-usage'), { code: limited });
   assert.equal(calls.length - beforeLimit, 1);
 
-  queue.holdForDesktop('fixture hold');
+  beforeWrite = () => queue.holdForDesktop('fixture hold');
+  assert.equal((await invoke('billing:get-catalog')).products.length, 0);
+  beforeWrite = undefined;
+  assert.ok(queue.profileHoldReason());
   assert.equal((await invoke('billing:get-catalog')).products.length, 0);
   override = undefined;
 
   commitVolatileAppSession('cloud', 'owner-b');
   refreshOwner();
   assert.equal((await invoke('billing:get-credit-usage')).available, '12.345678901');
-  assert.equal(calls.length - beforeLimit, 3);
+  assert.equal(calls.length - beforeLimit, 4);
+
+  const beforeDelivery = calls.length;
+  beforeWrite = () => commitVolatileAppSession('cloud', 'owner-b', true);
+  await assert.rejects(invoke('billing:get-catalog'), { code: 'OWNER_CHANGED' });
+  refreshOwner();
+  beforeWrite = () => commitVolatileAppSession('cloud', 'owner-w');
+  await assert.rejects(invoke('billing:get-balance'), { code: 'OWNER_CHANGED' });
+  refreshOwner();
+  override = () => [404, { error: { code: 'NOT_FOUND', message: 'order of the previous owner' } }];
+  beforeWrite = () => commitVolatileAppSession('cloud', 'owner-x', true);
+  const stale = await invoke('billing:get-order', { orderId: 'order_1' }).then(() => null, error => error);
+  assert.equal(stale?.code, 'OWNER_CHANGED');
+  assert.ok(!/NOT_FOUND|previous owner/.test(stale.message));
+  override = undefined;
+  beforeWrite = undefined;
+  refreshOwner();
+  assert.equal(calls.length - beforeDelivery, 3);
+  assert.equal((await invoke('billing:get-catalog')).products.length, 0);
 
   beforeReply = () => commitVolatileAppSession('cloud', 'owner-c');
   await assert.rejects(invoke('billing:get-catalog'), { code: 'OWNER_CHANGED' });

@@ -14,6 +14,7 @@ import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } fro
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/runNowOutcome';
+import { admitBillingMainWindowFrame } from '../billing/admission';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { markAppContentWindow } from '../windowFocusClassifier';
 
@@ -534,6 +535,42 @@ describe('client-mode registration', () => {
     expect(host.ipc).toHaveLength(0);
     await expect(handler(event('trusted'), 'parent')).resolves.toEqual([{ id: 'child' }]);
     expect(host.ipc[0]!.body.args).toEqual(['parent']);
+  });
+
+  it('admits billing only from the main frame of the trusted main window, as the bootstrap wires it', async () => {
+    const { host, proxy } = fakeHost();
+    const balance = findHostIpcEntry('billing:get-balance')!;
+    host.offered.set(balance.channel, hostIpcFingerprint(balance));
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: { available: '1' } } }));
+    const main = event('trusted');
+    let mainWindow: { isDestroyed: () => boolean; webContents: unknown } | null = { isDestroyed: () => false, webContents: main.sender };
+    const admit = admitBillingMainWindowFrame(() => mainWindow as never);
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [balance],
+      admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': admit } });
+    const handler = handlers.get(balance.channel)!;
+    const external = event('external');
+    const rejected = [
+      () => event('trusted'),
+      () => ({ sender: main.sender, senderFrame: { ...main.senderFrame, parent: main.senderFrame } }),
+      () => { mainWindow = { isDestroyed: () => false, webContents: external.sender }; return external; },
+      () => { mainWindow = { isDestroyed: () => true, webContents: main.sender }; return main; },
+      () => { mainWindow = null; return main; },
+    ];
+    for (const caller of rejected) {
+      await expect(Promise.resolve().then(() => handler(caller()))).rejects.toThrow('[PERMISSION_DENIED]');
+    }
+    expect(host.ipc).toHaveLength(0);
+    mainWindow = { isDestroyed: () => false, webContents: main.sender };
+    await expect(handler(main)).resolves.toEqual({ available: '1' });
+    expect(host.ipc).toHaveLength(1);
+  });
+
+  it('refuses a sender kind that only resolves through the prototype chain', () => {
+    const { proxy } = fakeHost();
+    const balance = findHostIpcEntry('billing:get-balance')!;
+    const admit = { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent };
+    expect(() => registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [{ ...balance, sender: 'toString' as never }], admit }))
+      .toThrow('No sender admission for toString');
   });
 
   it('isolates window documents and aborts their requests on navigation or destruction', async () => {
