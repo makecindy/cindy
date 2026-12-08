@@ -695,6 +695,8 @@ export class RealtimeVoiceSession {
   private adapter!: RealtimeProtocolAdapter;
   private totalBuffered = 0;
   private gate?: AudioGate;
+  private replayBytesInGate = 0;
+  private gatePreRollSilenceBytes = 0;
   private ping?: ReturnType<typeof setInterval>;
   private pong?: ReturnType<typeof setTimeout>;
   private dialReject?: (error: Error) => void;
@@ -855,7 +857,7 @@ export class RealtimeVoiceSession {
     this.replayedAudioThroughMs = this.inputAudioMs + buffer.bytes / 32;
     let replayedBytes = 0;
     for (const chunk of buffer.chunks) {
-      this.forwardAudio(chunk.pcm, chunk.trace);
+      this.forwardAudio(chunk.pcm, chunk.trace, true);
       if (this.stopped) break;
       replayedBytes += chunk.pcm.byteLength;
     }
@@ -1250,29 +1252,58 @@ export class RealtimeVoiceSession {
     });
   }
   private startGate(): void {
+    this.replayBytesInGate = 0;
     this.gate = this.deps.createAudioGate?.();
-    this.gate?.begin((pcm) => {
-      if (!this.stopped && !this.muted) this.sendAudio(pcm);
+    this.gate?.begin((pcm, trace) => {
+      if (this.stopped || this.muted) return;
+      // SpeakerGate releases PCM in order and replaces rejected samples with silence.
+      const replayBytes = Math.min(this.replayBytesInGate, pcm.byteLength);
+      this.replayBytesInGate -= replayBytes;
+      if (replayBytes < pcm.byteLength) {
+        this.retainAudio(replayBytes ? pcm.slice(replayBytes) : pcm, trace);
+      }
+      this.sendAudio(pcm);
     });
   }
   audio(pcm: ArrayBuffer, trace?: AudioTrace): void {
     if (this.stopped || !this.ready || this.muted) return;
-    if (!this.question) {
-      const speaking = this.speakingInput !== null;
-      if (this.pendingUserAudio && (speaking || this.replayedAudioThroughMs !== undefined)) {
-        appendReconnectAudioChunk(this.pendingUserAudio, pcm, trace);
-      }
-      if ((!this.pendingUserAudio || !speaking) && !this.awaitingServerUserResponse && !this.queuedReply) {
-        appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
-      }
-    }
     this.forwardAudio(pcm, trace);
   }
-  private forwardAudio(pcm: ArrayBuffer, trace?: AudioTrace): void {
+  private retainAudio(pcm: ArrayBuffer, trace?: AudioTrace): void {
+    if (this.question) return;
+    const speaking = this.speakingInput !== null;
+    if (this.pendingUserAudio && (speaking || this.replayedAudioThroughMs !== undefined)) {
+      appendReconnectAudioChunk(this.pendingUserAudio, pcm, trace);
+    }
+    if ((!this.pendingUserAudio || !speaking) && !this.awaitingServerUserResponse && !this.queuedReply) {
+      this.retainPreRollAudio(pcm, trace);
+    }
+  }
+  private retainPreRollAudio(pcm: ArrayBuffer, trace?: AudioTrace): void {
+    if (!this.gate) {
+      appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
+      return;
+    }
+    // Keep a released speech burst while server VAD catches up, then roll again after quiet.
+    this.gatePreRollSilenceBytes = this.preRollAudio.hasSpeech && !hasSpeechEnergy(pcm)
+      ? this.gatePreRollSilenceBytes + pcm.byteLength
+      : 0;
+    if (this.gatePreRollSilenceBytes >= PRE_ROLL_AUDIO_MAX_BYTES) {
+      appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
+    } else {
+      appendReconnectAudioChunk(this.preRollAudio, pcm, trace);
+    }
+  }
+  private forwardAudio(pcm: ArrayBuffer, trace?: AudioTrace, replay = false): void {
     try {
       this.deps.assertCurrent();
-      if (this.gate) this.gate.push(pcm, trace);
-      else this.sendAudio(pcm);
+      if (this.gate) {
+        if (replay) this.replayBytesInGate += pcm.byteLength - (pcm.byteLength % 2);
+        this.gate.push(pcm, trace);
+      } else {
+        if (!replay) this.retainAudio(pcm, trace);
+        this.sendAudio(pcm);
+      }
     } catch (error) {
       this.failFromError('audio_error', error);
     }
