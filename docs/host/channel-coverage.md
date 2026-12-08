@@ -1804,13 +1804,13 @@
 | `worktree-recycle:control` | invoke | A（git 与工作树） | — | 0 | `bootstrap-electron.ts` |
 | `worktree-recycle:list` | invoke | A（git 与工作树） | — | 1 | `bootstrap-electron.ts` |
 | `worktree:branch-sync-status` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:cancel-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
+| `worktree:cancel-precreated` | invoke | contract | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:checkout` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-candidates` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-idle` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:create` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:create` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:detect-cwd` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:discard-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
+| `worktree:discard-precreated` | invoke | contract | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:generate-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` |

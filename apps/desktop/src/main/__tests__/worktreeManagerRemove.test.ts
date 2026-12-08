@@ -358,7 +358,7 @@ describe('removeWorktreeForSession', () => {
       { canRemove: async () => true },
     )).resolves.toEqual({ status: 'preserved', reason: 'live-reference' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(true);
     expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
   });
@@ -876,7 +876,7 @@ describe('removeWorktreeForSession', () => {
       }),
     ).resolves.toMatchObject({ status: 'discarded' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(false);
   });
 

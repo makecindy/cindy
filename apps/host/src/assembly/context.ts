@@ -3,6 +3,7 @@ import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
+import type { HostWorktreeWritePorts } from '../ipc-bindings/worktree-lifecycle.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
 import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
 import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
@@ -50,6 +51,7 @@ export interface HostAssemblyContext {
   readonly subscriptionPoolQuota: HostSubscriptionPoolQuotaAssemblyPorts;
   readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
   readonly agentBinaries: HostAgentBinariesAssemblyPorts;
+  readonly worktreeWrites: HostWorktreeWritePorts;
 }
 
 export interface HostAssemblySources {
@@ -75,6 +77,7 @@ export interface HostAssemblySources {
   readonly pluginAuthor: HostPluginAuthorAssemblyPorts;
   readonly agentBinaries: HostAgentBinariesAssemblyPorts;
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
+  readonly worktreeWrites: HostWorktreeWritePorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -118,6 +121,9 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     },
     get agentBinaries() {
       return sources.agentBinaries;
+    },
+    get worktreeWrites() {
+      return sources.worktreeWrites;
     },
   };
 }

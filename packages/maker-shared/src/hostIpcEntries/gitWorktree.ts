@@ -107,6 +107,14 @@ const clutterSummary = object({
   tier: choice('healthy', 'suggest', 'urgent'),
 });
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
+const write = { ...read, access: 'write' } as const;
+const yes = { type: 'boolean', literal: true } as const;
+const no = { type: 'boolean', literal: false } as const;
+const precreatedLocator = { type: 'oneOf', variants: [
+  object({ sessionId: bounded(256), path: bounded(4096) }),
+  object({ sessionId: bounded(256), recoveryKey: bounded(256) }),
+] } as const satisfies HostIpcSchema;
+const discardResult = object({ discarded: yes, branchDeleted: optional(boolean) });
 
 export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'git-context:find-linked-worktree', params: [object({ sessionId })],
@@ -190,4 +198,25 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   }) },
   { ...read, channel: 'worktree:suggest-name', params: [object({ baseRepo: absolutePath })], result: object({ name: text }) },
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
+];
+
+export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
+  { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
+  { ...write, channel: 'worktree:create', params: [object({
+    sessionId: bounded(256), baseRepo: absolutePath,
+    name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
+    recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
+  })], result: { type: 'oneOf', variants: [
+    object({
+      ok: yes,
+      meta: object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) }),
+      temporaryLocation: optional(yes),
+    }),
+    object({ ok: no, error: object({
+      kind: choice('permission-denied', 'git-crypt-locked', 'dubious-ownership', 'lfs-error',
+        'not-a-git-repo', 'git-not-installed', 'unknown'),
+      message: text, hint: optional(text),
+    }) }),
+  ] } },
+  { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];

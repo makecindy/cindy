@@ -14,7 +14,7 @@ import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
-import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
@@ -224,6 +224,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
+  'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);

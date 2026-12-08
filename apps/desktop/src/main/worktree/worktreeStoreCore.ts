@@ -50,6 +50,9 @@ function stampOwner(owner: DataOwnerPushStamp, meta: WorktreeMeta, previous?: Wo
 export interface WorktreeStoreSetOptions {
   syncDb?: boolean;
   owner?: DataOwnerPushStamp;
+  assertWriteAllowed?: () => void;
+  syncWorktreePath?: (sessionId: string, worktreePath: string | null) => Promise<void>;
+  expectedGeneration?: string | null;
 }
 
 export function captureOwnerStamp(): DataOwnerPushStamp {
@@ -167,10 +170,21 @@ export async function set(
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
   const owner = options?.owner ?? storePorts().getOwnerStamp();
-  await mutateRegistry((map) => { map[sessionId] = stampOwner(owner, meta, map[sessionId]); }, beforeMutation);
+  await mutateRegistry(
+    (map) => {
+      const previous = Object.hasOwn(map, sessionId) ? map[sessionId] : undefined;
+      const expected = options?.expectedGeneration;
+      if (expected !== undefined && (expected === null ? previous !== undefined : previous?.generation !== expected)) {
+        throw new Error('Worktree registration changed before publication');
+      }
+      map[sessionId] = stampOwner(owner, meta, previous);
+    },
+    beforeMutation, options?.assertWriteAllowed,
+  );
   if (options?.syncDb === false || !isCurrentOwner(owner)) return;
+  options?.assertWriteAllowed?.();
   try {
-    await setWorktreePathInDb(sessionId, meta.path);
+    await (options?.syncWorktreePath ?? setWorktreePathInDb)(sessionId, meta.path);
   } catch (err) {
     log.warn(
       `[worktreeStore] DB sync failed for session ${sessionId}:`,
@@ -179,13 +193,17 @@ export async function set(
   }
 }
 
-export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path' | 'generation'>): Promise<void> {
+export async function del(
+  sessionId: string,
+  expected?: Pick<WorktreeMeta, 'path' | 'generation'>,
+  assertWriteAllowed?: () => void,
+): Promise<void> {
   if (!sessionId) return;
   await mutateRegistry((map) => {
     const current = map[sessionId];
     if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
     delete map[sessionId];
-  });
+  }, undefined, assertWriteAllowed);
 }
 
 export async function replace(
@@ -224,12 +242,14 @@ export async function replace(
 async function mutateRegistry(
   mutate: (map: Record<string, WorktreeMeta>) => void,
   beforeMutation?: () => Promise<void>,
+  assertWriteAllowed?: () => void,
 ): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   await withCrossProcessLock(path.join(os.tmpdir(), `cindy-worktree-registry-${uid}.lock`),
-    { label: 'worktree-registry' }, async (status) => {
+    { label: 'worktree-registry', beforeAttempt: assertWriteAllowed }, async (status) => {
       if (!status.held) throw new Error('worktree registry is busy');
       if (beforeMutation) await beforeMutation();
+      assertWriteAllowed?.();
       const map = readMap();
       mutate(map);
       writeMap(map);

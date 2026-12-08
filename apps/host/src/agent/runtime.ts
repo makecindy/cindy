@@ -1,5 +1,6 @@
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
+import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
 import { claudeSubagentUsageBridge } from '../../../desktop/src/main/maker-host/claude-subagent-usage-bridge.js';
@@ -525,8 +526,12 @@ export function createHostMakerLifecycleHooks(
   options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
-    beforeTurn: async session => {
-      if (!checkSshDispatch(session.id, session)) return applyProjectDirectoriesForTurn(session);
+    beforeTurn: async (session, signal) => {
+      if (checkSshDispatch(session.id, session)) return;
+      if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
+        await ensureBackgroundCheckoutReady(session.id, signal);
+      }
+      await applyProjectDirectoriesForTurn(session);
     },
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });

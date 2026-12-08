@@ -74,7 +74,7 @@ import {
 import type { HostUsageService } from './agent/usage-service.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../desktop/src/shared/projectArchive.js';
 import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive.js';
-import { getDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -93,7 +93,7 @@ import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
@@ -110,7 +110,7 @@ import type { MainOwnedInputBoundaryStamp } from '../../desktop/src/main/maker-i
 import { registerMakerSessionSendHandler } from '../../desktop/src/main/maker-ipc/sessionSendHandler.js';
 import { registerStopAgentTaskHandler, type StopAgentTaskHandlerDeps } from '../../desktop/src/main/maker-ipc/stopAgentTaskHandler.js';
 import type { createPiSubagentControl } from '../../desktop/src/main/maker-ipc/piSubagentControlCore.js';
-import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
+import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.js';
 import { registerPrecreatedWorktreeDiscardHandler } from '../../desktop/src/main/maker-ipc/precreatedWorktreeDiscardHandler.js';
 import type { IpcHandlerRegistry } from '../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
@@ -123,6 +123,8 @@ import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/s
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { captureReplyIdentity } from './assembly/reply-scope.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { createHostRemotePluginManagement } from './plugins/remote-management.js';
 import type { createHostPluginRuntime } from './plugins/runtime.js';
@@ -567,6 +569,32 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   };
   const refuseWhileHeld = () => assertWritable(businessWriteHold?.());
   const refuseControlWhileHeld = () => assertWritable(deps.profileHold?.());
+  const captureDeviceWorktreeWrite = () => captureHostWorktreeWrite({
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+  });
+  const withWorktreeReplyIdentity = <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const owner = getActiveDataOwnerPushStamp();
+      const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
+      const assertReplyIdentity = () => {
+        if (isAppSessionBoundaryPending() || !matchesHostIpcOwnerStamp(owner, getActiveDataOwnerPushStamp()) || !sameDatabase()) {
+          throwIpcError('OWNER_CHANGED', 'Worktree request belongs to an inactive account');
+        }
+        assertCurrent();
+      };
+      let result: R;
+      try {
+        result = await run(...args);
+      } catch (error) {
+        assertReplyIdentity();
+        throw error;
+      }
+      assertReplyIdentity();
+      return result;
+    };
   if (deps.schedules) {
     for (const [channel, handler] of Object.entries(deps.schedules)) {
       registry.register(channel, async args => {
@@ -674,9 +702,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   });
-  registry.register('worktree:create', async ([raw]) => {
+  registry.register('worktree:create', withWorktreeReplyIdentity(async ([raw]: unknown[]) => {
     refuseWhileHeld();
     assertCurrent();
+    const scope = captureDeviceWorktreeWrite();
     const body = requireObject(raw);
     const request: CreateWorktreeReq = {
       sessionId: requireString(body.sessionId, 'sessionId'),
@@ -690,11 +719,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const result = await worktrees.createWorktree(request, {
       awaitFullCheckout: true,
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
-      assertWriteAllowed: () => { refuseWhileHeld(); assertCurrent(); },
+      assertWriteAllowed: scope.assertWriteAllowed,
     });
-    assertCurrent();
+    const refusal = scope.refusal();
+    if (refusal && !result.ok) throw refusal.error;
     return result;
-  });
+  }));
   const ipcRegistry: IpcHandlerRegistry = {
     handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)),
   };
@@ -1003,8 +1033,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       registry.register(ORCA_REMOTE_WORKER_MODELS_CHANNEL, ([raw]) => models(raw));
     }
   }
-  registerPrecreatedWorktreeDiscardHandler(ipcRegistry, {
+  const worktreeCompensationRegistry: IpcHandlerRegistry = {
+    handle: (channel, handler) => registry.register(channel, withWorktreeReplyIdentity(async (args: unknown[]) => handler(undefined, ...args))),
+  };
+  registerPrecreatedWorktreeDiscardHandler(worktreeCompensationRegistry, {
     assertCaller: () => { refuseWhileHeld(); assertCurrent(); },
+    captureWriteScope: captureDeviceWorktreeWrite,
     withSessionLock: (sessionId, task) => withSendToSessionLock(sessionId, async () => {
       refuseWhileHeld();
       assertCurrent();
@@ -1090,12 +1124,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('maker:create-session', async ([input]) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
+    const scope = captureDeviceWorktreeWrite();
     const create = async () => {
-      refuseWhileHeld();
-      assertCurrent();
+      scope.assertWriteAllowed();
       const result = await deps.createRuntimeSession(input) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
-        try { await worktrees.backfillWorktreePath(result.sessionId); }
+        try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }
       }
       assertCurrent();

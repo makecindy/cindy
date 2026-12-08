@@ -18,6 +18,7 @@ import { pluginAuthorFamily } from './plugin-author.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   companionCloudAssembly,
@@ -35,6 +36,7 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  worktreeLifecycleFamily,
 ];
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [

@@ -103,6 +103,13 @@ export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
   return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
 }
 
+export function getForRead(sessionId: string): WorktreeMeta | null {
+  if (!sessionId) return null;
+  const reader = storeOverride
+    ?? new JsonWorktreesStore(path.join(getUserDataDir(), 'worktrees.json'), false, { repairReads: false });
+  return normalizeWorktreeRegistry(reader.get('worktrees', {}))[sessionId] ?? null;
+}
+
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
   storeOverride = store;
 }
