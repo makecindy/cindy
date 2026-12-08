@@ -37,7 +37,22 @@ const syncWindowsVersionAfterUpdate = vi.fn(async () => undefined);
 const download = vi.fn();
 const prefetchAgentBinary = vi.fn(async () => true);
 vi.mock('../agent-binaries/index.js', () => ({ prefetch: prefetchAgentBinary }));
-const readAutoUpdateSettings = vi.fn(() => ({ autoRelaunchOnIdle: true }));
+type TestAutoUpdateSettings = {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow?: { startHour: number; durationHours: number } | null;
+  scheduledRelaunchHour?: number | null;
+};
+const readAutoUpdateSettings = vi.fn<() => TestAutoUpdateSettings>(() => ({ autoRelaunchOnIdle: true }));
+const writeAutoUpdateSettings = vi.fn((patch: Partial<TestAutoUpdateSettings>) => {
+  readAutoUpdateSettings.mockReturnValue({ ...readAutoUpdateSettings(), ...patch });
+});
+const promptScheduledRelaunch = vi.fn<
+  (options: { countdownMs: number; signal: AbortSignal }) => Promise<string>
+>(async () => 'countdown-elapsed');
+vi.mock('../updateScheduledRelaunchPrompt', () => ({
+  promptScheduledRelaunch: (options: { countdownMs: number; signal: AbortSignal }) =>
+    promptScheduledRelaunch(options),
+}));
 const spawnProcess = vi.fn(() => ({
   unref: vi.fn(),
   on: vi.fn(),
@@ -104,10 +119,14 @@ vi.mock('../auto-update-settings-store', () => ({
   readAutoUpdateSettingsState: () => ({
     value: readAutoUpdateSettings(),
     isCustomized: true,
+    customizedKeys: Object.keys(readAutoUpdateSettings()),
     defaults: { autoRelaunchOnIdle: false },
   }),
-  resetAutoUpdateSettings: () => ({ autoRelaunchOnIdle: false }),
+  isIdleAutoUpdateCustomized: (state: { customizedKeys: string[] }) =>
+    state.customizedKeys.some((key) => key === 'autoRelaunchOnIdle' || key === 'autoUpdateWindow'),
+  resetIdleAutoUpdateSettings: () => writeAutoUpdateSettings({ autoRelaunchOnIdle: false, autoUpdateWindow: null }),
   writeAutoRelaunchOnIdle: vi.fn(),
+  writeAutoUpdateSettings: (patch: Partial<TestAutoUpdateSettings>) => writeAutoUpdateSettings(patch),
 }));
 
 const tryEnableUncustomizedBetaAtomic = vi.fn(async () => true);
@@ -181,9 +200,10 @@ vi.mock('../windowsInstallationVersion', async (importOriginal) => ({
 }));
 
 const guardTrustedAppRendererIpcOnEvent = vi.fn((..._args: unknown[]) => true);
+const assertTrustedAppRendererEvent = vi.fn((..._args: unknown[]) => undefined);
 
 vi.mock('../security/trustedAppRenderer', () => ({
-  assertTrustedAppRendererEvent: vi.fn(),
+  assertTrustedAppRendererEvent: (...args: unknown[]) => assertTrustedAppRendererEvent(...args),
   guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) =>
     guardTrustedAppRendererIpcOnEvent(...args),
 }));
@@ -307,6 +327,10 @@ beforeEach(() => {
   });
   readAutoUpdateSettings.mockReset();
   readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
+  writeAutoUpdateSettings.mockClear();
+  promptScheduledRelaunch.mockReset();
+  promptScheduledRelaunch.mockResolvedValue('countdown-elapsed');
+  assertTrustedAppRendererEvent.mockReset();
   spawnProcess.mockClear();
   findLinuxUserInstallation.mockReset();
   findLinuxUserInstallation.mockReturnValue(null);
@@ -3330,6 +3354,122 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
     } finally {
       fenceRetry.restore();
       exitSpy.mockRestore();
+      service.stopUpdateService();
+    }
+  });
+});
+
+describe('daily scheduled forced relaunch', () => {
+  const BEFORE_THREE = new Date(2026, 11, 8, 2, 59, 0);
+
+  async function stageScheduledPatch(settings: TestAutoUpdateSettings) {
+    vi.setSystemTime(BEFORE_THREE);
+    readAutoUpdateSettings.mockReturnValue(settings);
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    return service;
+  }
+
+  it('restarts at the scheduled hour even while the user is active and tasks are running', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const { consumeStartupInterruptedResumeMarker } = await import('../maker-host/startupInterruptedResume');
+    powerMonitorGetSystemIdleState.mockReturnValue('active');
+    powerMonitorGetSystemIdleTime.mockReturnValue(0);
+    service.setUpdateAutoRelaunchBusyProbe(() => true);
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(promptScheduledRelaunch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      expect(promptScheduledRelaunch.mock.calls[0]?.[0]).toMatchObject({ countdownMs: 60_000 });
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+      expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(true);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('keeps the update staged when the user skips today', async () => {
+    promptScheduledRelaunch.mockResolvedValue('skip-today');
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(service.getUpdateStatus()).toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('does not catch up when the scheduled time passed while the computer slept', async () => {
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      vi.setSystemTime(new Date(2026, 11, 8, 3, 10, 0));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(promptScheduledRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('does not count down when no update has been downloaded', async () => {
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    try {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(promptScheduledRelaunch).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('cancels the countdown when the switch is turned off', async () => {
+    promptScheduledRelaunch.mockImplementation(({ signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+    }));
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      const set = ipcHandlers.get('update-auto-settings-set');
+      expect(set?.({ sender: { id: 1 } }, { scheduledRelaunchHour: null })).toMatchObject({ scheduledRelaunchHour: null });
+      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunchHour: null });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('only accepts the schedule from the trusted settings page with a whole hour', async () => {
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false });
+    const set = ipcHandlers.get('update-auto-settings-set');
+    const event = { sender: { id: 1 } };
+    try {
+      expect(() => set?.(event, { scheduledRelaunchHour: 24 })).toThrow('scheduledRelaunchHour');
+      expect(() => set?.(event, { scheduledRelaunchHour: '3' })).toThrow('scheduledRelaunchHour');
+      expect(writeAutoUpdateSettings).not.toHaveBeenCalled();
+      assertTrustedAppRendererEvent.mockImplementationOnce(() => {
+        throw new Error('PERMISSION_DENIED');
+      });
+      expect(() => set?.(event, { scheduledRelaunchHour: 3 })).toThrow('PERMISSION_DENIED');
+      expect(writeAutoUpdateSettings).not.toHaveBeenCalled();
+      expect(set?.(event, { scheduledRelaunchHour: 4 })).toMatchObject({ scheduledRelaunchHour: 4 });
+      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunchHour: 4 });
+    } finally {
       service.stopUpdateService();
     }
   });

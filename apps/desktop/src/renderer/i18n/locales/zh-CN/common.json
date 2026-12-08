@@ -3409,7 +3409,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，仅在时段内且空闲无任务时自动重启更新。",
       "autoUpdateWindowAnytime": "不限时段（空闲时更新）",
       "autoUpdateWindowDailyRange": "每天 {{range}}",
-      "autoUpdateWindowSavedToast": "自动更新时段已保存"
+      "autoUpdateWindowSavedToast": "自动更新时段已保存",
+      "scheduledRelaunchLabel": "每天定时强制安装更新",
+      "scheduledRelaunchDescription": "到设定时间时，如果有已下载好的更新，提醒 1 分钟后直接重启安装，不等电脑空闲，也不等任务结束。",
+      "scheduledRelaunchEnabledToast": "已开启每天定时强制安装更新",
+      "scheduledRelaunchDisabledToast": "已关闭每天定时强制安装更新",
+      "scheduledRelaunchConfirmTitle": "开启每天定时强制安装更新？",
+      "scheduledRelaunchConfirmDescription": "开启后，每天 {{time}} 如果有已下载好的更新，即使你正在使用电脑或有任务在运行，{{appName}} 也会在提醒 1 分钟后重启安装，提醒时可以选择今天跳过。运行中的任务会在重启后自动继续，但后台命令、正在生成的内容等会被中断。此选项只能在本机设置中关闭。",
+      "scheduledRelaunchConfirm": "开启",
+      "scheduledRelaunchTimeLabel": "强制安装时间",
+      "scheduledRelaunchTimeDescription": "按本机时间计算。错过设定时间（如电脑在睡眠）时，当天不再补装。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算。错过设定时间（如电脑在睡眠）时，当天不再补装。",
+      "scheduledRelaunchTimeOption": "每天 {{time}}",
+      "scheduledRelaunchTimeSavedToast": "强制安装时间已保存"
     },
     "apiKey": {
       "showKey": "显示密钥",
@@ -13183,6 +13195,12 @@
       "enableDescription": "开启后，更新下载完成时，如果这台电脑已空闲 10 分钟且没有正在运行的任务，{{appName}} 会自动重启完成安装。",
       "disableDescription": "关闭后，更新下载完成时需要你手动重启才会安装。",
       "settingsHint": "也可以随时在「设置 → 关于」中修改。"
+    },
+    "scheduledRelaunch": {
+      "title": "即将重启以安装更新",
+      "message": "{{appName}} 将在 1 分钟后重启以安装更新，运行中的任务会在重启后自动继续。",
+      "restartNow": "立即重启",
+      "skipToday": "今天跳过"
     }
   },
   "sidebar": {

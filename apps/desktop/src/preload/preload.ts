@@ -3296,18 +3296,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunchHour?: number | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-get'),
   setAutoUpdateSettings: (settings: {
     autoRelaunchOnIdle?: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunchHour?: number | null;
   }): Promise<{
     autoRelaunchOnIdle: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunchHour?: number | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-set', settings),
@@ -3317,6 +3320,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunchHour?: number | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-reset'),

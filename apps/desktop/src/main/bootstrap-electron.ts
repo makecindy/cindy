@@ -10567,7 +10567,7 @@ app.on('ready', async () => {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);

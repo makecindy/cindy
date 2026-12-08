@@ -3495,7 +3495,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Aplicado apenas nesta janela quando ocioso e sem tarefas em execução.",
       "autoUpdateWindowAnytime": "A qualquer hora ociosa",
       "autoUpdateWindowDailyRange": "Todos os dias {{range}}",
-      "autoUpdateWindowSavedToast": "Janela de atualização automática salva"
+      "autoUpdateWindowSavedToast": "Janela de atualização automática salva",
+      "scheduledRelaunchLabel": "Forçar a instalação de atualizações diariamente",
+      "scheduledRelaunchDescription": "No horário definido, se houver uma atualização baixada, o {{appName}} reinicia para instalá-la após um aviso de 1 minuto, sem esperar o computador ficar ocioso nem as tarefas terminarem.",
+      "scheduledRelaunchEnabledToast": "Instalação forçada diária ativada",
+      "scheduledRelaunchDisabledToast": "Instalação forçada diária desativada",
+      "scheduledRelaunchConfirmTitle": "Forçar a instalação de atualizações todos os dias?",
+      "scheduledRelaunchConfirmDescription": "Todos os dias às {{time}}, se houver uma atualização baixada, o {{appName}} reiniciará para instalá-la após um aviso de 1 minuto, mesmo que você esteja usando o computador ou haja tarefas em andamento. No aviso, você pode pular aquele dia. As tarefas em andamento continuam automaticamente após o reinício, mas comandos em segundo plano e conteúdo sendo gerado serão interrompidos. Esta opção só pode ser desativada nas configurações deste computador.",
+      "scheduledRelaunchConfirm": "Ativar",
+      "scheduledRelaunchTimeLabel": "Horário da instalação forçada",
+      "scheduledRelaunchTimeDescription": "Usa o horário local. Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o dia seguinte.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Se o horário for perdido (por exemplo, com o computador em repouso), a atualização espera até o dia seguinte.",
+      "scheduledRelaunchTimeOption": "Todos os dias às {{time}}",
+      "scheduledRelaunchTimeSavedToast": "Horário da instalação forçada salvo"
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -13366,6 +13378,12 @@
       "enableDescription": "Quando uma atualização termina de baixar, {{appName}} reinicia para instalá-la após este computador ficar inativo por 10 minutos e não houver tarefas em execução.",
       "disableDescription": "As atualizações baixadas aguardarão até você reiniciar manualmente.",
       "settingsHint": "Você pode alterar isso a qualquer momento em Configurações → Sobre."
+    },
+    "scheduledRelaunch": {
+      "title": "Reiniciando para instalar a atualização",
+      "message": "O {{appName}} reiniciará em 1 minuto para instalar uma atualização. As tarefas em andamento continuam automaticamente após o reinício.",
+      "restartNow": "Reiniciar agora",
+      "skipToday": "Pular hoje"
     }
   },
   "sidebar": {

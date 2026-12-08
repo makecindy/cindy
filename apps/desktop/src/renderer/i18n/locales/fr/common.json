@@ -3495,7 +3495,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "Selon l'heure locale ({{timeZone}}). Appliqué uniquement sur cette plage en cas d'inactivité et sans tâche en cours.",
       "autoUpdateWindowAnytime": "À tout moment d'inactivité",
       "autoUpdateWindowDailyRange": "Tous les jours {{range}}",
-      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée"
+      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée",
+      "scheduledRelaunchLabel": "Forcer l’installation des mises à jour chaque jour",
+      "scheduledRelaunchDescription": "À l’heure définie, si une mise à jour a été téléchargée, {{appName}} redémarre pour l’installer après un préavis d’1 minute, sans attendre que l’ordinateur soit inactif ni que les tâches se terminent.",
+      "scheduledRelaunchEnabledToast": "Installation forcée quotidienne activée",
+      "scheduledRelaunchDisabledToast": "Installation forcée quotidienne désactivée",
+      "scheduledRelaunchConfirmTitle": "Forcer l’installation des mises à jour chaque jour ?",
+      "scheduledRelaunchConfirmDescription": "Chaque jour à {{time}}, si une mise à jour a été téléchargée, {{appName}} redémarrera pour l’installer après un préavis d’1 minute, même si vous utilisez l’ordinateur ou que des tâches sont en cours. Le préavis permet d’ignorer ce jour-là. Les tâches en cours reprennent automatiquement après le redémarrage, mais les commandes en arrière-plan et les contenus en cours de génération seront interrompus. Cette option ne peut être désactivée que dans les réglages de cet ordinateur.",
+      "scheduledRelaunchConfirm": "Activer",
+      "scheduledRelaunchTimeLabel": "Heure d’installation forcée",
+      "scheduledRelaunchTimeDescription": "Utilise l’heure locale. Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le lendemain.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Utilise l’heure locale ({{timeZone}}). Si l’heure est manquée (par exemple pendant la veille), la mise à jour attend le lendemain.",
+      "scheduledRelaunchTimeOption": "Chaque jour à {{time}}",
+      "scheduledRelaunchTimeSavedToast": "Heure d’installation forcée enregistrée"
     },
     "apiKey": {
       "showKey": "Afficher la clé",
@@ -13366,6 +13378,12 @@
       "enableDescription": "Une fois une mise à jour téléchargée, {{appName}} redémarre pour l'installer dès que cet ordinateur est inactif depuis 10 minutes et qu'aucune tâche n'est en cours.",
       "disableDescription": "Les mises à jour téléchargées attendront que vous redémarriez manuellement.",
       "settingsHint": "Vous pouvez modifier ce choix à tout moment dans Paramètres → À propos."
+    },
+    "scheduledRelaunch": {
+      "title": "Redémarrage pour installer la mise à jour",
+      "message": "{{appName}} va redémarrer dans 1 minute pour installer une mise à jour. Les tâches en cours reprennent automatiquement après le redémarrage.",
+      "restartNow": "Redémarrer maintenant",
+      "skipToday": "Ignorer aujourd’hui"
     }
   },
   "sidebar": {

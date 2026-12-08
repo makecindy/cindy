@@ -3409,7 +3409,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計，唯於時段內且閒無差事時自重啟更新。",
       "autoUpdateWindowAnytime": "不限時辰（閒時更新）",
       "autoUpdateWindowDailyRange": "每日 {{range}}",
-      "autoUpdateWindowSavedToast": "已存自動更新之時辰"
+      "autoUpdateWindowSavedToast": "已存自動更新之時辰",
+      "scheduledRelaunchLabel": "每日定時強裝更新",
+      "scheduledRelaunchDescription": "至所定之時，若有更新已取下，則告以一分鐘後逕自重啟安裝，不待機閒，亦不待差事畢。",
+      "scheduledRelaunchEnabledToast": "已啟每日定時強裝更新",
+      "scheduledRelaunchDisabledToast": "已閉每日定時強裝更新",
+      "scheduledRelaunchConfirmTitle": "啟每日定時強裝更新乎？",
+      "scheduledRelaunchConfirmDescription": "啟之，則每日 {{time}} 若有更新已取下，雖君方用機或差事方行，{{appName}} 亦告以一分鐘後重啟安裝，屆時可擇今日暫免。方行之差事重啟後自續，然後臺命令、方生之內容等將中斷。此項唯可於本機設置中閉之。",
+      "scheduledRelaunchConfirm": "啟之",
+      "scheduledRelaunchTimeLabel": "強裝之時辰",
+      "scheduledRelaunchTimeDescription": "依本機時辰計。若失其時（如機方眠），當日不復補裝。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時辰（{{timeZone}}）計。若失其時（如機方眠），當日不復補裝。",
+      "scheduledRelaunchTimeOption": "每日 {{time}}",
+      "scheduledRelaunchTimeSavedToast": "已存強裝之時辰"
     },
     "apiKey": {
       "showKey": "顯金鑰",
@@ -13183,6 +13195,12 @@
       "enableDescription": "啟之，則更新下載畢時，若此機已閒 10 分鐘且無方行之差事，{{appName}} 即自行重啟以完安裝。",
       "disableDescription": "停之，則更新下載畢後，須君手動重啟方裝。",
       "settingsHint": "亦可隨時於「規制 → 關於」中改之。"
+    },
+    "scheduledRelaunch": {
+      "title": "將重啟以裝更新",
+      "message": "{{appName}} 將於一分鐘後重啟以裝更新，方行之差事重啟後自續。",
+      "restartNow": "即重啟",
+      "skipToday": "今日暫免"
     }
   },
   "sidebar": {

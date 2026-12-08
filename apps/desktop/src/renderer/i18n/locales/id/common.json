@@ -3444,7 +3444,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Pembaruan hanya diterapkan selama jendela ini saat diam tanpa tugas berjalan.",
       "autoUpdateWindowAnytime": "Kapan saja saat diam",
       "autoUpdateWindowDailyRange": "Harian {{range}}",
-      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan"
+      "autoUpdateWindowSavedToast": "Jendela pembaruan otomatis disimpan",
+      "scheduledRelaunchLabel": "Paksa instal pembaruan setiap hari",
+      "scheduledRelaunchDescription": "Pada waktu yang ditentukan, jika ada pembaruan yang sudah diunduh, {{appName}} memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, tanpa menunggu komputer menganggur atau tugas selesai.",
+      "scheduledRelaunchEnabledToast": "Instalasi paksa harian diaktifkan",
+      "scheduledRelaunchDisabledToast": "Instalasi paksa harian dinonaktifkan",
+      "scheduledRelaunchConfirmTitle": "Paksa instal pembaruan setiap hari?",
+      "scheduledRelaunchConfirmDescription": "Setiap hari pukul {{time}}, jika ada pembaruan yang sudah diunduh, {{appName}} akan memulai ulang untuk menginstalnya setelah pemberitahuan 1 menit, meskipun Anda sedang memakai komputer atau ada tugas yang berjalan. Dari pemberitahuan, Anda dapat melewati hari itu. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang, tetapi perintah latar belakang dan konten yang sedang dibuat akan terhenti. Opsi ini hanya dapat dimatikan di pengaturan komputer ini.",
+      "scheduledRelaunchConfirm": "Aktifkan",
+      "scheduledRelaunchTimeLabel": "Waktu instalasi paksa",
+      "scheduledRelaunchTimeDescription": "Menggunakan waktu lokal. Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari berikutnya.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Menggunakan waktu lokal ({{timeZone}}). Jika waktunya terlewat (misalnya saat komputer tidur), pembaruan menunggu hingga hari berikutnya.",
+      "scheduledRelaunchTimeOption": "Setiap hari pukul {{time}}",
+      "scheduledRelaunchTimeSavedToast": "Waktu instalasi paksa disimpan"
     },
     "apiKey": {
       "showKey": "Tampilkan kunci",
@@ -13234,6 +13246,12 @@
       "enableDescription": "Setelah aktif, ketika unduhan pembaruan selesai dan komputer ini sudah idle 10 menit tanpa tugas yang berjalan, {{appName}} akan mulai ulang untuk menyelesaikan pemasangan.",
       "disableDescription": "Setelah dimatikan, pembaruan yang sudah diunduh baru terpasang setelah kamu mulai ulang sendiri.",
       "settingsHint": "Bisa diubah kapan saja di Pengaturan → Tentang."
+    },
+    "scheduledRelaunch": {
+      "title": "Memulai ulang untuk menginstal pembaruan",
+      "message": "{{appName}} akan memulai ulang dalam 1 menit untuk menginstal pembaruan. Tugas yang berjalan akan berlanjut otomatis setelah mulai ulang.",
+      "restartNow": "Mulai Ulang Sekarang",
+      "skipToday": "Lewati Hari Ini"
     }
   },
   "sidebar": {

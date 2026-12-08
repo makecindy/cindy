@@ -3409,7 +3409,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）基準で、指定時間帯内かつアイドル・タスクなしの場合のみ自動更新します。",
       "autoUpdateWindowAnytime": "時間帯指定なし（アイドル時に更新）",
       "autoUpdateWindowDailyRange": "毎日 {{range}}",
-      "autoUpdateWindowSavedToast": "自動更新の時間帯を保存しました"
+      "autoUpdateWindowSavedToast": "自動更新の時間帯を保存しました",
+      "scheduledRelaunchLabel": "毎日決まった時刻に更新を強制インストール",
+      "scheduledRelaunchDescription": "設定時刻にダウンロード済みの更新があれば、1 分前に通知したうえで再起動してインストールします。アイドル状態やタスクの完了は待ちません。",
+      "scheduledRelaunchEnabledToast": "毎日の更新の強制インストールを有効にしました",
+      "scheduledRelaunchDisabledToast": "毎日の更新の強制インストールを無効にしました",
+      "scheduledRelaunchConfirmTitle": "毎日更新を強制インストールしますか？",
+      "scheduledRelaunchConfirmDescription": "有効にすると、毎日 {{time}} にダウンロード済みの更新があれば、コンピューターを使用中でもタスクの実行中でも、{{appName}} は 1 分前に通知したうえで再起動してインストールします。通知から当日分をスキップできます。実行中のタスクは再起動後に自動で再開しますが、バックグラウンドのコマンドや生成中のコンテンツなどは中断されます。この設定はこのコンピューターの設定でのみオフにできます。",
+      "scheduledRelaunchConfirm": "オンにする",
+      "scheduledRelaunchTimeLabel": "強制インストールの時刻",
+      "scheduledRelaunchTimeDescription": "ローカル時刻で判定します。スリープ中などで時刻を過ぎた場合は、翌日まで待ちます。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）で判定します。スリープ中などで時刻を過ぎた場合は、翌日まで待ちます。",
+      "scheduledRelaunchTimeOption": "毎日 {{time}}",
+      "scheduledRelaunchTimeSavedToast": "強制インストールの時刻を保存しました"
     },
     "apiKey": {
       "showKey": "キーを表示",
@@ -13183,6 +13195,12 @@
       "enableDescription": "更新のダウンロード完了後、このコンピューターが 10 分間操作されず実行中のタスクがない場合、{{appName}} は自動的に再起動してインストールします。",
       "disableDescription": "ダウンロード済みの更新は、手動で再起動するまでインストールされません。",
       "settingsHint": "「設定 → 情報」でいつでも変更できます。"
+    },
+    "scheduledRelaunch": {
+      "title": "更新をインストールするため再起動します",
+      "message": "{{appName}} は 1 分後に再起動して更新をインストールします。実行中のタスクは再起動後に自動で再開します。",
+      "restartNow": "今すぐ再起動",
+      "skipToday": "今日はスキップ"
     }
   },
   "sidebar": {

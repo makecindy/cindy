@@ -3447,7 +3447,19 @@
       "autoUpdateWindowDescriptionWithTimezone": "Nach Ortszeit ({{timeZone}}). Updates werden nur in diesem Fenster im Leerlauf ohne aktive Aufgaben angewendet.",
       "autoUpdateWindowAnytime": "Jederzeit im Leerlauf",
       "autoUpdateWindowDailyRange": "Täglich {{range}}",
-      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert"
+      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert",
+      "scheduledRelaunchLabel": "Updates täglich erzwungen installieren",
+      "scheduledRelaunchDescription": "Ist zur festgelegten Uhrzeit ein Update heruntergeladen, wird {{appName}} nach einer Vorwarnung von 1 Minute neu gestartet und installiert es – ohne auf Leerlauf oder das Ende von Aufgaben zu warten.",
+      "scheduledRelaunchEnabledToast": "Tägliche erzwungene Update-Installation aktiviert",
+      "scheduledRelaunchDisabledToast": "Tägliche erzwungene Update-Installation deaktiviert",
+      "scheduledRelaunchConfirmTitle": "Updates täglich erzwungen installieren?",
+      "scheduledRelaunchConfirmDescription": "Ist täglich um {{time}} ein Update heruntergeladen, startet {{appName}} nach einer Vorwarnung von 1 Minute neu und installiert es – auch wenn du den Computer gerade nutzt oder Aufgaben laufen. In der Vorwarnung kannst du den Tag überspringen. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt, Hintergrundbefehle und gerade erzeugte Inhalte werden jedoch unterbrochen. Diese Option lässt sich nur in den Einstellungen dieses Computers ausschalten.",
+      "scheduledRelaunchConfirm": "Einschalten",
+      "scheduledRelaunchTimeLabel": "Uhrzeit der erzwungenen Installation",
+      "scheduledRelaunchTimeDescription": "Richtet sich nach der Ortszeit. Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten Tag.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Richtet sich nach der Ortszeit ({{timeZone}}). Wird die Uhrzeit verpasst (etwa im Ruhezustand), wartet das Update bis zum nächsten Tag.",
+      "scheduledRelaunchTimeOption": "Täglich um {{time}}",
+      "scheduledRelaunchTimeSavedToast": "Uhrzeit der erzwungenen Installation gespeichert"
     },
     "apiKey": {
       "showKey": "Schlüssel anzeigen",
@@ -13250,6 +13262,12 @@
       "enableDescription": "Sobald ein Update heruntergeladen ist, startet {{appName}} zur Installation neu, wenn dieser Computer seit 10 Minuten inaktiv ist und keine Aufgaben laufen.",
       "disableDescription": "Heruntergeladene Updates warten, bis du manuell neu startest.",
       "settingsHint": "Das kannst du jederzeit unter Einstellungen → Info ändern."
+    },
+    "scheduledRelaunch": {
+      "title": "Neustart zur Update-Installation",
+      "message": "{{appName}} startet in 1 Minute neu, um ein Update zu installieren. Laufende Aufgaben werden nach dem Neustart automatisch fortgesetzt.",
+      "restartNow": "Jetzt neu starten",
+      "skipToday": "Heute überspringen"
     }
   },
   "sidebar": {

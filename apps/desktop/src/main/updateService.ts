@@ -44,8 +44,9 @@ import {
 import { createLogger, maskPath } from './logger';
 import {
   readAutoUpdateSettings,
+  isIdleAutoUpdateCustomized,
   readAutoUpdateSettingsState,
-  resetAutoUpdateSettings,
+  resetIdleAutoUpdateSettings,
   writeAutoRelaunchOnIdle,
   writeAutoUpdateSettings,
 } from './auto-update-settings-store';
@@ -65,6 +66,14 @@ import {
   getAutoRelaunchBlockReason,
   type AutoRelaunchBlockReason,
 } from './updateAutoRelaunchPolicy';
+import { parseScheduledRelaunchHour } from '../shared/scheduledRelaunchHour';
+import {
+  getScheduledRelaunchBlockReason,
+  SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+  stepScheduledRelaunch,
+  type ScheduledRelaunchArm,
+} from './updateScheduledRelaunch';
+import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
@@ -185,6 +194,9 @@ let lastResumeAtMs: number | null = null;
 let startupUpdateCheckInProgress = false;
 let resolvedRelaunchTheme: 'light' | 'dark' = 'dark';
 let busyProbe: () => boolean | Promise<boolean> = () => false;
+let scheduledRelaunchArm: ScheduledRelaunchArm | null = null;
+let scheduledRelaunchPrompt: AbortController | null = null;
+let getScheduledRelaunchPromptWindow: () => BrowserWindow | null = () => null;
 
 function getUpdatesDir(): string {
   const dir = path.join(app.getPath('userData'), 'updates');
@@ -333,9 +345,10 @@ function autoUpdateSettingsWire() {
   return {
     autoRelaunchOnIdle: state.value.autoRelaunchOnIdle,
     autoUpdateWindow: state.value.autoUpdateWindow,
-    isCustomized: state.isCustomized,
+    isCustomized: isIdleAutoUpdateCustomized(state),
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
     defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
+    scheduledRelaunchHour: parseScheduledRelaunchHour(state.value.scheduledRelaunchHour),
     unattendedInstallSupported: supportsUnattendedAppUpdate(),
     ...(timeZone ? { timeZone } : {}),
   };
@@ -410,6 +423,21 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   });
 }
 
+function readScheduledRelaunchHour(): number | null {
+  return parseScheduledRelaunchHour(readAutoUpdateSettings().scheduledRelaunchHour);
+}
+
+function getScheduledRelaunchBlockReasonForCurrentState(): AutoRelaunchBlockReason | null {
+  return getScheduledRelaunchBlockReason({
+    enabled: readScheduledRelaunchHour() !== null,
+    isDev: isDev(),
+    status: currentStatus,
+    hasUserActionInstallBlocker: hasUserActionInstallBlocker(),
+    isRelaunching: isRelaunching || autoRelaunchInProgress,
+    requiresInteractiveAuth: !canApplyUnattendedAppUpdateNow(),
+  });
+}
+
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
@@ -445,16 +473,26 @@ interface AutoRelaunchRequestResult {
   blockReason?: AutoRelaunchBlockReason;
 }
 
+type AutoRelaunchPolicy = 'idle' | 'startup' | 'scheduled';
+
+async function readAutoRelaunchBlockReason(policy: AutoRelaunchPolicy): Promise<AutoRelaunchBlockReason | null> {
+  if (policy === 'startup') return getStartupRelaunchBlockReason();
+  if (policy === 'scheduled') return getScheduledRelaunchBlockReasonForCurrentState();
+  return getAutoRelaunchBlockReasonForCurrentState();
+}
+
 async function requestAutoRelaunch(
   reason: string,
   theme: 'light' | 'dark',
-  useStartupPolicy = false,
+  policy: AutoRelaunchPolicy = 'idle',
 ): Promise<AutoRelaunchRequestResult> {
   autoRelaunchDecisionDepth += 1;
   try {
-    const blockReason = useStartupPolicy
-      ? await getStartupRelaunchBlockReason()
-      : await getAutoRelaunchBlockReasonForCurrentState();
+    const blockReason = await readAutoRelaunchBlockReason(policy);
+    if (blockReason && policy === 'scheduled') {
+      log.info('scheduled relaunch blocked (%s)', blockReason);
+      return { accepted: false, blockReason };
+    }
     if (blockReason) {
       if (blockReason !== lastAutoRelaunchBlockReason) {
         lastAutoRelaunchBlockReason = blockReason;
@@ -484,10 +522,10 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    if (useStartupPolicy) {
-      void executeRelaunch(theme);
-    } else {
+    if (policy === 'idle') {
       void executeRelaunch(theme, { deferIfSubagentActive: true });
+    } else {
+      void executeRelaunch(theme);
     }
     return { accepted: true };
   } finally {
@@ -515,10 +553,65 @@ function handlePowerMonitorActivity(): void {
   void evaluateAutoRelaunch('power-activity');
 }
 
+function cancelScheduledRelaunchPrompt(): void {
+  scheduledRelaunchPrompt?.abort();
+  scheduledRelaunchPrompt = null;
+}
+
+async function runScheduledRelaunch(): Promise<void> {
+  if (scheduledRelaunchPrompt) return;
+  const blockReason = getScheduledRelaunchBlockReasonForCurrentState();
+  if (blockReason) {
+    log.info('scheduled relaunch skipped for today (%s)', blockReason);
+    return;
+  }
+  const controller = new AbortController();
+  scheduledRelaunchPrompt = controller;
+  try {
+    log.info('scheduled relaunch countdown started for update v%s', readyVersion ?? '<unknown>');
+    const outcome = await promptScheduledRelaunch({
+      window: getScheduledRelaunchPromptWindow(),
+      countdownMs: SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+      signal: controller.signal,
+    });
+    if (outcome === 'skip-today' || outcome === 'aborted') {
+      log.info('scheduled relaunch not applied today (%s)', outcome);
+      return;
+    }
+    await requestAutoRelaunch(`scheduled-${outcome}`, resolvedRelaunchTheme, 'scheduled');
+  } catch (err) {
+    log.warn('scheduled relaunch failed', { error: err instanceof Error ? err.message : String(err) });
+  } finally {
+    if (scheduledRelaunchPrompt === controller) scheduledRelaunchPrompt = null;
+  }
+}
+
+function evaluateScheduledRelaunch(nowMs = Date.now()): void {
+  const hour = readScheduledRelaunchHour();
+  const previousArm = scheduledRelaunchArm;
+  const step = stepScheduledRelaunch(previousArm, hour, nowMs);
+  scheduledRelaunchArm = step.arm;
+  if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
+    log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
+  }
+  if (step.decision === 'missed') {
+    log.info('scheduled relaunch time passed while Cindy was not running checks; waiting for the next day');
+  } else if (step.decision === 'fire') {
+    void runScheduledRelaunch();
+  }
+}
+
+function syncScheduledRelaunchSetting(): void {
+  if (readScheduledRelaunchHour() === null) cancelScheduledRelaunchPrompt();
+  if (autoRelaunchPollTimer) evaluateScheduledRelaunch();
+}
+
 function startAutoRelaunchPoller(): void {
   if (autoRelaunchPollTimer || isDev()) return;
+  evaluateScheduledRelaunch();
   autoRelaunchPollTimer = setInterval(() => {
     void evaluateAutoRelaunch('poll');
+    evaluateScheduledRelaunch();
   }, AUTO_RELAUNCH_POLL_INTERVAL_MS);
 }
 
@@ -2018,7 +2111,11 @@ export function writeAutoUpdatePolicyForPeer(patch: {
   void evaluateAutoRelaunch('peer-settings-set');
 }
 
-export function initUpdateService({ hostClientMode = false } = {}): void {
+export function initUpdateService({
+  hostClientMode = false,
+  getMainWindow,
+}: { hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null } = {}): void {
+  if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
     void syncWindowsVersionAfterUpdate({
       platform: process.platform,
@@ -2045,7 +2142,7 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     async (_event, theme: 'light' | 'dark'): Promise<AutoRelaunchRequestResult> => {
       const resolved = theme === 'light' || theme === 'dark' ? theme : 'dark';
       resolvedRelaunchTheme = resolved;
-      const result = await requestAutoRelaunch('startup-apply-boundary', resolved, true);
+      const result = await requestAutoRelaunch('startup-apply-boundary', resolved, 'startup');
       if (!result.accepted) {
         log.info(
           'startup automatic relaunch deferred at apply boundary (%s)',
@@ -2064,17 +2161,30 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     return autoUpdateSettingsWire();
   });
 
-  ipcMain.handle('update-auto-settings-set', (_event, payload: unknown) => {
+  ipcMain.handle('update-auto-settings-set', (event, payload: unknown) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throwIpcError('INVALID_PARAMS', 'auto update settings payload required');
     }
     const raw = payload as Record<string, unknown>;
     const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
     const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
-    if (!hasAutoRelaunch && !hasWindow) {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle or autoUpdateWindow required');
+    const hasScheduledHour = Object.prototype.hasOwnProperty.call(raw, 'scheduledRelaunchHour');
+    if (!hasAutoRelaunch && !hasWindow && !hasScheduledHour) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle, autoUpdateWindow or scheduledRelaunchHour required');
     }
-    const patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: AutoUpdateWindow | null } = {};
+    const patch: {
+      autoRelaunchOnIdle?: boolean;
+      autoUpdateWindow?: AutoUpdateWindow | null;
+      scheduledRelaunchHour?: number | null;
+    } = {};
+    if (hasScheduledHour) {
+      assertTrustedAppRendererEvent(event);
+      const hour = parseScheduledRelaunchHour(raw.scheduledRelaunchHour);
+      if (raw.scheduledRelaunchHour !== null && hour === null) {
+        throwIpcError('INVALID_PARAMS', 'scheduledRelaunchHour must be null or an integer hour from 0 to 23');
+      }
+      patch.scheduledRelaunchHour = hour;
+    }
     if (hasAutoRelaunch) {
       if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
@@ -2094,11 +2204,12 @@ export function initUpdateService({ hostClientMode = false } = {}): void {
     }
     writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
+    if (hasScheduledHour) syncScheduledRelaunchSetting();
     return autoUpdateSettingsWire();
   });
 
   ipcMain.handle('update-auto-settings-reset', () => {
-    resetAutoUpdateSettings();
+    resetIdleAutoUpdateSettings();
     void evaluateAutoRelaunch('settings-reset');
     return autoUpdateSettingsWire();
   });
@@ -2445,6 +2556,8 @@ export function stopUpdateService(): void {
     clearInterval(autoRelaunchPollTimer);
     autoRelaunchPollTimer = null;
   }
+  cancelScheduledRelaunchPrompt();
+  scheduledRelaunchArm = null;
   powerMonitor.removeListener('resume', handlePowerMonitorActivity);
   powerMonitor.removeListener('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.removeListener('user-did-become-active', handlePowerMonitorActivity);
