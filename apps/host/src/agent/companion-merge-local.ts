@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type Database from 'better-sqlite3';
 import { renamedEntry } from '../../../desktop/src/main/companion-cloud/merge.js';
 import { COMPANION_HISTORY_CLIENT_PREFIX } from '../../../desktop/src/main/companion-cloud/mirror.js';
@@ -7,6 +8,7 @@ const APPLICATION_ID = 0x434d4c31;
 const MAX_OPERATIONS = 128;
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
+const SETTLEMENT_RETRY_DELAYS = [15, 30, 60, 120, 240, 480, 960];
 
 export interface MergeInstallation {
   actorId: string;
@@ -54,6 +56,22 @@ interface Ports {
   database: Database.Database;
   readScope(): Scope | null;
   assertWritable(): void;
+  waitForSettlementRetry?(delayMs: number): Promise<void>;
+}
+
+interface PendingSettlement {
+  operationId: string;
+  authorize(): void;
+  attempt(deferred: boolean): void;
+}
+
+function trySettlement(write: () => void) {
+  try { write(); return true; }
+  catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code !== 'string' || (code !== 'SQLITE_BUSY' && !code.startsWith('SQLITE_BUSY_'))) throw error;
+    return false;
+  }
 }
 
 type Entry =
@@ -194,6 +212,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
   const { ownerId, ownerGeneration, databaseIdentity } = ports.readScope() ?? fail('MERGE_OWNER_CHANGED');
   const owner = identifier(ownerId);
   const admissions = new WeakMap<object, number>();
+  const pendingSettlements = new Set<PendingSettlement>();
   function checkOwner(): Scope {
     const now = ports.readScope();
     if (now?.ownerId !== owner || now.ownerGeneration !== ownerGeneration
@@ -220,6 +239,28 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
   function receiptCheck(authorize: () => void) {
     checkOwner();
     authorize();
+  }
+  async function settle(operationId: string, authorize: () => void, attempt: PendingSettlement['attempt']) {
+    if (trySettlement(() => attempt(false))) return true;
+    for (const delay of SETTLEMENT_RETRY_DELAYS) {
+      await (ports.waitForSettlementRetry ?? sleep)(delay);
+      if (trySettlement(() => attempt(false))) return true;
+    }
+    pendingSettlements.add({ operationId, authorize, attempt });
+    return false;
+  }
+  function retrySettlements(operationId?: string) {
+    for (const fact of pendingSettlements) {
+      if (operationId !== undefined && fact.operationId !== operationId) continue;
+      try { receiptCheck(fact.authorize); }
+      catch { pendingSettlements.delete(fact); continue; }
+      try {
+        if (trySettlement(() => fact.attempt(true))) pendingSettlements.delete(fact);
+      } catch (error) {
+        pendingSettlements.delete(fact);
+        throw error;
+      }
+    }
   }
   function ensureOwner() {
     if (database.pragma('application_id', { simple: true }) !== APPLICATION_ID) fail('INVALID_MERGE_DATABASE');
@@ -411,7 +452,10 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     registerCoordination(start: MergeCoordinationIntent, role: CoordinationRole, admission: object) {
-      return write(admittedHold(admission), () => {
+      const hold = admittedHold(admission);
+      checkWritable(hold);
+      retrySettlements();
+      return write(hold, () => {
         ensureOwner();
         const { id, home, selection, intent, key, stored, previous } = coordinationClaim(start, role);
         if (previous) return { created: false, ...coordinationView(previous) };
@@ -441,32 +485,41 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
         if (!changed.changes) fail('MERGE_OPERATION_MISSING');
       });
     },
-    stopCoordination(operationId: string, authorize: () => void, deferRelease: boolean) {
-      const hold = checkOwner().holdGeneration;
-      transaction(() => {
-        receiptCheck(authorize);
-        if (!deferRelease) checkWritable(hold);
-      }, () => updateCoordination(operationId, 'executor', progress => {
-        if (progress.outcome !== 'RESULT_UNKNOWN' || progress.sources.some(item => item.request === 'RESULT_UNKNOWN')) {
-          fail('MERGE_OPERATION_NOT_STOPPABLE');
-        }
-        progress.outcome = 'stopped';
-        return deferRelease ? 1 : 0;
-      }));
+    retrySettlements,
+    stopCoordination(operationId: string, authorize: () => void, isHeld: () => boolean) {
+      return settle(operationId, authorize, () => {
+        const hold = checkOwner().holdGeneration;
+        const deferRelease = isHeld();
+        transaction(() => {
+          receiptCheck(authorize);
+          if (!deferRelease) checkWritable(hold);
+        }, () => updateCoordination(operationId, 'executor', progress => {
+          if (progress.outcome !== 'RESULT_UNKNOWN' || progress.sources.some(item => item.request === 'RESULT_UNKNOWN')) {
+            fail('MERGE_OPERATION_NOT_STOPPABLE');
+          }
+          progress.outcome = 'stopped';
+          return deferRelease ? 1 : 0;
+        }));
+      });
     },
     settleRetirement(operationId: string, source: Installation, result: 'accepted' | 'rejected', authorize: () => void) {
-      transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'executor', progress => {
-        const item = progress.sources.find(item => installationKey(item.source) === installationKey(source));
-        if (progress.outcome !== 'RESULT_UNKNOWN' || item?.request !== 'RESULT_UNKNOWN') return fail('MERGE_RETIREMENT_NOT_PENDING');
-        item.request = result;
-        return 1;
-      }));
+      return settle(operationId, authorize, deferred =>
+        transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'executor', progress => {
+          const item = progress.sources.find(item => installationKey(item.source) === installationKey(source));
+          if (progress.outcome !== 'RESULT_UNKNOWN' || item?.request !== 'RESULT_UNKNOWN') return fail('MERGE_RETIREMENT_NOT_PENDING');
+          item.request = result;
+          if (deferred && progress.sources.every(entry => entry.request !== 'RESULT_UNKNOWN')) {
+            progress.outcome = 'stopped';
+          }
+          return 1;
+        })));
     },
     rememberBusy(operationId: string, authorize: () => void) {
-      transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'caller', progress => {
-        progress.refusal = 'BUSY';
-        return 0;
-      }));
+      return settle(operationId, authorize, () =>
+        transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'caller', progress => {
+          progress.refusal = 'BUSY';
+          return 0;
+        })));
     },
     rememberUnknown(step: Step, admission: object) {
       return writeStep(step, admission, null, () => ({ status: 'RESULT_UNKNOWN' }));

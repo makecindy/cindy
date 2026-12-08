@@ -52,7 +52,9 @@ export function createCompanionMergeCoordinator(ports: {
   }
 
   return {
+    retrySettlements: () => ledger.retrySettlements(),
     async read(operationId: string): Promise<MergeAnswer> {
+      ledger.retrySettlements(operationId);
       const saved = readRecorded(operationId);
       if (!saved) return unknown(operationId);
       const observations = new Map<string, 'enabled' | 'disabled'>();
@@ -72,6 +74,7 @@ export function createCompanionMergeCoordinator(ports: {
     async start(incoming: MergeCoordinationRequest): Promise<MergeAnswer> {
       if (incoming.homeDeviceId !== ports.selfDeviceId) return { ok: false, code: 'HOME_CONFLICT' };
       ports.assertReadable(incoming);
+      ledger.retrySettlements(incoming.operationId);
       const previous = ledger.findCoordination(incoming, 'executor');
       if (previous) return recorded(incoming.operationId, previous.progress);
       const admission = ledger.captureWriteAdmission();
@@ -160,19 +163,20 @@ export function createCompanionMergeCoordinator(ports: {
                 execution.assertCopyCurrent(sourceNow);
                 if (dispatched) throw new Error('MERGE_ALREADY_DISPATCHED');
                 current.request = 'RESULT_UNKNOWN';
-                save();
+                try { save(); } catch (error) { current.request = 'not-dispatched'; throw error; }
                 dispatched = true;
               });
               if (!dispatched) throw new Error('MERGE_NOT_DISPATCHED');
             } catch (error) {
               const status = (error as { status?: number } | null)?.status;
               if (dispatched && (status === 400 || status === 401 || status === 403 || status === 404 || status === 409)) {
-                ledger.settleRetirement(operationId, current.source, 'rejected', authorizeReceipt);
-                current.request = 'rejected';
+                if (await ledger.settleRetirement(operationId, current.source, 'rejected', authorizeReceipt)) current.request = 'rejected';
               }
               throw error;
             }
-            ledger.settleRetirement(operationId, current.source, 'accepted', authorizeReceipt);
+            if (!(await ledger.settleRetirement(operationId, current.source, 'accepted', authorizeReceipt))) {
+              throw new Error('MERGE_SETTLEMENT_DEFERRED');
+            }
             current.request = 'accepted';
             assertCurrent();
             const observed = await execution.readCopy(source.id).catch(() => undefined);
@@ -190,7 +194,7 @@ export function createCompanionMergeCoordinator(ports: {
       } catch {
         const uncertain = flushUncertain || (importing && !importComplete)
           || progress.sources.some(item => item.request === 'RESULT_UNKNOWN');
-        if (!uncertain) ledger.stopCoordination(operationId, authorizeReceipt, ports.isHeld());
+        if (!uncertain) await ledger.stopCoordination(operationId, authorizeReceipt, ports.isHeld);
       }
       const saved = readRecorded(operationId);
       return saved ? recorded(operationId, saved.progress) : unknown(operationId);
@@ -225,6 +229,7 @@ export function createCompanionMergePeer(ports: {
   async function read(request: MergeCoordinationRequest): Promise<MergeAnswer> {
     const access = ports.captureAccess(request);
     access.read();
+    ledger.retrySettlements(request.operationId);
     if (ledger.readCoordination(request.operationId)?.progress.refusal === 'BUSY') return { ok: false, code: 'BUSY' };
     let reply: MergeAnswer;
     try {
@@ -239,6 +244,7 @@ export function createCompanionMergePeer(ports: {
   }
 
   return {
+    retrySettlements: () => ledger.retrySettlements(),
     async start(intent: MergeCoordinationIntent): Promise<MergeAnswer> {
       const found = ledger.findCoordination(intent, 'caller');
       if (found) return read(found.request);
@@ -260,7 +266,9 @@ export function createCompanionMergePeer(ports: {
       access.read();
       ledger.readCoordination(request.operationId);
       if (!reply.ok && reply.code === 'BUSY' && (reply.operationId === undefined || reply.operationId === request.operationId)) {
-        ledger.rememberBusy(request.operationId, access.read);
+        await ledger.rememberBusy(request.operationId, access.read);
+        access.read();
+        ledger.readCoordination(request.operationId);
       }
       return reply;
     },

@@ -24,7 +24,7 @@ const intent = {
 } satisfies MergeCoordinationIntent;
 const request = { ...intent, operationId: 'persisted-operation' };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, waitForSettlementRetry?: (delayMs: number) => Promise<void>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-merge-coordinator-'));
   const scope = { ownerId: 'owner-a', ownerGeneration: 1, databaseIdentity: {}, holdGeneration: 1 };
   let held = false;
@@ -58,7 +58,7 @@ async function fixture(t: TestContext) {
   function open(side: 'caller' | 'executor', readonly = false) {
     const database = new Database(path.join(root, side + '.sqlite'), { timeout: 0, readonly });
     handles.add(database);
-    const ledger = createIsolatedCompanionMergeStore({ database, readScope: () => scope, assertWritable });
+    const ledger = createIsolatedCompanionMergeStore({ database, readScope: () => scope, assertWritable, waitForSettlementRetry });
     if (!readonly) ledger.initialize();
     return { ledger, database };
   }
@@ -227,6 +227,7 @@ async function fixture(t: TestContext) {
     readImport: (id: string) => executor.ledger.readOperation(id),
     start: (input = request) => coordinator.start(input),
     read: (id: string) => coordinator.read(id),
+    retrySettlementsAfterRelease: () => coordinator.retrySettlements(),
     reopen(readonly = true) {
       executor.database.close(); caller.database.close();
       executor = open('executor', readonly); caller = open('caller', readonly);
@@ -536,3 +537,196 @@ test('review: recovery distinguishes a legacy cloud snapshot from a successful f
   f.reopen();
   assert.deepEqual(await f.read(request.operationId), answer);
 });
+
+for (const phase of ['preflight','receipt'] as const) {
+  test('review temporary ledger contention at '+phase, async t => {
+    const f=await fixture(t);
+    const writer=f.open('executor').database;
+    const released=Promise.withResolvers<void>();
+    const original=globalThis.fetch;
+    let locked=false;
+    t.mock.method(globalThis,'fetch',async (...args: Parameters<typeof original>)=>{
+      const reply=await original(...args);
+      const hit=phase==='preflight' ? String(args[0]).endsWith('/actors/keep') :
+        String(args[0]).endsWith('/actors/a') && args[1]?.method==='PATCH' && reply.status===200;
+      if(hit && !locked){
+        locked=true;
+        writer.exec('BEGIN IMMEDIATE');
+        f.setHeld(true);
+        // real-wait: reproduce the review's short competing SQLite write while production backoff runs on real timers.
+        setTimeout(()=>{writer.exec('COMMIT');released.resolve();},40);
+      }
+      return reply;
+    });
+    const result=await f.start().catch(e=>({error:e.code??e.message}));
+    await released.promise;
+    assert.deepEqual(f.patches.map(item => item.route), phase === 'preflight' ? [] : ['/actors/a']);
+    assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, phase === 'preflight' ? 0 : 6);
+    assert.equal(f.calls.filter(call => call === 'import').length, phase === 'preflight' ? 0 : 1);
+    f.setHeld(false);
+    f.reopen(false);
+    const saved=await f.read(request.operationId);
+    const next=await f.start({...request,intentId:'follow-up',operationId:'follow-up'});
+    t.diagnostic(JSON.stringify({phase,result,saved,next,patches:f.patches.length}));
+    assert.ok(saved.ok);
+    if(phase==='preflight'){
+      assert.equal(saved.progress.outcome,'stopped');
+      assert.ok(next.ok);
+    } else assert.equal(saved.progress.sources[0].request,'accepted');
+  });
+}
+
+test('review temporary ledger contention at definite caller BUSY', async t => {
+  const f=await fixture(t);
+  const writer=f.open('caller').database;
+  const entered=Promise.withResolvers<void>(), resume=Promise.withResolvers<void>(), released=Promise.withResolvers<void>();
+  f.latchPatch(async()=>{entered.resolve();await resume.promise;});
+  const original=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',async (...args: Parameters<typeof original>)=>{
+    const response=await original(...args);
+    if (String(args[0]).includes('/device/') && (await response.clone().json()).code==='BUSY') {
+      writer.exec('BEGIN IMMEDIATE');
+      // real-wait: keep the caller's SQLite write lock briefly to exercise the real settlement backoff.
+      setTimeout(()=>{writer.exec('COMMIT');released.resolve();},40);
+    }
+    return response;
+  });
+  const first=f.start();
+  const waiting={...intent,intentId:'other-intent',operationId:'other-id'};
+  const peer=f.makePeer();
+  let immediate;
+  try {
+    await entered.promise;
+    immediate=await peer.start(waiting).catch(e=>({error:e.code??e.message}));
+  } finally { resume.resolve();await first; }
+  await released.promise;
+  f.reopen();
+  const saved=await f.makePeer().read(waiting.operationId);
+  t.diagnostic(JSON.stringify({immediate,saved}));
+  assert.deepEqual(immediate, { ok: false, code: 'BUSY' });
+  assert.ok(!saved.ok && saved.code==='BUSY');
+  assert.deepEqual(f.requests, [COMPANION_CLOUD_CAPS_CHANNEL, 'start']);
+  assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+  assert.equal(f.calls.filter(call => call === 'import').length, 1);
+  assert.deepEqual(f.patches.map(item => item.route), ['/actors/a', '/actors/b', '/actors/c']);
+});
+
+for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
+  test(`exhausted preflight settlement recovers at ${opportunity} with the original store`, async t => {
+    const backoff: number[] = [];
+    const f = await fixture(t, async delay => { backoff.push(delay); });
+    const writer = f.open('executor').database;
+    const fetch = globalThis.fetch;
+    let first = true;
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      if (first && String(args[0]).endsWith('/actors/keep')) {
+        first = false;
+        writer.exec('BEGIN IMMEDIATE');
+        f.setHeld(true);
+      }
+      return response;
+    });
+    try {
+      const effect = await f.start();
+      assert.ok(effect.ok && effect.progress.outcome === 'RESULT_UNKNOWN');
+      assert.equal(backoff.length, 7);
+      assert.ok(backoff.reduce((sum, delay) => sum + delay, 0) <= 2_000);
+      assert.deepEqual(await f.read(request.operationId), effect);
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.patches.length, 0);
+    } finally {
+      if (writer.inTransaction) writer.exec('COMMIT');
+    }
+    f.setHeld(false);
+    if (opportunity === 'release') f.retrySettlementsAfterRelease();
+    if (opportunity === 'restart') f.reopen(false);
+    const next = { ...request, operationId: 'retry-after-stop', intentId: 'retry-after-stop' };
+    if (opportunity === 'begin') {
+      const restarted = await f.start(next);
+      assert.ok(restarted.ok && restarted.progress.outcome === 'completed');
+    }
+    const known = await f.read(request.operationId);
+    assert.ok(known.ok);
+    if (opportunity === 'restart') {
+      assert.equal(known.progress.outcome, 'RESULT_UNKNOWN');
+      assert.deepEqual(await f.start(next), { ok: false, code: 'BUSY' });
+    } else {
+      assert.equal(known.progress.outcome, 'stopped');
+      assert.equal(f.active(request.operationId), 0);
+    }
+    if (opportunity === 'begin') {
+      assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+      assert.equal(f.calls.filter(call => call === 'import').length, 1);
+      assert.deepEqual(f.patches.map(item => item.route), ['/actors/a', '/actors/b', '/actors/c']);
+    } else {
+      assert.deepEqual(f.calls, []);
+      assert.deepEqual(f.patches, []);
+    }
+  });
+}
+
+test('an exhausted accepted receipt settles on read without resuming retirement', async t => {
+  const f = await fixture(t, async () => {});
+  const writer = f.open('executor').database;
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    const response = await fetch(...args);
+    if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
+      assert.equal(response.status, 200);
+      writer.exec('BEGIN IMMEDIATE');
+    }
+    return response;
+  });
+  try {
+    const initial = await f.start();
+    assert.ok(initial.ok && initial.progress.sources[0].request === 'RESULT_UNKNOWN');
+  } finally {
+    if (writer.inTransaction) writer.exec('COMMIT');
+  }
+  const found = await f.read(request.operationId);
+  assert.ok(found.ok && found.progress.outcome === 'stopped');
+  assert.deepEqual(found.progress.sources.map(item => [item.request, item.attribution]), [
+    ['accepted', 'unproven'], ['not-dispatched', 'unproven'], ['not-dispatched', 'unproven'],
+  ]);
+  f.reopen();
+  assert.deepEqual(await f.read(request.operationId), found);
+  assert.deepEqual(f.patches.map(item => item.route), ['/actors/a']);
+  assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+  assert.equal(f.calls.filter(call => call === 'import').length, 1);
+});
+
+for (const change of ['owner', 'db', 'authorization'] as const) {
+  test(`${change} change during local settlement backoff prevents the receipt write`, async t => {
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const f = await fixture(t, async () => { waiting.resolve(); await resume.promise; });
+    const writer = f.open('executor').database;
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
+        assert.equal(response.status, 200);
+        writer.exec('BEGIN IMMEDIATE');
+        f.setHeld(true);
+      }
+      return response;
+    });
+    const run = f.start();
+    try {
+      await Promise.race([waiting.promise, run.then(() => assert.fail('settlement did not reach backoff'))]);
+      if (change === 'owner') f.scope.ownerGeneration++;
+      if (change === 'db') f.scope.databaseIdentity = {};
+      if (change === 'authorization') f.revoke();
+    } finally {
+      if (writer.inTransaction) writer.exec('COMMIT');
+      resume.resolve();
+    }
+    await assert.rejects(run, /MERGE_OWNER_CHANGED|REVOKED/);
+    f.reopen();
+    assert.equal(f.readRecord(request.operationId)?.progress.sources[0].request, 'RESULT_UNKNOWN');
+    assert.deepEqual(f.patches.map(item => item.route), ['/actors/a']);
+    assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+    assert.equal(f.calls.filter(call => call === 'import').length, 1);
+  });
+}
