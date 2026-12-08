@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A conexão remota não está pronta. Verifique sua rede e tente novamente.",
@@ -12686,6 +12687,7 @@
       "processExited": "Processo encerrado (código {{code}})",
       "processKilled": "Processo finalizado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrado: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
@@ -14490,6 +14492,9 @@
           "myProfile": "Meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Exibido apenas neste grupo. Sua conta e os outros grupos não serão alterados. Redefina para usar o avatar da sua conta.",
+          "groupPicture": "Foto do grupo",
+          "changeGroupPicture": "Alterar foto do grupo",
+          "groupPictureHint": "Todos no grupo veem. Redefina para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e foto",
           "nickname": "Meu nome neste grupo",
           "nicknameHint": "Exibido apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -21324,6 +21329,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",

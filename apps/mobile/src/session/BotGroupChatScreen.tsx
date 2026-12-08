@@ -1069,7 +1069,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
   </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" routeOwnsBackdrop nativeHeader={nativeHeader}
     mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
-      working={group?.round.status === 'running'} />}
+      working={group?.round.status === 'running'} picture={{ name: title, url: group?.avatarUrl ?? null }} />}
     title={threadRootId ? t('groupChat.thread.title') : title}
     titleBadge={externalBadge}
     accessory={threadRootId ? (nativeHeader ? undefined : threadFollow) : threadsButton}

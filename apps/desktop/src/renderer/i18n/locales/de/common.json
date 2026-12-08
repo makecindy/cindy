@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Die Höchstzahl gleichzeitig laufender Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
     "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
@@ -12583,6 +12584,7 @@
       "processExited": "Prozess beendet (Code {{code}})",
       "processKilled": "Prozess abgebrochen (Signal {{signal}})",
       "restart": "Neu starten",
+      "capacityReached": "Das Limit für gleichzeitig laufende Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
       "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
@@ -14360,6 +14362,9 @@
           "myProfile": "Mein Profil in dieser Gruppe",
           "groupAvatar": "Gruppenavatar ändern",
           "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze den Avatar zurück, um deinen Kontoavatar zu verwenden.",
+          "groupPicture": "Gruppenbild",
+          "changeGroupPicture": "Gruppenbild ändern",
+          "groupPictureHint": "Alle in dieser Gruppe sehen es. Setze es zurück, um die Avatare der Mitglieder anzuzeigen.",
           "editProfile": "Name und Foto bearbeiten",
           "nickname": "Mein Name in dieser Gruppe",
           "nicknameHint": "Nur hier sichtbar. Leer lassen, um deinen Profilnamen zu verwenden.",
@@ -21078,6 +21083,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unbekannt",
     "off": "Aus",
     "minimal": "Minimal",
     "low": "Niedrig",

@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
@@ -12582,6 +12583,7 @@
       "processExited": "Process exited (code {{code}})",
       "processKilled": "Process killed (signal {{signal}})",
       "restart": "Restart",
+      "capacityReached": "The limit for running terminals has been reached. Close one running terminal and try again.",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
       "restoreFailed": "Couldn’t restore terminal output.",
@@ -14373,6 +14375,9 @@
           "myProfile": "My profile in this group",
           "groupAvatar": "Change group avatar",
           "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+          "groupPicture": "Group photo",
+          "changeGroupPicture": "Change group photo",
+          "groupPictureHint": "Everyone in this group sees it. Reset to show members' photos.",
           "editProfile": "Edit name and photo",
           "nickname": "My name in this group",
           "nicknameHint": "Only shown here. Leave empty to use your profile name.",
@@ -21076,6 +21081,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unknown",
     "off": "Off",
     "minimal": "Minimal",
     "low": "Low",

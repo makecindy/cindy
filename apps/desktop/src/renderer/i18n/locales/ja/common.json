@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "同時に実行できるターミナル数の上限に達しました。実行中のターミナルを一つ閉じてから再試行してください。",
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
     "DEVICE_LINK_NOT_CONNECTED": "リモート接続の準備ができていません。ネットワークを確認してから再試行してください。",
@@ -12520,6 +12521,7 @@
       "processExited": "プロセスが終了しました (コード {{code}})",
       "processKilled": "プロセスが強制終了されました (シグナル {{signal}})",
       "restart": "再起動",
+      "capacityReached": "実行中のターミナル数が上限に達しました。実行中のターミナルを1つ閉じてから、もう一度お試しください。",
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
       "restoreFailed": "ターミナルの出力を復元できませんでした。",
@@ -14305,6 +14307,9 @@
           "myProfile": "このグループでのプロフィール",
           "groupAvatar": "グループ内のアバターを変更",
           "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+          "groupPicture": "グループ画像",
+          "changeGroupPicture": "グループ画像を変更",
+          "groupPictureHint": "グループの全員に表示されます。リセットするとメンバーのアバターを表示します。",
           "editProfile": "名前と画像を編集",
           "nickname": "このグループでの名前",
           "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
@@ -20950,6 +20955,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "不明",
     "off": "オフ",
     "minimal": "最小",
     "low": "低",

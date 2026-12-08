@@ -1,3 +1,4 @@
+import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
@@ -10,6 +11,7 @@ const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
 const fs = require('node:fs');
 const path = require('node:path');
 
+const thinkingLevels = new Set(${JSON.stringify(PI_SUBAGENT_THINKING_LEVELS)});
 const STATUS_VERSION = 1;
 // Absolute path of this generated runner file, as the OS sees it in argv.
 const runnerScriptPath = typeof process.argv[1] === 'string' ? process.argv[1] : '';
@@ -393,6 +395,7 @@ function main() {
           status: task.status,
           model: task.displayModel || task.model,
           thinking: task.thinking,
+          observedThinking: task.observedThinking,
           toolUses: task.toolUses,
           usage: task.usage,
           usageSegments: task.usageSegments,
@@ -934,12 +937,24 @@ function main() {
         resolve();
       }
 
+      const stateRequestId = 'thinking-' + randomUUID();
       function handleLine(line) {
         if (!line.trim()) return;
         let event;
         try { event = JSON.parse(line); } catch (_) {
           safeAppendTranscript(state, { type: 'cindy.subagent.stdout', at: Date.now(), childId: task.childId, line: line });
           return;
+        }
+        if (event.type === 'response' && event.id === stateRequestId) {
+          const level = event.success && event.command === 'get_state' && event.data && event.data.thinkingLevel;
+          if (thinkingLevels.has(level)) task.observedThinking = level;
+          scheduleStatus();
+          return;
+        }
+        if (event.type === 'thinking_level_changed') {
+          const level = event.thinkingLevel ?? event.level;
+          task.observedThinking = thinkingLevels.has(level) ? level : undefined;
+          scheduleStatus();
         }
         cacheInputTracker.observe(event);
         if (event.type === 'extension_ui_request' && event.method === 'input' && event.title === 'cindy:cache-input') {
@@ -1055,6 +1070,7 @@ function main() {
       });
       child.on('error', function (error) { settle(null, null, error); });
       child.on('close', function (code, signal) { settle(code, signal); });
+      send(task, { id: stateRequestId, type: 'get_state' });
       send(task, { id: 'prompt-' + randomUUID(), type: 'prompt', message: task.task });
       for (const command of task.pendingControls.splice(0)) send(task, command);
     });

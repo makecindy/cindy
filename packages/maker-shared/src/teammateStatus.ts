@@ -10,6 +10,15 @@ export function isOwnBotGroupWork(
   return !!member && (member.assistant === true ? isSelfRequested : member.isOwned === true);
 }
 
+export function isOwnBotGroupFailure(
+  member: { assistant?: boolean; isOwned?: boolean } | undefined,
+  input: { isSelfRequested?: boolean; maskOwnerId?: string; selfId?: string },
+): boolean {
+  if (input.maskOwnerId) return !!input.selfId && input.maskOwnerId === input.selfId;
+  if (input.isSelfRequested === true) return true;
+  return !!member && member.assistant !== true && member.isOwned === true;
+}
+
 export function isOwnBotGroupSpeaker(
   group: { serverBacked?: boolean; members: readonly { botId: string; assistant?: boolean; isOwned?: boolean }[] },
   speaker: { botId: string; executionId?: string; isSelfRequested?: boolean; activity: string },
@@ -61,6 +70,43 @@ export function teammateGroupActivity(group: {
   return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
 }
 
+export function latestRelevantBotGroupFailureAt(input: {
+  executions: readonly {
+    status: string;
+    updated_at?: string;
+    plan_id?: string | null;
+    bot_id?: string;
+    requester_id?: string;
+    mask_owner_id?: string;
+  }[];
+  plans: readonly {
+    id?: string;
+    status: string;
+    creator_id?: string;
+  }[];
+  lastMessageAt?: number;
+  isOwnFailure?: (failure: { botId?: string; requesterId?: string; maskOwnerId?: string }) => boolean;
+}): number {
+  const lastMessageAt = input.lastMessageAt ?? 0;
+  const closedPlans = new Set(input.plans.filter(plan => plan.id
+    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
+  const planCreators = new Map(input.plans.flatMap(plan => plan.id && plan.creator_id ? [[plan.id, plan.creator_id] as const] : []));
+  let latest = 0;
+  for (const row of input.executions) {
+    if (row.status !== 'failed' || !row.updated_at) continue;
+    const at = Date.parse(row.updated_at);
+    if (!Number.isFinite(at) || at < lastMessageAt) continue;
+    if (row.plan_id && closedPlans.has(row.plan_id)) continue;
+    if (input.isOwnFailure && !input.isOwnFailure({
+      botId: row.bot_id,
+      requesterId: row.requester_id ?? (row.plan_id ? planCreators.get(row.plan_id) : undefined),
+      maskOwnerId: row.mask_owner_id,
+    })) continue;
+    if (at > latest) latest = at;
+  }
+  return latest;
+}
+
 export function teammateChatActivity(input: {
   executions: readonly {
     status: string;
@@ -78,17 +124,20 @@ export function teammateChatActivity(input: {
     steps?: readonly { position: number; botId: string; status: string }[];
   }[];
   lastMessageAt?: number;
+  lastReadAt?: number;
   planning?: boolean;
   archived?: boolean;
+  isOwnFailure?: (failure: { botId?: string; requesterId?: string; maskOwnerId?: string }) => boolean;
 }): TeammateActivity {
   if (input.archived) return { phase: 'idle' };
   if (input.executions.some(row => row.status === 'needs_input')
     || input.plans.some(plan => plan.status === 'proposed' || plan.status === 'waiting')) return { phase: 'needs-interaction' };
+  const readAt = typeof input.lastReadAt === 'number' && Number.isFinite(input.lastReadAt) && input.lastReadAt > 0
+    ? input.lastReadAt : 0;
+  const latestFailureAt = latestRelevantBotGroupFailureAt(input);
+  if (latestFailureAt > 0 && latestFailureAt > readAt) return { phase: 'error' };
   const recent = input.executions.filter(row => row.updated_at && Number.isFinite(Date.parse(row.updated_at))
     && Date.parse(row.updated_at) >= (input.lastMessageAt ?? 0));
-  const closedPlans = new Set(input.plans.filter(plan => plan.id
-    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
-  if (recent.some(row => row.status === 'failed' && (!row.plan_id || !closedPlans.has(row.plan_id)))) return { phase: 'error' };
   if (recent.some(row => row.status === 'succeeded')) return { phase: 'completed' };
   return { phase: 'idle' };
 }

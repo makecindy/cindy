@@ -1,8 +1,8 @@
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan } from '@cindy/maker-shared/botGroupChat';
-import { readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
+import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
-import { teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import { isOwnBotGroupFailure, latestRelevantBotGroupFailureAt, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
@@ -66,6 +66,7 @@ export interface ChatRoom {
   org_id?: string | null; org_name?: string | null; external?: boolean;
   topic?: string; description?: string; allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean;
   public_address?: string | null;
+  avatar?: string | null;
   created_at: string; updated_at: string; revision: number; head?: string;
   response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential'; organizer_id?: string | null;
 }
@@ -108,8 +109,10 @@ export interface ChatPlan {
 export type ChatPlanAction = { action: 'start' | 'dismiss' | 'continue' | 'retry' }
   | { action: 'remove' | 'reassign'; position: number; botId?: string }
   | { action: 'skip'; position: number; executionId?: string };
+type ChatFailurePlan = { id?: string; status: string; creator_id?: string };
 export interface ChatPage { threadRootId?: string; snapshot: ChatSnapshot; messages: ChatMessage[]; before: string | null; failures?: ChatExecutionFailure[]; executions?: ChatExecution[]; historyRevision?: string;
   plans?: ChatPlan[];
+  failurePlans?: ChatFailurePlan[];
   messageUpdates?: ChatMessage[];
   cachedMessages?: ChatMessage[];
   threadSources?: Record<string, ChatMessage | null>; threadRoots?: Record<string, ChatMessage | null>; threadRetryAt?: number; previewMessages?: ChatMessage[];
@@ -131,7 +134,7 @@ export interface ChatHistoryPage { messages: ChatMessage[]; before: string | nul
 export type ChatGroupSettingsAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
+  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean; avatar?: string | null }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'role'; role?: 'admin' | 'member' }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: string | null }
@@ -285,7 +288,11 @@ function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[]
   return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
 }
 
-export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
+export const chatRoomPicture = (room: Pick<ChatRoom, 'kind' | 'avatar'>) => room.kind === 'direct' ? null : botGroupPictureUrl(room.avatar);
+
+export type ChatRosterActivity = TeammateActivity & { failureAt?: number };
+
+export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: ChatRosterActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
   const snapshot = serverSnapshot && selfId ? chatShownSnapshot(serverSnapshot, selfId) : serverSnapshot;
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
@@ -298,14 +305,17 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
     translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
   } : 'External') : undefined;
+  const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
+    ...(activity?.failureAt ? { failureAt: activity.failureAt } : {}),
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
     revision: String(room.head ?? room.revision), display: { title: room.name,
+      ...(avatar ? { avatar } : {}),
       subtitle,
-      ...(activity ? { teammateActivity: activity } : {}),
+      ...(activity ? { teammateActivity: { phase: activity.phase } } : {}),
       ...(snapshot ? { preview } : {}),
       ...(externalBadge ? { badges: [{ tone: 'external', label: externalBadge, accessibilityLabel: externalBadge }] } : {}),
       timestamp: botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null }),
@@ -344,6 +354,34 @@ export function chatLastReplySequence(messages: readonly ChatMessage[], selfId: 
 
 export function chatReadSequence(snapshot: ChatSnapshot): string {
   return chatCursor(snapshot.reads?.find(read => read.thread_key === 'main')?.read_seq ?? '0');
+}
+
+function chatLastMessageAt(snapshot: ChatSnapshot): number {
+  const last = botGroupListMessage(snapshot.messages);
+  return last ? Date.parse(last.createdAt) : 0;
+}
+
+function chatActivityInput(snapshot: ChatSnapshot, executions: readonly ChatExecution[], selfId: string) {
+  const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
+    assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
+  return {
+    executions: answerable,
+    archived: snapshot.room.archived,
+    lastMessageAt: chatLastMessageAt(snapshot),
+    isOwnFailure: ({ botId, requesterId, maskOwnerId }: { botId?: string; requesterId?: string; maskOwnerId?: string }) => {
+      const member = botId ? snapshot.members.find(candidate => candidate.id === botId && candidate.kind === 'bot') : undefined;
+      return isOwnBotGroupFailure(
+        member && { assistant: member.assistant === true, isOwned: Boolean(selfId) && member.ownerActorId === selfId },
+        { isSelfRequested: Boolean(selfId) && requesterId === selfId, maskOwnerId, selfId },
+      );
+    },
+  };
+}
+
+export function chatPageFailureAt(page: ChatPage, selfId: string): number {
+  const { room } = page.snapshot;
+  if (room.kind !== 'group' || room.archived || room.dissolved_at || page.threadRootId || page.metadataIncomplete) return 0;
+  return latestRelevantBotGroupFailureAt({ ...chatActivityInput(page.snapshot, page.executions ?? [], selfId), plans: page.failurePlans ?? page.plans ?? [] });
 }
 
 export function chatThreadMetadata(page: ChatPage, selfId: string) {
@@ -669,6 +707,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   });
   const executions = (page.executions ?? []).filter(row => ['queued', 'running', 'needs_input', 'stopping'].includes(row.status)
     && !isBotGroupAssistantWaitPrivate(waitInput(row), selfId) && !deviceWait(row));
+  const picture = chatRoomPicture(room);
   const publicAddress = room.kind === 'group' && !room.archived && !room.dissolved_at && typeof room.public_address === 'string'
     && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(room.public_address) ? room.public_address : null;
   const speakers = executions.map(row => {
@@ -686,11 +725,13 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const plans = (page.plans ?? []).map(plan => chatPlanView(plan, page.snapshot, selfId));
   const open = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
   const currentStep = open?.steps.find(step => step.position === open.currentStep);
+  const latestFailureAt = chatPageFailureAt(serverPage, selfId);
   return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}),
     ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
     name: room.kind === 'direct' ? active.filter(member => member.id !== selfId).map(member => memberName(member, [])).join(', ') || room.name : room.name,
     ...(room.kind !== 'direct' && room.org_name ? { orgName: room.org_name } : {}),
     ...(room.kind !== 'direct' && room.external === true ? { external: true } : {}),
+    ...(picture ? { avatarUrl: picture } : {}),
     ...(room.kind !== 'direct' && page.snapshot.reads ? chatGroupNotificationPreference(room, mainRead) : {}),
     serverBacked: true, supportsGroupLeave: room.kind !== 'direct', dissolvedAt: room.dissolved_at ?? null, archived: room.archived, selfActorId: selfId,
     canStopAll: false, supportsOwnedStop: true,
@@ -706,6 +747,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length,
       currentBotName: currentStep?.botName ?? null, currentStepStatus: currentStep?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
     plans, messages: projectBotGroupExecutionFailures(messages, failures),
+    ...(latestFailureAt > 0 ? { latestFailureAt } : {}),
     ...(projectedMessageUpdates.length ? { messageUpdates: projectedMessageUpdates } : {}),
     ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),
     ...(groupThreads ? { threads: groupThreads } : {}),
@@ -726,7 +768,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number } };
 
 export interface ChatThreadListOptions {
   scope?: BotGroupThreadFilter;
@@ -827,8 +869,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       throw error;
     }
   }
-  async function readPlans(room: string, messages: readonly ChatMessage[]): Promise<ChatPlan[] | undefined> {
-    const ids = [...new Set(messages.map(messagePlanId).filter((id): id is string => id !== null))];
+  async function readPlansByIds(room: string, ids: readonly string[]): Promise<ChatPlan[] | undefined> {
     try {
       const plans = await request<ChatPlan[]>(`/conversations/${room}/plans${ids.length ? `?ids=${ids.join(',')}` : ''}`);
       if (!Array.isArray(plans)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -837,6 +878,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (chatRejection(error, 404, 'NOT_FOUND')) return undefined;
       throw error;
     }
+  }
+  const readPlans = (room: string, messages: readonly ChatMessage[]) =>
+    readPlansByIds(room, [...new Set(messages.map(messagePlanId).filter((id): id is string => id !== null))]);
+  async function readFailurePlans(room: string, snapshot: ChatSnapshot, executions: readonly ChatExecution[], known: readonly ChatFailurePlan[]) {
+    if (snapshot.room.archived || snapshot.room.dissolved_at) return [];
+    const lastMessageAt = chatLastMessageAt(snapshot);
+    const ids = new Set(executions.flatMap(row => row.status === 'failed' && row.plan_id && row.updated_at
+      && Date.parse(row.updated_at) >= lastMessageAt ? [chatId(row.plan_id)] : []));
+    const relevant = known.filter(plan => plan.id && ids.has(plan.id));
+    for (const plan of relevant) if (plan.id) ids.delete(plan.id);
+    const missing = ids.size ? (await readPlansByIds(room, [...ids]) ?? []).filter(plan => ids.has(plan.id)) : [];
+    return [...relevant, ...missing].map(({ id, status, creator_id }) => ({ id, status, creator_id }));
   }
   async function messagePage(room: string, query: string) {
     const stored = await cache();
@@ -882,6 +935,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let personalMask = false;
   let supportsPersonalMentionHistory = false;
   let supportsMemberAvatar = false;
+  let supportsGroupAvatar = false;
   let supportsNotificationSettings = false;
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
@@ -896,6 +950,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsPersonalMentionHistory = capabilities?.personalMentionHistory === 1;
     personalMask = capabilities?.personalMask === 1;
     supportsMemberAvatar = capabilities?.groupMemberAvatar === 1;
+    supportsGroupAvatar = capabilities?.groupAvatar === 1;
     supportsNotificationSettings = capabilities?.groupNotificationSettings === 1;
     supportsMentionAudiences = capabilities?.groupMentionAudiences === 1;
     supportsMemberMentionAll = capabilities?.groupMemberMentionAll === 1;
@@ -1043,7 +1098,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const known = account.known;
       return known?.capabilities?.groupAssistant === 1 ? account.groupAssistant?.get(`${known.id}\n${roomId}`)?.revision : undefined;
     },
-    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsScopedStop: singleSpeaker }),
+    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsGroupAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsScopedStop: singleSpeaker }),
     async groupSettings(roomId: string) {
       const [snapshot, self] = await Promise.all([
         request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`), identity(),
@@ -1068,6 +1123,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (action.type === 'update' && action.assistant !== undefined) {
         await identity();
         if (!supportsGroupAssistant) throw new Error('CHAT_UNAVAILABLE');
+      }
+      if (action.type === 'update' && action.avatar !== undefined) {
+        await identity();
+        if (!supportsGroupAvatar) throw new Error('CHAT_UNAVAILABLE');
       }
       const [route, method] = SETTINGS_ROUTES[action.type];
       const { type: _type, ...body } = action;
@@ -1223,7 +1282,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return entry;
     },
-    async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<TeammateActivity | undefined> {
+    async rosterActivity(roomId: string, snapshot: ChatSnapshot, selfId?: string, errorReadAt?: number): Promise<ChatRosterActivity | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
         request<ChatExecution[]>(`/conversations/${room}/executions`),
@@ -1231,21 +1290,13 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       ]);
       if (results.some(result => result.status === 'rejected')) return undefined;
       const executions = results[0].status === 'fulfilled' ? results[0].value : [];
-      let plans = results[1].status === 'fulfilled' ? results[1].value : [];
+      const plans = results[1].status === 'fulfilled' ? results[1].value : [];
       if (!Array.isArray(executions) || !Array.isArray(plans)) return undefined;
-      const last = botGroupListMessage(snapshot.messages);
-      const lastMessageAt = last ? Date.parse(last.createdAt) : 0;
-      const missingPlans = [...new Set(executions.flatMap(row => row.status === 'failed' && row.plan_id
-        && row.updated_at && Number.isFinite(Date.parse(row.updated_at)) && Date.parse(row.updated_at) >= lastMessageAt
-        && !plans.some(plan => plan.id === row.plan_id) ? [chatId(row.plan_id)] : []))];
-      if (missingPlans.length) {
-        const closed = await request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans?ids=${missingPlans.join(',')}`).catch(() => []);
-        if (Array.isArray(closed)) plans = [...plans, ...closed];
-      }
-      const selfId = account.known?.id ?? '';
-      const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
-        assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
-      return teammateChatActivity({ executions: answerable, plans, archived: snapshot.room.archived, lastMessageAt });
+      const failurePlans = await readFailurePlans(room, snapshot, executions, plans).catch(() => []);
+      const self = selfId || account.known?.id || '';
+      const input = { ...chatActivityInput(snapshot, executions, self), plans: [...plans, ...failurePlans], lastReadAt: errorReadAt };
+      const activity = teammateChatActivity(input);
+      return activity.phase === 'error' ? { ...activity, failureAt: latestRelevantBotGroupFailureAt(input) } : activity;
     },
     async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {
       const stored = await cache();
@@ -1319,6 +1370,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
             ...(earlyProjection?.messages.length ? { messageUpdates: earlyProjection.messages } : {}),
             ...(cachedMessages?.length ? { cachedMessages } : {}),
             ...(previous?.plans ? { plans: previous.plans } : {}),
+            ...(previous?.failurePlans ? { failurePlans: previous.failurePlans } : {}),
             ...(earlyProjection ? { historyRevision: earlyProjection.generation } : {}),
             ...(threadRootId ? { threadRootId } : {}),
             ...(previous?.failures ? { failures: previous.failures } : {}),
@@ -1331,6 +1383,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       let executions: ChatExecution[] | undefined = previous?.executions;
       let executionFailures: ChatExecutionFailure[] | undefined = previous?.failures;
       let plans: ChatPlan[] | undefined = previous?.plans;
+      let failurePlans = previous?.failurePlans;
       let metadataIncomplete = shouldReadMetadata ? false : !!previous?.metadataIncomplete;
       let metadataRetryAt: number | undefined = shouldReadMetadata ? undefined : previous?.metadataRetryAt;
       const noteMetadataFailure = (reason: unknown) => {
@@ -1350,6 +1403,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         executions = nextExecutions;
         executionFailures = nextFailures;
         plans = nextPlans;
+        if (snapshot.room.kind === 'group' && !threadRootId && Array.isArray(executions))
+          failurePlans = await degrade(readFailurePlans(room, snapshot, executions, plans ?? []), failurePlans);
         const sourceMessages = new Map<string, ChatMessage | undefined>([...snapshot.messages, ...messages].map(message => [message.id, message]));
         const live = (Array.isArray(executions) ? executions : [])
           .filter(execution => !execution.plan_id && ['queued', 'running', 'needs_input', 'stopping'].includes(execution.status));
@@ -1379,6 +1434,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       const cachedMessages = stored?.cachedMessages?.<ChatMessage>(room);
       return { snapshot, messages, before, ...(plans ? { plans } : {}), ...(projection ? { historyRevision: projection.generation } : {}),
+        ...(failurePlans ? { failurePlans } : {}),
         ...(projection?.messages.length ? { messageUpdates: projection.messages } : {}),
         ...(cachedMessages?.length ? { cachedMessages } : {}),
         ...(threadRootId ? { threadRootId } : {}), failures: executionFailures ?? [],

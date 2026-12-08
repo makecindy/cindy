@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
@@ -12686,6 +12687,7 @@
       "processExited": "O processo terminou (código {{code}})",
       "processKilled": "O processo foi terminado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
@@ -14490,6 +14492,9 @@
           "myProfile": "O meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Visível apenas neste grupo. A sua conta e os outros grupos mantêm-se inalterados. Reponha para usar o avatar da sua conta.",
+          "groupPicture": "Fotografia do grupo",
+          "changeGroupPicture": "Alterar fotografia do grupo",
+          "groupPictureHint": "Visível para todos no grupo. Reponha para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e fotografia",
           "nickname": "O meu nome neste grupo",
           "nicknameHint": "Visível apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -21324,6 +21329,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",
