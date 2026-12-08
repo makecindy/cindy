@@ -63,7 +63,13 @@
       "auto": "Um modelo de IA aprova as ações, o que pode exigir mais espera; cabe-lhe a si confirmar quando necessário.",
       "bypass": "As ações habituais são permitidas diretamente, incluindo ficheiros fora do espaço de trabalho e comandos de rede.",
       "plan": "Analisa e planeia sem alterar ficheiros."
-    }
+    },
+    "trustShareTitle": "Confiar em {{name}}",
+    "trustShareTitleWithProvider": "Confiar em {{name}} ({{provider}})",
+    "trustShareScope": "Aplica-se a esta partilha no computador da tarefa para dispensar futuras confirmações.",
+    "trustShareAction": "Confiar e permitir",
+    "trustShareConfirm": "Toque novamente para confiar e permitir",
+    "trustShareAccessibility": "Confiar nesta partilha de {{name}} e permitir"
   },
   "planMode": {
     "label": "Modo de planeamento",

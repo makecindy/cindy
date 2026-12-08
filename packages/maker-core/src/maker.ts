@@ -911,7 +911,7 @@ export class Maker {
           workspaceKind: opts.workspaceKind,
           projectDir: opts.projectDir,
           effort: opts.effort,
-          permissionMode: opts.permissionMode,
+          permissionMode: opts[LOCAL_AGENT_CLIENT] ? 'ask' : opts.permissionMode,
           fastMode: opts.fastMode,
           ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
           reviewMode: opts.reviewMode,

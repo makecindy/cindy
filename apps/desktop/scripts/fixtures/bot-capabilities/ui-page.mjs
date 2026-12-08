@@ -4,6 +4,7 @@ export default {
   notCovered: 'Teammate runtime, prompt and tool gating, persistence, remote computers and the phone page; covered by vitest and the isolated Desktop.',
   cases: {
     official: { about: 'Official skills inherit local activation; personal skills stay opt-in' },
+    'mcp-retry': { about: 'Project teammate learned skills stay searchable when its MCP catalog fails and recovers' },
     default: { about: 'All groups with the owner’s real skills and tools; unfold the local skills' },
     core: { about: 'Core skill page with the plain-language summary and the original text' },
     learned: { about: 'A learned skill page with its switch, content, edit and delete' },
@@ -13,6 +14,21 @@ export default {
   },
   async ready(page) { await page.getByRole('switch').first().waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'mcp-retry') {
+      const alert = page.getByRole('alert').filter({ hasText: await ui.t('bots.capabilities.mcpLoadFailed') });
+      await alert.waitFor();
+      const search = page.getByPlaceholder(await ui.t('bots.capabilities.search'));
+      await search.fill('review-personal');
+      const skill = page.getByRole('switch', { name: 'review-personal-memory' });
+      await skill.waitFor();
+      await page.getByRole('switch', { name: 'diagnose-moviepilot-missing-episodes' }).waitFor({ state: 'hidden' });
+      await ui.capture('search-during-failure');
+      await page.getByRole('button', { name: await ui.t('bots.retry') }).click();
+      await page.getByText(await ui.t('bots.capabilities.loading'), { exact: true }).waitFor({ state: 'hidden' });
+      await alert.waitFor({ state: 'hidden' });
+      await skill.waitFor();
+      await ui.capture('recovered');
+    }
     if (ui.case === 'default') {
       await page.getByRole('button', { name: await ui.t('bots.capabilities.showRest', { count: 8 }) }).first().click();
       await page.getByRole('switch', { name: 'x-ops' }).waitFor();

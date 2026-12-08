@@ -427,6 +427,25 @@ export async function cancelWorkspaceMove(
   });
 }
 
+export async function withWorkspaceMoveDeletion<T>(
+  ownerRoot: string,
+  botId: string,
+  assertCurrent: () => void,
+  remove: (cancelPending: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const receipt = await read(ownerRoot, botId);
+    if (receipt && !['pending', 'failed', 'cancelled', 'completed'].includes(receipt.phase))
+      throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
+    assertCurrent();
+    return remove(async () => {
+      assertCurrent();
+      if (receipt?.phase === 'pending')
+        await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+    });
+  });
+}
+
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {
   return (
     !!identity &&
@@ -673,6 +692,7 @@ async function execute(
 export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
+  isBotDeleted?: (botId: string) => Promise<boolean>,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -725,6 +745,10 @@ export async function recoverWorkspaceMovesAtStartup(
             });
             continue;
           }
+          if (isBotDeleted && await untouchedDeletedWorkspace(ownerRoot, receipt, isBotDeleted)) {
+            await save(ownerRoot, { ...receipt, phase: 'cancelled' });
+            continue;
+          }
           executedIndex += 1;
           if (!progressJob) {
             progressJob = beginWorkspaceMigrationStartupProgress(
@@ -764,6 +788,26 @@ export async function recoverWorkspaceMovesAtStartup(
       progressJob?.finish();
     }
   });
+}
+
+async function untouchedDeletedWorkspace(
+  ownerRoot: string,
+  receipt: Receipt,
+  isBotDeleted: (botId: string) => Promise<boolean>,
+): Promise<boolean> {
+  if (receipt.phase !== 'pending' || receipt.previousTarget !== undefined ||
+    receipt.targetIdentity !== undefined || receipt.backupRemaining !== undefined ||
+    receipt.digest !== undefined || !/^\d+:[1-9]\d*:\d+$/.test(receipt.sourceIdentity)) return false;
+  const { source, backup, staging } = locations(ownerRoot, receipt.botId, receipt);
+  const bots = path.dirname(path.dirname(source));
+  const physicalOwner = await fs.realpath(ownerRoot);
+  if (await entry(bots)) {
+    if ((await fs.realpath(bots)) !== path.join(physicalOwner, 'bots')) return false;
+  }
+  if (await entry(path.dirname(source)) || await entry(source) || await entry(backup) ||
+    await entry(staging) || await entry(receipt.target)) return false;
+  if (!await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity)) return false;
+  return await isBotDeleted(receipt.botId) === true;
 }
 
 async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt): Promise<boolean> {

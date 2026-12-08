@@ -18,6 +18,7 @@ import {
 } from '@cindy/device-link';
 import { confirmRemoteSkillMutation, isRemoteSkillApproval } from './remoteSkillConfirmation';
 import { t } from '../i18n.desktop';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { ipcMain, shell, clipboard, dialog, BrowserWindow } from 'electron';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
@@ -2257,12 +2258,14 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
           const detail = facts.kind === 'uninstall'
             ? t(facts.linkOnly ? 'skillhub.management.unlinkDescription' : 'skillhub.management.trashDescription')
             : t('skillhub.remote.confirm.installDescription');
-          const { response } = await dialog.showMessageBox(parent, {
-            type: 'warning', title: message, message, detail,
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')],
-            defaultId: 1, cancelId: 1, noLink: true,
+          return confirmInWindow(parent, {
+            title: message,
+            message,
+            detail,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+            confirmVariant: facts.kind === 'uninstall' ? 'destructive' : 'default',
           });
-          return response === 0;
         },
       }, operationId);
     } finally {

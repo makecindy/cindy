@@ -1253,7 +1253,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       for (const message of mergedMessages) readingIdsRef.current.ids.add(message.id);
       if (needsAggregateRefresh) void request({ reason: 'push-message' });
       const shown = view({ ...result.page, messages: mergedMessages }, entry.self, entry.actors);
-      return { messages: shown.messages, plans: shown.plans, next: result.next };
+      return {
+        messages: shown.messages,
+        plans: shown.plans,
+        ...(shown.executionFailures?.length ? { executionFailures: shown.executionFailures } : {}),
+        next: result.next,
+      };
     } catch (error) {
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
       throw error;
@@ -1575,6 +1580,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const timer = setTimeout(() => { if (valid() && AppState.currentState === 'active') void request({ reason: 'changed' }); }, Math.max(0, retryAt - Date.now()));
     return () => clearTimeout(timer);
   }, [identity, enabled, focused, retryAt, request]);
+  const resolveMessage = useCallback(async (messageId: string): Promise<Pick<ChatMessage, 'id' | 'threadRootId' | 'deleted'> | null> => {
+    if (!valid()) throw new Error('CHAT_UNAVAILABLE');
+    try {
+      const msg = await api.client.message(groupId, messageId);
+      return { id: msg.id, threadRootId: msg.threadRootId ?? null, deleted: Boolean(msg.deleted) };
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 403 || status === 404 || status === 410) return null;
+      throw error;
+    }
+  }, [api, groupId, valid]);
   const threadMeta = useMemo(() => {
     void optimisticReadVersion;
     if (!enabled || !latest) return undefined;
@@ -1587,5 +1603,5 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     online: state.identity === identity && state.online, verified: state.identity === identity && state.verified && (!notificationKey || state.verifiedNotification === notificationKey), reload, act, pending, pendingAction, threadMeta, followThread, shareToMain, react, reactors,
     listThreads, backfillThreads, threadsSyncing: state.identity === identity && threadsSyncing,
     canQueue: enabled && api.enabled && state.identity === identity && state.value.kind === 'ready' && !api.client.personalList.hidden(groupId),
-    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, markFailureRead, uploadAttachment };
+    acceptListState, isListHidden: () => api.client.personalList.hidden(groupId), loadReadingPage, loadOlder, loadingOlder: state.loadingOlder, media, markRead, markFailureRead, uploadAttachment, resolveMessage };
 }

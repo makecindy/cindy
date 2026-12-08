@@ -310,6 +310,14 @@ it('keeps restore and delete last for archived tasks and does not expose sharing
   expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
 });
 
+it('keeps archived Worker history available without offering to reactivate it', () => {
+  render(<Harness target={{ ...session, status: 'archived', orcaRole: 'worker' }} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'unarchive' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'copy' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'delete' })).toBeTruthy();
+});
+
 it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
   render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
   openMenu();
