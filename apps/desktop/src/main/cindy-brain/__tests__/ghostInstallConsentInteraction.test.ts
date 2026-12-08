@@ -82,9 +82,11 @@ describe('plugin install confirmation card', () => {
       ["Task page “Board” · opens in the task's sidebar", 'The tab follows the task and opens in the plugin sandbox; it does not grant file, network, or credential access.'],
       ['Can show system tips (light banner at the top of the screen)', 'Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.'],
     ];
-    const rows = detail.blocks?.find(block => block.id === 'capabilities')?.data?.permissions as { title: string; description: string }[];
+    const capabilities = detail.blocks?.find(block => block.id === 'capabilities')?.data;
     for (const [title, description] of expected) {
-      expect(rows.find(row => row.title === title)?.description).toBe(description);
+      expect(capabilities).toMatchObject({
+        permissions: expect.arrayContaining([expect.objectContaining({ title, description })]),
+      });
       expect(consent.description.split('• ').slice(1).map(section => section.trimEnd())).toContain(
         description ? title + '\n  ' + description : title);
     }

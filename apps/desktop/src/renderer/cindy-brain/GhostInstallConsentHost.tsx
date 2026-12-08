@@ -319,7 +319,7 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
           {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
         </div>
       ) : null}
-      {unchangedPageSummary && <p className="text-13 leading-5 text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
+      {unchangedPageSummary && <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
       {hasPermissions ? (
         <details open={expanded}>
           <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">
