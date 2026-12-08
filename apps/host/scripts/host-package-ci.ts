@@ -62,7 +62,10 @@ async function build(output: string, commit: string) {
   const vecFile = platform === 'linux' ? 'vec0.so' : platform === 'darwin' ? 'vec0.dylib' : 'vec0.dll';
   const vec = path.join(repo, 'apps/desktop/native/sqlite-vec', target, vecFile);
   if (platform === 'linux') {
-    assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
+    const binary = await readFile(vec);
+    assert.equal(binary.subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
+    const expectedMachine = process.arch === 'arm64' ? 0xb7 : 0x3e;
+    assert.equal(binary.readUInt16LE(18), expectedMachine, `sqlite-vec must target ${process.arch}`);
   } else if (platform === 'darwin') {
     run('lipo', ['-verify_arch', 'arm64', vec], repo);
   } else {
@@ -184,7 +187,7 @@ if (import.meta.main) {
   const output = process.env.HOST_OUT ?? (process.env.RUNNER_TEMP && path.join(process.env.RUNNER_TEMP, 'host-release'));
   const mode = process.argv[2];
   assert.ok(mode === 'build' || mode === 'smoke', 'Expected build or smoke');
-  assert.ok(target === 'linux-x64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
+  assert.ok(target === 'linux-x64' || target === 'linux-arm64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
   assert.equal(target, process.env.HOST_TARGET, 'Run on the native target');
   assert.ok(output && path.isAbsolute(output), 'HOST_OUT must be an absolute path');
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
