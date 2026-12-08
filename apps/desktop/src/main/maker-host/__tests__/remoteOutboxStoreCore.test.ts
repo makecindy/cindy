@@ -1,0 +1,199 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DESKTOP_REMOTE_OUTBOX_TTL_MS,
+  createDesktopRemoteOutboxStore,
+  type DesktopRemoteOutboxCreationRecord,
+  type DesktopRemoteOutboxMessageRecord,
+} from '../remoteOutboxStoreCore.js';
+
+const BLOB_A = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+const BLOB_B = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+
+describe('remoteOutboxStoreCore', () => {
+  let tmpDir: string;
+  let owner: string;
+  let clock: number;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-outbox-'));
+    owner = 'owner-a';
+    clock = 1_700_000_000_000;
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeStore() {
+    return createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => owner,
+      resolveFilePath: () => path.join(tmpDir, owner, 'desktop-remote-outbox.json'),
+      now: () => clock,
+    });
+  }
+
+  it('persists creation and follow-up message records in strict localSeq order across restarts', async () => {
+    const store = makeStore();
+    const creation: DesktopRemoteOutboxCreationRecord = {
+      kind: 'creation',
+      id: 'creation:s1:c1',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 's1',
+      clientId: 'c1',
+      createdAt: clock,
+      updatedAt: clock,
+      localSeq: 0,
+      state: 'queued',
+      title: 'Offline task',
+      createArgs: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c1',
+        content: 'first offline message',
+        createdAt: new Date(clock).toISOString(),
+        attachments: [
+          {
+            id: 'att-1',
+            name: 'shot.png',
+            path: '',
+            ext: '.png',
+            size: 1200,
+            category: 'image',
+            mimeType: 'image/png',
+            url: BLOB_A,
+          },
+        ],
+      },
+      worktree: {
+        enabled: true,
+        workingDir: '/repo',
+        recoveryKey: 'rk-1',
+      },
+    };
+    const savedCreation = await store.upsert(creation);
+    expect(savedCreation.localSeq).toBe(1);
+
+    clock += 100;
+    const followUp: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:s1:c2',
+      deviceId: 'mac-mini',
+      sessionId: 's1',
+      clientId: 'c2',
+      createdAt: clock,
+      updatedAt: clock,
+      localSeq: 0,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c2',
+        content: 'second offline message',
+        createdAt: new Date(clock).toISOString(),
+        attachments: [
+          {
+            id: 'att-2',
+            name: 'annotated.png',
+            path: '',
+            ext: '.png',
+            size: 1500,
+            category: 'image',
+            mimeType: 'image/png',
+            annotationSourceUrl: BLOB_B,
+          },
+        ],
+      },
+    };
+    const savedFollowUp = await store.upsert(followUp);
+    expect(savedFollowUp.localSeq).toBe(2);
+
+    const restarted = makeStore();
+    const list = await restarted.list();
+    expect(list).toHaveLength(2);
+    expect(list[0]?.kind).toBe('creation');
+    expect(list[1]?.kind).toBe('message');
+    expect(list[0]?.localSeq).toBe(1);
+    expect(list[1]?.localSeq).toBe(2);
+    expect(restarted.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B].sort());
+
+    expect(await restarted.remove({ sessionId: 's1', clientId: 'c1', kind: 'creation' })).toBe(true);
+    expect((await restarted.list()).map((r) => r.clientId)).toEqual(['c2']);
+    expect(await restarted.removeSession('s1')).toBe(1);
+    expect(await restarted.list()).toEqual([]);
+  });
+
+  it('isolates records per owner and expires records past TTL', async () => {
+    const store = makeStore();
+    await store.upsert({
+      kind: 'message',
+      id: 'm1',
+      deviceId: 'd1',
+      sessionId: 's1',
+      clientId: 'c1',
+      createdAt: clock,
+      updatedAt: clock,
+      localSeq: 0,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: { clientId: 'c1', content: 'hi', createdAt: new Date(clock).toISOString() },
+    });
+    owner = 'owner-b';
+    expect(await store.list()).toEqual([]);
+    owner = 'owner-a';
+    expect(await store.list()).toHaveLength(1);
+
+    clock += DESKTOP_REMOTE_OUTBOX_TTL_MS + 1;
+    expect(await store.list()).toEqual([]);
+  });
+
+  it('retains all undelivered records beyond 200 entries without evicting the earliest creation', async () => {
+    const store = makeStore();
+    await store.upsert({
+      kind: 'creation',
+      id: 'creation:s-bulk:c0',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 's-bulk',
+      clientId: 'c0',
+      createdAt: clock,
+      updatedAt: clock,
+      localSeq: 0,
+      state: 'queued',
+      title: 'Bulk task',
+      createArgs: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c0',
+        content: 'first message must survive',
+        createdAt: new Date(clock).toISOString(),
+      },
+    });
+    for (let idx = 1; idx <= 205; idx += 1) {
+      await store.upsert({
+        kind: 'message',
+        id: `message:s-bulk:c${idx}`,
+        deviceId: 'mac-mini',
+        sessionId: 's-bulk',
+        clientId: `c${idx}`,
+        createdAt: clock + idx,
+        updatedAt: clock + idx,
+        localSeq: 0,
+        deliveryMode: 'queue',
+        state: 'queued',
+        queued: {
+          clientId: `c${idx}`,
+          content: `msg ${idx}`,
+          createdAt: new Date(clock + idx).toISOString(),
+        },
+      });
+    }
+
+    const restarted = makeStore();
+    const list = await restarted.list();
+    expect(list).toHaveLength(206);
+    expect(list[0]?.kind).toBe('creation');
+    expect(list[0]?.clientId).toBe('c0');
+    expect(list[205]?.clientId).toBe('c205');
+  });
+});

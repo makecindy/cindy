@@ -63,6 +63,7 @@ export function createHostReplyScopes(
   ctx: HostAssemblyContext,
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
   inline: readonly HostReplyScopeClaim[] = HOST_INLINE_REPLY_SCOPES,
+  families: typeof HOST_IPC_FAMILIES = HOST_IPC_FAMILIES,
 ): (channel: string) => (() => boolean) | undefined {
   const byChannel = new Map<string, HostReplyScopeClaim>();
   for (const { family, replyChannels, replyScope } of [...manifest, ...inline]) {
@@ -73,7 +74,7 @@ export function createHostReplyScopes(
     for (const channel of replyChannels) {
       const holder = byChannel.get(channel);
       if (holder) throw new Error(`Host IPC channel ${channel} has two reply scopes (${holder.family}, ${family})`);
-      if (!HOST_IPC_FAMILIES[family]?.some(entry => entry.channel === channel)) {
+      if (!families[family]?.some(entry => entry.channel === channel)) {
         throw new Error(`Host IPC family ${family} claims the reply scope of ${channel}, which is not its channel`);
       }
       byChannel.set(channel, { family, replyChannels, replyScope });

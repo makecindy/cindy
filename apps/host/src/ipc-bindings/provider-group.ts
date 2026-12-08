@@ -53,15 +53,17 @@ export interface ProviderGroupHostReadDeps {
   listProviderViews(): Promise<ProviderView[]>;
   localDeviceId(): string | null;
   ownerKey(): string;
-  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'knowsReceivedShares' | 'captureRemoteAccess'>;
+  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'captureRemoteAccess'>;
 }
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot change provider groups yet');
 }
 
-function sharesUnknown(): never {
-  throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot read shared computers in provider groups yet');
+function refuseShareMembers(state: ReturnType<ProviderGroupHostReadDeps['runtime']['receivedShareState']>): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', state === 'absent' ? 'Host cannot read shared computers in provider groups yet'
+    : state === 'confirmed' ? 'Host knows the shared computer list but cannot reach shared computers yet'
+      : 'Host shared computer list is unavailable');
 }
 
 const hasShareMember = (config: ProviderGroupConfig | null | undefined) => config?.members.some(member => member.kind === 'share') === true;
@@ -74,7 +76,7 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
   const { runtime } = deps;
   const groups = hostProviderGroupView(deps.groups);
   const refuseShares = (view: ProviderGroupView) => {
-    if (!runtime.knowsReceivedShares && hasShareMember(view.config)) sharesUnknown();
+    if (hasShareMember(view.config)) refuseShareMembers(runtime.receivedShareState());
     return view;
   };
   const locator: ProviderGroupMemberLocator = {
@@ -92,14 +94,13 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     router: {
       ...runtime.router,
       view: async (providerId, options) => {
-        if (!runtime.knowsReceivedShares && hasShareMember(groups.readProviderGroup(providerId))) sharesUnknown();
+        if (hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
         return refuseShares(await runtime.router.view(providerId, options));
       },
     },
     directory: {
       ...runtime.directory,
-      listCandidates: (providerId, config) => runtime.knowsReceivedShares
-        ? runtime.directory.listCandidates(providerId, config) : sharesUnknown(),
+      listCandidates: () => refuseShareMembers(runtime.receivedShareState()),
     },
     readGroup: groups.readProviderGroup,
     writeGroup: unsupported,

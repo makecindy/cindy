@@ -50,6 +50,7 @@ import {
   groupRunsForHistory,
 } from '../lib/runHistoryGrouping';
 import { deferralReasonKey } from '../lib/deferralReason';
+import { formatCompactTokens } from '@/lib/usageFormat';
 
 import { RunHistoryCard } from './RunHistoryCard';
 import { ResidentExecutorPanel } from './ResidentExecutorPanel';
@@ -65,6 +66,7 @@ import {
 import appI18n from 'i18next';
 
 const PERSISTENT_SESSION_PREVIEW_LIMIT = 3;
+const HIGH_ROUND_WARNING_THRESHOLD = 10;
 const SPARKBAR_RUN_LIMIT = 10;
 
 type RunHistoryFilter = 'all' | 'actionable' | 'failed';
@@ -287,6 +289,18 @@ export function RunHistoryPane({
     () => runs.filter((r) => r.status !== 'skipped').length,
     [runs],
   );
+  const totalTokens = useMemo(
+    () => runs.reduce((total, run) => total + (run.totalTokens && run.totalTokens > 0 ? run.totalTokens : 0), 0),
+    [runs],
+  );
+  const runSummary: string[] = [];
+  const skippedRunCount = runs.length - actionableRunCount;
+  if (skippedRunCount > 0) {
+    runSummary.push(t('scheduler.detail.runsBreakdown', { executed: actionableRunCount, skipped: skippedRunCount }));
+  }
+  if (totalTokens > 0) {
+    runSummary.push(t('scheduler.detail.totalTokensSummary', { tokens: formatCompactTokens(totalTokens) }));
+  }
   const failedRunCount = useMemo(
     () => runs.filter((r) => isFailureRunStatus(r.status)).length,
     [runs],
@@ -924,6 +938,16 @@ export function RunHistoryPane({
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {(runSummary.length > 0 || actionableRunCount >= HIGH_ROUND_WARNING_THRESHOLD) && (
+              <div className="flex w-full flex-wrap items-baseline gap-x-2 text-11 tabular-nums text-[var(--text-secondary)]">
+                {runSummary.length > 0 && <span>{runSummary.join(' · ')}</span>}
+                {actionableRunCount >= HIGH_ROUND_WARNING_THRESHOLD && (
+                  <span className="font-medium text-[var(--warning-fg)]">
+                    {t('scheduler.detail.highRoundsNotice', { count: actionableRunCount })}
+                  </span>
+                )}
               </div>
             )}
           </div>
