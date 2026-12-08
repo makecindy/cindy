@@ -2495,10 +2495,12 @@ describe('new session worktree wiring (source locks)', () => {
   it('keeps delete available when back-to-edit cleanup fails', () => {
     const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
-    const actionsEnd = sessionSource.indexOf('return (', actionsStart);
-    const interruptedEditActions = sessionSource.slice(actionsStart, actionsEnd);
-    expect(interruptedEditActions).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
-    expect(interruptedEditActions).toContain('{returningToEdit && deleteAction}');
+    const editStart = sessionSource.indexOf('if (isReturningOutboxCreationToEdit(failedCreationRecord))', actionsStart);
+    expect(editStart).toBeGreaterThan(actionsStart);
+    expect(sessionSource.slice(actionsStart, editStart)).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
+    const interruptedEditActions = sessionSource.slice(editStart, sessionSource.indexOf('return (', editStart));
+    expect(interruptedEditActions).toContain('returnFailedOutboxCreationToEdit()');
+    expect(interruptedEditActions).toContain('{deleteAction}');
   });
 
   it('picks a model group against the built-in draft instead of keeping the failed plugin', () => {

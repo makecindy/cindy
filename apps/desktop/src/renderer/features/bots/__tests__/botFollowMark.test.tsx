@@ -323,3 +323,37 @@ it('keeps a cloud-only Cindy selection valid when identity and its home roster a
   expect(matchesTaskCreators(session({ id: 'child', deviceLinkDeviceId: 'laptop' }), selected, result.current.index)).toBe(true);
   expect(normalizeTaskCreators([...old, cindyKey], result.current.options)).toEqual([cindyKey]);
 });
+
+it('matches modern V2 remote send_to_session tasks via followingSessionIds and archived createdBySession.botId', async () => {
+  h.remote = [
+    {
+      ...bot('bot-remote', 'Remote Helper'),
+      deviceId: 'win-host',
+      followingSessionIds: ['v2-active-child'],
+      delegatedSessionIds: [],
+    },
+  ];
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const remoteKey = taskBotKey({ id: 'bot-remote', deviceId: 'win-host' });
+  const activeProjectTask = session({
+    id: 'v2-active-child',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+  });
+  const archivedProjectTask = session({
+    id: 'v2-archived-child',
+    status: 'archived',
+    deviceLinkDeviceId: 'win-host',
+    projectDir: 'C:\\Users\\me\\projects\\app',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'main-remote',
+      deviceId: 'win-host',
+      botId: 'bot-remote',
+    },
+  });
+  expect(matchesTaskCreators(activeProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(archivedProjectTask, [remoteKey], result.current)).toBe(true);
+  expect(matchesTaskCreators(activeProjectTask, 'none', result.current)).toBe(false);
+});

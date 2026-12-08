@@ -1,6 +1,6 @@
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
-import { promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
+import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
 import { PROVIDER_SHARE_AVAILABILITY_CAPABILITY, readShareAvailabilityCatalog } from './providerShareAvailability.js';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from './providerShareAvailabilityModels.js';
 import { pluginDeviceSync } from '../cindy-brain/index.js';
@@ -244,7 +244,7 @@ import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHos
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
-import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
+import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -2479,6 +2479,7 @@ function teardownActiveLink(): void {
   pluginDeviceSync.reset();
   pluginSyncAccess.reset();
   remoteControlConsent.reset();
+  cancelRemoteControlConsentPrompts();
   invalidatePluginOauth();
   void stopSharedTaskRuntime().catch((error) => log.warn('sharedTask runtime teardown failed', error));
   stopProviderShareRuntime();
@@ -2803,8 +2804,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   if (!enabled && client) {
     dropAllControllers(client, 'toggle-off');
   }
-  pollExternalSettingsChange();
-  broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled: readDeviceLinkSettings().remoteControlEnabled });
+  pollExternalSettingsChange(undefined, true);
   taskActivityShareChanged?.();
   log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
   if (enabled) noteLocalNetworkControlEnabled();
@@ -2899,7 +2899,7 @@ export async function revokeController(deviceId: string): Promise<void> {
     handleControllerOffline(deviceId);
     remoteControlConsent.peerGone(deviceId);
     purgeRevokedController(deviceId);
-    pollExternalSettingsChange();
+    pollExternalSettingsChange(undefined, true);
     log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
   } finally {
     releaseRevocation();
@@ -2916,7 +2916,7 @@ export async function restoreController(deviceId: string): Promise<void> {
   noteControllerAccessAllowed(deviceId);
   sshAccessTarget?.peerOnline(deviceId);
   client?.sendPresence({ remoteControlEnabled });
-  pollExternalSettingsChange();
+  pollExternalSettingsChange(undefined, true);
   log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
 }
 
@@ -2955,11 +2955,19 @@ function refreshAppliedSettingsSnapshot(): void {
 
 function pollExternalSettingsChange(
   prefetchedSettings?: ReturnType<typeof readDeviceLinkSettings>,
+  publishLocalControlAccess = false,
 ): void {
-  if (!client || !arbiter?.isOwner()) return;
+  const isOwner = client && arbiter?.isOwner();
+  if (!isOwner && !publishLocalControlAccess) return;
   const prev = appliedSettingsSnapshot;
   const { remoteControlEnabled, remoteDesktopEnabled, remoteTerminalEnabled = false, revokedControllers } =
     prefetchedSettings ?? readDeviceLinkSettings();
+  const newlyRevoked = prev ? revokedControllers.filter((id) => !prev.revokedControllers.includes(id)) : [];
+  const restored = prev ? prev.revokedControllers.filter((id) => !revokedControllers.includes(id)) : [];
+  if (publishLocalControlAccess || (prev && (prev.remoteControlEnabled !== remoteControlEnabled || newlyRevoked.length || restored.length))) {
+    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled, revokedControllers });
+  }
+  if (!client || !isOwner) return;
   appliedSettingsSnapshot = {
     remoteControlEnabled,
     remoteDesktopEnabled,
@@ -2981,7 +2989,6 @@ function pollExternalSettingsChange(
   }
 
   if (prev.remoteControlEnabled !== remoteControlEnabled) {
-    broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });
     client.sendPresence({
       remoteControlEnabled,
       ...(prev.remoteDesktopEnabled !== remoteDesktopEnabled ? { remoteDesktopEnabled } : {}),
@@ -3001,7 +3008,6 @@ function pollExternalSettingsChange(
     );
   }
 
-  const newlyRevoked = revokedControllers.filter((id) => !prev.revokedControllers.includes(id));
   for (const deviceId of newlyRevoked) {
     desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
     pluginSyncAccess.invalidate(deviceId);
@@ -3020,7 +3026,6 @@ function pollExternalSettingsChange(
     log.info(`access revoked for controller ${shortDeviceRef(deviceId)} (external settings change)`);
   }
 
-  const restored = prev.revokedControllers.filter((id) => !revokedControllers.includes(id));
   if (restored.length > 0) {
     for (const deviceId of restored) noteControllerAccessAllowed(deviceId);
     client.sendPresence({ remoteControlEnabled });
@@ -3544,12 +3549,15 @@ export async function remoteBackgroundInvoke(
       ?? { ok: false, error: { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE } };
   }
 
+  const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
+  const ownerArgs = liveShareCatalog ? [] : args;
+  const ownerOptions = liveShareCatalog ? { ...options, liveProviderMetadata: true as const } : options;
   const refusedOwnerShare = peer?.role === 'host' && getReceivedShares({ retainUnavailable: true }).some(share =>
     share.shareId === peer.shareId && share.hostDeviceId === peer.deviceId) ? peer.shareId : undefined;
   try {
     const result = isCrossRegionProviderShareTarget(deviceId)
-      ? await crossRegionInvoke(deviceId, channel, args, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), options)
-      : await backgroundInvokeDevice(deviceId, channel, args, options);
+      ? await crossRegionInvoke(deviceId, channel, ownerArgs, resolveRemoteInvokeTimeoutMs(channel, ownerArgs, 'desktop'), ownerOptions)
+      : await backgroundInvokeDevice(deviceId, channel, ownerArgs, ownerOptions);
     assertCurrent();
     options?.preSend?.();
     if (result.ok) return result;

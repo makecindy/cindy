@@ -1,4 +1,5 @@
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
@@ -154,7 +155,10 @@ import {
   registerGhostCardRemoteProvider,
   persistGhostCardWithRemoteChange,
   findGhostForRemotePluginIdentity,
+  notifyGhostCardRemoteChanged,
 } from './cardRemoteResource.js';
+import { CardActionPendingTracker } from './cardActionPending.js';
+import { GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
 import {
   openDeviceAuthorizationCard,
   openPluginAuthorizationCard,
@@ -359,6 +363,8 @@ import {
   ghostUnknownV3FieldsWithinCap,
   isGhostInstallApprovalToken,
   ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
   ghostRequiresCindyAccount,
@@ -612,6 +618,7 @@ import {
 import { GhostPipeDispatcher } from './pipeDispatcher.js';
 import { GhostCardService, parseCardHeightReport } from './cardService.js';
 import { MailCardService } from './mailCards.js';
+import { createMailDraftRecordStore } from './mailRecordStore.js';
 import { prepareMailAttachmentSelection, prepareMailAttachmentUpload } from './mailAttachmentUpload.js';
 import { GhostCardActionDispatcher } from './cardActionDispatch.js';
 import { GhostSessionActivityTracker } from './ghostSessionActivity.js';
@@ -1073,11 +1080,24 @@ function sendGhostTrustedWindowPush(
   return sent;
 }
 
+function currentGhostAppContextUser() {
+  const state = getAuthState();
+  return ghostAppContextSessionUser({
+    user: state.isAuthenticated ? state.user : null,
+    boundaryPending: isAppSessionBoundaryPending(),
+    session: getActiveAppSession(),
+  });
+}
+
 function currentGhostAppContext() {
   const region: GhostAppRegion = CURRENT_CINDY_REGION === 'global' ? 'global' : 'cn';
   return {
     ok: true as const,
-    context: { region, ...ghostAppContextLanguages(getResolvedMainLocale()) },
+    context: {
+      region,
+      ...ghostAppContextLanguages(getResolvedMainLocale()),
+      ...ghostAppContextOrganization(currentGhostAppContextUser()),
+    },
   };
 }
 
@@ -1618,6 +1638,7 @@ export function suspendCindyAccountGhosts(): void {
 }
 
 export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
+  clearCardActionPending();
   taskEventIndex.replace([]);
   setTaskChangeListener(undefined);
   managerSingleton?.disposeNotificationIndex();
@@ -1664,6 +1685,7 @@ function listGhostOwnerProjectionRoots(): string[] {
 }
 
 export async function suspendAllGhosts(): Promise<void> {
+  clearCardActionPending();
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
   ghostIdleReaperSingleton?.reset();
@@ -1837,6 +1859,8 @@ function cleanupRetiredGhostData(id: string): void {
   }
   for (const target of [
     ownerScopedUserDataPath('ghost-kv', `${id}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${id}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${id}.json.bak`),
     ownerScopedUserDataPath('ghost-fs', id),
   ]) {
     try {
@@ -2723,9 +2747,13 @@ async function accessPluginAutomationHost(
         if (confirm && parent) {
           const message = t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
             .replaceAll('{{name}}', () => ghost.manifest.name);
-          const answer = await dialog.showMessageBox(parent, { type: 'question', message,
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true });
-          if (answer.response !== 0) return { ok: false, errorCode: 'CANCELLED' };
+          const confirmed = await confirmInWindow(parent, {
+            title: message,
+            message,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+          });
+          if (!confirmed) return { ok: false, errorCode: 'CANCELLED' };
         }
         if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
         try { role = await account.select(choice.revision, choice.useThisDevice); }
@@ -3261,7 +3289,13 @@ export function getGhostCardService(): GhostCardService {
         return !!g && g.enabled && g.manifest.card !== undefined;
       },
       sanitize: sanitizeGhostCardHtml,
-      persist: persistGhostCardWithRemoteChange,
+      persist: async (row) => {
+        const tracker = getCardActionPendingTracker();
+        await persistGhostCardWithRemoteChange(row);
+        if (cardActionPendingSingleton?.tracker === tracker && isSameGhostMutationOwner(cardActionPendingSingleton.owner)) {
+          tracker.cardUpdated(row.callId, row.html);
+        }
+      },
       broadcast: (payload) => {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
@@ -3273,6 +3307,54 @@ export function getGhostCardService(): GhostCardService {
   return cardServiceSingleton;
 }
 
+export const GHOST_CARD_PENDING_CHANNEL = 'ghosts:card-pending';
+let cardActionPendingSingleton: { owner: ActiveAppSession; tracker: CardActionPendingTracker } | null = null;
+
+function clearCardActionPending(): void {
+  const previous = cardActionPendingSingleton;
+  cardActionPendingSingleton = null;
+  previous?.tracker.clear();
+}
+
+export function getCardActionPendingTracker(): CardActionPendingTracker {
+  const owner = getActiveAppSession();
+  if (cardActionPendingSingleton && isSameAppSession(cardActionPendingSingleton.owner, owner)) {
+    return cardActionPendingSingleton.tracker;
+  }
+  clearCardActionPending();
+  const stamp = getGhostOwnerPushStamp();
+  const tracker = new CardActionPendingTracker({
+    now: () => Date.now(),
+    newClickId: () => randomUUID().replaceAll('-', ''),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    onChange: ({ callId, sessionId, pending }) => {
+      if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
+      broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);
+      notifyGhostCardRemoteChanged(sessionId, callId);
+    },
+    log,
+  });
+  cardActionPendingSingleton = { owner, tracker };
+  return tracker;
+}
+
+const mailRecordsStore = () => createMailDraftRecordStore({
+  getRootDir: () => ownerScopedUserDataPath('ghost-mail-records'),
+  log,
+});
+
+function mailLegacyKvStore(): Pick<GhostKvStore, 'readStrict' | 'write'> {
+  const fallback = createGhostKvStore({
+    getRootDir: () => ownerScopedUserDataPath('ghost-kv'),
+    log,
+  });
+  return {
+    readStrict: (instanceId) => (ghostSetupKvStore ?? fallback).readStrict(instanceId),
+    write: (instanceId, value) => (ghostSetupKvStore ?? fallback).write(instanceId, value),
+  };
+}
+
 let cardActionDispatcherSingleton: GhostCardActionDispatcher | null = null;
 let mailCardServiceSingleton: MailCardService | null = null;
 function getMailCardService(): MailCardService {
@@ -3280,6 +3362,9 @@ function getMailCardService(): MailCardService {
     cards: getGhostCardService(), read: getGhostCard, list: listGhostCardsBySession,
     persist: persistGhostCardWithRemoteChange,
     broadcast: payload => broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload),
+    records: mailRecordsStore(),
+    legacyKv: mailLegacyKvStore(),
+    log,
   });
 }
 
@@ -3317,6 +3402,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
         return prepareMailAttachmentSelection(result.filePaths[0], sessionId, inline);
       },
       prepareMailUpload: prepareMailAttachmentUpload,
+      get pending() { return getCardActionPendingTracker(); },
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
@@ -5088,16 +5174,18 @@ export function getGhostBrowserExtensionSlot(): GhostBrowserExtensionSlot {
         const owner = activeOwnerScopeKey();
         const instanceId = installedGhostStoragePart(ghost);
         const approval = ghostInstallApprovalToken(ghost.approval);
-        const decision = await dialog.showMessageBox(parent, {
-          type: 'question', title: t('settings.ghosts.detail.browserSwitchTitle'),
+        const confirmed = await confirmInWindow(parent, {
+          title: t('settings.ghosts.detail.browserSwitchTitle'),
           message: t('settings.ghosts.detail.browserSwitchMessage').replaceAll('{{name}}', () => ghost.manifest.name),
           detail: t('settings.ghosts.detail.browserSwitchDetail')
             .replaceAll('{{instance}}', () => instanceId)
             .replaceAll('{{host}}', () => ghost.manifest.browserExtension!.nativeHost!.name),
-          buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+          confirmText: t('commonUi.confirmDialog.confirm'),
+          cancelText: t('commonUi.confirmDialog.cancel'),
+          bringToFront: true,
         });
         const current = findGhostForInstanceId(instanceId);
-        return decision.response === 0 && activeOwnerScopeKey() === owner && current?.enabled === true &&
+        return confirmed && activeOwnerScopeKey() === owner && current?.enabled === true &&
           ghostInstallApprovalToken(current.approval) === approval;
       },
       policyDir: () => ownerScopedUserDataPath('browser-extension'),
@@ -6663,14 +6751,17 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
           const parent = getDeepLinkMainWindow();
           const ghost = findGhostForInstanceId(instanceId);
           if (!current() || !parent || parent.isDestroyed() || !isTrustedAppRendererWindow(parent) || !ghost) return false;
-          const decision = await dialog.showMessageBox(parent, {
-            type: 'warning', title: t('settings.ghosts.detail.portReclaimTitle'),
+          const confirmed = await confirmInWindow(parent, {
+            title: t('settings.ghosts.detail.portReclaimTitle'),
             message: t('settings.ghosts.detail.portReclaimMessage')
               .replaceAll('{{name}}', () => ghost.manifest.name).replaceAll('{{port}}', () => String(port)),
             detail: owners.map(process => `${process.name} (PID ${process.pid})`).join('\n') + '\n\n' + t('settings.ghosts.detail.portReclaimDetail'),
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+            confirmVariant: 'destructive',
+            bringToFront: true,
           });
-          return decision.response === 0 && current();
+          return confirmed && current();
         }, current);
       },
       onAccountConnected: ({ ghostId, label }) => {
@@ -9228,6 +9319,7 @@ export function registerGhostIpc(
       mobilePluginPages.assertInteraction(pageId, ghostId, controllerId);
       return (await getGhostCardActionDispatcher().dispatch(callId, actionId, prompt, pageId, formValues, formChange, mailUpload, modelSelection)).ok;
     },
+    pendingView: callId => isAppSessionBoundaryPending() ? null : getCardActionPendingTracker().view(callId),
   }, async (sessionId, key, options) => (await loadGitContextIpc()).readSessionPrStatus(sessionId, key, {
     nonBlocking: true,
     onWarmed: options?.onWarmed,
@@ -9797,21 +9889,16 @@ export function registerGhostIpc(
       confirmAddHost: async (declLabel, host) => {
         if (confirmConnection) return confirmConnection(declLabel, host);
         const ghostName = (findGhostForInstanceId(ghostId))?.manifest.name ?? ghostId;
-        const { response } = await dialog.showMessageBox({
-          type: 'question',
+        return confirmInWindow(getDeepLinkMainWindow(), {
           title: t('settings.ghosts.connections.confirmTitle'),
           message: t('settings.ghosts.connections.confirmMessage')
             .replaceAll('{{name}}', ghostName)
             .replaceAll('{{host}}', host),
           detail: t('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', declLabel),
-          buttons: [
-            t('settings.ghosts.connections.confirmAllow'),
-            t('settings.ghosts.connections.confirmCancel'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
+          confirmText: t('settings.ghosts.connections.confirmAllow'),
+          cancelText: t('settings.ghosts.connections.confirmCancel'),
+          bringToFront: true,
         });
-        return response === 0;
       },
       onChanged: (declKey) => {
         getGhostSetupChangeBus().emit(ghostId, { source: 'connection', ref: declKey });
@@ -10348,12 +10435,18 @@ export function registerGhostIpc(
     if (type === 'schedule-request') {
       return getGhostScheduleSlot().handleRequest(id, payload);
     }
-    if (type === 'mail-draft-update' || type === 'mail-draft-read') {
+    if (type === 'mail-draft-update' || type === 'mail-draft-read' || type === 'mail-draft-records') {
       const scope = captureDataOwnerBroadcastScope();
-      const current = () => isDataOwnerBroadcastScopeCurrent(scope) && ghostIdForLogicWebContents(event.sender.id) === id;
       const ghost = findGhostForInstanceId(id);
       if (!ghost?.enabled || (ghost.manifest as { mail?: unknown }).mail !== true) return { ok: false };
-      return type === 'mail-draft-read' ? getMailCardService().restore(id, payload, current) : getMailCardService().handle(id, payload, current);
+      const current = () => {
+        if (!isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id) return false;
+        const live = findGhostForInstanceId(id);
+        return Boolean(live?.enabled && (live.manifest as { mail?: unknown }).mail === true);
+      };
+      if (type === 'mail-draft-read') return getMailCardService().restore(id, payload, current);
+      if (type === 'mail-draft-records') return getMailCardService().handleRecords(id, payload, current);
+      return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
       const card = payload as { callId?: unknown; sourceCallId?: unknown };
@@ -10367,6 +10460,9 @@ export function registerGhostIpc(
       }
       getGhostCardService().handleCardUpdate(id, payload);
       return { ok: true };
+    }
+    if (type === GHOST_CARD_ACTION_ACK_TYPE) {
+      return { ok: !isAppSessionBoundaryPending() && getCardActionPendingTracker().acknowledge(id, payload) };
     }
     if (type === 'event-verdict') {
       getGhostSubscriptionGateway().handleVerdict(id, payload);
@@ -10489,6 +10585,11 @@ export function registerGhostIpc(
       });
       return { card: null };
     }
+  });
+
+  ipcMain.handle('ghosts:card:pending-snapshot', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return isAppSessionBoundaryPending() ? {} : getCardActionPendingTracker().snapshot();
   });
 
   ipcMain.handle('ghosts:card:get-remote', async (event, deviceId: unknown, sessionId: unknown, callId: unknown) => {
@@ -11877,7 +11978,7 @@ export function handleGhostExternalLinkNavigation(
     {
       gate: getGhostExternalLinkGate(),
       resolveOwner: (contents) => BrowserWindow.fromWebContents(contents),
-      showMessageBox: (owner, options) => dialog.showMessageBox(owner, options),
+      confirmInWindow: (owner, options) => confirmInWindow(owner, options),
       openExternal: (targetUrl) => shell.openExternal(targetUrl),
       translate: t,
       logger: log,
@@ -12076,8 +12177,10 @@ export function setGhostsChangedObserver(
 export function refreshGhostLocalization(previousLocale: SupportedLocale): void {
   if (!managerSingleton) return;
   const manager = managerSingleton;
+  const { region, organization } = currentGhostAppContext().context;
   refreshGhostLocalizationIfChanged({
-    region: currentGhostAppContext().context.region,
+    region,
+    ...(organization ? { organization } : {}),
     previousLocale,
     currentLocale: getResolvedMainLocale(),
     list: () => manager.list(),
