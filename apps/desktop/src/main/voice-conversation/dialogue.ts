@@ -378,6 +378,7 @@ function formatMainChatTurnTime(
 
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
+  private readonly excludedFromNativeResume = new Set<string>();
   private readonly db = getCurrentDbClientSnapshot();
   private readonly owner = activeOwnerScopeKey();
   private readonly broadcastScope = captureDataOwnerBroadcastScope();
@@ -1048,7 +1049,13 @@ export class CompanionCallDialogue {
   nativeReconnectContext(): NativeVoiceCallReference {
     this.assertActive();
     const callResumeTurns = (this.context?.record.turns ?? [])
-      .filter((turn) => turn.complete !== false && !turn.failed && turn.text.trim().length > 0)
+      .filter(
+        (turn) =>
+          turn.complete !== false &&
+          !turn.failed &&
+          !this.excludedFromNativeResume.has(turn.id) &&
+          turn.text.trim().length > 0,
+      )
       .slice(-12)
       .map((turn) => ({ role: turn.role, content: turn.text }));
     const liveSessionState = this.attachInFlightHandoffs(this.latestLiveState);
@@ -1416,7 +1423,11 @@ export class CompanionCallDialogue {
       };
     }
   }
-  nativeInterrupt(id: string): void { if (!this.ended) this.context?.interruptNativeTurn(id); }
+  nativeInterrupt(id: string, omitFromResume = false): void {
+    if (this.ended) return;
+    if (omitFromResume) this.excludedFromNativeResume.add(id);
+    this.context?.interruptNativeTurn(id);
+  }
 
   requestChatSync(): void {
     this.forceActiveTasksCheck = true;
