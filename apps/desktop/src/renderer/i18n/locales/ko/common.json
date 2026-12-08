@@ -19936,6 +19936,7 @@
       "taskInfo": {
         "harness": "Harness 아이콘",
         "project": "프로젝트 아이콘",
+        "projectPinnedHint": "고정 목록에 항상 표시",
         "projectName": "프로젝트 이름",
         "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",

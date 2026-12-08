@@ -19936,6 +19936,7 @@
       "taskInfo": {
         "harness": "Harness アイコン",
         "project": "プロジェクトアイコン",
+        "projectPinnedHint": "ピン留めでは常に表示",
         "projectName": "プロジェクト名",
         "automation": "自動化アイコン",
         "teammate": "仲間のアバター",

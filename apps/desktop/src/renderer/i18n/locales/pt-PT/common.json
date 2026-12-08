@@ -20247,6 +20247,7 @@
       "taskInfo": {
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
+        "projectPinnedHint": "Sempre visível em Afixados",
         "projectName": "Nome do projeto",
         "automation": "Ícone de automatização",
         "teammate": "Avatar do amigo",

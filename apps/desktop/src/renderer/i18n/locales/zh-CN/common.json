@@ -19936,6 +19936,7 @@
       "taskInfo": {
         "harness": "Harness 图标",
         "project": "项目图标",
+        "projectPinnedHint": "置顶始终显示",
         "projectName": "项目名称",
         "automation": "自动化图标",
         "teammate": "伙伴头像",
