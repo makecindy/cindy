@@ -2039,22 +2039,6 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         };
       });
     },
-    async markRead(roomId: string, page: ChatPage, messageIds: readonly string[]) {
-      if (!page.snapshot.reads) return;
-      const seen = new Set(messageIds);
-      const key = page.threadRootId ?? 'main';
-      const before = page.snapshot.reads.find(read => read.thread_key === key)?.read_seq ?? '0';
-      const newest = page.messages.reduce((latest, message) => seen.has(message.id) && (message.threadRootId ?? undefined) === page.threadRootId
-        && BigInt(chatCursor(message.seq)) > BigInt(latest) ? message.seq : latest, before);
-      if (BigInt(newest) <= BigInt(before)) return;
-      const saved = await request<{ readSeq: string }>(`/conversations/${chatId(roomId)}/read`, 'POST', {
-        operationId: `read-${key}:${newest}`, readSeq: newest, ...(page.threadRootId ? { threadRootId: page.threadRootId } : {}),
-      });
-      const readSeq = chatCursor(saved.readSeq);
-      const current = page.snapshot.reads.find(read => read.thread_key === key);
-      if (current) { if (BigInt(readSeq) > BigInt(current.read_seq)) current.read_seq = readSeq; }
-      else page.snapshot.reads.push({ thread_key: key, read_seq: readSeq });
-    },
     async send(roomId: string, input: ChatSendInput, durable?: {
       body?: ChatSendBody;
       signal?: AbortSignal;
