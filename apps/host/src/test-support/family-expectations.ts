@@ -31,8 +31,12 @@ export function familyExpectationProblems(files: ReadonlyMap<string, FamilyExpec
   const byFamily = new Map<string, FamilyExpectation>();
   for (const [name, expectation] of files) {
     const family = name.replace(/\.json$/, '');
-    if (name.endsWith('.json') && known.has(family)) byFamily.set(family, expectation);
-    else problems.push(`unexpected expectation file ${name}`);
+    if (!name.endsWith('.json') || !known.has(family)) problems.push(`unexpected expectation file ${name}`);
+    else if (typeof expectation === 'object' && expectation !== null && !Array.isArray(expectation)) byFamily.set(family, expectation);
+    else {
+      problems.push(`${name} must hold a JSON object`);
+      byFamily.set(family, {});
+    }
   }
   for (const family of [...known].sort()) if (!byFamily.has(family)) problems.push(`missing expectation file ${family}.json`);
   const expected = { reply: new Map<string, string>(), push: new Map<string, string>() };

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
-import { expectedReplyChannels, familyExpectationProblems, readFamilyExpectationFiles } from '../test-support/family-expectations.ts';
+import { expectedReplyChannels, type FamilyExpectation, familyExpectationProblems, readFamilyExpectationFiles } from '../test-support/family-expectations.ts';
 import type { HostFamilyAssembly, HostReplyScopeClaim } from './context.ts';
 import { createHostReplyScopes, HOST_FAMILY_ASSEMBLY, HOST_INLINE_REPLY_SCOPES } from './manifest.ts';
 import { captureReplyIdentity } from './reply-scope.ts';
@@ -116,12 +116,16 @@ test('each family expectation file matches the production reply claims, and noth
   }
 });
 
-test('a missing or stray expectation file, a channel two families expect, or a new family without a file fails', () => {
+test('a missing, stray or non-object expectation file, a channel two families expect, or a new family without a file fails', () => {
   const files = readFamilyExpectationFiles();
   const without = new Map(files);
   without.delete('remote-ssh.json');
   assert.ok(familyExpectationProblems(without).includes('missing expectation file remote-ssh.json'));
   assert.ok(familyExpectationProblems(new Map([...files, ['stray.json', {}]])).includes('unexpected expectation file stray.json'));
+  for (const value of [false, 0, [], null, 'x']) {
+    const replaced = new Map([...files, ['bot-directory.json', value as unknown as FamilyExpectation]]);
+    assert.deepEqual(familyExpectationProblems(replaced), ['bot-directory.json must hold a JSON object'], JSON.stringify(value));
+  }
   const ghosts = files.get('ghosts.json')!.replyChannels!;
   const twice = new Map([...files, ['ghosts.json', { replyChannels: [...ghosts, 'maker:remote-ssh:install-agent'].sort() }]]);
   assert.ok(familyExpectationProblems(twice).includes('maker:remote-ssh:install-agent is expected by two families (ghosts, remote-ssh)'));
