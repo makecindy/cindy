@@ -1120,6 +1120,9 @@ describe('Home list sync wiring', () => {
       .toBeLessThan(hydrate.indexOf('scheduleIndexDeferRegistryRef.current.schedule(device.deviceId'));
     expect(hydrate).toContain('nextSessions.length >= LIST_LIMIT');
     expect(hydrate).toContain('remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId)');
+    expect(refresh).toContain('run: (task) => homeDeviceSyncLimiterRef.current.run(task)');
+    const pullRefresh = source.slice(source.indexOf('const refreshHome = useCallback('), source.indexOf('loadHomeRef.current = loadHome;'));
+    expect(pullRefresh).toContain('invalidateScheduleIndexForExplicitRefresh(deviceId)');
   });
 
   it('marks a device stale whenever its list asks for a reseed, even while Home is covered', () => {
