@@ -19503,7 +19503,19 @@
       "costHint": "較大的視窗可容納更多內容，也可能增加費用。",
       "technical": "技術詳情",
       "auto": "自動壓縮",
-      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。"
+      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。",
+      "breakdownTitle": "上下文分佈",
+      "breakdownEstimated": "估算值",
+      "breakdownTopItems": "主要占用項",
+      "breakdownNote": "分類與主要佔用項用量由本地對話歷史估算得出，總 Token 數以模型執行階段回報為準。",
+      "breakdownCategoryUser": "使用者",
+      "breakdownCategoryAssistant": "助手",
+      "breakdownCategoryTools": "工具",
+      "breakdownCategoryMedia": "媒體",
+      "breakdownCategoryUnattributed": "未歸因",
+      "breakdownTruncatedBadge": "已截斷",
+      "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
+      "breakdownJumpHint": "前往對話中的對應訊息"
     },
     "contextWindowBudget": {
       "menuTitle": "任務上下文視窗",
