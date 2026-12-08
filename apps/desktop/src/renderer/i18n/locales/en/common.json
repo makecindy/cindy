@@ -10330,6 +10330,7 @@
             "composer_toolbar": "input toolbar",
             "session_header": "task header",
             "statusbar": "status bar",
+            "statusbar_trailing": "right side of the status bar",
             "message_actions": "message action bar",
             "message_menu": "message menu",
             "turn_footer": "reply footer",

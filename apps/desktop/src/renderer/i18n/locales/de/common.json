@@ -10331,6 +10331,7 @@
             "composer_toolbar": "Eingabe-Werkzeugleiste",
             "session_header": "Aufgabenkopf",
             "statusbar": "Statusleiste",
+            "statusbar_trailing": "rechter Bereich der Statusleiste",
             "message_actions": "Nachrichten-Aktionsleiste",
             "message_menu": "Mehr-Menü der Nachricht",
             "turn_footer": "Antwortfuß",

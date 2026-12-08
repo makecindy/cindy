@@ -10269,6 +10269,7 @@
             "composer_toolbar": "输入框工具栏",
             "session_header": "任务标题栏",
             "statusbar": "状态栏",
+            "statusbar_trailing": "状态栏右侧",
             "message_actions": "消息操作栏",
             "message_menu": "消息更多菜单",
             "turn_footer": "回复底部",

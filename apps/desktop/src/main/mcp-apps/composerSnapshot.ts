@@ -38,25 +38,29 @@ export function createComposerSnapshotReceiver(
   delivery: ComposerSnapshotDelivery,
   assertSession: (sessionId: string) => Promise<{ session: { remoteHostId?: string | null; source?: string | null } }>,
 ) {
-  const pending = new WeakMap<WebContents, { subscriptionId: string; sessionId: string; owner: DataOwnerPushStamp }>();
+  type Scope = { sessionId: string; owner: DataOwnerPushStamp };
+  const pending = new WeakMap<WebContents, Map<string, Scope>>();
   return async (sender: WebContents, sessionId: string, raw: unknown): Promise<void> => {
     const parsed = packetSchema.safeParse(raw);
     if (!parsed.success || !sessionId || sessionId.length > 128) throw new Error('MCP_APP_INVALID_REQUEST');
     const { subscriptionId, ownerStamp, snapshot } = parsed.data;
+    const subscriptions = pending.get(sender);
     if (snapshot === null) {
-      const previous = pending.get(sender);
-      if (previous?.subscriptionId === subscriptionId && previous.sessionId === sessionId
+      const previous = subscriptions?.get(subscriptionId);
+      if (subscriptions && previous?.sessionId === sessionId
           && previous.owner.dataOwnerId === ownerStamp.dataOwnerId && previous.owner.ownerGeneration === ownerStamp.ownerGeneration) {
-        pending.delete(sender);
+        subscriptions.delete(subscriptionId);
       }
       return;
     }
     if (!delivery.interested(ownerStamp) || sender.isDestroyed()) return;
     const data = snapshotSchema.safeParse(snapshot);
     if (!data.success) throw new Error('MCP_APP_INVALID_REQUEST');
-    const scope = { subscriptionId, sessionId, owner: ownerStamp };
-    pending.set(sender, scope);
-    const stillCurrent = () => pending.get(sender) === scope && !sender.isDestroyed() && delivery.interested(ownerStamp);
+    const active = subscriptions ?? new Map<string, Scope>();
+    if (!subscriptions) pending.set(sender, active);
+    const scope = { sessionId, owner: ownerStamp };
+    active.set(subscriptionId, scope);
+    const stillCurrent = () => active.get(subscriptionId) === scope && !sender.isDestroyed() && delivery.interested(ownerStamp);
     const { session } = await assertSession(sessionId);
     if (!stillCurrent() || session.remoteHostId || session.source === 'review') return;
     delivery.publish({ sessionId, ...data.data }, ownerStamp, stillCurrent);

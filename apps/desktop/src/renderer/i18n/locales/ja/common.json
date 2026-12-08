@@ -10269,6 +10269,7 @@
             "composer_toolbar": "入力欄のツールバー",
             "session_header": "タスクのヘッダー",
             "statusbar": "ステータスバー",
+            "statusbar_trailing": "状態バーの右側",
             "message_actions": "メッセージの操作バー",
             "message_menu": "メッセージのその他メニュー",
             "turn_footer": "返信の下部",

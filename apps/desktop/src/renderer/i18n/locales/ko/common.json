@@ -10269,6 +10269,7 @@
             "composer_toolbar": "입력창 도구 모음",
             "session_header": "작업 머리글",
             "statusbar": "상태 표시줄",
+            "statusbar_trailing": "상태 표시줄 오른쪽",
             "message_actions": "메시지 작업 모음",
             "message_menu": "메시지 더보기 메뉴",
             "turn_footer": "답변 하단",

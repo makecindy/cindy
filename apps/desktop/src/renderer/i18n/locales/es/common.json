@@ -10431,6 +10431,7 @@
             "composer_toolbar": "barra de herramientas de entrada",
             "session_header": "cabecera de la tarea",
             "statusbar": "barra de estado",
+            "statusbar_trailing": "lado derecho de la barra de estado",
             "message_actions": "barra de acciones del mensaje",
             "message_menu": "menú Más del mensaje",
             "turn_footer": "pie de la respuesta",

@@ -340,11 +340,17 @@ describe('MCP App persistence and IPC wiring', () => {
       }, ownerStamp, expect.any(Function));
       const current = publish.mock.calls[0]![2] as () => boolean;
       expect(current()).toBe(true);
+      const other = { ...packet, subscriptionId: '08870bb9-81a2-400e-b668-92f6bafe8486' };
+      await state.handle!(event, 'other-task', other);
+      expect(current()).toBe(true);
       const reading = state.handle!(event, 'task', packet);
+      const otherReading = state.handle!(event, 'other-task', other);
       await state.handle!(event, 'task', { ...packet, snapshot: null });
-      await reading;
+      await Promise.all([reading, otherReading]);
       expect(current()).toBe(false);
-      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledTimes(3);
+      expect(publish.mock.calls[2]![0]).toMatchObject({ sessionId: 'other-task' });
+      expect((publish.mock.calls[2]![2] as () => boolean)()).toBe(true);
     } finally {
       vi.mocked(BrowserWindow.fromWebContents).mockReset();
     }

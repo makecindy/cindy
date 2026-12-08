@@ -10316,6 +10316,7 @@
             "composer_toolbar": "toolbar input",
             "session_header": "header tugas",
             "statusbar": "bar status",
+            "statusbar_trailing": "sisi kanan bilah status",
             "message_actions": "bar aksi pesan",
             "message_menu": "menu lainnya pesan",
             "turn_footer": "footer balasan",
