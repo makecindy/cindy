@@ -1,5 +1,7 @@
+import { useGroupFailurePaneFocus } from './useGroupFailurePaneFocus';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -23,7 +25,7 @@ import { isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotG
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { applyOptimisticBotGroupThreadRead, refreshBotGroups } from './botGroupStore';
-import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
+import { canMentionAllInBotGroup, groupOwnBotGroupMessageFailures, mergeBotGroupMessages } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { focusBotGroupComposer } from './botGroupTextInput';
@@ -182,6 +184,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
   const readLocatedMention = useReadLocatedMention(group.id);
+  const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   const readOnly = Boolean(group.archived || group.dissolvedAt);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -190,6 +193,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
   const { resumeFollow } = processScroll;
   const panelRef = useRef<HTMLElement>(null);
+  const threadFailurePaneFocused = useGroupFailurePaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
@@ -525,7 +529,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
   const separator = t('bots.groupChat.memberSeparator');
 
-  const realReplies = useMemo(() => projectBotGroupExecutionFailures(replies, executionFailures), [replies, executionFailures]);
+  const realReplies = replies;
+  const selfActorId = useMemo(
+    () => members.find(member => member.isSelf === true)?.actorId ?? members.find(member => member.isSelf === true)?.botId,
+    [members],
+  );
+  const failuresBySource = useMemo(
+    () => groupOwnBotGroupMessageFailures(root ? [root, ...realReplies] : realReplies, executionFailures, members, selfActorId),
+    [root, realReplies, executionFailures, members, selfActorId],
+  );
   const acknowledgeTaskResults = useCallback(() => {
     const element = scrollRef.current;
     if (!visible || !hasRead || sharing || !element || !stickToBottomRef.current
@@ -555,7 +567,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     () => [...realReplies, ...pendingSends.filter((send) => !pendingMatches.has(send.clientId)).map(pendingBotGroupMessage)],
     [realReplies, pendingSends, pendingMatches],
   );
-  const rootRows = useMemo(() => projectBotGroupExecutionFailures(root ? [root] : [], executionFailures), [root, executionFailures]);
+  const rootRows = useMemo(() => (root ? [root] : []), [root]);
   const layout = useMemo(
     () => layoutBotGroupTimeline(replyRows, { allowDateDividers: false, initialDayTimestamp: root?.createdAt ?? null, now: timelineDay }),
     [replyRows, root?.createdAt, timelineDay],
@@ -744,6 +756,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const editable = !readOnly && isBotGroupMessageEditable(message);
     return (
       <BotGroupTimelineItem
+        failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         firstRow={isRoot}
         presentation="thread"
         pluginUi={pluginUi}
@@ -778,6 +791,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         onMentionMember={!sharing ? onMentionMember : undefined}
         onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
         menuActions={postAction ? [postAction] : undefined}
+        runtimeFailures={failuresBySource.get(message.id)}
         footer={shared ? <button type="button" onClick={onReveal} disabled={!onReveal}
           className="-ml-1.5 inline-flex min-h-6 select-none items-center gap-1 self-start rounded-full px-1.5 text-12 text-[var(--text-tertiary)] outline-none transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
           <CornerDownRight size={12} aria-hidden />{t(key(shared.bySelf ? 'thread.postedBySelf' : 'thread.postedToMain'))}

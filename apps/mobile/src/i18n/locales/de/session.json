@@ -424,6 +424,7 @@
     "discardQueueEdit": "Änderung an Nachricht in der Warteschlange verwerfen",
     "savingHint": "Änderungen werden gespeichert. Warte, bis der Vorgang abgeschlossen ist.",
     "composerPlaceholder": "Remote-Nachricht eingeben",
+    "holdToTalkPlaceholder": "Weiterchatten oder gedrückt halten zum Sprechen",
     "openSessionMenu": "Sitzungsmenü öffnen",
     "searchTitle": "Diese Sitzung durchsuchen",
     "searchPlaceholder": "Nachrichten in dieser Sitzung durchsuchen",
@@ -476,6 +477,7 @@
     "workspaceProject": "Projekt",
     "selectProject": "Projekt auswählen",
     "composerPlaceholder": "Woran sollen wir heute arbeiten?",
+    "holdToTalkPlaceholder": "Woran arbeiten wir heute? Oder gedrückt halten zum Sprechen",
     "voiceSelectDeviceFirst": "Wähle vor der Spracheingabe ein Gerät aus.",
     "creatingSession": "Sitzung wird erstellt",
     "slowSend": {

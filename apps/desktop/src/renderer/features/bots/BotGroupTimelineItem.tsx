@@ -5,7 +5,7 @@ import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
-import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupAuthorKind, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
   memo,
@@ -75,7 +75,7 @@ import {
 } from './BotGroupPlan';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { BotGroupQuoteBlock } from './BotGroupQuote';
-import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
+import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
 import type { BotGroupTimelineMessage } from './BotGroupTimelineModel';
 import { type ChatReactionReads, useChatReactions } from './useChatReactions';
@@ -329,6 +329,7 @@ export interface BotGroupTimelineItemProps {
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
+  failureReadGroupId?: string;
   readersEnabled?: boolean;
   readReceiptMessageId?: string;
   readReceiptRead?: boolean;
@@ -342,6 +343,7 @@ export interface BotGroupTimelineItemProps {
   onOpenThread?: (messageId: string, focusMessageId?: string) => void;
   menuActions?: Parameters<typeof ChatMessageHoverActions>[0]['menuActions'];
   footer?: ReactNode;
+  runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
   highlighted?: boolean;
   focusable?: boolean;
@@ -497,6 +499,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       return (
         <Row {...rowProps} block="system">
           <BotGroupRuntimeFailureNotice
+            groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}
@@ -555,6 +558,21 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     <BotGroupThreadPreview message={message} members={members}
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
+  const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
+    <BotGroupInlineFailureNote groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
+  ) : null;
+  const threadOrFailureRow = threadPreview && inlineFailure ? (
+    <div
+      data-testid="bot-group-thread-failure-row"
+      className={cn(
+        'flex max-w-full flex-wrap items-center gap-x-3 gap-y-1',
+        self && !thread ? 'w-full justify-between' : 'justify-start',
+      )}
+    >
+      {threadPreview}
+      {inlineFailure}
+    </div>
+  ) : (threadPreview ?? inlineFailure);
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
@@ -692,7 +710,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && !inlineEdit && !hasText && !hasAttachments ? <div className="relative">{quote}{actions}</div> : null}
               {!share && !inlineEdit && reactions}
             </div>
-            {threadPreview}
+            {threadOrFailureRow}
             {props.footer}
             {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} /> : null}
             {sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
@@ -938,7 +956,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             )}
             {thread && !inlineThreadEdit ? reactions : null}
           </div>
-          {threadPreview}
+          {threadOrFailureRow}
           {props.footer}
           {thread && message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} align="start" /> : null}
           {thread && sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}

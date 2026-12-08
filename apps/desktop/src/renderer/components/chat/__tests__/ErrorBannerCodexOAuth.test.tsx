@@ -423,11 +423,12 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     { update: false, reason: 'acp-agent-exited', prefix: '' },
     { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
     { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
-  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+  ].flatMap(row => [false, true].map(inputNotDispatched => ({ ...row, inputNotDispatched }))))('shows only confirmed update cause in the live summary ($prefix$reason, unsent=$inputNotDispatched)', ({ update, reason, prefix, inputNotDispatched }) => {
     render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
-      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} inputNotDispatched={inputNotDispatched} onRetry={vi.fn()} />);
     expect(screen.getByText(update
-      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : inputNotDispatched
+        ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });

@@ -14539,6 +14539,9 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
         "hide": "從我的列表移除",
+        "hiddenGroups": "已隱藏的群聊",
+        "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
         "leaveNote": "你和你的夥伴將退出此群聊，不再接收新訊息，也無法查看群歷史。",
@@ -14559,6 +14562,15 @@
           "release": "發行版",
           "repo": "儲存庫"
         }
+      },
+      "failureHint": {
+        "title": "回覆失敗",
+        "one": "{{name}} 回覆失敗",
+        "oneAnonymous": "1 則回覆失敗",
+        "many_one": "{{count}} 則回覆失敗",
+        "many_other": "{{count}} 則回覆失敗",
+        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
+        "dismissAll": "全部清除"
       }
     },
     "joined": {
@@ -19281,6 +19293,7 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（唯讀）",
       "mailLegacy": "歷史草稿（唯讀）",
+      "mailSending": "傳送中…",
       "taskAutoArchived": "已封存「{{title}}」",
       "taskAutoArchivedUndo": "撤銷",
       "taskAutoArchivePending": "離開此任務後將自動封存",
@@ -23408,6 +23421,10 @@
       "remoteCodexNoSourceDescription": "遠端裝置「{{device}}」尚未連線 Codex 可用的模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」登入 OpenAI 或連線其他來源後重試。",
       "remoteCcNoSourceTitle": "遠端電腦 Claude 暫無可用來源",
       "remoteCcNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Claude 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
+      "remoteModelUnavailableTitle": "無法使用此模型",
+      "remoteModelUnavailableDescription": "暫時無法讀取這個模型。請稍後重試，或換成其他模型繼續。",
+      "remotePiNoSourceTitle": "遠端電腦 Pi 暫無可用來源",
+      "remotePiNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Pi 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
       "gotIt": "知道了"
     },
     "fileTypes": {

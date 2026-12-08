@@ -14608,6 +14608,9 @@
         "dissolve": "Gruppe auflösen",
         "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
         "hide": "Aus meiner Liste entfernen",
+        "hiddenGroups": "Ausgeblendete Gruppenchats",
+        "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
+        "unhide": "Einblenden",
         "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
         "leave": "Gruppe verlassen",
         "leaveNote": "Du und deine Freunde verlassen diese Gruppe. Du erhältst keine neuen Nachrichten mehr und verlierst den Zugriff auf den Verlauf.",
@@ -14628,6 +14631,15 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Fehlgeschlagene Antworten",
+        "one": "{{name}} konnte nicht antworten",
+        "oneAnonymous": "1 fehlgeschlagene Antwort",
+        "many_one": "{{count}} fehlgeschlagene Antwort",
+        "many_other": "{{count}} fehlgeschlagene Antworten",
+        "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
+        "dismissAll": "Alle löschen"
       }
     },
     "joined": {
@@ -19348,6 +19360,7 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
+      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -23538,6 +23551,10 @@
       "remoteCodexNoSourceDescription": "Auf „{{device}}“ ist keine Modellquelle für Codex verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, melde dich bei OpenAI an oder verbinde unter Einstellungen → Anbieter eine andere Quelle und versuche es dann erneut.",
       "remoteCcNoSourceTitle": "Keine Claude-Quelle auf dem Remote-Gerät verbunden",
       "remoteCcNoSourceDescription": "Auf „{{device}}“ ist keine Claude-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
+      "remoteModelUnavailableTitle": "Dieses Modell kann nicht verwendet werden",
+      "remoteModelUnavailableDescription": "Dieses Modell konnte gerade nicht geladen werden. Versuche es später erneut oder wähle ein anderes Modell, um fortzufahren.",
+      "remotePiNoSourceTitle": "Keine Pi-Quelle auf dem Remote-Gerät verbunden",
+      "remotePiNoSourceDescription": "Auf „{{device}}“ ist keine Pi-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
       "gotIt": "Verstanden"
     },
     "fileTypes": {

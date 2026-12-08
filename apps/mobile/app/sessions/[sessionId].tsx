@@ -90,7 +90,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeConfirmedCreationCancellation, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
@@ -491,6 +491,8 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { canHoldToTalk } from '@/session/composerHoldToTalk';
+import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
@@ -1838,6 +1840,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
     [taskOutboxRecords],
   );
+  const cancellingCreation = taskOutboxRecords.find((r) => r.cancelRequested && hasUncreatedHostSession(r));
+  const [dismissedCancellation, setDismissedCancellation] = useState<string | null>(null);
   const outboxItems = useMemo(() => taskOutboxRecords.map(durableOutboxDisplayItem), [taskOutboxRecords]);
   const outboxRef = useRef<readonly MobileOutboxItem[]>(outboxItems);
   outboxRef.current = outboxItems;
@@ -3392,6 +3396,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+    setTypedComposerDraft(action.text);
+    if (action.type === 'send') {
+      void sendLatestRef.current?.({ draftOverride: action.text });
+      return;
+    }
+    if (action.type !== 'edit') return;
+    const input = composerInputRef.current;
+    requestAnimationFrame(() => {
+      if (input && composerInputRef.current === input) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
+      }
+    });
+  }, [setTypedComposerDraft]);
 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
@@ -6008,11 +6026,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || getNewSessionCreationTask(sessionId) !== null
     );
   };
-  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem } = usePendingOutboxActions({
+  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
-    onDeletedUncreatedSession: deferredGoBackOneLevel,
+    onDeletedUncreatedSession: () => { if (navigation.isFocused()) deferredGoBackOneLevel(); },
   });
+  useEffect(() => observeConfirmedCreationCancellation(mobileDurableOutbox, outboxOwner.accountKey, deviceId, sessionId, () => {
+    if (isMobileAuthOwnerCurrent(outboxOwner) && outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && navigation.isFocused()) {
+      deferredGoBackOneLevel();
+    }
+  }), [outboxOwner, deviceId, sessionId, navigation, deferredGoBackOneLevel]);
   const retryOutboxItem = useCallback((clientId: string) => {
     const task = getNewSessionCreationTask(sessionId);
     if (task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
@@ -11751,7 +11775,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }}
             onClose={() => setSettingsOpen(false)}
             onClosed={handleSessionMenuClosed}
-            onDelete={() => patchSessionMeta({ status: 'deleted' })}
+            onDelete={() => {
+              if (!isMobileAuthOwnerCurrent(outboxOwner) || outboxSessionAliveRef.current !== sessionId || deviceIdRef.current !== deviceId) return;
+              const creation = failedCreationRecord ?? cancellingCreation;
+              setDismissedCancellation(null);
+              deleteConfirmedSession(creation?.item.clientId, () => patchSessionMeta({ status: 'deleted' }));
+            }}
             onLoadExtraDirPath={(path) => void loadExtraDirBrowsePath(path)}
             onRefreshAccountUsage={() => void refreshAccountUsage()}
             onResetCodexRateLimits={() => void resetCodexRateLimits()}
@@ -12906,30 +12935,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   }} />
                 </>} />
               )}
-              {!creationTask?.enteredWithAttachments && failedCreationRecord && (() => {
+              {cancellingCreation && (() => {
+                const clientId = cancellingCreation.item.clientId;
+                const retry = cancellingCreation.state === 'failed' ? <ErrorNoticeAction
+                  primary label={t('session.screen.retry')} onPress={() => retryStoredOutboxItem(clientId)}
+                  testID="session.creationFailure.retry" /> : null;
+                if (dismissedCancellation === clientId) return retry;
+                const message = t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed');
+                const reason = cancellingCreation.state === 'failed' ? humanizeOutboxFailureError(cancellingCreation.error, deviceName) : null;
+                return <ErrorNotice message={message} description={reason && reason !== message ? reason : undefined}
+                  dismissLabel={t('session.tail.dismissNotice')} onDismiss={() => setDismissedCancellation(clientId)}
+                  testID="session.creationCancellationPending" actions={retry} />;
+              })()}
+              {!creationTask?.enteredWithAttachments && failedCreationRecord && !failedCreationRecord.cancelRequested && (() => {
                 const failureKind = failedCreationRecord.creation?.failureKind
                   ?? classifyOutboxCreationFailure(failedCreationRecord.error ?? '');
                 const canFallbackToProjectFolder = Boolean(
                   failedCreationRecord.creation?.worktree && !failedCreationRecord.creation.worktree.fallbackToBaseDir,
                 );
-                const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
+                const reason = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
+                const message = failureKind === 'worktree' ? t('session.new.worktreeCreateFailed', { message: reason }) : reason;
                 const deleteAction = <ErrorNoticeAction
                   label={t('session.common.delete')}
                   onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
                   testID="session.creationFailure.delete"
                 />;
-                if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
-                  const returningToEdit = !failedCreationRecord.cancelRequested;
+                if (isReturningOutboxCreationToEdit(failedCreationRecord)) {
                   return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={<>
                     <ErrorNoticeAction
                       primary
-                      label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
-                      onPress={returningToEdit ? () => void returnFailedOutboxCreationToEdit()
-                        : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      label={t('session.screen.backToEdit')}
+                      onPress={() => void returnFailedOutboxCreationToEdit()}
                       testID="session.creationFailure.retry"
                     />
-                    {returningToEdit && deleteAction}
+                    {deleteAction}
                   </>} />;
                 }
                 return (
@@ -13326,6 +13366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
+                onHoldToTalkAction={handleHoldToTalkAction}
                   />
                 </>
                         ) : null}
@@ -14211,6 +14252,7 @@ interface SessionComposerInputProps {
   onInputTopLayout: (event: LayoutChangeEvent) => void;
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
+  onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
 }
 
 function SessionComposerInput({
@@ -14220,7 +14262,7 @@ function SessionComposerInput({
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
@@ -14308,8 +14350,27 @@ function SessionComposerInput({
   });
   const composerEffectiveContentHeight = composerInputContentHeight;
   const voiceDraftShowsListeningPrompt = voiceIsListening && draft.length === 0;
-  const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
+  const holdToTalk = useComposerHoldToTalk({
+    enabled: canHoldToTalk({
+      editable: canUseComposer && !composerLayout.input.disabled,
+      draftEmpty: draft.length === 0 && composerQuoteCount === 0,
+      voiceBusy: voiceIsBusy,
+      voiceStartPending,
+      sending,
+    }),
+    onAction: onHoldToTalkAction,
+    testID: 'session.holdToTalk',
+  });
+  const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
+    ? t('session.screen.holdToTalkPlaceholder')
+    : composerLayout.input.placeholder;
+  const voiceSettingsActionVisible = holdToTalk.notice
+    ? holdToTalk.notice === 'micDenied'
+    : canOpenVoiceSettings;
+  const voiceStatusText = holdToTalk.noticeText
+    ?? voiceError
+    ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
+  const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);
 
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
@@ -14530,7 +14591,7 @@ function SessionComposerInput({
                     <Text style={styles.voiceStatusText} testID="session.voiceStatus">
                       {voiceStatusText}
                     </Text>
-                    {canOpenVoiceSettings ? (
+                    {voiceSettingsActionVisible ? (
                       <RouteActionButton
                         accessibilityLabel={t('session.common.openMicPermission')}
                         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
@@ -14540,7 +14601,7 @@ function SessionComposerInput({
                       >
                         <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                       </RouteActionButton>
-                    ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                    ) : canRetryVoice && voiceError && !holdToTalk.notice && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
@@ -14619,7 +14680,7 @@ function SessionComposerInput({
                         onHeightChange={handleComposerRichInputHeight}
                         onScrollEdgeChange={composerResize.setTextScrollEdge}
                         {...composerImagePasteHandlers}
-                        placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                        placeholder={voiceIsListening ? '' : composerPlaceholder}
                         resolveSessionLinkLabel={resolvePastedSessionLinkLabel}
                         testID="session.composerRichInput"
                         theme={{
@@ -14634,6 +14695,7 @@ function SessionComposerInput({
                       />
               }
                     inputOverlay={renderComposerInputOverlay()}
+                    holdToTalk={holdToTalk.element}
                     inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
                     inputTestID="session.composerInput"
                     leading={controls.leading}
@@ -14651,7 +14713,7 @@ function SessionComposerInput({
                     }}
                     {...composerImagePasteHandlers}
                     onPressIn={handleComposerInputPressIn}
-                    placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                    placeholder={voiceIsListening ? '' : composerPlaceholder}
                     placeholderTextColor={colors.textPlaceholder}
                     pullThrough={composerPullThrough}
                     grabberTestID="session.composerResizeGrabber"

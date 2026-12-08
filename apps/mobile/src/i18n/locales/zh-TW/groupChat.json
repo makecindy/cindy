@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隱藏的群聊",
+    "empty": "沒有已隱藏的群聊",
+    "restore": "取消隱藏",
+    "loading": "載入中…",
+    "conflict": "群聊的顯示狀態已變更，請重試。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 替 {{person}}"
   },
@@ -752,5 +759,14 @@
     "unknownMember": "群成員",
     "you": "你",
     "formerMember": "已退出"
+  },
+  "failureHint": {
+    "title": "回覆失敗",
+    "one": "{{name}} 回覆失敗",
+    "oneAnonymous": "1 則回覆失敗",
+    "many_one": "{{count}} 則回覆失敗",
+    "many_other": "{{count}} 則回覆失敗",
+    "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
+    "dismissAll": "全部清除"
   }
 }

@@ -156,6 +156,23 @@ export interface BotGroupExecutionFailureView {
   localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
+  requesterId?: string;
+  maskOwnerId?: string;
+  planCreatorId?: string;
+}
+
+export interface BotGroupFailureAlert {
+  key: string;
+  executionId: string;
+  epoch: number;
+  sourceMessageId: string;
+  threadRootId?: string | null;
+  botId: string;
+  botName: string;
+  code: BotGroupRuntimeFailureCode;
+  reason?: BotGroupRuntimeFailureReason;
+  planId: string | null;
+  updatedAt: number;
 }
 
 export function readBotGroupExecutionFailure(value: unknown, roomId: string): BotGroupExecutionFailureView | null {
@@ -172,7 +189,9 @@ export function readBotGroupExecutionFailure(value: unknown, roomId: string): Bo
     botId: row.bot_id, botName: '', code: isBotGroupRuntimeFailureCode(row.failure_code) ? row.failure_code : 'RUNTIME_ERROR',
     ...(reason ? { reason } : {}),
     planId: typeof row.plan_id === 'string' ? row.plan_id : null,
-    ...(Number.isFinite(updatedAt) ? { updatedAt } : {}) };
+    ...(Number.isFinite(updatedAt) ? { updatedAt } : {}),
+    ...(typeof row.requester_id === 'string' && row.requester_id ? { requesterId: row.requester_id } : {}),
+    ...(typeof row.mask_owner_id === 'string' && row.mask_owner_id ? { maskOwnerId: row.mask_owner_id } : {}) };
 }
 
 export const BOT_GROUP_RUNTIME_FAILURE_PREFIX = 'cindy-runtime-error:';
@@ -284,6 +303,7 @@ export interface BotGroupMessageView {
   mentions: BotGroupMention;
   noticeCode: BotGroupNoticeCode | null;
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
+  failureSourceMessageId?: string;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
   runtimeFailureDiagnostic?: BotGroupLocalFailureDiagnostic;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
@@ -953,6 +973,7 @@ export interface BotGroupSummary {
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
   teammateActivity?: { phase: string };
+  failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;
   serverUnread?: { count: number; mentioned: boolean };
@@ -1262,6 +1283,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
   supportsGroupExecution?: boolean;
   supportsReadReceipts?: boolean;
+  supportsFailureNoticeRead?: boolean;
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
@@ -1431,6 +1453,7 @@ export type ChatGroupAction =
   | { type: 'archive'; archived: boolean; expectedRevision: number }
   | { type: 'retryAttachment'; mediaId: string; name?: string };
 export interface ChatServerApi {
+  hiddenGroups?(action: import('./chatConversationList.js').HiddenChatGroupsAction): Promise<ChatServerResult<{ groups: import('./chatConversationList.js').HiddenChatGroup[] }>>;
   mask?(input: { groupId: string; action?: ChatMaskAction; operationId?: string }): Promise<ChatServerResult<{ state: ChatMaskState }>>;
   mentions?(input: { groupId: string; history?: boolean; before?: string; readIds?: string[]; operationId?: string; originalId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean; original?: ChatMaskOriginal }>>;
   manage(input: { groupId: string; action: ChatGroupAction }): Promise<ChatServerResult<{ listState?: { conversationId: string; hidden: boolean; revision: number } }>>;

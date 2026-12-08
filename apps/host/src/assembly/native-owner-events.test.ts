@@ -9,21 +9,24 @@ import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.ts
 import { requiresNativeOwnerEvent } from './native-owner-events.ts';
 
 const GITHUB_CONNECTED = 'git-context:github-connected';
+const LEARN_EVENT = 'learn:event';
 
-const before = (event: HostAssemblyEvent) => (event.type === 'plugin_push' && event.channel === GITHUB_CONNECTED)
-  || (event.type === 'plugin_push' && event.channel === IM_BINDING_CHANGED);
+const nativeChannels = [GITHUB_CONNECTED, IM_BINDING_CHANGED, LEARN_EVENT];
+const expected = (event: HostAssemblyEvent) =>
+  event.type === 'plugin_push' && typeof event.channel === 'string' && nativeChannels.includes(event.channel);
 
-test('the composed predicate answers every event as the main.ts predicate before the move did', () => {
+test('the composed predicate admits only the declared native owner pushes', () => {
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.nativeOwnerPushChannels)
     .map(entry => [entry.family, entry.nativeOwnerPushChannels]),
   [
     ['git-github', [GITHUB_CONNECTED]],
     ['im-bindings', [IM_BINDING_CHANGED]],
+    ['learn', [LEARN_EVENT]],
     ['local-db-records', [{ channel: RECENT_WORKDIRS_CHANGED_CHANNEL, stampedOnly: true }]],
   ]);
   const requiresNativeOwnerEvent = createHostNativeOwnerEvents();
   const channels = [
-    GITHUB_CONNECTED, IM_BINDING_CHANGED, 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
+    ...nativeChannels, 'maker:bot-group:outbox-changed', HOST_IM_STATUS_INVALIDATED,
     ...Object.values(HOST_IPC_FAMILIES).flat().map(entry => entry.channel),
   ];
   const events: HostAssemblyEvent[] = [{ type: 'plugin_push' }, { type: 'plugin_push', channel: 7 }];
@@ -31,8 +34,8 @@ test('the composed predicate answers every event as the main.ts predicate before
     for (const type of ['plugin_push', 'session_update', 'host_status']) events.push({ type, channel });
   }
   const admitted = events.filter(requiresNativeOwnerEvent);
-  assert.deepEqual(events.map(requiresNativeOwnerEvent), events.map(before));
-  assert.deepEqual(admitted.map(event => event.channel), [GITHUB_CONNECTED, IM_BINDING_CHANGED]);
+  assert.deepEqual(events.map(requiresNativeOwnerEvent), events.map(expected));
+  assert.deepEqual(admitted.map(event => event.channel), nativeChannels);
 });
 
 test('the native event fence retains the old unstamped recent directory refresh', () => {
