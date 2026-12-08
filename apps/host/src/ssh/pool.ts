@@ -60,7 +60,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   }
 
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
-  async function captureConfiguredTarget(config: HostConfig, changed: () => Error) {
+  async function captureConfiguredTarget(id: string, changed: () => Error, expected?: HostConfig) {
     const revisions = new Map<string, string | null>();
     const observe = (file: string) => {
       if (revisions.has(file)) return;
@@ -77,21 +77,22 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       }
     };
     try {
-      observe(trust.filePath);
-      const current = await readTarget(config.id, observe);
-      if (connectionFieldsChanged(config, current)) throw changed();
+      if (expected) observe(trust.filePath);
+      const current = await readTarget(id, observe);
+      if (expected && connectionFieldsChanged(expected, current)) throw changed();
       if (current.authMethod === 'key' && current.identityFile) observe(current.identityFile);
       assertCurrent();
       return assertCurrent;
-    } catch {
+    } catch (error) {
+      if (!expected && isIpcError(error)) throw error;
       throw changed();
     }
   }
 
   const pool = new ConnectionPool({
     logger, hostKeys: trust, captureDialAdmission,
-    captureReconnectTarget: config => captureConfiguredTarget(config,
-      () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed')),
+    captureReconnectTarget: config => captureConfiguredTarget(config.id,
+      () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed'), config),
     async requestPassphrase(config, signal) {
       if (catalogProbe.getStore()) {
         throw createIpcError('SSH_PASSPHRASE_REQUIRED', 'Connect to the SSH host to unlock the private key');
@@ -199,7 +200,9 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     connectForCatalog: (id: string, signal?: AbortSignal) => catalogProbe.run(true, () => open(id, false, signal)),
     connectForExplicitAction: (id: string, signal?: AbortSignal) =>
       waitForAction(explicitConnections, id, signal, shared => open(id, true, shared)),
-    captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config, targetChanged),
+    captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config.id, targetChanged, config),
+    capturePreferenceTarget: (id: string) => captureConfiguredTarget(id,
+      () => createIpcError('PRECONDITION_FAILED', 'SSH configuration changed; reload before editing')),
     async disconnect(id: string) {
       try {
         captureDialAdmission()();
