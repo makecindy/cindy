@@ -37,7 +37,7 @@ async function assertNoActiveFilterAttributes(
   if (paths.length === 0 || activeFilters.size === 0) return;
   for (const chunk of chunkPathspecArgs(paths)) {
     const { stdout } = await gitExec(
-      ['check-attr', ...(extraEnv ? ['--cached'] : []), 'filter', '-z', '--', ...chunk],
+      ['check-attr', '--all', ...(extraEnv ? ['--cached'] : []), '-z', '--', ...chunk],
       repoRoot,
       extraEnv ? { extraEnv } : undefined,
     );
@@ -47,7 +47,6 @@ async function assertNoActiveFilterAttributes(
       const attr = fields[i + 1];
       const value = fields[i + 2];
       if (!filePath || attr !== 'filter') continue;
-      if (value === 'unspecified' || value === 'unset' || value === 'set') continue;
       if (!activeFilters.has(value)) continue;
       const reason = value === 'lfs'
         ? '配置了 Git LFS (filter=lfs) 过滤驱动，无法在隔离模式下还原'

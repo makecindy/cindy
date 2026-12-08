@@ -189,7 +189,7 @@ describe('executeCodexFileRestorePlan', () => {
     REAL_GIT_TEST_TIMEOUT_MS,
   );
 
-  it('aborts file restore before mutation when a clean stat-cached file uses a non-LFS transforming clean/smudge filter', async () => {
+  it.each(['b64', 'set', 'unset', 'unspecified'])('aborts before restoring a clean file stored with filter=%s', async (driver) => {
     const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-b64-'));
     try {
       const cleanScript = path.join(probeDir, 'clean.cjs');
@@ -205,10 +205,11 @@ describe('executeCodexFileRestorePlan', () => {
         'utf8',
       );
       const nodeBin = process.execPath.replace(/\\/g, '/');
-      await gitExec(['config', 'filter.b64.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
-      await gitExec(['config', 'filter.b64.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', `filter.${driver}.clean`, `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', `filter.${driver}.smudge`, `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
 
-      await writeFile('.gitattributes', '*.dat filter=b64\n');
+      const attrs = `*.dat filter=${driver}\n`;
+      await writeFile('.gitattributes', attrs);
       await writeFile('secret.dat', 'original secret payload\n');
       await writeFile('plain.txt', 'plain base\n');
       await commitAll('baseline with b64 filter');
@@ -224,19 +225,21 @@ describe('executeCodexFileRestorePlan', () => {
       const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
       const currentHead = await head();
       const indexBefore = await gitStdout(['ls-files', '--stage']);
+      if (driver === 'unset') await writeFile('.gitattributes', '');
       const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
 
       await expect(executeCodexFileRestorePlanWithThreadRollback(
         buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], currentHead),
         SESSION,
         { commitThreadRollback },
-      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=b64') });
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining(`filter=${driver}`) });
 
       expect(await readFile('secret.dat')).toBe('edited secret\n');
       expect(await readFile('plain.txt')).toBe('plain edited\n');
       expect(await head()).toBe(currentHead);
       expect(await gitStdout(['ls-files', '--stage'])).toBe(indexBefore);
 
+      if (driver === 'unset') await writeFile('.gitattributes', attrs);
       await writeFile('secret.dat', 'original secret payload\n');
       const plainBaseline = await shadowSavepoint('turn-start');
       await writeFile('plain.txt', 'plain turn 2\n');

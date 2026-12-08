@@ -247,6 +247,8 @@ async function assertSafeRevertCommits(
     }
     const paths = stdout.split('\0').filter(Boolean);
     if (paths.length === 0) continue;
+    const possibleDestinations = await collectRevertRenameDestinations(repoRoot, commit, currentHead, paths, deps);
+    paths.push(...possibleDestinations);
     for (const filePath of paths) allAffected.add(filePath);
     targets.push({ commit, paths });
     const parentCommit = await resolveParentCommit(repoRoot, commit, deps);
@@ -261,6 +263,35 @@ async function assertSafeRevertCommits(
   } catch (err) {
     throw toRewindGitFailed(err);
   }
+}
+
+async function collectRevertRenameDestinations(
+  repoRoot: string,
+  commit: string,
+  currentHead: string,
+  affectedPaths: readonly string[],
+  deps: CodexFileRewindExecutorDeps,
+): Promise<string[]> {
+  if (commit === currentHead) return [];
+  let stdout: string;
+  try {
+    ({ stdout } = await deps.gitExec(
+      ['diff-tree', '--name-status', '--diff-filter=AD', '--no-renames', '-r', '-z', commit, currentHead],
+      repoRoot,
+    ));
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
+  const affected = new Set(affectedPaths);
+  const additions: string[] = [];
+  let affectedSourceRemoved = false;
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [status, filePath] = [fields[i], fields[i + 1]];
+    if (status === 'A') additions.push(filePath);
+    if (status === 'D' && affected.has(filePath)) affectedSourceRemoved = true;
+  }
+  return affectedSourceRemoved ? additions : [];
 }
 
 async function resolveParentCommit(
