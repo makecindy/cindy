@@ -151,6 +151,9 @@ function checkLegacySkillSizes(values: CompanionPreferenceValue[]): void {
 }
 
 function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'): CompanionCloudActionResult {
+  if (error instanceof Error && 'code' in error && error.code === 'REMOTE_RESULT_UNKNOWN') {
+    return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
+  }
   if (error instanceof CompanionProfileRepairError) return { ok: false, code: 'FAILED', profileRepairError: error.reason };
   if (error instanceof BotProfileSourceTooLong) return { ok: false, code: 'FAILED', profileFailure: error.failure };
   if (error instanceof CompanionIdentityConflict) return { ok: false, code: 'LOCAL_CINDY_CONFLICT' };
@@ -185,6 +188,7 @@ export function startCompanionCloud(input: {
   humanActorId: string;
   selfDeviceId?: string;
   current: () => boolean;
+  assertWriteAccess?: () => void;
   transcript?: (roomId: string, actorId: string, refresh: boolean) => Promise<CompanionTranscriptMessage[]>;
   bots: () => CompanionCloudBot[];
   paused?: (botId: string) => boolean;
@@ -204,7 +208,10 @@ export function startCompanionCloud(input: {
 }): CompanionCloudRuntime {
   const backgroundIdentityApi = input.backgroundIdentity?.api ?? input.api;
   const refreshForeground = input.refreshForeground ?? input.refresh;
-  const state = input.host.openState(input.endpoint, input.humanActorId, input.current);
+  const state = input.host.openState(input.endpoint, input.humanActorId, () => {
+    input.assertWriteAccess?.();
+    return input.current();
+  });
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
@@ -255,7 +262,10 @@ export function startCompanionCloud(input: {
   const live = () => !disposed && input.current();
   const aborts = new AbortController();
   const fence = {
-    assertCurrent: () => { if (!live()) throw new Error('OWNER_CHANGED'); },
+    assertCurrent: () => {
+      input.assertWriteAccess?.();
+      if (!live()) throw new Error('OWNER_CHANGED');
+    },
     signal: aborts.signal,
   };
   type InstallOwner = 'mine' | 'other' | 'handed';
@@ -825,6 +835,7 @@ export function startCompanionCloud(input: {
       await refreshForeground?.().catch(() => undefined);
       return failure;
     }
+    if (input.assertWriteAccess && !live()) return { ok: true };
     actor.homeDeviceId = targetDeviceId;
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
@@ -1012,6 +1023,7 @@ export function startCompanionCloud(input: {
         }
         return failure;
       }
+      if (input.assertWriteAccess && !live()) return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
       actor.homeDeviceId = self;
       let stage: TakeOverFailureStage = 'local-demotion';
       try {
@@ -1036,6 +1048,7 @@ export function startCompanionCloud(input: {
         missingModelActors.delete(actor.externalId);
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
+        if (input.assertWriteAccess && !live()) return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
         recordProfileFailure(actor, actorId, error);
         publish();
         return homeActionFailure('takeOver', botId, error, { stage });

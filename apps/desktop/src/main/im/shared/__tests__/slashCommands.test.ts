@@ -191,6 +191,32 @@ describe('IM slash commands', () => {
     mocks.executeDetach.mockResolvedValue({ wasAttached: false, targetSessionId: null });
   });
 
+  it.each(['/model', '/permission'])('targets the topic task for %s and returns its card in that topic', async (command) => {
+    const { handlers, turnRunner } = makeHarness();
+    await handlers.handleSlashCommand(command, { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(turnRunner.resolveRouteTarget).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(mocks.sendInteractiveCard).toHaveBeenCalledWith('owner', expect.anything(), { threadTs: 'topic' });
+  });
+
+  it('rotates and resets only the originating topic for /new', async () => {
+    const rotateCompanionLane = vi.fn(async () => 'unbound' as const);
+    const turnRunner = makeTurnRunner({ rotateCompanionLane });
+    const { handlers, repo } = makeHarness({ turnRunner });
+    await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(rotateCompanionLane).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(repo.prepareNewSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(repo.findActiveSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.slash.new, { threadTs: 'topic' });
+  });
+
+  it('stops only the originating topic for /stop', async () => {
+    const stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
+    const { handlers } = makeHarness({ turnRunner: makeTurnRunner({ stopActiveTurn }) });
+    await handlers.handleSlashCommand('/stop', { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(stopActiveTurn).toHaveBeenCalledWith({ botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
+    expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.agent.stopDone(0), { threadTs: 'topic' });
+  });
+
   it('does not create or reset a session when /new defaults are unauthenticated', async () => {
     const repo = makeRepo({
       findActiveSession: vi.fn(async () => defaultRow),

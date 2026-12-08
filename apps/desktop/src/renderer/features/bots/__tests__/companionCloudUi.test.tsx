@@ -754,6 +754,17 @@ describe('CloudCompanionOfflineView', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
+  it.each(['peer', 'host'] as const)('shows the unknown result of a take-over without replaying it (%s)', async boundary => {
+    maker.getCompanionTranscript.mockResolvedValue(page);
+    if (boundary === 'peer') maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'REMOTE_RESULT_UNKNOWN' });
+    else maker.takeOverCompanion.mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    renderView();
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText(/bots.cloud.operationResultUnknown/)).toBeTruthy();
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
   it('explains a failed take-over inline and lets the user try again', async () => {
     maker.getCompanionTranscript.mockResolvedValue(page);
     maker.takeOverCompanion.mockResolvedValueOnce({ ok: false, code: 'OFFLINE' }).mockResolvedValueOnce({ ok: true });
