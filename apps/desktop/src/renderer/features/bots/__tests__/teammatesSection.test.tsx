@@ -274,6 +274,37 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it('keeps aggregate preferences when hiding and restoring one legacy Cindy device', async () => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Local Cindy' })];
+    mocks.remoteBots = [remote('peer', 'Peer', { name: 'Peer Cindy' }),
+      remote('cloud-peer', 'Cloud Peer', { id: 'cloud-cindy', templateId: 'cindy', name: 'Cloud Cindy' })];
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-cloud', externalId: 'cloud-cindy', name: 'Cloud Cindy', avatar: null, homeDeviceId: 'cloud-peer' },
+    ] };
+    mocks.params = { botId: 'cindy-default', deviceId: 'peer' };
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { '["cindy"]': 'work' }, pins: ['["cindy"]'], legacyUnpinned: [],
+    }));
+    const view = await renderSidebar();
+    fireEvent.contextMenu(screen.getByTestId('cindy-device-row').querySelector('button')!);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.hide' }));
+    expect(screen.queryByTestId('cindy-device-row')).toBeNull();
+    const pinned = () => screen.queryByRole('region', { name: 'bots.folders.pinned' });
+    expect.soft(pinned()?.textContent ?? '').toContain('Local Cindy');
+    expect.soft(pinned()?.textContent ?? '').not.toContain('Cloud Cindy');
+    expect.soft(screen.queryByText('bots.folders.membersPinned')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.showHidden' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.unhideNamed:{"name":"Peer Cindy"}' }));
+    expect(screen.getByTestId('cindy-device-row').closest('[aria-label="bots.folders.pinned"]')).toBe(pinned());
+    expect(JSON.parse(localStorage.getItem(key)!).membership).toEqual({ '["cindy"]': 'work' });
+    mocks.dataOwnerId = 'other-owner';
+    setDataOwnerGeneration('other-owner');
+    view.rerender(<TeammatesSection />);
+    expect(pinned()).toBeNull();
+  });
+
   it.each([false, true])('preserves individual preferences when legacy Cindys merge and separate (conflict: %s)', async conflict => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const localKey = '[null,"cindy-default"]';

@@ -42,11 +42,14 @@ export type TeammateOrganizationAction =
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
 export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
 
-export function mergedCindyOrganizationKey(state: TeammateOrganization, memberKeys: readonly string[]): string {
-  const hasOrganization = (key: string) => Object.hasOwn(state.membership, key) || Object.hasOwn(state.folderEdits ?? {}, key) ||
+export function hasTeammateOrganization(state: TeammateOrganization, key: string): boolean {
+  return Object.hasOwn(state.membership, key) || Object.hasOwn(state.folderEdits ?? {}, key) ||
     state.pins.includes(key) || state.legacyUnpinned.includes(key);
-  if (hasOrganization(LEGACY_CINDY_ORGANIZATION_KEY)) return LEGACY_CINDY_ORGANIZATION_KEY;
-  const organized = [...new Set(memberKeys)].filter(hasOrganization);
+}
+
+export function mergedCindyOrganizationKey(state: TeammateOrganization, memberKeys: readonly string[]): string {
+  if (hasTeammateOrganization(state, LEGACY_CINDY_ORGANIZATION_KEY)) return LEGACY_CINDY_ORGANIZATION_KEY;
+  const organized = [...new Set(memberKeys)].filter(key => hasTeammateOrganization(state, key));
   return organized.length === 1 ? organized[0]! : LEGACY_CINDY_ORGANIZATION_KEY;
 }
 

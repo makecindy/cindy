@@ -47,6 +47,17 @@ export function legacyCindyDeviceOptions(
     devices, unreadByBotId, localLabel);
 }
 
+export function hasMultipleLegacyCindyDevices(
+  cloud: CompanionCloudSnapshot,
+  bots: readonly BotProfile[],
+  remoteBots: readonly RemoteBot[],
+): boolean {
+  const local = withoutCloudCompanions(bots, cloud).filter(bot =>
+    isCindyDeviceBot(bot) && bot.status !== 'archived' && bot.status !== 'deleting');
+  const remote = withoutCloudCompanions(remoteBots, cloud).filter(isCindyDeviceBot);
+  return new Set([...local, ...remote].map(cindyDeviceKey)).size > 1;
+}
+
 export function cindyDeviceOptions(
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],

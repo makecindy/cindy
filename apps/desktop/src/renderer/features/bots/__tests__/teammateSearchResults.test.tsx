@@ -50,7 +50,7 @@ const names = (query: string) =>
   renderHook(() => useTeammateSearchMatches(query, null)).result.current.map((match) => match.name);
 
 describe('teammates in the sidebar-wide search', () => {
-  it('finds both routes of a merged Cindy by its collapsed folder and displays the full path', () => {
+  it.each([false, true])('finds legacy Cindy by its collapsed folder when the peer is hidden: %s', hidePeer => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
     setDataOwnerGeneration(owner);
@@ -61,15 +61,18 @@ describe('teammates in the sidebar-wide search', () => {
     }));
     mocks.profiles = [bot('cindy-default', 'Cindy')];
     mocks.remoteBots = [{ id: 'cindy-default', deviceId: 'peer', deviceName: 'Peer', name: 'Cindy' }];
+    if (hidePeer) writeHiddenRemoteBotKeys(owner, ['peer:cindy-default']);
     try {
       const view = renderHook(({ query }) => useTeammateSearchMatches(query, null), { initialProps: { query: 'Documents' } });
-      expect.soft(view.result.current.map(match => match.route)).toEqual(['/bots/cindy-default', '/bots/remote/peer/cindy-default']);
+      expect.soft(view.result.current.map(match => match.route)).toEqual(hidePeer
+        ? ['/bots/cindy-default'] : ['/bots/cindy-default', '/bots/remote/peer/cindy-default']);
       view.rerender({ query: 'Cindy' });
       expect(view.result.current.map(match => match.detail)).toEqual([
-        'bots.devicePicker.local · Projects / Documents', 'Peer · Projects / Documents',
+        'bots.devicePicker.local · Projects / Documents', hidePeer ? 'Peer' : 'Peer · Projects / Documents',
       ]);
     } finally {
       localStorage.removeItem(key);
+      writeHiddenRemoteBotKeys(owner, []);
       setDataOwnerGeneration(null);
     }
   });

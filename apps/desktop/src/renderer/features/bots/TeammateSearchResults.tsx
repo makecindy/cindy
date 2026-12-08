@@ -13,13 +13,13 @@ import { BotAvatar } from './BotAvatar';
 import { useBotGroupList } from './botGroupStore';
 import { botDeviceLabel, filterBotRoster, partitionRemoteBotRoster, sortBotRoster } from './botRosterDisplay';
 import { hasLoadedBotProfiles, useBotProfiles } from './botStore';
-import { legacyCindyDeviceOptions } from './cindyDeviceRoster';
+import { hasMultipleLegacyCindyDevices, legacyCindyDeviceOptions } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
 import { Badge } from '@/components/ui/badge';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { mergedCindyOrganizationKey, singletonCindyKey, teammateFolderPath } from './teammateOrganization';
+import { hasTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, mergedCindyOrganizationKey, singletonCindyKey, teammateFolderPath } from './teammateOrganization';
 import { readHiddenRemoteBotKeys } from './teammatesSectionPrefs';
 import { useTeammateOrganization } from './useTeammateOrganization';
 
@@ -56,7 +56,9 @@ export function useTeammateSearchMatches(
     const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(readHiddenRemoteBotKeys(dataOwnerId))).visible;
     const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote);
     const mergedKey = mergedCindyOrganizationKey(organization, legacyOptions.map(option => buddyOrganizationKey(option.bot)));
-    const mergedMembers = new Set(legacyOptions.length > 1 ? legacyOptions.map(option => option.bot) : []);
+    const retainsAggregate = legacyOptions.length === 1 && hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY) &&
+      hasMultipleLegacyCindyDevices(cloud, bots, remoteBots);
+    const mergedMembers = new Set(legacyOptions.length > 1 || retainsAggregate ? legacyOptions.map(option => option.bot) : []);
     const folderPathFor = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
       teammateFolderPath(organization.folders, organization.membership[mergedMembers.has(bot) ? mergedKey : buddyOrganizationKey(bot)])
         .map(folder => folder.name).join(' / ');
