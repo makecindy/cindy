@@ -31,10 +31,16 @@ export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, s
   return { skipped: true, sessionId, resultText };
 }
 
-export async function isPrimaryAutomationHost(account: Account | undefined): Promise<boolean> {
-  if (!account?.read) return false;
-  const selection = await account.read().catch(() => null);
-  return Boolean(selection?.selected && selection.isPrimary);
+export type AutomationHostVerdict = 'primary' | 'denied' | 'unverified';
+
+export async function automationHostVerdict(account: Account | undefined): Promise<AutomationHostVerdict> {
+  if (!account?.read) return 'unverified';
+  try {
+    const selection = await account.read();
+    return selection?.selected && selection.isPrimary ? 'primary' : 'denied';
+  } catch {
+    return 'unverified';
+  }
 }
 
 export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (key: string) => Account): ScheduleRunner {
@@ -60,9 +66,16 @@ export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (k
         await release?.({ schedule, signal: input.signal });
         return;
       }
-      if (schedule.primaryHostKey && !(await isPrimaryAutomationHost(accountFor?.(schedule.primaryHostKey)))) {
-        await release?.({ schedule, signal: input.signal });
-        return;
+      if (schedule.primaryHostKey) {
+        if (!accountFor) {
+          await release?.({ schedule, signal: input.signal });
+          return;
+        }
+        const verdict = await automationHostVerdict(accountFor(schedule.primaryHostKey));
+        if (verdict === 'denied') {
+          await release?.({ schedule, signal: input.signal });
+          return;
+        }
       }
       return ensure(input);
     };

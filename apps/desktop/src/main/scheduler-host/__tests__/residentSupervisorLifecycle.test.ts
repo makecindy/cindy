@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
 import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
-import { ResidentSupervisor, sumProcessTreeKb } from '../resident-supervisor';
+import { ResidentSupervisor, sumProcessTreeKb, type ResidentStartAuthorization } from '../resident-supervisor';
 import { QUIT_RESWEEP_BUDGET_MS } from '../../quit-budget';
 import type { ResidentExecutorOptions, ResidentScriptExecutor } from '../resident-script-runner';
 
@@ -527,7 +527,7 @@ describe('ResidentSupervisor lifecycle', () => {
   it('refuses to start an executor on a computer that does not own the automation host', async () => {
     const { supervisor, fakes } = harness({
       fake: { ready: true },
-      supervisor: { authorizeStart: async () => false },
+      supervisor: { authorizeStart: async (): Promise<ResidentStartAuthorization> => 'denied' },
     });
     const input = schedule();
     await expect(supervisor.ensure({
@@ -537,6 +537,31 @@ describe('ResidentSupervisor lifecycle', () => {
     })).rejects.toThrow('执行电脑');
     expect(fakes).toHaveLength(0);
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
+  });
+
+  it('keeps retrying while the automation host cannot be verified and starts once it answers', async () => {
+    let verdict: 'allowed' | 'denied' | 'unverified' = 'unverified';
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: { authorizeStart: async (): Promise<ResidentStartAuthorization> => verdict },
+    });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    expect(fakes).toHaveLength(0);
+    expect(supervisor.statusFor(input.id).state).toBe('starting');
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fakes).toHaveLength(0);
+    expect(supervisor.statusFor(input.id).state).toBe('starting');
+
+    verdict = 'allowed';
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fakes).toHaveLength(1);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
   });
 
   it('stops itself when a newer generation took over the lease', async () => {

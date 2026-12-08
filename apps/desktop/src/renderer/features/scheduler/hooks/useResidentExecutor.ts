@@ -6,6 +6,8 @@ import type {
   ResidentExecutorStatus,
 } from '@cindy/maker-shared/resident-executor';
 
+import { getScheduleOnDevice } from '../lib/schedulerTransport';
+
 const POLL_MS = 5000;
 const TERMINAL_STATES = new Set<ResidentExecutorState>(['ended', 'stopped']);
 
@@ -121,6 +123,64 @@ export function useResidentStates(
   }, [idsKey]);
 
   return states;
+}
+
+function sameStatus(
+  previous: ResidentExecutorStatus | null,
+  next: ResidentExecutorStatus | null,
+): boolean {
+  if (previous === null || next === null) return previous === next;
+  return previous.state === next.state && previous.startedAt === next.startedAt &&
+    previous.restartCount === next.restartCount && previous.lastError === next.lastError;
+}
+
+export interface RemoteResidentSnapshot {
+  live: boolean;
+  status: ResidentExecutorStatus | null;
+}
+
+export function useRemoteResidentExecutor(
+  deviceId: string | null | undefined,
+  scheduleId: string,
+  enabled: boolean,
+): RemoteResidentSnapshot {
+  const [snapshot, setSnapshot] = useState<{ key: string; status: ResidentExecutorStatus | null } | null>(null);
+  const key = `${deviceId ?? ''}\n${scheduleId}`;
+
+  useEffect(() => {
+    if (!deviceId) {
+      setSnapshot(null);
+      return;
+    }
+    const currentKey = `${deviceId}\n${scheduleId}`;
+    let alive = true;
+    let generation = 0;
+    const load = () => {
+      const request = ++generation;
+      void getScheduleOnDevice(deviceId, scheduleId).then(
+        (full) => {
+          if (!alive || request !== generation) return;
+          const next = full ? remoteResidentStatus(full) : null;
+          setSnapshot((previous) => (
+            previous && previous.key === currentKey && sameStatus(previous.status, next)
+              ? previous
+              : { key: currentKey, status: next }
+          ));
+        },
+        () => undefined,
+      );
+    };
+    load();
+    if (!enabled) return () => { alive = false; };
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [deviceId, scheduleId, enabled]);
+
+  if (!snapshot || snapshot.key !== key) return { live: false, status: null };
+  return { live: true, status: snapshot.status };
 }
 
 export function remoteResidentStatus(schedule: Schedule): ResidentExecutorStatus | null {

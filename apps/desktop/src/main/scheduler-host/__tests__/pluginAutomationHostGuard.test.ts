@@ -121,10 +121,17 @@ it('gates the resident executor behind the same host check as fire', async () =>
   await follower.ensureResidentExecutor!(input({}));
   expect(started).not.toHaveBeenCalled();
 
+  const unreachable = withPluginAutomationHost(runner, () => ({
+    run: async () => ({ granted: true, validForMs: 60_000 }),
+    read: async () => { throw new Error('offline'); },
+  }));
+  await unreachable.ensureResidentExecutor!(input({ primaryHostKey: 'public/cindy-house' }));
+  expect(started).toHaveBeenCalledTimes(1);
+
   const primary = withPluginAutomationHost(runner, () => ({ run: async () => ({ granted: true, validForMs: 60_000 }), read: selection(true) }));
   await primary.ensureResidentExecutor!(input({}));
   await primary.ensureResidentExecutor!(input({ primaryHostKey: undefined }));
-  expect(started).toHaveBeenCalledTimes(2);
+  expect(started).toHaveBeenCalledTimes(3);
   expect(released).toHaveBeenCalledTimes(3);
 });
 

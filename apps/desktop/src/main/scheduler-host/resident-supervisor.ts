@@ -35,6 +35,7 @@ const LEASE_ACTIVITY_FLUSH_MS = 30_000;
 const MEMORY_SAMPLE_INTERVAL_MS = 5_000;
 const MEMORY_LIMIT_STREAK = 3;
 const WATCHDOG_INTERVAL_MS = 1_000;
+const HOST_VERIFY_RETRY_MS = 30_000;
 
 export type ResidentInstanceState = ResidentLeaseState;
 
@@ -66,8 +67,10 @@ export interface ResidentSupervisorDeps {
   readProcessStartTime?: (pid: number) => Promise<number | null>;
   killProcessTree?: (pid: number) => void;
   isPassive?: () => boolean;
-  authorizeStart?: (schedule: Schedule) => Promise<boolean>;
+  authorizeStart?: (schedule: Schedule) => Promise<ResidentStartAuthorization> | ResidentStartAuthorization;
 }
+
+export type ResidentStartAuthorization = 'allowed' | 'denied' | 'unverified';
 
 interface PendingEvent {
   seq: number;
@@ -103,6 +106,7 @@ interface Instance {
   circuitUntil: number | null;
   hardCircuit: boolean;
   backoffTimer: ReturnType<typeof setTimeout> | null;
+  hostRetryTimer: ReturnType<typeof setTimeout> | null;
   startDeadlineTimer: ReturnType<typeof setTimeout> | null;
   restartScheduledGeneration: number | null;
   starting: Promise<void> | null;
@@ -410,6 +414,7 @@ export class ResidentSupervisor {
     this.clearWatchdog();
     for (const inst of this.instances.values()) {
       this.clearBackoff(inst);
+      this.clearHostRetry(inst);
       this.clearStartDeadline(inst);
       inst.executor?.kill();
     }
@@ -451,6 +456,7 @@ export class ResidentSupervisor {
       circuitUntil: null,
       hardCircuit: false,
       backoffTimer: null,
+      hostRetryTimer: null,
       startDeadlineTimer: null,
       restartScheduledGeneration: null,
       starting: null,
@@ -560,10 +566,13 @@ export class ResidentSupervisor {
 
     if (inst.stopping || !inst.desired) throw abortError();
     if (this.deps.authorizeStart) {
-      const allowed = await this.deps.authorizeStart(inst.schedule).catch(() => false);
-      if (!allowed) {
+      const verdict = await Promise.resolve(this.deps.authorizeStart(inst.schedule)).catch(
+        (): ResidentStartAuthorization => 'unverified',
+      );
+      if (verdict === 'denied') {
         const message = '当前电脑不是该自动化的执行电脑';
         const error = codeError('RESIDENT_HOST_NOT_AUTHORIZED', message);
+        this.clearHostRetry(inst);
         inst.desired = false;
         inst.stopping = true;
         inst.state = 'stopped';
@@ -575,6 +584,11 @@ export class ResidentSupervisor {
         }
         throw error;
       }
+      if (verdict === 'unverified') {
+        this.holdForHostVerification(inst);
+        return;
+      }
+      this.clearHostRetry(inst);
       if (inst.starting) return inst.starting;
       if (inst.stopping || !inst.desired) throw abortError();
     }
@@ -778,6 +792,7 @@ export class ResidentSupervisor {
       inst.desired = false;
       inst.lastError = null;
       this.clearBackoff(inst);
+      this.clearHostRetry(inst);
       void this.flushLease(inst, { state: 'completed', pid: inst.pid });
       void Promise.resolve(this.deps.expireSchedule?.(inst.schedule, frame.resultText ?? '执行体已结束')).catch(error => {
         this.deps.logger?.warn?.('[resident-supervisor] expire after complete failed', {
@@ -945,6 +960,7 @@ export class ResidentSupervisor {
 
   private async stopInstance(inst: Instance, signal: AbortSignal, graceMs: number): Promise<void> {
     this.clearBackoff(inst);
+    this.clearHostRetry(inst);
     this.clearStartDeadline(inst);
     const completed = inst.state === 'completed';
     const settledState = completed ? 'completed' : 'stopped';
@@ -1031,6 +1047,31 @@ export class ResidentSupervisor {
     inst.restartScheduledGeneration = null;
   }
 
+  private clearHostRetry(inst: Instance): void {
+    if (!inst.hostRetryTimer) return;
+    clearTimeout(inst.hostRetryTimer);
+    inst.hostRetryTimer = null;
+  }
+
+  private holdForHostVerification(inst: Instance): void {
+    if (this.shuttingDown || !inst.desired || inst.stopping) return;
+    inst.state = 'starting';
+    inst.lastError = '暂时无法确认执行电脑，正在重试';
+    if (inst.hostRetryTimer) return;
+    inst.hostRetryTimer = setTimeout(() => {
+      inst.hostRetryTimer = null;
+      if (this.shuttingDown || !inst.desired || inst.stopping) return;
+      void this.startInstance(inst).catch(error => {
+        if (isHostNotAuthorized(error)) return;
+        this.deps.logger?.warn?.('[resident-supervisor] host verification retry failed', {
+          scheduleId: inst.schedule.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, HOST_VERIFY_RETRY_MS);
+    inst.hostRetryTimer.unref?.();
+  }
+
   private async flushLease(inst: Instance, patch: ResidentLeasePatch): Promise<void> {
     if (inst.generation <= 0) return;
     inst.lastLeaseFlushAt = this.now();
@@ -1058,6 +1099,7 @@ export class ResidentSupervisor {
     inst.desired = false;
     inst.stopping = true;
     this.clearBackoff(inst);
+    this.clearHostRetry(inst);
     if (inst.executor && !inst.executor.hasExited) {
       this.killExecutor(inst, 'generation-superseded');
       return;

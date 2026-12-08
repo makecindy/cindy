@@ -4,7 +4,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
-import { remoteResidentStatus, useResidentStates } from '../useResidentExecutor';
+import { remoteResidentStatus, useRemoteResidentExecutor, useResidentStates } from '../useResidentExecutor';
 
 function stubResidentStatus() {
   const residentStatus = vi.fn(async (id: string) => ({
@@ -65,5 +65,38 @@ describe('remoteResidentStatus', () => {
 
   it('returns null when the host did not project an executor', () => {
     expect(remoteResidentStatus({ id: 'local' } as Schedule)).toBeNull();
+  });
+});
+
+describe('useRemoteResidentExecutor', () => {
+  it('reads the runner state from the remote device instead of the cached schedule', async () => {
+    const invoke = vi.fn(async () => ({
+      id: 'remote',
+      lifecycle: 'resident',
+      residentExecutor: { state: 'stopped', startedAt: 2_000, restartCount: 1 },
+    }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const { result } = renderHook(() => useRemoteResidentExecutor('studio', 'remote', false));
+    expect(result.current.live).toBe(false);
+    await waitFor(() => expect(result.current.live).toBe(true));
+    expect(result.current.status?.state).toBe('stopped');
+    expect(invoke).toHaveBeenCalledWith('studio', 'maker:schedule:get', ['remote']);
+  });
+
+  it('does not carry a previous device snapshot into the next one', async () => {
+    const invoke = vi.fn(async (deviceId: string) => ({
+      id: 'remote',
+      residentExecutor: { state: deviceId === 'a' ? 'running' : 'ended' },
+    }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const { result, rerender } = renderHook(
+      ({ deviceId }: { deviceId: string }) => useRemoteResidentExecutor(deviceId, 'remote', false),
+      { initialProps: { deviceId: 'a' } },
+    );
+    await waitFor(() => expect(result.current.status?.state).toBe('running'));
+
+    rerender({ deviceId: 'b' });
+    expect(result.current.live).toBe(false);
+    await waitFor(() => expect(result.current.status?.state).toBe('ended'));
   });
 });

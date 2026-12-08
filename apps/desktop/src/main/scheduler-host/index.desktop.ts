@@ -79,7 +79,7 @@ import {
 import { createLogger } from '../logger';
 import type { ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
-import { isPrimaryAutomationHost } from './pluginAutomationHostGuard.js';
+import { automationHostVerdict } from './pluginAutomationHostGuard.js';
 import { companionHomes } from '../companion-cloud/homes.js';
 import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
@@ -217,9 +217,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         `${schedule.name} · ${t('scheduler.resident.notificationTitle')}`,
         reason ? `${t('scheduler.resident.notificationBody')}\n${reason}` : t('scheduler.resident.notificationBody'),
       ),
-      authorizeStart: (schedule) => schedule.primaryHostKey
-        ? isPrimaryAutomationHost(pluginAutomationAccount(schedule.primaryHostKey))
-        : Promise.resolve(true),
+      authorizeStart: (schedule) => {
+        if (!schedule.primaryHostKey) return 'allowed';
+        return automationHostVerdict(pluginAutomationAccount(schedule.primaryHostKey)).then(verdict => {
+          if (verdict === 'primary') return 'allowed';
+          return verdict;
+        });
+      },
     });
     residentSupervisor = supervisor;
     setResidentSupervisorForIpc(supervisor);

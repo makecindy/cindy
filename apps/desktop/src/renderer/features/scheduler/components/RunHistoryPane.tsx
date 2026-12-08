@@ -35,7 +35,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
-import { useResidentExecutor, remoteResidentStatus } from '../hooks/useResidentExecutor';
+import { useRemoteResidentExecutor, useResidentExecutor, remoteResidentStatus } from '../hooks/useResidentExecutor';
 import { useSessionReferences } from '../hooks/useSessionReferences';
 import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
 import {
@@ -114,7 +114,14 @@ export function RunHistoryPane({
   const isRemote = Boolean(deviceId);
   const actionsDisabledByOffline = isRemote && !deviceOnline;
   const resident = s.lifecycle === 'resident';
-  const remoteResident = isRemote ? remoteResidentStatus(s) : null;
+  const liveRemoteResident = useRemoteResidentExecutor(
+    isRemote ? deviceId : null,
+    s.id,
+    resident && s.status === 'active' && !actionsDisabledByOffline,
+  );
+  const remoteResident = isRemote
+    ? (liveRemoteResident.live ? liveRemoteResident.status : remoteResidentStatus(s))
+    : null;
   const { status: localResidentStatus, restart: restartResident } = useResidentExecutor(
     s.id,
     resident && !isRemote,
