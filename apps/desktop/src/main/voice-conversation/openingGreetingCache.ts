@@ -9,6 +9,7 @@ export const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024;
 const OPENING_GREETING_CACHE_VERSION = 1;
 const OPENING_GREETING_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INDEX_FILE_NAME = 'index.json';
+const GUIDE_SIGNATURE_FILE_NAME = 'guide-signature';
 const ENTRY_ID_RE = /^[a-f0-9]{64}$/;
 
 type DiskCacheEntry = {
@@ -56,6 +57,10 @@ function entryFilePath(dir: string, id: string): string {
 
 function indexFilePath(dir: string): string {
   return path.join(dir, INDEX_FILE_NAME);
+}
+
+function guideSignaturePath(dir: string): string {
+  return path.join(dir, GUIDE_SIGNATURE_FILE_NAME);
 }
 
 function safeUnlink(filePath: string): void {
@@ -245,10 +250,38 @@ export function clearOpeningGreetingAudioCache(options?: { includeDisk?: boolean
   if (!dir) return;
   try {
     for (const name of fs.readdirSync(dir)) {
-      if (name === INDEX_FILE_NAME || name.endsWith('.pcm') || name.includes('.tmp-')) {
+      if (
+        name === INDEX_FILE_NAME ||
+        name === GUIDE_SIGNATURE_FILE_NAME ||
+        name.endsWith('.pcm') ||
+        name.includes('.tmp-')
+      ) {
         safeUnlink(path.join(dir, name));
       }
     }
+  } catch {
+  }
+}
+
+export function syncOpeningGreetingAudioCacheSignature(signature: string): void {
+  const dir = resolveDiskCacheDir();
+  if (!dir) {
+    openingGreetingAudioCache.clear();
+    return;
+  }
+  let stored: string | null = null;
+  try {
+    stored = fs.readFileSync(guideSignaturePath(dir), 'utf8').trim() || null;
+  } catch {
+    stored = null;
+  }
+  if (stored === signature) return;
+  if (stored !== null) {
+    clearOpeningGreetingAudioCache();
+  }
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    atomicWriteFile(guideSignaturePath(dir), signature);
   } catch {
   }
 }

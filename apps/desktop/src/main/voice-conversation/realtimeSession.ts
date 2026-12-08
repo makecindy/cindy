@@ -60,6 +60,7 @@ import {
 export {
   clearOpeningGreetingAudioCache,
   configureOpeningGreetingAudioCacheDir,
+  syncOpeningGreetingAudioCacheSignature,
 } from './openingGreetingCache.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 

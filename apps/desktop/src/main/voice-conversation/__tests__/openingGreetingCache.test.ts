@@ -10,6 +10,7 @@ import {
   getCachedOpeningGreetingAudio,
   openingGreetingGuideSignature,
   storeCachedOpeningGreetingAudio,
+  syncOpeningGreetingAudioCacheSignature,
 } from '../openingGreetingCache.js';
 
 const tempDirs: string[] = [];
@@ -56,6 +57,25 @@ describe('openingGreetingCache', () => {
 
     const loaded = getCachedOpeningGreetingAudio(key, 2_000);
     expect(loaded).toEqual(pcm);
+  });
+
+  it('keeps disk greeting audio across restarts until the catalog signature changes', () => {
+    const dir = makeTempDir();
+    const key = 'signature-scoped-greeting';
+    const pcm = Buffer.alloc(OPENING_GREETING_CACHE_MIN_BYTES, 0x3c);
+    configureOpeningGreetingAudioCacheDir(() => dir);
+    storeCachedOpeningGreetingAudio(key, pcm, 1_000);
+
+    configureOpeningGreetingAudioCacheDir(() => dir);
+    syncOpeningGreetingAudioCacheSignature('sig-a');
+    expect(getCachedOpeningGreetingAudio(key, 2_000)).toEqual(pcm);
+
+    configureOpeningGreetingAudioCacheDir(() => dir);
+    syncOpeningGreetingAudioCacheSignature('sig-a');
+    expect(getCachedOpeningGreetingAudio(key, 3_000)).toEqual(pcm);
+
+    syncOpeningGreetingAudioCacheSignature('sig-b');
+    expect(getCachedOpeningGreetingAudio(key, 4_000)).toBeUndefined();
   });
 
   it('evicts oldest entries beyond bounded LRU limit and deletes evicted files on disk', () => {
