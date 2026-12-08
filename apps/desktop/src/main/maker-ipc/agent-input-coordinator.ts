@@ -236,6 +236,21 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
   );
 }
 
+function recordCompletionWakeDeliveries(
+  sessionId: string,
+  items: readonly AgentInputQueuedMessage[],
+): void {
+  const wakeIds = new Set<string>();
+  for (const item of items) {
+    for (const id of [item.clientId, item.retrySourceClientId, item.supersedesUserClientId]) {
+      if (id && isBotCompletionWakeClientId(id)) wakeIds.add(id);
+    }
+  }
+  for (const id of wakeIds) {
+    recordBotCompletionWakeDelivery({ sessionId, clientId: id, delivery: 'coordinator' });
+  }
+}
+
 export interface AgentInputSendOpts {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
@@ -3062,6 +3077,7 @@ export class AgentInputCoordinator {
       return finishSteerRequest(false);
     }
     observation.providerAccepted = item;
+    recordCompletionWakeDeliveries(sessionId, [item]);
     const accepted = this.getState(sessionId);
     const ownsCurrentSteerMarker = this.isCurrentSteerRequest(
       accepted,
@@ -6625,15 +6641,7 @@ export class AgentInputCoordinator {
       for (const item of items) this.orcaBatchDispatch.delete(item);
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
-      const wakeIds = new Set<string>();
-      for (const item of items) {
-        for (const id of [item.clientId, item.retrySourceClientId, item.supersedesUserClientId]) {
-          if (id && isBotCompletionWakeClientId(id)) wakeIds.add(id);
-        }
-      }
-      for (const id of wakeIds) {
-        recordBotCompletionWakeDelivery({ sessionId, clientId: id, delivery: 'coordinator' });
-      }
+      recordCompletionWakeDeliveries(sessionId, items);
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
       this.cancelRemoteStartupLease(dispatchedState);

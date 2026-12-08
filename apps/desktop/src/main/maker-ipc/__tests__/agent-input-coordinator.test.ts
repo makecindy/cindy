@@ -24953,4 +24953,30 @@ describe('完成唤醒的投递分支诊断', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(deliveryLines()).toEqual([]);
   });
+
+  it('steer 接受完成唤醒时也记下 coordinator 分支与脱敏 id', async () => {
+    const h = createHarness();
+    const sid = 's1';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    await h.coordinator.steer(sid, makeItem('bot-delegation-completion:steered', 'Steered wake'));
+    expect(h.coordinator.getActiveInputClientIds(sid)).toContain('bot-delegation-completion:steered');
+    const records = deliveryLines();
+    expect(records).toHaveLength(2);
+    expect(records[1]).toContain('"delivery":"coordinator"');
+    expect(records[1]).toContain(createHash('sha256').update('bot-delegation-completion:steered').digest('hex').slice(0, 12));
+  });
+
+  it('steer 未被接受时不记投递分支', async () => {
+    const h = createHarness();
+    const sid = 's1';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    h.steerToAgent.mockRejectedValueOnce(new Error('failed before delivery'));
+    await h.coordinator.steer(sid, makeItem('bot-delegation-completion:rejected', 'Rejected wake'));
+    expect(h.coordinator.getActiveInputClientIds(sid)).not.toContain('bot-delegation-completion:rejected');
+    expect(deliveryLines()).toHaveLength(1);
+  });
 });
