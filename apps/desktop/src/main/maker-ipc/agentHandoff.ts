@@ -1640,7 +1640,8 @@ function assembleHandoffSections(
     );
   }
 
-  const work = extractWorkState(opts.workStateMessages ?? messages);
+  const workSource = opts.workStateMessages ?? messages;
+  const work = extractWorkState(workSource.slice(workSource.findLastIndex(isHandoffSafetyRefusal) + 1));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];

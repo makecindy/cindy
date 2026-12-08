@@ -330,6 +330,12 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ ...caps, pluginEngineHostedSkills: 'yes' })).not.toHaveProperty('pluginEngineHostedSkills');
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineHostedSkills: true }))
       .toMatchObject({ pluginEngineHostedSkills: true });
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineGroupAssigned');
+    for (const value of [false, 'yes', 1, null]) {
+      expect(parseRemoteAgentCaps({ ...caps, pluginEngineGroupAssigned: value })).not.toHaveProperty('pluginEngineGroupAssigned');
+    }
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineGroupAssigned: true }))
+      .toMatchObject({ pluginEngines: true, pluginEngineGroupAssigned: true });
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 
