@@ -362,14 +362,15 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
   });
 
-  it('keeps entries after a mid-list Search reachable while a query is pinned', () => {
+  it.each(['', 'needle'])('pins one Search in its saved order with query %j', (query) => {
     setSidebarNavigationPrefs(OWNER, {
       order: ['automations', 'search', 'plugins'],
       visible: ['automations', 'search', 'plugins'],
     });
-    searchMock.query = 'needle';
+    searchMock.query = query;
     render(<Harness initialPath="/cc-agent" />);
     const search = screen.getByRole('button', { name: 'Search row' });
+    expect(search.closest('.sticky')).toBeTruthy();
     const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
     expect(search.compareDocumentPosition(plugins) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
