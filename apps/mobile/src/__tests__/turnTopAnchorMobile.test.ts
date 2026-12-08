@@ -629,6 +629,7 @@ const callbackNames = [
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'handleScroll',
+  'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleContentSize', 'reconcileReopeningAnchor',
 ] as const;
 type CallbackName = typeof callbackNames[number];
@@ -1153,6 +1154,53 @@ function productionHarness(options: {
 
       h.callbacks.handleContentSize(400, 2200);
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves top-anchoring when a small drag ends while still near bottom', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h.nearBottomRef.current = true;
+      h.scrollMetricsRef.current.contentHeight = 800;
+      h.scrollMetricsRef.current.offsetY = 0;
+
+      const shortBody = 'Brief intro line';
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Hello'),
+        makeMessageItem('a1', 'assistant', shortBody),
+      ];
+
+      h.callbacks.handleScrollBeginDrag({
+        nativeEvent: {
+          contentOffset: { x: 0, y: 10 },
+          contentSize: { width: 400, height: 800 },
+          layoutMeasurement: { width: 400, height: 800 },
+        },
+      } as any);
+
+      expect(h.isDraggingRef.current).toBe(true);
+      expect(h.userScrollForOlderRef.current).toBe(true);
+
+      h.callbacks.handleScrollEndDrag({
+        nativeEvent: {
+          contentOffset: { x: 0, y: 12 },
+          contentSize: { width: 400, height: 800 },
+          layoutMeasurement: { width: 400, height: 800 },
+        },
+      } as any);
+
+      expect(h.isDraggingRef.current).toBe(false);
+      expect(h.nearBottomRef.current).toBe(true);
+      expect(h.userScrollForOlderRef.current).toBe(false);
+
+      const longBody = Array.from({ length: 45 }, (_, i) => `Paragraph line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Hello'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });

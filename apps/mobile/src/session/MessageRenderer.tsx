@@ -2094,7 +2094,7 @@ export function MessageRenderer({
       || (typeof isMomentumScrollingRef !== 'undefined' && isMomentumScrollingRef.current)
       || (typeof historyTouchStartYRef !== 'undefined' && historyTouchStartYRef.current !== null)
       || (typeof focusedItemKeyRef !== 'undefined' && Boolean(focusedItemKeyRef.current))
-      || (typeof userScrollForOlderRef !== 'undefined' && userScrollForOlderRef.current)
+      || (typeof userScrollForOlderRef !== 'undefined' && userScrollForOlderRef.current && !nearBottomRef.current)
       || (typeof inlineEditorCountRef !== 'undefined' && inlineEditorCountRef.current > 0)
     ) {
       if (typeof anchoredTurnTopKeyRef !== 'undefined') {
@@ -2112,7 +2112,7 @@ export function MessageRenderer({
         anchoredTurnTopKeyRef.current = null;
         if (
           (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
-          && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
+          && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
           && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
           && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
         ) {
@@ -2127,7 +2127,7 @@ export function MessageRenderer({
       anchoredTurnTopKeyRef.current = null;
       if (
         (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
-        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
+        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
         && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
         && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
       ) {
@@ -2726,6 +2726,9 @@ export function MessageRenderer({
     handleScroll(event, true);
     isDraggingRef.current = false;
     dragStartOffsetYRef.current = null;
+    if (nearBottomRef.current) {
+      userScrollForOlderRef.current = false;
+    }
     repinAfterViewportExpand();
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
