@@ -975,8 +975,9 @@ function translatePiEventInternal(
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
       startPiGenerationHeartbeat(ctx);
       ctx.streamPhase = null;
+      const requestStartStatus = ctx.deferredStatusText ?? ctx.lastRunningStatus;
       clearDeferredPhaseStatus(ctx);
-      pushStatus(queue, ctx, ctx.lastRunningStatus, true);
+      pushStatus(queue, ctx, requestStartStatus, true);
       return;
     }
 

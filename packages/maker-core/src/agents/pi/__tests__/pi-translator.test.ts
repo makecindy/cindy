@@ -2151,6 +2151,26 @@ describe('pi translator', () => {
     }
   });
 
+  it('keeps the deferred request-start phase instead of republishing the generic label', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const statuses = () => events
+      .filter((e) => e.type === 'status')
+      .map((e) => (e.data as { status: string }).status);
+    try {
+      ctx.lastStatusPushAt = Date.now();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.deferredStatusText).toBe('Thinking...');
+      expect(statuses()).toEqual([]);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Thinking...');
+      expect(statuses()).not.toContain(PI_DEFAULT_RUNNING_STATUS);
+      expect(ctx.deferredStatusText).toBeNull();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('settles a message on the current phase instead of the generic working label', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -2297,7 +2317,7 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
       const status = (events.filter((e) => e.type === 'status').at(-1)!.data as { status: string }).status;
-      expect(status).toBe(PI_DEFAULT_RUNNING_STATUS);
+      expect(status).toBe('Thinking...');
       expect(status).not.toContain('买股君');
     } finally {
       disposePiTranslateContext(ctx);
