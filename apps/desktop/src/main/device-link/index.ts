@@ -1,3 +1,4 @@
+import { observeSleepDecision } from '../sleepAware.js';
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
 import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
@@ -2728,7 +2729,7 @@ export function handleDeviceLinkSystemSuspend(): void {
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system suspend: closing device-link connection until resume');
-  client.suspendConnectionsForSystemSleep('system-suspend');
+  client.suspendConnectionsForSystemSleep('system-suspend', () => observeSleepDecision('would-keep-holding'));
 }
 
 export function getDeviceLinkConnectionIssue(): RendererConnectionIssue | null {
