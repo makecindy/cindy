@@ -1,9 +1,15 @@
+import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
+
 const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+
+export function isOrdinaryFenceLanguage(info: string): boolean {
+  return /^[\w+-]+$/.test(info) && !/\b(?:diff|patch|mermaid|math)\b/i.test(info) && !isCarouselFenceLanguage(info);
+}
 
 function scanFences(md: string) {
   let open = false;
   let fenceMarker = '';
-  let labelled = false;
+  let info = '';
   let bodyLength = 0;
   const outside: string[] = [];
   for (const line of md.split(/\r?\n/)) {
@@ -13,7 +19,7 @@ function scanFences(md: string) {
       if (!open) {
         open = true;
         fenceMarker = m[1];
-        labelled = Boolean(m[2].trim());
+        info = m[2].trim();
         bodyLength = 0;
         continue;
       }
@@ -32,13 +38,13 @@ function scanFences(md: string) {
     if (!open) outside.push(line);
     else bodyLength += line.length + 1;
   }
-  return { open, outside: outside.join('\n'), fenceMarker, labelled, bodyLength };
+  return { open, outside: outside.join('\n'), fenceMarker, info, bodyLength };
 }
 
 export function endsWithLongOpenFence(md: string, threshold: number): boolean {
   if (md.length < threshold || !/(?:`{3}|~{3})/.test(md)) return false;
-  const { open, labelled, bodyLength } = scanFences(md);
-  return open && labelled && bodyLength >= threshold;
+  const { open, info, bodyLength } = scanFences(md);
+  return open && bodyLength >= threshold && isOrdinaryFenceLanguage(info);
 }
 
 function isEscaped(text: string, index: number): boolean {

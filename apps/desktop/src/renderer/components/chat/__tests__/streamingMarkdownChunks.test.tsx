@@ -29,6 +29,52 @@ import {
 
 afterEach(cleanup);
 
+it('opens historical Markdown as one document with reciprocal footnotes after the fence', () => {
+  const history = 'Note[^n].\n\n> [^n]: footnote\n\n~~~js\nconst a=1;\n~~~';
+  const reply = (content: string, isStreaming: boolean, currentSessionId: string) =>
+    <MarkdownRenderer workingDir="" {...{ content, isStreaming, currentSessionId }} />;
+  const view = render(reply(history, false, 'one'));
+  const check = () => {
+    const section = view.container.querySelector('section[data-footnotes]')!;
+    const pre = view.container.querySelector('pre')!;
+    expect(pre.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reference = view.container.querySelector<HTMLAnchorElement>('sup a')!;
+    const back = section.querySelector<HTMLAnchorElement>('a')!;
+    expect(reference.hash).toBe('#' + back.closest('li')!.id);
+    expect(back.hash).toBe('#' + reference.id);
+  };
+  check();
+  const long = history.replace('a=1', 'a=' + '1'.repeat(9000));
+  view.rerender(reply(long, true, 'one'));
+  view.rerender(reply(long, false, 'two'));
+  check();
+});
+
+it.each(['collapse', 'move'])('keeps an intersecting selection through seal and append until %s', async action => {
+  const open = '~~~js\nconst value = "' + 'x'.repeat(9000) + '";';
+  const reply = (content: string) => <MarkdownRenderer workingDir="" content={content} isStreaming />;
+  const view = render(reply(open));
+  const code = view.container.querySelector('pre code')!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(code.firstChild!, 0);
+  range.setEnd(code.firstChild!, 5);
+  selection.addRange(range);
+  view.rerender(reply(open + '\n~~~'));
+  view.rerender(reply(open + '\n~~~\n\nafter'));
+  await waitFor(() => expect(view.container.querySelector('p')?.textContent).toBe('after'));
+  expect(view.container.querySelector('pre code')).toBe(code);
+  expect(selection.toString()).toBe('const');
+  expect(code.querySelector('span')).toBeNull();
+  act(() => {
+    selection.removeAllRanges();
+    if (action === 'move') selection.selectAllChildren(view.container.querySelector('p')!);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  expect(view.container.querySelector('.hljs-keyword')?.textContent).toBe('const');
+  selection.removeAllRanges();
+});
+
 it.each(['closure', 'stop without a closer'])('keeps code layout and restores tokens on %s', async (finish) => {
   const prefix = '~~~ts\nconst short = 1;\n~~~\n\n';
   const raw = 'const value = "' + 'x'.repeat(9000) + '";';

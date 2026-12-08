@@ -16,6 +16,7 @@ import { ChatLoadingImage } from './ChatLoadingImage';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
+import { Fragment } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
@@ -47,7 +48,7 @@ import {
   getOrCreateWordFadeState,
   releaseWordFadeState,
 } from './rehypeStreamWordFade';
-import { endsWithLongOpenFence, repairStreamingMarkdown } from './repairStreamingMarkdown';
+import { endsWithLongOpenFence, isOrdinaryFenceLanguage, repairStreamingMarkdown } from './repairStreamingMarkdown';
 import { StreamingMarkdownChunk } from './StreamingMarkdownChunk';
 import { splitStreamingMarkdownChunks } from './streamingMarkdownChunks';
 import { assignStreamingHeadingIds, rehypeMarkHeadingSlugText } from './streamingHeadingIds';
@@ -56,7 +57,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { isHomePath, resolveRemoteHomePath, useRemoteHomePath } from '@/hooks/useRemoteHomePath';
 import { useStreamFadeEnabled } from '@/hooks/useStreamFadePreference';
 import { CopyAsImageBlock, mathBlockToLatex, tableToTsv } from './CopyAsImageBlock';
-import type { Components, UrlTransform } from 'react-markdown';
+import type { Components, ExtraProps, UrlTransform } from 'react-markdown';
 import type { PluggableList } from 'unified';
 import { Check, Copy, FolderOpen, ArrowUpRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -1464,14 +1465,39 @@ function InlineCodeWithTarget({
   );
 }
 
+function selectionIntersects(code: HTMLElement | null) {
+  const selection = code?.ownerDocument.getSelection();
+  if (!code || !selection || selection.isCollapsed) return false;
+  for (let index = 0; index < selection.rangeCount; index++) {
+    if (selection.getRangeAt(index).intersectsNode(code)) return true;
+  }
+  return false;
+}
+
+function FenceCode({ className, children, node: _node, ...props }: HTMLAttributes<HTMLElement> & ExtraProps) {
+  const plainCode = useRef<HTMLElement>(null);
+  const [, retry] = useState(0);
+  const held = typeof children !== 'string' && selectionIntersects(plainCode.current);
+  useLayoutEffect(() => {
+    const code = plainCode.current;
+    if (!held || !code) return;
+    const release = () => { if (!selectionIntersects(code)) retry(value => value + 1); };
+    code.ownerDocument.addEventListener('selectionchange', release);
+    release();
+    return () => code.ownerDocument.removeEventListener('selectionchange', release);
+  }, [held]);
+  const plain = held || typeof children === 'string';
+  return (
+    <code key={plain ? 'plain' : 'tokens'} ref={plain ? plainCode : undefined}
+      className={cn(className, 'font-mono text-[length:var(--app-code-font-size)]')} {...props}>
+      {held ? plainCode.current?.textContent : children}
+    </code>
+  );
+}
+
 const fenceComponents: Components = {
   pre: baseComponents.pre,
-  code: ({ className, children, node: _node, ...props }) => (
-    <code key={typeof children === 'string' ? 'plain' : 'tokens'}
-      className={cn(className, 'font-mono text-[length:var(--app-code-font-size)]')} {...props}>
-      {children}
-    </code>
-  ),
+  code: FenceCode,
 };
 
 const FenceMarkdown = memo(ReactMarkdown);
@@ -1481,7 +1507,7 @@ const REPAIRED_FENCE: PluggableList = [rehypeFencedCodeMarker, [rehypeHighlightS
 
 function standaloneFenceState(source: string) {
   const opening = /^(~{3,}|\x60{3,})([\w+-]+)[ \t]*\r?\n/.exec(source);
-  if (!opening || /\b(?:diff|patch|mermaid|math)\b/.test(opening[2]) || isCarouselFenceLanguage(opening[2])) return null;
+  if (!opening || !isOrdinaryFenceLanguage(opening[2])) return null;
   const closing = /^ {0,3}(~{3,}|\x60{3,})[ \t]*\r?$/gm;
   closing.lastIndex = opening[0].length;
   for (let match; (match = closing.exec(source));) {
@@ -1510,6 +1536,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   enableDocumentGallery = false,
   insideCarousel = false,
   gallerySection,
+  galleryMessageKey,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
@@ -1540,15 +1567,23 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     /^\n?(?:`{3,}|~{3,})$/.test(repairedContent.slice(throttledContent.length));
   const streamingChunks = useMemo(
     () =>
-      !emitSourceLines && (isStreaming || /(?:~{3}|\x60{3})/.test(renderedContent))
+      !emitSourceLines && isStreaming
         ? splitStreamingMarkdownChunks(renderedContent)
         : [{ start: 0, content: renderedContent }],
     [emitSourceLines, isStreaming, renderedContent],
   );
   const tail = streamingChunks[streamingChunks.length - 1];
-  const fenceState = !emitSourceLines && standaloneFenceState(tail.content);
-  const prefix = fenceState ? renderedContent.slice(0, tail.start) : renderedContent;
-  const deferFence = isStreaming && tail.content.length >= DEFER_STREAMING_CODE_LENGTH;
+  const messageKey = JSON.stringify([currentSessionId, streamFadeKey, galleryMessageKey, gallerySection]);
+  const lastFence = useRef<{ key: string; start: number; source: string; streaming: boolean } | null>(null);
+  const previous = lastFence.current;
+  const retained = !isStreaming && !emitSourceLines && previous?.key === messageKey &&
+    (previous.source === content || (previous.streaming && content.startsWith(previous.source))) &&
+    standaloneFenceState(renderedContent.slice(previous.start)) ? previous : null;
+  useLayoutEffect(() => {
+    const live = isStreaming && !emitSourceLines && tail.content.length >= DEFER_STREAMING_CODE_LENGTH && standaloneFenceState(tail.content);
+    lastFence.current = live || retained
+      ? { key: messageKey, start: live ? tail.start : retained!.start, source: content, streaming: isStreaming } : null;
+  }, [isStreaming, emitSourceLines, tail, retained, messageKey, content]);
   const [lightbox, setLightbox] = useState<{
     src: string;
     galleryTarget?: string;
@@ -1873,8 +1908,17 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">
-      {isStreaming ? (
-        streamingChunks.map((chunk, index) => fenceState && chunk === tail ? null : (
+      {(retained ? [
+        { start: -1, content: renderedContent.slice(0, retained.start) },
+        { start: retained.start, content: renderedContent.slice(retained.start) },
+      ] : streamingChunks).map((chunk, index) => {
+        const state = !emitSourceLines && chunk.content.length >= DEFER_STREAMING_CODE_LENGTH &&
+          (isStreaming || retained?.start === chunk.start) && standaloneFenceState(chunk.content);
+        if (state) return <FenceMarkdown key={messageKey + ':' + chunk.start}
+          rehypePlugins={isStreaming && chunk === tail && syntheticCloser ? REPAIRED_FENCE
+            : isStreaming && state === 'open' ? OPEN_FENCE : CLOSED_FENCE}
+          components={fenceComponents} skipHtml>{state === 'open' ? chunk.content : chunk.content.trimEnd()}</FenceMarkdown>;
+        if (isStreaming) return (
           <StreamingMarkdownChunk
             key={chunk.start}
             sourceKey={String(chunk.start)}
@@ -1888,25 +1932,15 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             emitSourceLines={emitSourceLines}
             wholeDocument={streamingChunks.length === 1}
           />
-        ))
-      ) : prefix ? (
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={REHYPE_PLUGINS}
-          components={components}
-          urlTransform={urlTransform}
-          skipHtml
-        >
-          {prefix}
-        </ReactMarkdown>
-      ) : null}
-      {fenceState && !isStreaming && prefix.trim() ? '\n' : null}
-      {fenceState && <FenceMarkdown
-        rehypePlugins={deferFence && syntheticCloser ? REPAIRED_FENCE
-          : deferFence && fenceState === 'open' ? OPEN_FENCE : CLOSED_FENCE}
-        components={fenceComponents}
-        skipHtml
-      >{tail.content}</FenceMarkdown>}
+        );
+        return chunk.content ? (
+          <Fragment key="document">
+            <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={REHYPE_PLUGINS}
+              components={components} urlTransform={urlTransform} skipHtml>{chunk.content}</ReactMarkdown>
+            {retained && chunk.content.trim() ? '\n' : null}
+          </Fragment>
+        ) : null;
+      })}
       {lightbox && (
         <ImageLightbox
           src={lightbox.src}
@@ -1934,7 +1968,11 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   );
 });
 
-export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: MarkdownRendererProps) {
+export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRendererProps) {
+  return <MessageMarkdown key={JSON.stringify([props.currentSessionId, props.streamFadeKey, props.galleryMessageKey])} {...props} />;
+});
+
+function MessageMarkdown(incoming: MarkdownRendererProps) {
   const instanceKey = useId();
   const sessionFileCtx = useChatSessionFile();
   const streaming = incoming.isStreaming ?? false;
@@ -1980,4 +2018,4 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
-});
+}
