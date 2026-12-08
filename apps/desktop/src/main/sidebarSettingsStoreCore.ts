@@ -439,8 +439,9 @@ function broadcastPinnedOrderChanged(
 function broadcastHiddenProjectKeysChanged(
   projectKeys: readonly string[],
   ownerStamp: DataOwnerPushStamp,
+  catalogChanged = true,
 ): void {
-  emitProjectCatalogChanged();
+  if (catalogChanged) emitProjectCatalogChanged();
   platform.broadcast(
     'sidebar-settings:hidden-project-keys-changed',
     projectKeys,
@@ -458,6 +459,17 @@ function broadcastHiddenMainViewGhostIdsChanged(
     ownerStamp,
     'app',
   );
+}
+
+export function broadcastSidebarSettingsFromFile(): void {
+  if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
+  const previousHidden = currentStore().readState().value.hiddenProjectKeys;
+  const snapshot = loadSidebarSettingsSnapshot();
+  const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
+  broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
+  const hiddenChanged = !sameStringArray(previousHidden, snapshot.hiddenProjectKeys);
+  broadcastHiddenProjectKeysChanged(snapshot.hiddenProjectKeys, owner, hiddenChanged);
+  broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }
 
 export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
