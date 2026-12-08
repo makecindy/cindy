@@ -11,7 +11,6 @@ const PUSH_DURATION = 960;
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 const CLOSED = '[hidden], [aria-hidden="true"], [data-state="closed"]';
 
-/** Kept in the existing catalog view memory across tab, search and detail visits. */
 export type PluginRecommendationOrder = { ids: string[]; completed?: number };
 export type PluginRecommendationDeck = { items: readonly PluginMarketItem[]; outgoingId?: string };
 
@@ -33,7 +32,6 @@ function shuffleBatch(items: readonly PluginMarketItem[], currentIds: readonly s
   return batch.map(item => item.pluginId);
 }
 
-/** The loaded cards and placeholders use the exact same grid and row height. */
 export function PluginRecommendationSlots({ loading, items, order, active, busy, trackInstallProgress = false, shuffle, renderItem }: {
   loading: boolean;
   items: readonly PluginMarketItem[];
@@ -285,7 +283,6 @@ export function PluginRecommendationSlots({ loading, items, order, active, busy,
         order.ids = ids;
         shuffle.onChange(ids);
         synchronizeRef.current?.(true);
-        // A pointer click must not leave the rotation paused after hover ends.
         if (event.detail > 0) event.currentTarget.blur();
       }}>{shuffle.label}</Button>
     </div> : null}

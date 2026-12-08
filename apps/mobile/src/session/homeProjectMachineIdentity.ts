@@ -16,13 +16,11 @@ type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailabili
 };
 
 export function isHomeDeviceDisconnected(deviceId: string, connection: HomeProjectConnection): boolean {
-  // Cached presence is not authoritative while the phone cannot reach the relay.
   return connection.revokedDevices.has(deviceId)
     || (connection.network !== 'unavailable' && connection.status === 'online'
       && connection.getPresenceAvailability(deviceId) === false);
 }
 
-/** Mirrors Desktop remoteProjectIdentity: only visible, distinct devices disambiguate names. */
 export function buildHomeProjectMachineIdentities(
   home: Pick<MobileHomePresentation, 'projects' | 'deviceFilters' | 'selectedDeviceId'>,
   connection: HomeProjectConnection,
@@ -41,7 +39,6 @@ export function buildHomeProjectMachineIdentities(
       deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
       disconnected: isHomeDeviceDisconnected(project.deviceId, connection),
-      // As on Desktop, an explicit device heading makes the inline label redundant.
       hideLabel: groupedByDevice || home.selectedDeviceId === project.deviceId,
     });
   }

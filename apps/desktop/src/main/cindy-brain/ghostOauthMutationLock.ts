@@ -1,13 +1,3 @@
-/**
- * OAuth credential mutations share one authorization-boundary lock with
- * plugin package updates. The existing install lock remains the in-process
- * package/lifecycle lock; this layer adds owner-scoped cross-process exclusion
- * for vault read-modify-write sequences that must agree with the committed
- * plugin manifest.
- *
- * Lock order is fixed: owner lease -> ghost install lock -> OAuth mutation
- * lock. Callers must never acquire an install/source lock from inside `task`.
- */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';

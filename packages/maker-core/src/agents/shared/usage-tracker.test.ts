@@ -2,11 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { UsageTracker } from './usage-tracker';
 
-/**
- * getTurnUsage — Codex done 事件按真实 per-turn 用量记账的数据源。
- * 关键约束: 在 endTurn (会用 aggregate 覆盖后 reset) 之前取, 拿到的是
- * tokenUsage/updated 逐次 ingest 的累加值。
- */
 describe('UsageTracker.getTurnUsage', () => {
   it('accumulates across multiple API calls within a turn', () => {
     const tracker = new UsageTracker();
@@ -30,7 +25,6 @@ describe('UsageTracker.getTurnUsage', () => {
     tracker.ingestApiCallUsage({ inputTokens: 100, outputTokens: 50, cacheReadTokens: 200, cacheCreateTokens: 0 });
 
     const captured = tracker.getTurnUsage();
-    // Codex 链路的 endTurn 只有 contextTokens 降级值可给 — 覆盖语义不应污染已捕获的值
     tracker.endTurn({ inputTokens: 999_999, outputTokens: 0 });
 
     expect(captured).toEqual({ input: 100, output: 50, cacheRead: 200, cacheCreate: 0 });
@@ -186,12 +180,6 @@ describe('UsageTracker.getTurnUsage', () => {
   });
 });
 
-/**
- * markContextOverflow — 上下文超限终态的自锁解除(#1429)。
- * 超限请求被 400 整体拒绝、不返回 usage 时, lastApi 停在旧值(重启后是 0):
- * 圆环显示 0%、auto-compact 的 ratio 永远到不了阈值。锁到窗口满载后
- * snapshot().contextTokens = contextWindow, ratio=1.0 让 turn end 压缩得以触发。
- */
 describe('UsageTracker.markContextOverflow', () => {
   it('locks contextTokens to the window when below it (fresh tracker after restart)', () => {
     const tracker = new UsageTracker();
@@ -218,7 +206,6 @@ describe('UsageTracker.markContextOverflow', () => {
     tracker.ingestApiCallUsage({ inputTokens: 280_000, outputTokens: 10 });
 
     tracker.markContextOverflow();
-    // 真实读数比伪造值更诚实 —— 不动
     expect(tracker.snapshot().contextTokens).toBe(280_000);
   });
 
@@ -235,14 +222,12 @@ describe('UsageTracker.markContextOverflow', () => {
     tracker.setContextWindow(272_000);
     tracker.markContextOverflow();
 
-    // 超限失败轮: translator 对 overflow 轮传 replaceLastApi:false(守卫加 !isContextOverflowTurn)
     const snap = tracker.endTurn({ inputTokens: 0, outputTokens: 0, replaceLastApi: false });
     expect(snap.contextTokens).toBe(272_000);
     expect(tracker.snapshot().contextTokens).toBe(272_000);
   });
 });
 
-// Request receipts must survive turn resets and merge repeated partial frames exactly once.
 it('retains per-model metering across turn boundaries without recounting split frames', () => {
   const tracker = new UsageTracker();
   tracker.upsertApiCallUsage('one', { model: 'astra', inputTokens: 10, outputTokens: 0 });

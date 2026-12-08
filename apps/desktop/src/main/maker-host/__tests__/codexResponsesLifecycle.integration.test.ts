@@ -21,12 +21,6 @@ const logger: Logger = {
 };
 const binary = process.env.CINDY_TEST_CODEX_BINARY;
 
-// Integration: the native app-server must emit a terminal error for an orphan
-// text delta followed by empty success (#4509). Proxy-only tests cannot detect
-// whether Codex retries, silently completes, or delivers the existing error.
-// Output-limit regression: the production adapter must preserve the typed
-// diagnosis with absent/partial text or reasoning and accept the next distinct
-// input after native cleanup. Unit mocks cannot verify these native boundaries.
 it.skipIf(!binary).each([
   { routeKind: 'ordinary', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: false },
@@ -45,7 +39,7 @@ it.skipIf(!binary).each([
   let testCase = '';
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
-    for await (const _ of req) { /* drain synthetic body */ }
+    for await (const _ of req) { }
     if (req.method !== 'POST' || req.url !== '/v1/responses') {
       res.writeHead(404).end();
       return;
@@ -175,9 +169,6 @@ it.skipIf(!binary).each([
           if (result) expect(text.at(-1)).toMatchObject({ data: { text: result, isFinal: true } });
           else expect(text).toHaveLength(0);
         }
-        // Native emits error before its authoritative turn/completed. Wait for
-        // that boundary before sending a distinct continuation; do not steer
-        // into the failed turn or expect a paired done suppressed by the adapter.
         if (truncationOnly) await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
       }
       expect(requests).toEqual(cases);

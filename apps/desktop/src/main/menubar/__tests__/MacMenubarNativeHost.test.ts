@@ -49,7 +49,6 @@ it.each(['exit', 'process-error', 'stdin-error'])('closes the panel lease on %s 
     harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings([], key => key, 'en'), t: key => key,
   });
   const onMessage = vi.fn((message: MenubarHelperMessage) => {
-    // Closing the real controller clears its shared sources and publishes a replacement.
     if (message.type === 'panel' && !message.open) host.publish(view);
   });
   const host = new MacMenubarNativeHost({ onMessage });
@@ -72,7 +71,6 @@ it.each(['exit', 'process-error', 'stdin-error'])('closes the panel lease on %s 
   expect(host.running).toBe(true);
   const commands = second.stdin.read().toString().trim().split('\n').map((line: string) => JSON.parse(line));
   expect(commands.map((command: { type: string }) => command.type)).toEqual(['update']);
-  // Duplicate exit from the lost process must not close a newly opened replacement.
   second.stdout.write('{"type":"panel","open":true}\n');
   const count = onMessage.mock.calls.length;
   first.emit('exit', 1, null);
@@ -82,10 +80,6 @@ it.each(['exit', 'process-error', 'stdin-error'])('closes the panel lease on %s 
   expect(onMessage).toHaveBeenCalledTimes(count);
 });
 
-// Regression: a source-only cached helper has no AppKit preference identity.
-// prepare() must replace it, then retain the identity across rebuilds while
-// keeping other profiles separate. Existing lifecycle tests never build dev assets.
-// Unit tier: in-memory files/compiler; native drag/relaunch is covered by local acceptance.
 it('upgrades an identity-less dev cache and keeps subsequent builds isolated by profile', async () => {
   mocks.app.isPackaged = false;
   const source = Buffer.from('fixture Swift source');
@@ -123,7 +117,7 @@ it('upgrades an identity-less dev cache and keeps subsequent builds isolated by 
   expect(identities).toHaveLength(1);
   expect(files.get(`${binaryFor(firstProfile)}.sha256`)).not.toBe(oldHash);
   await prepare();
-  expect(identities).toHaveLength(1); // Same source + identity is reusable.
+  expect(identities).toHaveLength(1);
   mocks.app.getPath.mockReturnValue('/fixture/profile-two');
   await prepare();
   expect(identities).toHaveLength(2);

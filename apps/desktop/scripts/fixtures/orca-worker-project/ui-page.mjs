@@ -212,9 +212,6 @@ export default {
   },
 };
 
-// Real Worker toolbar/list/detail: source logo from the catalog must take precedence
-// over the provider's (different) brand, route and remote marks never stack, and a
-// missing source must keep the engine identity. Both menu entries use the same rows.
 async function checkModelIdentity(page, ui) {
   const panel = page.getByTestId('identity-panel');
   const t = key => ui.t(`orca.rolePill.${key}`);
@@ -222,9 +219,6 @@ async function checkModelIdentity(page, ui) {
   const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
   await managed.locator('[data-route-source-mark]').waitFor();
   assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
-  // DESIGN §15.14 (2026-12-03): the short pills, not the menus or detail,
-  // use the dense artwork, proportional badges and marked-only extra gap.
-  // Measure actual browser geometry because jsdom cannot expose CSS gaps.
   const pillChecks = [];
   const measurePill = async (pill, badge) => {
     const dimensions = await pill.locator('[data-worker-source-mark]').evaluate(el => {
@@ -237,8 +231,6 @@ async function checkModelIdentity(page, ui) {
         gap: text.left - avatar.right, star: star?.width, remote: remote?.width,
         starTop: star && star.top - el.parentElement.getBoundingClientRect().top };
     });
-    // Defer assertions until after capture so --compare retains the matching
-    // before screenshots even when the baseline fails the new contract.
     pillChecks.push(() => {
       assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
       assert.equal(dimensions.gap, badge ? 8 : 6);
@@ -319,8 +311,6 @@ async function checkModelIdentity(page, ui) {
   pillChecks.forEach(checkPill => checkPill());
 }
 
-// UI regression. The previous error badge and blue dot occupied a different vertical slot
-// from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
 async function checkAttention(page, ui) {
   const tone = ui.case.split('-').at(-1);
   const compact = ui.case.includes('-narrow-');
@@ -410,7 +400,6 @@ async function checkAttention(page, ui) {
     const check = reviewer.locator('svg.lucide-check');
     const selected = await check.count() > 0;
     if (compact && !selected) {
-      // At 195px, a real project + model + effort must fit two lines with a reminder.
       const size = await metadata.evaluate(el => ({
         width: el.clientWidth, shown: el.clientHeight, content: el.scrollHeight, text: el.textContent,
       }));
@@ -474,7 +463,6 @@ async function checkAttention(page, ui) {
   await ui.capture('layout-menu-list');
 }
 
-// Compare actual computed colors with this theme's tokens, including classic and dark palettes.
 async function assertColors(locator, tokens) {
   await locator.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
   const { actual, expected } = await locator.evaluate((el, tokens) => {
@@ -542,8 +530,6 @@ async function checkWorkerInformation(page, ui) {
     await page.keyboard.press('Tab');
     const copy = card.getByRole('button', { name: await t('copyIdentifier') });
     assert.equal(await copy.evaluate((element) => element === document.activeElement), true);
-    // The isolated test origin has no native clipboard permission. Capture the content
-    // that the production button passes to the clipboard on an actual keyboard activation.
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -590,15 +576,12 @@ async function checkWorkerInformation(page, ui) {
     const bounds = await menu.boundingBox();
     const heading = await menuHeader.boundingBox();
     const count = await menuHeader.locator('xpath=following-sibling::*').boundingBox();
-    // Measure against the scrollport. A classic scrollbar can occupy part of the menu frame.
     const scrollportRight = await menu.evaluate((el) =>
       el.getBoundingClientRect().x + el.clientLeft + el.clientWidth);
     const headerPadding = narrow ? 10 : 14;
     assert.ok(bounds && heading && count && closeTo(heading.x - bounds.x, headerPadding + 1)
       && closeTo(scrollportRight - count.x - count.width, headerPadding));
     if (narrow) {
-      // Regression: the 203px pane should be used on both sides of the trigger. The one-sided
-      // menu broke a short name across lines and hid most project/model text (UI tier).
       assert.ok(panelBounds && bounds.width >= panelBounds.width - 10);
     }
     assert.ok(panelBounds && bounds && bounds.x >= panelBounds.x - 1
@@ -668,7 +651,6 @@ async function checkWorkerInformation(page, ui) {
     await actionRow.scrollIntoViewIfNeeded();
     await actionRow.hover();
     if (narrow) {
-      // Hover the action while the clipped row still has keyboard focus.
       await actionRow.focus();
       await page.getByRole('tooltip').getByText(name, { exact: true }).waitFor();
     }
@@ -738,8 +720,6 @@ async function checkWorkerInformation(page, ui) {
   async function checkTabActionTips() {
     await layout.click();
     await panel.getByRole('button', { name: await t('layoutTabs'), exact: true }).click();
-    // UI regression (DESIGN.md §14.6): these checks distinguish a visible Tip from
-    // the existing accessible name or native title on the real toolbar's buttons.
     const copyLabel = await t('copyIdentifier');
     const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
     const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
@@ -869,7 +849,6 @@ async function assertDetailAlignment(card) {
   if (!layout.identifierWraps) assert.ok(closeTo(layout.copyHeight, layout.lineHeight), JSON.stringify(layout));
 }
 
-// Use the button's full rendered height for both the regular and wrapped cells.
 async function assertUnreadCentered(row, unread) {
   const badge = row.getByRole('img', { name: unread });
   await badge.waitFor();
@@ -882,8 +861,6 @@ async function assertUnreadCentered(row, unread) {
     && closeTo(signal.y + signal.height / 2 - cell.y - cell.height / 2, 0));
 }
 
-// Browser tier: CSS color-scheme affects the pixels of an embedded SVG, and
-// a selected translucent surface can have the same palette as the root.
 async function checkWorkerPalette(page, ui) {
   const { default: sharp } = await import('sharp');
   const panel = page.getByTestId('palette-panel');
@@ -928,6 +905,5 @@ async function checkWorkerPalette(page, ui) {
   await page.mouse.move(0, 0);
   await spectrum('tester', ui.theme);
   await ui.capture('selected-translucent');
-  // Defer failures so --compare also captures the old broken palette.
   checks.forEach(check => check());
 }

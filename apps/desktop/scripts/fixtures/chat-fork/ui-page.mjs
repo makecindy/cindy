@@ -4,7 +4,6 @@ export default {
   real: 'UserMessage, AssistantMessage, MessageActionBar, companion read-aloud actions and useForkAtMessage with native fork capabilities',
   notCovered: 'Native remote execution, database writes and real speech playback; plugin cards are absent from these messages',
   stubs: {
-    // Keep AuthContext real: the global recovery dialog is outside AuthProvider.
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
@@ -22,8 +21,6 @@ export default {
       const read = page.getByRole('button', { name: await ui.t('bots.voiceMode.readAloud'), exact: true });
       assert.equal(await read.count(), 1);
       if (ui.case === 'companion-thread') {
-        // Private-message actions now live below the bubble, not inside the
-        // group-chat floating toolbar. Locate the real footer by its accessible action.
         const layout = await read.evaluate(button => {
           const footer = button.parentElement;
           const message = footer.parentElement;

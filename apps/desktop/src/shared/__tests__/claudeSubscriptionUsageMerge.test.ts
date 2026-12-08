@@ -17,8 +17,6 @@ const headers: ClaudeSubscriptionUsageSnapshot = {
   sevenDay: { utilization: 77, resetsAt: reset }, rateLimitStatus: 'allowed_warning',
 };
 
-// Unit: endpoint/header quota reads have no plan name. Preserve the official
-// status label on those updates, but never carry it across an account switch.
 it('retains same-account display metadata while replacing quota windows', () => {
   const previous = { ...endpoint, subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra' };
   const updated = merge(merge(previous, headers), { ...endpoint, updatedAt: now + 2000 });
@@ -60,8 +58,6 @@ describe('Claude quota updates preserve valid window severity', () => {
   });
 });
 
-// User-reported percentage oscillation / unit. Existing tests cover severity,
-// not repeated competing sources within one live quota window.
 describe('Claude quota percentage authority', () => {
   it('keeps endpoint percentages across higher/lower SDK events and accepts endpoint corrections', () => {
     let view = endpoint;
@@ -78,10 +74,6 @@ describe('Claude quota percentage authority', () => {
     expect(merge(view, { ...headers, updatedAt: now + 3000 }).sevenDay?.utilization).toBe(74);
   });
 
-  // Unit, 2026-11-24: CLI 2.1.321 moved the percentages out of the event's top level into
-  // `unifiedWindows` (measured), so an account whose endpoint can no longer be read (a long-lived
-  // token after its ordinary sign-in ended) showed no usage at all. The older single-window shape
-  // above stays covered; minimal failing input: an event with only `unifiedWindows`.
   it('reads both windows of an event that reports them under unifiedWindows', () => {
     expect(parseClaudeSdkRateLimitInfo({
       status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
@@ -108,8 +100,6 @@ describe('Claude quota percentage authority', () => {
     expect(merge(headers, { ...endpoint, updatedAt: now - 1 })).toEqual(headers);
   });
 
-  // #9951 P2 / unit: overlapping endpoint reads must retain fresh full data,
-  // applying only concurrent event windows/status without reviving old windows.
   it('merges concurrent headers without carrying old windows or another account into a read', () => {
     const latest = merge(endpoint, { ...headers, rateLimitStatus: 'rejected', representativeClaim: 'seven_day' });
     const read = { ...endpoint, updatedAt: now + 2000,
@@ -127,8 +117,6 @@ describe('Claude quota percentage authority', () => {
   });
 });
 
-// #9995 / unit: new statuses must not inherit another event's claim. Previous
-// merge coverage did not exercise status-only updates after a shared-window event.
 describe('Claude rejection claim belongs to its status event', () => {
   it.each([null, undefined])('clears a stale claim on a new status with claim=%s', (claim) => {
     const previous = merge(endpoint, { ...headers, representativeClaim: 'five_hour' });
@@ -136,7 +124,6 @@ describe('Claude rejection claim belongs to its status event', () => {
       rateLimitStatus: 'rejected', representativeClaim: claim });
     expect(claudeAccountUsageLimit(rejected, 'claude-opus', now)?.limited).toBe(false);
     expect(rejected.representativeClaim).toBeNull();
-    // A usage-only update still preserves the status and its actual claim.
     const shared = merge(previous, { ...headers, rateLimitStatus: 'rejected', representativeClaim: 'seven_day' });
     const partial = merge(shared, { source: 'unified-headers', fiveHour: { utilization: 26 } });
     expect(claudeAccountUsageLimit(partial, 'claude-opus', now)?.limited).toBe(true);
@@ -144,9 +131,6 @@ describe('Claude rejection claim belongs to its status event', () => {
   });
 });
 
-// Unit, 2026-12-04 incident (subscription-account-pools.md): Claude accounts with Extra Usage
-// keep status='allowed' after hitting 100% or report isUsingOverage/overageInUse without HTTP 429.
-// Existing merge tests only checked <100% oscillation and status='rejected'.
 describe('Claude Extra Usage / 100% plan exhaustion', () => {
   it('does not suppress a live 100% allowed SDK event with an older <100% oauth-endpoint reading', () => {
     const exhausted = merge(endpoint, parseClaudeSdkRateLimitInfo({
@@ -168,7 +152,6 @@ describe('Claude Extra Usage / 100% plan exhaustion', () => {
     expect(parsed?.usingOverage).toBe(true);
     const merged = merge(endpoint, parsed!);
     expect(claudeAccountUsageLimit(merged, 'claude-opus', now + 2000)?.limited).toBe(true);
-    // Full oauth-endpoint refresh with remaining plan quota clears stale transient overage flag.
     const recovered = merge(merged, { ...endpoint, updatedAt: now + 4000 });
     expect(recovered.usingOverage).toBeUndefined();
     expect(claudeAccountUsageLimit(recovered, 'claude-opus', now + 4000)?.limited).toBe(false);
@@ -185,17 +168,6 @@ describe('Claude Extra Usage / 100% plan exhaustion', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：mergeClaudeSubscriptionUsageSnapshot / parseClaudeOAuthUsageResponse ——
- *   用量 chip 与账号额度卡片读到的缓存快照。
- * - Bug 依据：e81f13b16e9（晚到的旧快照不得覆盖新快照）；c4416c78cca（新的限流状态只认自己的
- *   代表窗口，不沿用旧 claim）；e0113fbad0b（没有时间窗口时仍保留已启用的额外用量读数，数字串同样
- *   有效）。
- * - 现有覆盖缺口：上方用例各取一条固定事件序列；没有任意先后、账号、状态组合下的统一规律。
- * - 最小失败输入：见各 fc.assert 注释（回退到修复前版本时 fast-check 收缩得到）。
- * - tier：unit（纯函数）。实测耗时：单文件约 1.3s 墙钟（含 vitest 启动，本机）。
- */
 describe('properties from fix history', () => {
   const windowArb = fc.option(fc.record({
     utilization: fc.integer({ min: 0, max: 100 }),
@@ -214,8 +186,6 @@ describe('properties from fix history', () => {
   ) as ClaudeSubscriptionUsageSnapshot);
 
   it('an older same-account snapshot never replaces a newer one, and a new status owns its claim (e81f13b16e9, c4416c78cca)', () => {
-    // 回退反例：e81f13b16e9^ → prev.updatedAt=1、incoming.updatedAt=0 的 header 事件覆盖了较新的快照；
-    // c4416c78cca^ → 新 header 带 rateLimitStatus 但无 claim 时沿用了旧的 'five_hour'。
     fc.assert(
       fc.property(snapshotArb, snapshotArb, (prev, incoming) => {
         const merged = merge(prev, incoming);
@@ -239,7 +209,6 @@ describe('properties from fix history', () => {
   });
 
   it('an enabled extra-usage reading survives a response without quota windows (e0113fbad0b)', () => {
-    // 回退反例：e0113fbad0b^ → { extra_usage: { is_enabled: true, used_credits: 0 } } 被当成无数据返回 null。
     fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 100_000 }),

@@ -1,9 +1,3 @@
-/**
- * 伙伴自有企业微信连接的扫码授权 IPC。
- *
- * 凭证只在 main 内流转: 扫码成功后直接 addBotImConnection, renderer 只拿
- * 验证链接 / 轮次与最终状态。取消发生在建连过程中时会回滚刚建好的连接。
- */
 import { BrowserWindow, ipcMain } from 'electron';
 import { pollWecomAppRegistration, requestWecomAppRegistration } from '@cindy/im';
 

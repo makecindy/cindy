@@ -16,11 +16,6 @@ export function shouldWindowHomeProjectChildren(input: {
     && input.itemCount > Math.max(0, Math.floor(input.threshold));
 }
 
-/**
- * Builds stable child offsets for a project block. Keeping the full height in
- * spacers lets the outer SectionList preserve exactly the same layout while
- * only mounting the nearby rows.
- */
 export function buildHomeProjectChildOffsets(rowHeights: readonly number[]): number[] {
   const offsets = [0];
   for (const height of rowHeights) {
@@ -30,7 +25,6 @@ export function buildHomeProjectChildOffsets(rowHeights: readonly number[]): num
   return offsets;
 }
 
-/** Returns the child containing the supplied offset, using O(log n) lookup. */
 export function findHomeProjectChildIndex(
   childOffsets: readonly number[],
   relativeOffset: number,
@@ -49,11 +43,6 @@ export function findHomeProjectChildIndex(
   return low;
 }
 
-/**
- * Finds the visible child anchor, optionally preloading before the viewport.
- * A negative result means the group is outside that band. Project blocks keep
- * their window; nested groups can release it and preload on the return trip.
- */
 export function resolveHomeProjectChildAnchor(input: {
   childOffsets: readonly number[];
   preloadDistance?: number;

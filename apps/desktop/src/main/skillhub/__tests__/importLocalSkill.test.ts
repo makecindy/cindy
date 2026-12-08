@@ -159,7 +159,6 @@ description: A demo skill
       });
       const off = await importLocalSkill({ filePath: offZip });
       expect(off).toMatchObject({ success: true });
-      // 门关：导入成功但不主动创建 ~/.claude（目录与链接都不建）。
       expect(ensureSymlinkToShared).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(fakeHome, '.claude'))).toBe(false);
       expect(fs.existsSync(path.join(fakeHome, '.agents', 'skills', 'gate-off-skill'))).toBe(true);

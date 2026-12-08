@@ -119,16 +119,11 @@ beforeEach(() => {
     getState: async () => ({ linkStatus: 'online' }),
     onStatusChanged: (fn: NonNullable<typeof h.relayStatus>) => { h.relayStatus = fn; return () => undefined; },
   } } as unknown as Window['electronAPI'];
-  // The relay is online and the directory settled unless a test drops it, so every test starts
-  // past the first-connection window regardless of order.
   startDeviceLinkFirstConnectionWatch();
   act(() => h.relayStatus?.({ status: 'online' }));
   renderHook(() => useDeviceLinkFirstConnectionPending()).unmount();
 });
 afterEach(cleanup);
-// #9629, unit tier: the real route component must follow a confirmed remote
-// home despite a cached former row (or no row), without adopting a pinned task.
-// Existing offline tests keep the same home; they did not cover home changes.
 it.each([true, false])('follows the current remote home with a former roster row: %s', async listed => {
   h.listed = listed;
   h.online = false;
@@ -185,10 +180,6 @@ it('keeps a pinned task on its original computer after its companion moves', asy
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// #10112, unit tier: the former-home route must show the local failure rather
-// than spin forever; automatic recovery follows the completed home projection.
-// #8585, unit: a same-home install shadow without a validation failure must be
-// reachable from both its cloud row and a former-home link, even with stale rows.
 it.each([true, false])('opens read-only local installation recovery with a stale listed row: %s', async listed => {
   h.listed = listed;
   h.cached = listed;
@@ -236,8 +227,6 @@ it.each([true, false])('keeps rejected local source editing open until recovery 
   view.rerender(<RemoteBotSessionView />);
   expect(h.navigate).toHaveBeenLastCalledWith({ to: '/bots/writer', replace: true });
 });
-// Unit regression: an exact notification link must retain its task, host and anchor
-// when the canonical link changed, its host is offline, or the companion lookup fails.
 it.each(['changed', 'offline', 'failed'] as const)('preserves the original task when the companion is %s', async (reason) => {
   h.requestedSessionId = 'old-canonical';
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
@@ -255,13 +244,10 @@ it.each(['changed', 'offline', 'failed'] as const)('preserves the original task 
   expect(h.cloudView).not.toHaveBeenCalled();
   expect(h.markRead).not.toHaveBeenCalled();
 });
-// Unit regression: a host conversation link + active bot session must reach the shared
-// parent chat as canonical, or its post-send follow-up invitation can never appear.
 it('resolves the latest canonical task and passes its verified identity to writable chat', async () => {
   const { rerender } = render(<RemoteBotSessionView />);
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   await screen.findByText('remote-conversation');
-  // Passive focus effects can flush after the DOM commit observed by findByText.
   await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
   expect(h.merge).toHaveBeenCalledWith('home', 'Home', [
     expect.objectContaining({ id: 'new-canonical' }),
@@ -290,7 +276,6 @@ it('resolves the latest canonical task and passes its verified identity to writa
   expect(h.view.mock.lastCall![0].botIdentity).toBe(identity);
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
 });
-// #13843, unit: unmount directly from a verified route so a plugin cannot keep its task.
 it('releases the verified remote task when its route unmounts', async () => {
   const view = render(<RemoteBotSessionView />);
   await screen.findByText('remote-conversation');
@@ -324,7 +309,6 @@ it('keeps the open chat through a brief drop, then shows the cloud conversation 
     act(() => { vi.advanceTimersByTime(CLOUD_HOME_GRACE_MS - 1); });
     expect(screen.queryByText('cloud-offline-view')).toBeNull();
     expect(screen.getByText('remote-conversation')).toBeTruthy();
-    // Back before the grace ends: nothing changed for the reader.
     h.online = true;
     rerender(<RemoteBotSessionView />);
     h.online = false;
@@ -338,18 +322,11 @@ it('keeps the open chat through a brief drop, then shows the cloud conversation 
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
   expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ botId: 'writer', deviceId: 'home', name: 'Writer', deviceName: 'Home' }));
-  // A confirmed different home leaves the former computer's chat altogether.
   h.cloud = { ...h.cloud, actors: [{ ...h.cloud.actors[0]!, homeDeviceId: 'elsewhere' }] };
   rerender(<RemoteBotSessionView />);
   expect(h.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ to: '/bots/remote/elsewhere/writer?keep=1' }));
 });
 
-// Unit, cloud-companions.md §3.1: right after launch or waking, the relay reports `stopped`
-// (no client yet) or `connecting`, and a stale directory row may say the home is offline. Before,
-// that opened the cloud view with "continue on this computer" at once and one click moved the
-// companion off its always-on home. Minimal input: relay drops, home offline (with or without a
-// roster row); until the window ends (or the relay is back and the directory settles) it reads
-// "connecting" with a spinner.
 const homeOfflineActor = () => {
   h.online = false;
   h.devices = [{ deviceId: 'home', online: false, remoteControlEnabled: true }];
@@ -369,7 +346,6 @@ it.each([['stopped', true], ['connecting', true], ['connecting', false]] as cons
       act(() => { vi.advanceTimersByTime(FIRST_CONNECTION_WINDOW_MS - 1); });
       expect(h.cloudView).not.toHaveBeenCalled();
       expect(screen.queryByText('bots.remote.offlineDescription')).toBeNull();
-      // The window always ends: a home that stays unreachable reads as offline as before.
       act(() => { vi.advanceTimersByTime(1); });
     } finally {
       vi.useRealTimers();
@@ -377,9 +353,6 @@ it.each([['stopped', true], ['connecting', true], ['connecting', false]] as cons
     expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
   });
 
-// The client goes `connecting` at suspend and waking sends no new status, so the window opened
-// before sleep. A timer that fires long after its deadline slept through it; the connection
-// after waking gets its own window instead of an immediate offline/takeover.
 it.each([['one minute', 60_000], ['a night', 8 * 60 * 60_000]] as const)('gives the connection after waking its own window when the computer slept for %s during one', async (_label, sleptMs) => {
   homeOfflineActor();
   vi.useFakeTimers();
@@ -397,9 +370,6 @@ it.each([['one minute', 60_000], ['a night', 8 * 60 * 60_000]] as const)('gives 
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
 });
 
-// PR #11991 review: right after waking the relay can be online while the directory read timed
-// out and fell back to a stale snapshot. It is `ready`, but unverified homes read offline, so it
-// must not settle the window early; only a complete read does.
 it('keeps connecting while the relay is online but the directory is only a stale fallback', async () => {
   homeOfflineActor();
   h.deviceListAuthoritative = false;
@@ -413,8 +383,6 @@ it('keeps connecting while the relay is online but the directory is only a stale
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
 });
 
-// Acceptance (issue #12014): the window counts from the drop, not from opening the chat, and
-// its end restores the original judgment; it never declares an unknown home offline by itself.
 it('counts the window from the drop, not from opening the chat', async () => {
   homeOfflineActor();
   vi.useFakeTimers();
@@ -445,9 +413,6 @@ it('restores the original judgment when the window ends, so an unknown home is s
   }
 });
 
-// Decision in issue #12014: the window protects only a chat opened inside it. An open chat keeps
-// #6257's 15 s grace even when this computer's relay drops at the same moment (that drop opens a
-// new window); before, it waited for the 30 s window instead.
 it('moves an open chat to the cloud conversation after 15 s when the home and this relay drop together', async () => {
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
     { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
@@ -474,7 +439,6 @@ it('shows a confirmed offline home once the relay is back and the directory sett
   expect(screen.getByText('ccAgent.sidebar.machineSwitcher.connecting')).toBeTruthy();
   act(() => h.relayStatus?.({ status: 'online' }));
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
-  // Another device's presence or a rename re-reads the directory: still settled, still offline.
   h.deviceListStatus = 'loading';
   view.rerender(<RemoteBotSessionView />);
   expect(screen.getByText('cloud-offline-view')).toBeTruthy();
@@ -488,7 +452,6 @@ it('calls a main computer that is not listed offline, and "control off" only whe
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [actor] };
   const { rerender } = render(<RemoteBotSessionView />);
   await screen.findByText('cloud-offline-view');
-  // Online in the device list but not answering (a stale presence): same as offline.
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ controlOff: false }));
   h.cloud = { ...h.cloud, actors: [{ ...actor, homeDevice: { ...home, remoteControlEnabled: true } }] };
   rerender(<RemoteBotSessionView />);
@@ -522,8 +485,6 @@ it('does not confirm offline when an online home is missing its target row', asy
   expect(screen.queryByText('cloud-offline-view')).toBeNull();
 });
 
-// #10758, unit tier: the ordinary remote entry can render a retained offline row
-// alongside an already settled online device. Missing-row tests never hit this branch.
 it('shows preparation instead of offline recovery for an online home with a stale roster row', async () => {
   h.online = false;
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
@@ -539,8 +500,6 @@ it('shows preparation instead of offline recovery for an online home with a stal
   await screen.findByText('cloud-offline-view');
 });
 
-// Unit, #13372 and #13785: exercise timeout, retry and late recovery even when
-// both the retained roster row and the device directory lack a confirmed connection.
 it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recovers from a roster timeout: %s', async scenario => {
   h.listed = scenario !== 'online-missing';
   h.online = false;
@@ -577,9 +536,6 @@ it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recover
   }
 });
 
-// Merge with #10758 (be8107dd42): inside the first-connection window, a directory that already
-// confirms the home online keeps main's preparation copy instead of "connecting"; neither path
-// offers the offline takeover.
 it('keeps the preparation copy inside the window when the directory already confirms the home online', () => {
   h.online = false;
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
@@ -626,11 +582,9 @@ it('reads "control off" from the live device list, so a stale snapshot neither h
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [actor] };
   const { rerender } = render(<RemoteBotSessionView />);
   await screen.findByText('cloud-offline-view');
-  // The snapshot still says offline, but the device list shows it online with remote control off.
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: false }];
   rerender(<RemoteBotSessionView />);
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ controlOff: true }));
-  // Switched on again, and a computer that is simply offline (it reports off too) stays "offline".
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true }];
   rerender(<RemoteBotSessionView />);
   expect(screen.queryByText('cloud-offline-view')).toBeNull();
@@ -639,8 +593,6 @@ it('reads "control off" from the live device list, so a stale snapshot neither h
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ controlOff: false }));
 });
 
-// Unit: saved host identity opens its existing history before an unresolved RPC;
-// a later definitive removal must still close it. Covers the former two-RPC entry gate.
 it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only and closes it on %s', async rejection => {
   h.cached = true;
   let finish!: (value: unknown) => void;

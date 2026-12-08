@@ -21,26 +21,6 @@ export type EnsureBotGroupLaneResult =
   | { ok: true; sessionId: string; workingDir?: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
   | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
 
-/**
- * The Bot's isolated lane for one group chat (docs/product-rules/bot-group-chat.md).
- * Same Profile, Home workspace and model chain as the canonical Chat; never a
- * second canonical Session. Group work is listed under its companion project.
- *
- * With `plan`, the Bot's 分工 Session for that plan instead (§7.4): same Profile and
- * model chain, but it works in the plan's recorded work directory. A worktree plan
- * passes the Session id the worktree was registered for.
- *
- * With `threadRootId` (server groups only), the Bot's own lane for that Thread: same
- * Profile, model chain and working place as the group lane, but its own context.
- *
- * With `talkPlanId` (server groups only), the Bot's own lane for that queue: like a Thread
- * lane, it talks in the group lane's place with its own context; no project folder.
- *
- * With `projectDir` (the group's project folder on this computer), a V2 teammate's group and
- * Thread lanes that answer its owner work in that folder instead of the Home workspace, like an
- * ordinary task there (bot-group-chat.md §7.5). The lane follows the folder: one created
- * elsewhere is archived and replaced.
- */
 export interface BotGroupLaneInput {
   botId: string;
   groupId: string;
@@ -52,7 +32,6 @@ export interface BotGroupLaneInput {
   personalDigest?: boolean;
   projectDir?: string;
   continueConversation?: boolean;
-  /** Optional host-local per-group model override; null/undefined = follow companion's own model chain. */
   modelRoute?: GroupBotModelRouteOverride | null;
 }
 
@@ -156,8 +135,6 @@ export async function ensureBotGroupLane(
       || existing.fastMode !== Boolean(overrideRoute.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
-    // Explicit "follow buddy": detect when a lane previously ran on a custom override
-    // (or stale model) and replace it so resetting to follow buddy takes effect immediately.
     const loaded = await loadProfileRoute();
     owner.assertCurrent();
     if (loaded.ok) {

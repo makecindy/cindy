@@ -9,11 +9,6 @@ function lastPathSegment(input: string): string {
   return input.split(/[\\/]/).filter(Boolean).pop() ?? input;
 }
 
-/**
- * How an automation names its project, like the sidebar: a teammate's project by the teammate,
- * any other project by its name, the folder only as a fallback. Every teammate project folder is
- * called `workspace`, so the folder alone cannot tell them apart (2026-11-10).
- */
 export function useProjectLabel(): (workingDir: string) => string {
   const { t } = useTranslation();
   const bots = useBotProfiles();

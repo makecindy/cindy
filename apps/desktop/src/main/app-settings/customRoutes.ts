@@ -1,9 +1,3 @@
-/**
- * cindy_helper manage_custom_routes：AI 读写本机智能路由，与设置页「智能路由」同一份配置、同一道归一与写入
- * (normalizeModelGroupsConfig → writeModelGroupsConfig，与 model-groups:set 相同)，校验与设置页一致：
- * 名称、数量与例外的上限(MODEL_GROUP_LIMITS)、来源不重复、新加入的本机来源须是目录里此刻可选的型号。
- * 读出后到写入之间不让出执行权，避免与设置页的另一次保存互相覆盖。
- */
 import { randomUUID } from 'node:crypto';
 
 import type { AppModelsRequest } from '@cindy/mcps';
@@ -39,7 +33,6 @@ type CandidateInput = NonNullable<CreateChange['candidates']>[number];
 type ExceptionInput = NonNullable<CreateChange['exceptions']>[number];
 type MemberInput = NonNullable<Extract<Change, { action: 'createMerged' }>['sources']>[number];
 
-/** 主进程接上的实时来源：刷新自动合成的合并路由、本机插件引擎目录。测试里可不给。 */
 export interface CustomRouteSources {
   refresh?(): Promise<void>;
   pluginEngines?(): readonly PluginEngineView[];
@@ -47,7 +40,6 @@ export interface CustomRouteSources {
 
 export interface CustomRouteContext {
   providers: readonly ProviderView[];
-  /** null = 读不到插件引擎目录：新加入的本机插件引擎来源无法核实，拒绝。 */
   pluginEngines: readonly PluginEngineView[] | null;
   broadcastChanged?(): void;
 }
@@ -65,7 +57,6 @@ const AGENT_OF_KIND: Record<ModelGroupAgentKind, string> = { cc: 'claude-code', 
 const userRoutesOf = (config: ModelGroupsConfig) => config.routes.filter((route) => !route.parent);
 const userSourceRoutesOf = (config: ModelGroupsConfig) => (config.sourceRoutes ?? []).filter((route) => !route.auto);
 
-/** 与 model-groups:set 同一条写入：整份配置归一后写入，没带的字段沿用已存值。 */
 function save(next: ModelGroupsConfig, ctx: CustomRouteContext): ModelGroupsConfig {
   const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(next, key));
   const saved = writeModelGroupsConfig(normalizeModelGroupsConfig(next), keep);
@@ -77,9 +68,6 @@ function routeNotFound(routeId: string): RouteEditError {
   return new RouteEditError('ROUTE_NOT_FOUND', `找不到路由 "${routeId}"。请先用 action="list" 查看现有路由。`);
 }
 
-// ── 来源校验 ───────────────────────────────────────────────────────────────
-
-/** 本机来源此刻能不能新加进路由：与设置页「添加来源」的模型选择器同一口径(已连接、该引擎可用、型号可选)。 */
 function localCandidateSelectable(candidate: Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model'>, ctx: CustomRouteContext): boolean | undefined {
   if (candidate.agentKind === 'acp') {
     if (!ctx.pluginEngines) return undefined;
@@ -103,7 +91,6 @@ function candidateKnobs(item: CandidateInput): Partial<ModelGroupCandidate> {
   };
 }
 
-/** 引用合并供应商的一行：身份取那条合并路由在这个模型上的第一个启用成员(与设置页 selectMerged 一致)。 */
 function mergedIdentity(child: ModelGroupRoute | undefined, label: string): ModelGroupCandidate {
   if (!child?.parent) throw new RouteEditError('MERGED_ROUTE_NOT_FOUND', `${label}引用的合并供应商路由不存在；请用 list_available_models 或 get 重新查看。`);
   const member = child.candidates.find((item) => !item.off) ?? child.candidates[0];
@@ -132,7 +119,6 @@ function resolveCandidate(item: CandidateInput, index: number, existing: readonl
         })()
       : { id: item.mergedSource.routeId, model: item.mergedSource.model, child: undefined };
     if (ref) {
-      // 已在这条路由里的同一行原样保留它记着的成员，不因为合并路由的成员变了而改写。
       const same = existing.find((candidate) => candidate.merged?.id === ref.id && candidate.merged.model === ref.model);
       if (same) return strip(same);
       const child = ref.child ?? config.routes.find((route) => route.parent?.id === ref.id && (route.parent.model ?? route.id) === ref.model);
@@ -156,12 +142,10 @@ function resolveCandidate(item: CandidateInput, index: number, existing: readonl
     ...(item.accountId ? { accountId: item.accountId } : {}),
   };
   const key = modelGroupCandidateKey(identity);
-  // 已经在这条路由里的来源原样保留(即使它此刻断开了)，设置页也照旧列着它。
   if (existing.some((candidate) => !candidate.merged && modelGroupCandidateKey(candidate) === key)) return identity;
   if (item.accountId) {
     throw new RouteEditError('ACCOUNT_NOT_SUPPORTED', `${label}：设置页添加来源时不指定账号槽位；新加入的来源请省略 accountId。`);
   }
-  // 其他电脑与分享来的来源属于那里的目录，这台电脑读不到，按 list_available_models 给的身份原样保存。
   if (agentDeviceId) return identity;
   const selectable = localCandidateSelectable(identity, ctx);
   if (selectable === undefined) {
@@ -188,7 +172,6 @@ function resolveCandidates(inputs: readonly CandidateInput[], existing: readonly
   });
 }
 
-/** 例外：与设置页同一组规则(最多 8 条、图片例外只有一条、时段不能为空、只能改走另一条自定义路由)。 */
 function resolveExceptions(inputs: readonly ExceptionInput[], selfId: string, modelRouteIds: ReadonlySet<string>): ModelGroupException[] {
   if (inputs.length > MODEL_GROUP_LIMITS.exceptions) {
     throw new RouteEditError('EXCEPTION_LIMIT_REACHED', `一条路由最多 ${MODEL_GROUP_LIMITS.exceptions} 条例外。`);
@@ -215,7 +198,6 @@ function resolveExceptions(inputs: readonly ExceptionInput[], selfId: string, mo
 
 const modelRouteIdsOf = (config: ModelGroupsConfig) => new Set(userRoutesOf(config).map((route) => route.id));
 
-/** 别的路由里改走这条路由的时段例外有几条(删除时一并去掉，与设置页一致)。 */
 function redirectsTo(config: ModelGroupsConfig, id: string): number {
   const lists: (ModelGroupException[] | undefined)[] = [
     ...userRoutesOf(config).filter((route) => route.id !== id).map((route) => route.exceptions),
@@ -224,8 +206,6 @@ function redirectsTo(config: ModelGroupsConfig, id: string): number {
   ];
   return lists.flatMap((list) => list ?? []).filter((item) => item.use !== 'vision' && item.use.routeId === id).length;
 }
-
-// ── 投影 ───────────────────────────────────────────────────────────────────
 
 function exceptionView(item: ModelGroupException) {
   if (item.when.type === 'image' || item.use === 'vision') return { type: 'image' as const };
@@ -320,8 +300,6 @@ function customRouteSummary(saved: ModelGroupsConfig, id: string, ctx: CustomRou
     .customRoutes.find((item) => item.id === id) ?? null;
 }
 
-// ── 合并供应商路由的成员 ───────────────────────────────────────────────────
-
 const memberKnobs = (item: MemberInput): Partial<ModelGroupSource> => ({
   ...(item.off ? { off: true } : {}),
   ...(item.weight !== undefined && item.weight !== 1 ? { weight: item.weight } : {}),
@@ -334,7 +312,6 @@ function stripMember(source: ModelGroupSource): ModelGroupSource {
   return rest;
 }
 
-/** 新加入自建合并路由的整个供应商：与设置页「添加整个供应商」同一口径；多账号的要在设置页按账号加。 */
 function assertAddableMember(item: MemberInput, label: string, ctx: CustomRouteContext): void {
   if (item.agentDeviceId) {
     if (!modelGroupAgentDeviceId(item.agentDeviceId)) throw new RouteEditError('INVALID_SOURCE', `${label}：运行位置无效。`);
@@ -387,9 +364,6 @@ function resolveMembers(inputs: readonly MemberInput[], current: readonly ModelG
   return next;
 }
 
-// ── 入口 ───────────────────────────────────────────────────────────────────
-
-/** 同步执行：调用方已在这之前完成全部 await(目录、权限)，读出与写入之间不让出执行权。 */
 export function manageCustomRoutes(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
   try {
     return run(change, ctx);
@@ -401,7 +375,6 @@ export function manageCustomRoutes(change: Change, ctx: CustomRouteContext): Rec
 
 function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
   const config = readModelGroupsConfig();
-  // config 只用来校验与回显：它把整个供应商成员拆成了此刻未暂停的账号，写回会把暂停的账号永久排除。改动落在存盘的 persisted 上。
   const persisted = readStoredModelGroupsConfig();
   if (change.action === 'list') {
     const discovery = buildAiModelGroupDiscovery(config, { providers: ctx.providers, ...(ctx.pluginEngines ? { pluginEngines: ctx.pluginEngines } : {}) });
@@ -433,7 +406,6 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
     if (userRoutesOf(config).length >= MODEL_GROUP_LIMITS.routes) {
       throw new RouteEditError('ROUTE_LIMIT_REACHED', `最多 ${MODEL_GROUP_LIMITS.routes} 条自定义路由。`);
     }
-    // 新路由的默认值与设置页「新建路由」相同。
     const id = randomUUID();
     const note = sanitizeModelGroupNote(change.note);
     const route: ModelGroupRoute = {
@@ -523,7 +495,6 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
     let next: ModelGroupsConfig;
     if (current.auto) {
       if (change.name !== undefined) throw new RouteEditError('NOT_EDITABLE', '自动合成的合并路由不能改名。');
-      // 设置页里隐藏着的自动路由只露出「显示」开关：要改别的先重新显示。
       const stillHidden = change.hidden ?? current.hidden === true;
       if (stillHidden && (change.strategy !== undefined || change.autoSwitch !== undefined || change.sources !== undefined || change.exceptions !== undefined)) {
         throw new RouteEditError('ROUTE_HIDDEN', '这条自动合成的路由已隐藏；要修改选法、成员或例外，请同时传 hidden=false 重新显示。');
@@ -543,7 +514,6 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       }
       if (exceptions) next.autoExceptions = { ...(config.autoExceptions ?? {}), [current.id]: exceptions };
       if (change.sources !== undefined) {
-        // 此刻没连上的成员不在列表里，但它们排的位置与设置要留着，重新连上时回到原来的设置(与设置页一致)。
         const members = resolveMembers(change.sources, current.sources, true, ctx);
         const shown = new Set(members.map(modelGroupSourceKey));
         const away = (config.autoSources?.[current.id] ?? []).filter((item) => !shown.has(modelGroupSourceKey(item)));
@@ -551,7 +521,6 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       }
     } else {
       if (change.hidden !== undefined) throw new RouteEditError('NOT_EDITABLE', '只有自动合成的路由可以隐藏；自建的合并路由不需要时请用 deleteMerged 删除。');
-      // 没改成员时沿用存着的成员；改成员时按 get 给出的(已展开的)成员核对。
       let route: ModelGroupSourceRoute = { ...(persisted.sourceRoutes ?? []).find((item) => item.id === current.id) ?? current };
       if (change.name !== undefined) route.name = change.name;
       if (change.strategy !== undefined) route.strategy = change.strategy;
@@ -572,11 +541,9 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
     const stored = (saved.sourceRoutes ?? []).find((item) => item.id === current.id);
     return { scope: 'local', updated: true, route: stored ? mergedRouteDetail(stored, saved) : null };
   }
-  // deleteMerged
   const current = (config.sourceRoutes ?? []).find((route) => route.id === change.routeId);
   if (!current) throw routeNotFound(change.routeId);
   if (current.auto) throw new RouteEditError('NOT_EDITABLE', '自动合成的合并路由不能删除，只能用 updateMerged 的 hidden=true 隐藏。');
-  // 与设置页一致只删这条：引用它的自定义路由那一行留着，显示为不可用(选路时按关掉算)。
   const referencedBy = userRoutesOf(config).filter((route) => route.candidates.some((candidate) => candidate.merged?.id === current.id)).map((route) => route.id);
   save({ ...persisted, sourceRoutes: (persisted.sourceRoutes ?? []).filter((route) => route.id !== current.id) }, ctx);
   return {

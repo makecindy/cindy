@@ -102,13 +102,9 @@ describe('remote schedule binding badges', () => {
       invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list'),
     ).toHaveLength(1);
     expect(remoteProjectsStore.getSessionScheduleBindings('B', 'task')).toEqual([]);
-    // 远程任务的自动化在那台电脑上：打开它的「设备设置 · 自动化」，不带进本机自动化页。
     window.location.hash = '#/cc-agent/session/task';
     fireEvent.click(screen.getAllByRole('button')[0]);
-    expect(navigate).toHaveBeenCalledWith('/device-settings?deviceId=A&tab=schedules', {
-      state: { returnTo: '/cc-agent/session/task' },
-    });
-    expect(navigate).not.toHaveBeenCalledWith(expect.stringContaining('/cc-agent/scheduled'));
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=A&focus=remote');
     navigate.mockClear();
     rerender(<Badge deviceId="B" />);
     expect(screen.queryByRole('button')).toBeNull();
@@ -215,9 +211,6 @@ describe('remote schedule binding badges', () => {
     expect(parseScheduleBindings([{ ...binding(), persistentSession: false }])).toEqual([binding()]);
   });
 
-  // PR #13451 P1 regression: preserve known schedule source values through parseScheduleBindings
-  // so remote archive confirmation can distinguish user vs project automations and fail closed
-  // when an older peer omits source or sends an unknown value (unit tier).
   it('preserves known schedule source values and omits absent or unknown sources', () => {
     expect(
       parseScheduleBindings([
@@ -272,7 +265,6 @@ describe('remote schedule binding badges', () => {
   });
 });
 
-// Integration: the inbox subscription shares authoritative bindings with badges, including devices.
 it('updates follow-up grouping when bindings pause, resume, retarget or disappear', () => {
   seed('A');
   seed('B');
@@ -287,10 +279,8 @@ it('updates follow-up grouping when bindings pause, resume, retarget or disappea
   }
   render(<Following />);
   expect(screen.getByTestId('following').textContent).toBe('local');
-  // 2026-11-18 user decision: any active automation bound to the task counts, not only PR follow-ups.
   act(() => remoteProjectsStore.setDeviceScheduleBindings('A', parseScheduleBindings([binding()])));
   expect(screen.getByTestId('following').textContent).toBe('local,A');
-  // Hosts from before that decision may still send followsPr; it is ignored.
   expect(parseScheduleBindings([{ ...binding(), followsPr: 'yes' }])).toEqual([binding()]);
   act(() => remoteProjectsStore.setDeviceScheduleBindings('A', [binding(), binding({ id: 'paused', status: 'paused' })]));
   expect(screen.getByTestId('following').textContent).toBe('local,A');
@@ -306,8 +296,6 @@ it('updates follow-up grouping when bindings pause, resume, retarget or disappea
   expect(screen.getByTestId('following').textContent).toBe('local');
 });
 
-// 规则：task-inbox.md；此前 useActiveFollowUpSessions 只查 Lead 自身绑定，
-// 协同 Worker（同机或跨设备）绑了启用中自动化时 Lead 不会进入「进行中」。
 it('marks an Orca Lead as following when its active local or remote Worker has an active automation', () => {
   setCurrentAuthDeviceId('self-mac');
   try {
