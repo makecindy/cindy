@@ -14,6 +14,12 @@
 - 以 `agentKind: 'acp'` 打开，传入精确的 `options.providerId`、`virtualWorkspace: true`、`options.localApplication: { mcpName, hostToolsOnly: true, storageKey }`，以及 `mcpServers: [mcpName]`。控制端在反向 `/mcp/<mcpName>` 提供工具。按原协议生成 `storageKey`（64 位小写十六进制字符串）。宿主按控制端、应用及引擎派生历史目录。跨账号分享、组分配与中转不支持此模式。
 - 宿主对不支持的运行方式返回 `REMOTE_AGENT_UNSUPPORTED`，对额外或不匹配的 MCP 名称返回 `REMOTE_AGENT_INVALID`，对未开放的来源或模型返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`。启动确认与运行中工具越界的错误分别为 `ACP_HOST_TOOLS_ONLY_UNCONFIRMED` 和 `ACP_HOST_TOOLS_ONLY_VIOLATION`。
 
+## 同账号电脑组分配的 ACP 插件引擎任务
+
+- `maker:remote-agent:v1` 的 `caps` 追加可选能力位 `pluginEngineGroupAssigned: true`，只在同账号控制端且执行端已接入插件引擎时声明。它表示执行端接受既有 `open` 载荷中 `agentKind: 'acp'` 与 `groupAssigned: true` 的组合，并不表示任何特定引擎或模型已开放。
+- 执行端仅允许同账号直连、无 `relay`、无 `options.localApplication` 的这类任务；原有 `virtualWorkspace: true`、精确 `options.providerId`、引擎与模型远程调用授权仍需通过。跨账号分享、组中转和本机应用使用远程插件引擎仍不接受组分配。
+- 旧执行端不声明该能力且拒绝上述组合，后续支持插件引擎组分配的新发起端只能在收到真值时将这类任务分给该执行端；旧发起端不发送该组合，连接新执行端行为不变。本次只实现执行端及能力声明，不改发起端分配。Desktop 与 Node Host 复用同一 `createRemoteAgentHost`，后者接入 `pluginEngines` 时也声明此能力。本节不新增通道或跨端往返。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
