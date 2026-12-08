@@ -96,7 +96,7 @@ export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwit
       baseUrl,
       timeoutMs: XD_MODELS_SYNC_TIMEOUT_MS,
       headers: {
-        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,rerank'
+        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,realtime_endpoints,realtime_protocol:dashscope.realtime,rerank'
           + (canSwitchAutoEngines ? ',silent_switch' : ''),
       },
       cache: 'no-store',

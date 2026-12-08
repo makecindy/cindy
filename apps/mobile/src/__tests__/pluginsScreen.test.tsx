@@ -62,7 +62,8 @@ it("uses UIKit search to filter and clear without replaying JS text into native 
   await act(async () => root.render(createElement(PluginsScreen)));
   const search = fixture.props.get("stack").headerSearchBarOptions;
   expect(search).toMatchObject({
-    placement: "stacked",
+    placement: "integrated",
+    allowToolbarIntegration: true,
     hideWhenScrolling: false,
   });
   const setText = vi.fn();

@@ -204,10 +204,12 @@
 | `away-guard:set-enabled` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `billing:cancel-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:cancel-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:confirm-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-gift-card-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:create-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
@@ -234,7 +236,7 @@
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
 | `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
-| `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
+| `binding:revoke` | invoke | contract | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
 | `botImConnection:archive-lane` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
@@ -261,10 +263,10 @@
 | `browser-backend:reset` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-kind` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `browser-backend:set-use-real-profile` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
-| `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-remove` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-store` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
@@ -274,9 +276,9 @@
 | `chat-attachment:stage` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `check-environment` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
 | `cindy-files:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-files/register.ts` |
-| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:report-draft-urls` | event | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
@@ -344,6 +346,8 @@
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
 | `device-link:close-link` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-entry` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update-status` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-list` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-power` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-reconnect` | invoke | contract | — | 0 | `device-link/ipc.ts` |
@@ -372,6 +376,7 @@
 | `device-link:plugin-settings:close` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:plugin-settings:open` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:rejoin` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
+| `device-link:remote-control-consent:answer` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/remoteControlConsentPrompt.ts` |
 | `device-link:rename-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:replace-device-identity` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:restore` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
@@ -399,10 +404,10 @@
 | `dialog:show-open-directory` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-file` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-resource` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:get-state` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -590,12 +595,12 @@
 | `layout:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `layout/index.ts` |
 | `layout:reset` | invoke | contract | — | 0 | `layout/index.ts` |
 | `layout:set` | invoke | contract | — | 0 | `layout/index.ts` |
-| `learn:apply` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:cancel` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:discard` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:get-proposal-diff` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:list-runs` | invoke | A（记忆、学习与钩子） | — | 18 | `learn-host/registerIpc.ts` |
-| `learn:start` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:apply` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:cancel` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:discard` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:get-proposal-diff` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` |
+| `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
 | `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
 | `legacy-migration:get-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
@@ -667,7 +672,7 @@
 | `local-db:messages:dismiss-error` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:estimatedSessionValue` | invoke | contract | — | 15 | `localDb/ipc/messages.ts` |
 | `local-db:messages:list` | invoke | contract | — | 1 | `localDb/ipc/messages.ts` |
-| `local-db:messages:updateAgentMeta` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
+| `local-db:messages:updateAgentMeta` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:updateContent` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:view` | invoke | contract | — | 16 | `localDb/ipc/messages.ts` |
 | `local-db:messages:view-intent` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
@@ -682,7 +687,7 @@
 | `local-db:project-aliases:list` | invoke | contract | — | 15 | `localDb/ipc/projectAliases.ts` |
 | `local-db:project-aliases:set` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |
 | `local-db:recent-workdirs:list` | invoke | contract | — | 3 | `localDb/ipc/recentWorkdirs.ts` |
-| `local-db:recent-workdirs:remove` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/recentWorkdirs.ts` |
+| `local-db:recent-workdirs:remove` | invoke | contract | — | 0 | `localDb/ipc/recentWorkdirs.ts` |
 | `local-db:right-sidebar-tabs:close` | invoke | contract | — | 0 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
 | `local-db:right-sidebar-tabs:ensure-singleton` | invoke | contract | — | 0 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
 | `local-db:right-sidebar-tabs:list` | invoke | contract | — | 13 | `localDb/ipc/rightSidebarTabs.desktop.ts` |
@@ -806,6 +811,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mentions` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -839,16 +845,17 @@
 | `maker:compaction:reset-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:companion-avatar:resolve` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:attachment` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:cindy-copies` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:dismiss-notices` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:home-choices` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:attachment` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:cindy-copies` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:dismiss-notices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:repair-profile` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:state` | invoke | A（伙伴与 IM） | — | 1 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:switch-home` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:take-over` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:transcript` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:repair-profile` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:set-sync` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:switch-home` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:take-over` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:computer:cancel-permission-grant` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |
@@ -890,7 +897,7 @@
 | `maker:get-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
 | `maker:get-pending-interactions` | invoke | contract | — | 30 | `maker-ipc/register.ts` |
 | `maker:get-plugin-engine-usage` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:get-plugin-write-access-recovery` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:get-plugin-write-access-recovery` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-session-agent-switch-intent` | invoke | contract | — | 16 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:get-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-workflow-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1124,7 +1131,7 @@
 | `maker:remote-ssh:read-pubkey` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:reload-config` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:remove` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:run-agent-one-shot` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:set-auto-connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:stat-remote-path` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1132,7 +1139,7 @@
 | `maker:remote-ssh:uninstall-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:update` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:retry-plugin-write-access` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
@@ -1343,7 +1350,6 @@
 | `plugin-contributions:submission` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:author-usage` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
@@ -1387,10 +1393,10 @@
 | `process-monitor:unsubscribe` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 1 | `process-monitor/ipc.ts` |
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
-| `projects-root:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
+| `profile:update` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `projects-root:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
-| `projects-root:reset` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `projects-root:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
 | `provider-share:export-roster` | invoke | C-两段式（窗口做界面动作，数据调 Host）（供应商与模型，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `device-link/providerShareRuntime.ts` |
@@ -1784,6 +1790,8 @@
 | `window-behavior:windows-close-behavior-shown` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close-self` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `window-confirmation:answer` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
+| `window-confirmation:ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
 | `window-drag-move-start` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-drag-move-stop` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-exit-fullscreen` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -1817,7 +1825,7 @@
 | `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:restore-for-session` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |

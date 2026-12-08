@@ -1253,6 +1253,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }
@@ -1373,6 +1381,14 @@
           "contextWindow": 1000000,
           "supportsImageInput": true,
           "engineOverrides": {
+            "claude-code": {
+              "route": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "wireProtocol": "openai-chat"
+              },
+              "efforts": ["low", "high", "max"],
+              "defaultEffort": "high"
+            },
             "codex": {
               "supportsImageInput": false
             }
@@ -1655,9 +1671,16 @@
       "docsUrl": "https://longcat.chat/platform/docs/zh/",
       "models": [
         {
+          "id": "LongCat-2.5",
+          "name": "LongCat 2.5",
+          "contextWindow": 1000000,
+          "supportsImageInput": true
+        },
+        {
           "id": "LongCat-2.0",
           "name": "LongCat 2.0",
-          "contextWindow": 1000000
+          "contextWindow": 1000000,
+          "defaultEnabled": false
         }
       ],
       "runtimes": {
@@ -2019,6 +2042,97 @@
         {
           "id": "ark-code-latest",
           "name": "Ark Code Latest"
+        },
+        {
+          "id": "doubao-seed-2.0-mini",
+          "name": "Doubao Seed 2.0 Mini",
+          "defaultEnabled": false,
+          "contextWindow": 262144,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-2.1-lite",
+          "name": "Doubao Seed 2.1 Lite",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM-5.3 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-2.1-pro",
+          "name": "Doubao Seed 2.1 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "doubao-seed-evolving",
+          "name": "Doubao Seed Evolving",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "kimi-k2.8-preview",
+          "name": "Kimi K2.8 Preview",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": false
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
+        },
+        {
+          "id": "deepseek-v4.1-flash-economy",
+          "name": "DeepSeek V4.1 Flash Economy",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "supportsImageInput": true
         }
       ],
       "runtimes": {
@@ -2075,7 +2189,8 @@
         },
         {
           "id": "glm-5",
-          "name": "GLM-5"
+          "name": "GLM-5",
+          "defaultEnabled": false
         }
       ],
       "runtimes": {
@@ -2093,11 +2208,155 @@
       }
     },
     {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "docsUrl": "https://opencode.ai/docs/zen/",
+      "regionHint": "global",
+      "models": [
+        {
+          "id": "amazon-ergo-1.0",
+          "name": "Amazon Ergo 1.0",
+          "defaultEnabled": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-ultra-fast",
+          "name": "DeepSeek V4.1 Flash Ultra Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "tinsel-alpha-free",
+          "name": "Tinsel Alpha Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 524288,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "codex": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        }
+      }
+    },
+    {
       "id": "opencode-go",
       "name": "OpenCode Go",
       "docsUrl": "https://opencode.ai/docs/go/",
       "regionHint": "global",
       "models": [
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 262144,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "beam-contributor",
+          "name": "Beam Contributor",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
         {
           "id": "minimax-m3",
           "name": "MiniMax M3",
@@ -2611,6 +2870,18 @@
         {
           "id": "spark-x2.6",
           "name": "Spark X2.6"
+        },
+        {
+          "id": "spark-x2.6-preview",
+          "name": "Spark X2.6 Preview",
+          "defaultEnabled": false,
+          "contextWindow": 262144
+        },
+        {
+          "id": "xop3qwencodernext",
+          "name": "Qwen3-Coder-Next-FP8",
+          "defaultEnabled": false,
+          "contextWindow": 262144
         }
       ],
       "runtimes": {

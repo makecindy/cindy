@@ -4387,6 +4387,10 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null;
     }>();
 
+    const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
+      !opts.remoteHostId && errorThread === threadId
+      && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
+
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
       if (opts.remoteHostId || errorThread !== threadId || !turnId) return;
       const rejection = this.deps.getRejectedCodexDownshiftModel?.(sid, errorThread, turnId);
@@ -5931,6 +5935,7 @@ assertRouteCurrent();
               });
               const trackedModel = subagentLiveCards.getThreadModel(childThreadId);
               const observedProxyModel = typeof observed === 'object' ? observed.model : undefined;
+              const requestModel = observedIdentity?.model ?? trackedModel?.model ?? rootTurnOrigin?.model ?? activeTurnModel ?? mutableModel;
               const childModel =
                 observedProxyModel ??
                 observedIdentity?.model ??
@@ -5954,6 +5959,7 @@ assertRouteCurrent();
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
                 ...(childModel ? { model: childModel } : {}),
+                ...(requestModel ? { requestModel } : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -10926,7 +10932,7 @@ assertRouteCurrent();
         planCycleActive = false;
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
-          const classified = classifyCodexError(turn.error, downshiftRejection);
+          const classified = classifyCodexError(turn.error, downshiftRejection, turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id));
           eventQueue.push({
             type: 'error',
             data: {
@@ -11768,9 +11774,8 @@ assertRouteCurrent();
               outputTokens: last?.outputTokens ?? 0,
               cacheReadTokens: last?.cachedInputTokens ?? 0,
             });
-            const resolvedModel =
-              (typeof observed === 'object' ? observed.model : undefined)
-              ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+            const requestModel = turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+            const resolvedModel = (typeof observed === 'object' ? observed.model : undefined) ?? requestModel;
             const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
             const priceVariant =
               (typeof observed === 'object' ? observed.priceVariant : observed) ??
@@ -11783,6 +11788,7 @@ assertRouteCurrent();
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
+              ...(requestModel ? { requestModel } : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -11836,9 +11842,8 @@ assertRouteCurrent();
             outputTokens: last.outputTokens ?? 0,
             cacheReadTokens: cached,
           });
-          const resolvedModel =
-            (typeof observed === 'object' ? observed.model : undefined)
-            ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+          const requestModel = turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+          const resolvedModel = (typeof observed === 'object' ? observed.model : undefined) ?? requestModel;
           const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
           const priceVariant =
             (typeof observed === 'object' ? observed.priceVariant : observed) ??
@@ -11851,6 +11856,7 @@ assertRouteCurrent();
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
+            ...(requestModel ? { requestModel } : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -12490,6 +12496,7 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {

@@ -6,7 +6,7 @@ import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.j
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -129,7 +129,7 @@ import {
   setWindowWallpaperCovered,
 } from './vibrancyConfig';
 import { getSessionThinkingSnapshots, getHistoryToolName, drainPersistQueue } from './messagePersistBroadcaster.desktop';
-import { applyVibrancyToSecondaryWindows } from './secondary-windows';
+import { applyVibrancyToSecondaryWindows, NARROW_CHAT_WINDOW_MIN_WIDTH } from './secondary-windows';
 import { rememberResolvedAppTheme, resolveAppThemeIsDark } from './resolved-app-theme';
 import {
   parseWindowThemeVibrancyPayload,
@@ -195,6 +195,7 @@ import {
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
   waitForTurnChangeSetActions,
@@ -468,6 +469,7 @@ import {
 } from './cindy-make/versionRuntimeIdentity.js';
 import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
+import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
 import {
@@ -523,6 +525,7 @@ import type { InstallResult } from './skillhub/installService.js';
 import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
@@ -1581,6 +1584,23 @@ const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_US
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
 
+const ownerLocationPickerTitles = {
+  'dialogue-workspace:choose': 'settings.about.storage.dialogueDirectoryChoose',
+  'buddy-workspace:choose': 'settings.about.storage.buddyWorkspaceDirectoryChoose',
+  'projects-root:choose': 'settings.about.storage.projectsRootChoose',
+} as const;
+
+async function chooseOwnerLocation(channel: keyof typeof ownerLocationPickerTitles, parent: BrowserWindow | null) {
+  const options: Electron.OpenDialogOptions = {
+    title: t(ownerLocationPickerTitles[channel]),
+    properties: ['openDirectory', 'createDirectory'],
+  };
+  const result = parent && !parent.isDestroyed()
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
 function installHostClientMode(): boolean {
   const delegation = hostDelegation();
   if (!delegation) return false;
@@ -1724,8 +1744,33 @@ function installHostClientMode(): boolean {
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
       if (entry.channel === 'ghosts:ui-prompts') {
+        const owner = projectWindowOwnerStamp();
         const result = await ipcProxy.invoke(entry, args, document);
+        document.signal.throwIfAborted();
+        if (isAppSessionBoundaryPending() || !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+          throwIpcError('OWNER_CHANGED', 'Plugin prompt account changed');
+        }
         return filterDeferredPluginUiPrompts(result as GhostUiPromptSummary[]);
+      }
+      if (isOwnerLocationChooser(entry.channel)) {
+        const channel = entry.channel;
+        const owner = projectWindowOwnerStamp();
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        return runOwnerLocationPicker(channel, args, {
+          check() {
+            document.signal.throwIfAborted();
+            assertTrustedAppRendererEvent(event);
+            if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+              throwIpcError('OWNER_CHANGED', 'Directory picker account changed');
+            }
+            if (!owner.dataOwnerId || !parent || parent.isDestroyed() || isAppSessionBoundaryPending()
+              || authManager.getAuthState().ownerBoundaryPending) {
+              throwIpcError('PRECONDITION_FAILED', 'Directory picker expired');
+            }
+          },
+          pick: () => chooseOwnerLocation(channel, parent),
+          invoke: (channelEntry, input) => ipcProxy.invoke(channelEntry, input, document),
+        });
       }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);
@@ -1796,13 +1841,18 @@ function installHostClientMode(): boolean {
           trashItem: file => shell.trashItem(file),
           async confirm(name, file) {
             const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => name);
-            const decision = await dialog.showMessageBox(parent!, {
-              type: 'warning', title, message: title,
-              detail: [t('skillhub.management.trashDescription'), t('skillhub.management.sharedImpact'), file].join(String.fromCharCode(10, 10)),
-              buttons: [t('skillhub.detail.uninstallDialog.confirm'), t('skillhub.detail.uninstallDialog.cancel')],
-              defaultId: 1, cancelId: 1, noLink: true,
-            });
-            return decision.response === 0;
+            return confirmInWindow(
+              parent,
+              {
+                title,
+                message: title,
+                detail: [t('skillhub.management.trashDescription'), t('skillhub.management.sharedImpact'), file].join(String.fromCharCode(10, 10)),
+                confirmText: t('skillhub.detail.uninstallDialog.confirm'),
+                cancelText: t('skillhub.detail.uninstallDialog.cancel'),
+                confirmVariant: 'destructive',
+              },
+              document.signal,
+            );
           },
         });
       };
@@ -1968,9 +2018,10 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
-    beforeEvents: async (signal) => {
+    beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
-      const auth = await hostClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2002,7 +2053,13 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
-      if (channel === IM_BINDING_CHANGED) {
+      if (channel === MAKER_PUSH.COMPANION_CLOUD_CHANGED) {
+        if (payload !== null || isAppSessionBoundaryPending()
+          || !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, null, ownerStamp);
+        }
+      } else if (channel === IM_BINDING_CHANGED) {
         const current = readImOwner();
         if (current?.dataOwnerId && isDataOwnerPushStamp(ownerStamp) &&
           matchesHostIpcOwnerStamp(current, ownerStamp)) refreshWindowBindings();
@@ -2028,6 +2085,10 @@ function installHostClientMode(): boolean {
       }
       if (channel === 'skillhub:install-progress') {
         skillInstallProgress.forward(payload, ownerStamp);
+        return;
+      }
+      if (channel === 'learn:event') {
+        if (!authManager.getAuthState().ownerBoundaryPending) deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {
@@ -4822,6 +4883,7 @@ const createWindow = () => {
   const persistedMaximized = readPersistedWindowMaximized(
     path.join(app.getPath('userData'), mainWindowStateFile),
   );
+  const minimumSize = { width: process.platform === 'darwin' ? NARROW_CHAT_WINDOW_MIN_WIDTH : 800, height: 600 };
   const defaultWindowWidth = 1280;
   const defaultWindowHeight = 800;
   const mainWindowState = windowStateKeeper({
@@ -4865,8 +4927,8 @@ const createWindow = () => {
           width: mainWindowState.width,
           height: mainWindowState.height,
         }),
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: minimumSize.width,
+    minHeight: minimumSize.height,
     title: BRAND_NAME,
     icon: app.isPackaged
       ? path.join(process.resourcesPath, 'icon.png')
@@ -5008,7 +5070,7 @@ const createWindow = () => {
   installMacFullscreenDesyncRecovery(mainWindow, {
     windowLabel: 'main',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: 800, height: 600 },
+    minSize: minimumSize,
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(mainWindow);
       return regions.workspace && regions.windowControls;
@@ -6483,6 +6545,7 @@ const registerIpcHandlers = () => {
 
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
+  registerMainConfirmationIpc();
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -6758,6 +6821,7 @@ const registerIpcHandlers = () => {
         }
       }
     }
+    notifyLocalProvidersChanged();
   };
 
   ipcMain.handle(
@@ -7236,19 +7300,25 @@ const registerIpcHandlers = () => {
     }
   };
 
-  ipcMain.handle('profile:get-state', async () => {
-    requireCloudProfile();
-    return profileEdit.getProfileEditState(profileEditDeps);
-  });
+  if (!hostClientMode) {
+    ipcMain.handle('profile:get-state', async () => {
+      requireCloudProfile();
+      return profileEdit.getProfileEditState(profileEditDeps);
+    });
+    ipcMain.handle('profile:update', async (_event, params: unknown) => {
+      requireCloudProfile();
+      return profileEdit.updateProfile(profileEditDeps, params);
+    });
+  }
 
-  ipcMain.handle('profile:choose-avatar', async () => {
+  ipcMain.handle('profile:choose-avatar', async (event, requestedOwner: unknown) => {
     requireCloudProfile();
-    return profileEdit.chooseAvatarFile(profileEditDeps);
-  });
-
-  ipcMain.handle('profile:update', async (_event, params: unknown) => {
-    requireCloudProfile();
-    return profileEdit.updateProfile(profileEditDeps, params);
+    return profileEdit.chooseAvatarFile(profileEditDeps, hostClientMode ? {
+      requestedOwner,
+      assertTrustedSender: () => assertTrustedAppRendererEvent(event),
+      readAuth: authManager.getAuthState,
+      isBoundaryPending: isAppSessionBoundaryPending,
+    } : undefined);
   });
 
   let makerIpcsRegistered = false;
@@ -9188,16 +9258,14 @@ const registerIpcHandlers = () => {
           'fixed directory cleanup requires a live owner window',
         );
       }
-      const result = await dialog.showMessageBox(ownerWindow, {
-        type: 'warning',
+      const confirmed = await confirmInWindow(ownerWindow, {
         title: labels.title,
         message: labels.message,
-        buttons: [labels.confirmButton, t('settings.about.storage.cancelButton')],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
+        confirmText: labels.confirmButton,
+        cancelText: t('settings.about.storage.cancelButton'),
+        confirmVariant: 'destructive',
       });
-      return result.response === 0 && !ownerWindow.isDestroyed() && !event.sender.isDestroyed();
+      return confirmed && !ownerWindow.isDestroyed() && !event.sender.isDestroyed();
     };
     const captureActiveChatAttachmentRoot = () => {
       const ownerScopeKey = activeOwnerScopeKey();
@@ -9348,24 +9416,14 @@ const registerIpcHandlers = () => {
       isScopeCurrent: (scope) => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
       read: readDialogueWorkspaceSettings,
       write: writeDialogueWorkspaceDirectory,
-      chooseDirectory: async () => {
-        const options: Electron.OpenDialogOptions = {
-          title: t('settings.about.storage.dialogueDirectoryChoose'),
-          properties: ['openDirectory', 'createDirectory'],
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showOpenDialog(ownerWindow, options)
-            : await dialog.showOpenDialog(options);
-        return result.canceled ? null : (result.filePaths[0] ?? null);
-      },
+      chooseDirectory: () => chooseOwnerLocation('dialogue-workspace:choose', BrowserWindow.getFocusedWindow() ?? mainWindowRef),
       resolveDirectory: (selected) =>
         customDialogueWorkspaceRoot(selected, path.basename(ownerScopedUserDataPath())),
       checkWritable: checkDialogueDirectoryWritable,
       openDirectory: (directory) => shell.openPath(directory),
     });
     for (const action of ['get', 'choose', 'reset', 'open'] as const) {
+      if (hostClientMode && action !== 'open') continue;
       ipcMain.handle('dialogue-workspace:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
@@ -9388,18 +9446,7 @@ const registerIpcHandlers = () => {
       isScopeCurrent: (scope) => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
       read: readBuddyWorkspaceSettings,
       write: writeBuddyWorkspaceDirectory,
-      chooseDirectory: async () => {
-        const options: Electron.OpenDialogOptions = {
-          title: t('settings.about.storage.buddyWorkspaceDirectoryChoose'),
-          properties: ['openDirectory', 'createDirectory'],
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showOpenDialog(ownerWindow, options)
-            : await dialog.showOpenDialog(options);
-        return result.canceled ? null : (result.filePaths[0] ?? null);
-      },
+      chooseDirectory: () => chooseOwnerLocation('buddy-workspace:choose', BrowserWindow.getFocusedWindow() ?? mainWindowRef),
       resolveDirectory: (selected) =>
         customBuddyWorkspaceRoot(selected, path.basename(ownerScopedUserDataPath())),
       checkWritable: (directory) =>
@@ -9407,6 +9454,7 @@ const registerIpcHandlers = () => {
       openDirectory: (directory) => shell.openPath(directory),
     });
     for (const action of ['get', 'choose', 'reset', 'open'] as const) {
+      if (hostClientMode && action !== 'open') continue;
       ipcMain.handle('buddy-workspace:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
@@ -9419,20 +9467,10 @@ const registerIpcHandlers = () => {
       });
     }
 
-    const chooseProjectsFolder = async () => {
-      const options: Electron.OpenDialogOptions = {
-        title: t('settings.about.storage.projectsRootChoose'),
-        properties: ['openDirectory', 'createDirectory'],
-      };
-      const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-      const result =
-        ownerWindow && !ownerWindow.isDestroyed()
-          ? await dialog.showOpenDialog(ownerWindow, options)
-          : await dialog.showOpenDialog(options);
-      return result.canceled ? null : (result.filePaths[0] ?? null);
-    };
+    const chooseProjectsFolder = () => chooseOwnerLocation('projects-root:choose', BrowserWindow.getFocusedWindow() ?? mainWindowRef);
     const projectsRootHandlers = createProjectsRootSettingsHandlers({ chooseDirectory: chooseProjectsFolder });
     for (const action of ['get', 'choose', 'reset'] as const) {
+      if (hostClientMode) continue;
       ipcMain.handle('projects-root:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
@@ -9478,6 +9516,18 @@ const registerIpcHandlers = () => {
       ipcMain.handle('create-project-from-task:' + action, async (event, input: unknown) => {
         assertTrustedAppRendererEvent(event);
         try {
+          if (hostClientMode && action === 'create') {
+            const owner = projectWindowOwnerStamp();
+            return await projectFromTaskHandlers.create(input, async directory => {
+              if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp()) || isAppSessionBoundaryPending()
+                || authManager.getAuthState().ownerBoundaryPending) {
+                throwIpcError('OWNER_CHANGED', 'Project directory account changed');
+              }
+              assertTrustedAppRendererEvent(event);
+              if (!hostManagementIpcProxy) throwIpcError('PRECONDITION_FAILED', 'Host client is unavailable');
+              await hostManagementIpcProxy.invoke(findHostIpcEntry('projects-root:choose')!, [directory]);
+            });
+          }
           return await projectFromTaskHandlers[action](input);
         } catch (error) {
           if (isIpcError(error)) throw error;
@@ -9531,46 +9581,30 @@ const registerIpcHandlers = () => {
           : `${activeTaskWarning}\n\n${t(
               'settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup',
             )}`;
-        const options: Electron.MessageBoxOptions = {
-          type: 'warning',
-          title: t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle'),
-          message: t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle'),
+        const title = t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle');
+        const focused = BrowserWindow.getFocusedWindow();
+        const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
+        return await confirmInWindow(ownerWindow, {
+          title,
+          message: title,
           detail,
-          buttons: [
-            t('settings.about.storage.dbSlimmingRestartButton'),
-            t('settings.about.storage.cancelButton'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showMessageBox(ownerWindow, options)
-            : await dialog.showMessageBox(options);
-        return result.response === 0;
+          confirmText: t('settings.about.storage.dbSlimmingRestartButton'),
+          cancelText: t('settings.about.storage.cancelButton'),
+          confirmVariant: 'destructive',
+        });
       },
       confirmWithoutBackup: async () => {
-        const options: Electron.MessageBoxOptions = {
-          type: 'warning',
-          title: t('settings.about.storage.dbSlimmingConfirmTitle'),
-          message: t('settings.about.storage.dbSlimmingConfirmTitle'),
+        const title = t('settings.about.storage.dbSlimmingConfirmTitle');
+        const focused = BrowserWindow.getFocusedWindow();
+        const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
+        return await confirmInWindow(ownerWindow, {
+          title,
+          message: title,
           detail: t('settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup'),
-          buttons: [
-            t('settings.about.storage.dbSlimmingRestartButton'),
-            t('settings.about.storage.cancelButton'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showMessageBox(ownerWindow, options)
-            : await dialog.showMessageBox(options);
-        return result.response === 0;
+          confirmText: t('settings.about.storage.dbSlimmingRestartButton'),
+          cancelText: t('settings.about.storage.cancelButton'),
+          confirmVariant: 'destructive',
+        });
       },
       revealFile: async (filePath) => {
         try {

@@ -3195,6 +3195,406 @@
           "$value": "{reference.defaults.segmented-selected-shadow.dark}"
         }
       },
+      "project-icon-soft-peach": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-peach.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-peach.dark}"
+        }
+      },
+      "project-icon-soft-apricot": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-apricot.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-apricot.dark}"
+        }
+      },
+      "project-icon-soft-butter": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-butter.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-butter.dark}"
+        }
+      },
+      "project-icon-soft-lime": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-lime.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-lime.dark}"
+        }
+      },
+      "project-icon-soft-mint": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-mint.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-mint.dark}"
+        }
+      },
+      "project-icon-soft-aqua": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-aqua.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-aqua.dark}"
+        }
+      },
+      "project-icon-soft-sky": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-sky.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-sky.dark}"
+        }
+      },
+      "project-icon-soft-periwinkle": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-periwinkle.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-periwinkle.dark}"
+        }
+      },
+      "project-icon-soft-lilac": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-lilac.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-lilac.dark}"
+        }
+      },
+      "project-icon-soft-orchid": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-orchid.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-orchid.dark}"
+        }
+      },
+      "project-icon-soft-sakura": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-sakura.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-sakura.dark}"
+        }
+      },
+      "project-icon-soft-rosy": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-rosy.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-soft-rosy.dark}"
+        }
+      },
+      "project-icon-gradient-sunset-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-sunset-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-sunset-0.dark}"
+        }
+      },
+      "project-icon-gradient-sunset-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-sunset-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-sunset-1.dark}"
+        }
+      },
+      "project-icon-gradient-glow-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-0.dark}"
+        }
+      },
+      "project-icon-gradient-glow-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-1.dark}"
+        }
+      },
+      "project-icon-gradient-glow-2": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-2.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-glow-2.dark}"
+        }
+      },
+      "project-icon-gradient-grape-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-grape-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-grape-0.dark}"
+        }
+      },
+      "project-icon-gradient-grape-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-grape-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-grape-1.dark}"
+        }
+      },
+      "project-icon-gradient-ocean-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-ocean-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-ocean-0.dark}"
+        }
+      },
+      "project-icon-gradient-ocean-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-ocean-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-ocean-1.dark}"
+        }
+      },
+      "project-icon-gradient-forest-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-forest-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-forest-0.dark}"
+        }
+      },
+      "project-icon-gradient-forest-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-forest-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-forest-1.dark}"
+        }
+      },
+      "project-icon-gradient-lime-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-lime-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-lime-0.dark}"
+        }
+      },
+      "project-icon-gradient-lime-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-lime-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-lime-1.dark}"
+        }
+      },
+      "project-icon-gradient-rainbow-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-0.dark}"
+        }
+      },
+      "project-icon-gradient-rainbow-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-1.dark}"
+        }
+      },
+      "project-icon-gradient-rainbow-2": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-2.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-2.dark}"
+        }
+      },
+      "project-icon-gradient-rainbow-3": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-3.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-rainbow-3.dark}"
+        }
+      },
+      "project-icon-gradient-holo-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-0.dark}"
+        }
+      },
+      "project-icon-gradient-holo-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-1.dark}"
+        }
+      },
+      "project-icon-gradient-holo-2": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-2.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-2.dark}"
+        }
+      },
+      "project-icon-gradient-holo-3": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-3.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-holo-3.dark}"
+        }
+      },
+      "project-icon-gradient-polar-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-0.dark}"
+        }
+      },
+      "project-icon-gradient-polar-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-1.dark}"
+        }
+      },
+      "project-icon-gradient-polar-2": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-2.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-2.dark}"
+        }
+      },
+      "project-icon-gradient-polar-3": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-3.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-polar-3.dark}"
+        }
+      },
+      "project-icon-gradient-tropic-0": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-0.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-0.dark}"
+        }
+      },
+      "project-icon-gradient-tropic-1": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-1.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-1.dark}"
+        }
+      },
+      "project-icon-gradient-tropic-2": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-2.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.project-icon-gradient-tropic-2.dark}"
+        }
+      },
       "task-tag-red": {
         "light": {
           "$type": "color",

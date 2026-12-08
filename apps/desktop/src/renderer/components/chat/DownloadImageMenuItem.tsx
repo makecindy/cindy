@@ -13,13 +13,13 @@ export async function saveImageAs(src: string) {
   return window.electronAPI.saveMediaAs({ url: src });
 }
 
-export function DownloadImageMenuItem({ src }: { src: string }) {
+export function DownloadImageMenuItem({ src, resolveSrc }: { src: string; resolveSrc?: () => Promise<string> }) {
   const { t } = useTranslation();
   if (!isImageBytesReachable(src)) return null;
 
   async function download() {
     try {
-      const result = await saveImageAs(src);
+      const result = await saveImageAs(resolveSrc ? await resolveSrc() : src);
       if (!result.canceled) toast.success(t('chat.media.imageSaved'));
     } catch (error) {
       toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'chat.media.saveFailed' })));

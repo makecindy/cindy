@@ -25,6 +25,7 @@ export const MAKER_INVOKE = {
   SEND: 'maker:send',
   STEER: 'maker:steer',
   GET_CONTEXT_USAGE: 'maker:get-context-usage',
+  GET_CONTEXT_BREAKDOWN: 'maker:get-context-breakdown',
   INPUT_GET_PROJECTION: 'maker:input:get-projection',
   INPUT_ENQUEUE: 'maker:input:enqueue',
   INPUT_COMPACT: 'maker:input:compact',
@@ -364,6 +365,7 @@ export const MAKER_INVOKE = {
   BOT_DELEGATIONS_LIST: 'maker:bot-delegations:list',
   BOT_DELEGATION_CANCEL: 'maker:bot-delegation:cancel',
   BOT_DIRECT_MESSAGE_THREAD_GET: 'maker:bot-direct-message-thread:get',
+  CHAT_SERVER_HIDDEN_GROUPS: 'maker:chat-server:hiddenGroups',
   CHAT_SERVER_MANAGE: 'maker:chat-server:manage',
   GROUP_BOT_SETTINGS_GET: 'maker:group-bot-settings:get',
   GROUP_BOT_SETTINGS_LIST: 'maker:group-bot-settings:list',
@@ -415,6 +417,7 @@ export const MAKER_INVOKE = {
   COMPANION_CLOUD_MERGE_CINDY: 'maker:companion-cloud:merge-cindy',
   COMPANION_CLOUD_ATTACHMENT: 'maker:companion-cloud:attachment',
   COMPANION_CLOUD_DISMISS_NOTICES: 'maker:companion-cloud:dismiss-notices',
+  COMPANION_CLOUD_SET_SYNC: 'maker:companion-cloud:set-sync',
   COMPANION_AVATAR_RESOLVE: 'maker:companion-avatar:resolve',
 } as const;
 

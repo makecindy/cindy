@@ -696,6 +696,23 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     }],
   });
 
+  it('offers an account quota refresh for an expired window and accepts a fresh zero reading', async () => {
+    const view = pluginView([]);
+    const account = view.accounts[0]!;
+    view.pluginEngine!.canRefreshUsage = true;
+    account.usage!.plugin!.windows![0]!.resetsAt = Date.now() - 1;
+    const command = vi.fn(async (request: { refreshUsageAccountId?: string }) => {
+      if (!request.refreshUsageAccountId) return view;
+      return { ...view, accounts: [{ ...account, usage: { plugin: { updatedAt: Date.now(),
+        windows: [{ label: 'Weekly', remainingPercent: 0 }] } } }] };
+    });
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'subscriptionAccounts.refreshUsage', hidden: true }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, refreshUsageAccountId: 'default' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'subscriptionAccounts.refreshUsage', hidden: true })).toBeNull());
+  });
+
   it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
     const view = pluginView([]);
     view.accounts[0].status = 'unavailable';

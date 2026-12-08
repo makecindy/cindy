@@ -10,6 +10,8 @@ import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
 
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { createLogger } from '@/lib/logger';
+import i18n from '@/i18n';
+import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
 import type { SpeechPlayer } from './PcmSpeechPlayer';
@@ -75,6 +77,7 @@ export class VoiceConversationController {
   private realtimeItem: string | null = null;
   private realtimeQueue: string[] = [];
   private realtimeThinking = false;
+  private realtimeReconnecting = false;
   private realtimeInputs = new Map<string, { captureVersion: number; question: { pending: boolean; target: VoiceQuestionTarget | null } }>();
   private get realtime(): boolean { return this.selection?.mode === 'realtime'; }
   private blocked = false;
@@ -189,6 +192,7 @@ export class VoiceConversationController {
       !!this.callId &&
       !this.blocked &&
       !this.suspendedForDictation &&
+      !this.realtimeReconnecting &&
       !this.deps.isQuestionPending?.() &&
       this.state.phase === 'listening' &&
       !this.state.microphonePending &&
@@ -358,6 +362,7 @@ export class VoiceConversationController {
     this.micRecovering = false;
     this.micRecoveryAttempts = 0;
     this.micHealthySince = 0;
+    this.realtimeReconnecting = false;
     this.patch({
       phase: 'connecting',
       callRecord: undefined,
@@ -384,7 +389,21 @@ export class VoiceConversationController {
           this.handleDictationSuspended(epoch, event.suspended, inputGeneration);
           return;
         }
+        if (event.type === 'realtime-request-rejected') {
+          toast.info(i18n.t('bots.voiceMode.errors.send'));
+          return;
+        }
+        if (event.type === 'realtime-reconnect-audio-lost') {
+          toast.info(i18n.t('bots.voiceMode.realtime.repeatAfterReconnect'));
+          return;
+        }
+        if (event.type === 'realtime-idle-ended') {
+          toast.info(i18n.t('remoteDesktop.idleDisconnected'));
+          this.autoEnd('idle_timeout');
+          return;
+        }
         if (event.type === 'ended') {
+          if (this.state.phase === 'error') return;
           if (this.state.phase === 'connecting') this.fail('connection');
           else this.end('remote_end');
           return;
@@ -407,6 +426,8 @@ export class VoiceConversationController {
           return;
         }
         if (event.type === 'realtime-reconnecting') {
+          const wasVisibleReconnecting = !!this.state.reconnecting;
+          this.realtimeReconnecting = true;
           this.cancelCountdown('control', false);
           this.realtimeInputs.clear();
           this.realtimeItem = null;
@@ -416,28 +437,30 @@ export class VoiceConversationController {
           this.speechCandidate = false;
           this.replyPhase = null;
           this.player?.cancel();
+          const showReconnecting = event.attempt > 1;
           if (!this.suspendedForDictation) {
             this.player?.resume();
-            if (event.attempt === 1) this.deps.playCue?.('disconnect');
+            if (showReconnecting && !wasVisibleReconnecting) this.deps.playCue?.('disconnect');
           }
           this.patch({
-            phase: 'connecting',
-            reconnecting: { attempt: event.attempt, maxAttempts: event.maxAttempts },
-            level: 0,
+            phase: 'listening',
+            reconnecting: showReconnecting
+              ? { attempt: event.attempt, maxAttempts: event.maxAttempts }
+              : null,
           });
           return;
         }
         if (event.type === 'realtime-reconnected') {
-          const wasReconnecting = !!this.state.reconnecting;
+          const wasVisibleReconnecting = !!this.state.reconnecting;
+          this.realtimeReconnecting = false;
           this.speechCandidate = false;
           this.realtimeThinking = false;
           this.replyPhase = null;
           this.patch({
             phase: 'listening',
             reconnecting: null,
-            level: 0,
           });
-          if (wasReconnecting && !this.suspendedForDictation) this.deps.playCue?.('reconnected');
+          if (wasVisibleReconnecting && !this.suspendedForDictation) this.deps.playCue?.('reconnected');
           return;
         }
         if (event.type === 'error' && this.realtime) {
@@ -721,6 +744,7 @@ export class VoiceConversationController {
       !this.blocked &&
       !this.suspendedForDictation &&
       !this.state.muted &&
+      !this.realtimeReconnecting &&
       !this.state.reconnecting;
 
     if (this.deps.playCue && isEligible()) {
@@ -1570,6 +1594,7 @@ export class VoiceConversationController {
     this.realtimeItem = null;
     this.realtimeQueue = [];
     this.realtimeThinking = false;
+    this.realtimeReconnecting = false;
     this.cancelMicRecovery?.();
     this.micRecovering = false;
     this.micRecoveryAttempts = 0;

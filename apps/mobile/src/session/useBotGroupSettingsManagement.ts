@@ -6,7 +6,7 @@ import { chatGroupView, type ChatActor, type ChatGroupSettingsAction } from '@/c
 import { useChatClient } from '@/chat/useChatServer';
 import { canManageBotGroup } from './botGroupRemote';
 
-export type GroupSettingsActionId = BotGroupRemoteActionId | 'set-member-role' | 'archive' | 'transfer' | 'nickname' | 'avatar' | 'bot-access';
+export type GroupSettingsActionId = BotGroupRemoteActionId | 'set-member-role' | 'archive' | 'transfer' | 'nickname' | 'avatar' | 'group-avatar' | 'bot-access';
 const SELF_ACTIONS = new Set<GroupSettingsActionId>(['nickname', 'avatar', 'bot-access', 'add-member', 'notifications', 'assistantDevice']);
 type Settings = { group: BotGroupRemoteChatData; managerId?: string };
 
@@ -69,6 +69,9 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     } else if (actionId === 'avatar') {
       if (!current.group.supportsMemberAvatar) throw new Error('CHAT_UNAVAILABLE');
       action = { type: 'avatar', actorId: actor(), avatar: typeof input.avatar === 'string' ? input.avatar : null };
+    } else if (actionId === 'group-avatar') {
+      if (!current.group.supportsGroupAvatar) throw new Error('CHAT_UNAVAILABLE');
+      action = { type: 'update', expectedRevision: revision(input.expectedRevision), avatar: typeof input.avatar === 'string' ? input.avatar : null };
     } else if (actionId === 'transfer') {
       action = { type: 'transfer', actorId: actor() };
     } else if (actionId === 'bot-access') {

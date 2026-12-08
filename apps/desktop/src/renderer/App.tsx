@@ -50,6 +50,8 @@ import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
+import { MainConfirmationHost } from '@/components/MainConfirmationHost';
+import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
@@ -90,6 +92,7 @@ import {
   patchVendorPrefsPreservingModelChoice,
 } from '@/state/newMakerDraft';
 import {
+  applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
   buildNewMakerDraftMirrorPayload,
 } from '@/state/appDefaultModelMirror';
@@ -327,6 +330,8 @@ export function App() {
         appDefaultSelection,
         modelGroup,
         deviceId,
+        agentDeviceId,
+        agentDeviceName,
       }) => {
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
@@ -362,6 +367,19 @@ export function App() {
           return;
         }
         if (!resolvedModelId) return;
+        if (agentDeviceId !== undefined) {
+          applyAgentDeviceModelPreference({
+            agentDeviceId,
+            agentDeviceName,
+            agent,
+            providerId: resolvedProviderId,
+            modelId: resolvedModelId,
+            effort,
+            fast,
+            markModelChoice: active && markModelChoice !== false,
+          });
+          return;
+        }
         const vendor = agentKindToVendor(agent);
         if (active && taskProviderId && markModelChoice !== false) {
           patchVendorPrefsFromTaskModelSwitch(
@@ -484,6 +502,8 @@ export function App() {
                               <GhostFormDialogHost />
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
+                              <MainConfirmationHost />
+                              <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />
                               {!isSecondaryWindow() && !isSidebarWindow() && <SetupMigrationHost />}

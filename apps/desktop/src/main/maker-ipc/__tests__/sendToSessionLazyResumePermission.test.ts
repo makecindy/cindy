@@ -24,7 +24,7 @@ import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from 
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
-  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
+  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
   noteAppSteer, onChannelTurn, runHostWake, stampHostWakeInput,
 } from '../channelTurnSignal.js';
 import { readFileSync } from 'node:fs';
@@ -253,7 +253,7 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
-    channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
+    channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
     clearPendingTurnChangeSets: noop,
@@ -2411,4 +2411,23 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(runModelGroup).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
   });
+});
+
+it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
+  const known = new Set<string>();
+  const persisted = new Set<string>();
+  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
+  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    getPersistedInputClientIds: async () => persisted,
+    awaitAgentInputQueueSnapshotPersistence: async () => {},
+    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+    enqueueSendToSessionMessage: enqueue,
+  });
+  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
+    forceQueue: true, message: 'Synthetic stopped task', silent: true };
+  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  known.clear();
+  persisted.add(receipt.clientId);
+  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });
