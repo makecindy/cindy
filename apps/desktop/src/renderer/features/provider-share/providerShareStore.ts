@@ -43,8 +43,11 @@ function providerShareApi(): ProviderShareApi | null {
   return (window as Partial<Window>).electronAPI?.providerShare ?? null;
 }
 
+export type UnavailableReceivedShare = Pick<ProviderShareReceived, 'shareId' | 'providerLabel' | 'owner'>;
+
 export interface ReceivedSnapshot {
   received: readonly ProviderShareReceived[];
+  unavailableReceived?: readonly UnavailableReceivedShare[];
   retryCatalogShareIds?: ReadonlySet<string>;
   loaded: boolean;
 }
@@ -236,7 +239,10 @@ function expireRegionRetention(): void {
   }
   const previous = receivedSnapshot.received;
   const next = previous.filter(share => !expired.has(retentionRegionOf(share)));
-  if (next.length !== previous.length) setReceived(next, { clearEmpty: true });
+  if (next.length !== previous.length) setReceived(next, {
+    clearEmpty: true, unavailableReceived: [...(receivedSnapshot.unavailableReceived ?? []),
+      ...previous.filter(share => expired.has(retentionRegionOf(share))).map(unavailableShare)],
+  });
   armRegionRetentionTimer();
 }
 
@@ -326,6 +332,7 @@ function setReceived(
     ownerGeneration?: number;
     loaded?: boolean;
     retryCatalogShareIds?: ReadonlySet<string>;
+    unavailableReceived?: readonly UnavailableReceivedShare[];
   },
 ): void {
   const previous = receivedSnapshot.received;
@@ -338,10 +345,16 @@ function setReceived(
   for (const share of previous) {
     if (!retentionLive(retentionRegionOf(share))) expiredShareIds.add(share.shareId);
   }
+  const unavailable = new Map((options?.unavailableReceived ?? []).map(share => [share.shareId, share]));
+  for (const share of next) {
+    if (expiredShareIds.has(share.shareId)) unavailable.set(share.shareId, unavailableShare(share));
+  }
+  for (const share of filtered) unavailable.delete(share.shareId);
   receivedOwnerId = options?.ownerId !== undefined ? options.ownerId : getDataOwnerGeneration().dataOwnerId;
   receivedOwnerGeneration = options?.ownerGeneration ?? getDataOwnerGeneration().generation;
   receivedSnapshot = {
     received: filtered,
+    ...(unavailable.size ? { unavailableReceived: [...unavailable.values()] } : {}),
     loaded: options?.loaded ?? true,
     ...(options?.retryCatalogShareIds?.size ? { retryCatalogShareIds: options.retryCatalogShareIds } : {}),
   };
@@ -355,6 +368,10 @@ function setReceived(
     if (!activeShareIds.has(id)) shareRetentionRegions.delete(id);
   }
   for (const listener of receivedSubscribers) listener();
+}
+
+function unavailableShare(share: UnavailableReceivedShare): UnavailableReceivedShare {
+  return { shareId: share.shareId, providerLabel: share.providerLabel, owner: share.owner };
 }
 
 function clearReceivedIfOwnerChanged(ownerId: string | null = getDataOwnerGeneration().dataOwnerId): void {
@@ -458,7 +475,7 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
     }
   }
   const shareBudgetRegions = snapshot.shareBudgetRegions;
-  const incomingRegionOf = (share: ProviderShareReceived): ShareRegion =>
+  const incomingRegionOf = (share: UnavailableReceivedShare): ShareRegion =>
     readShareBudgetRegionOverride(share.shareId, shareBudgetRegions) ?? share.owner.region;
   const incoming = snapshot.received.filter(share => {
     if (unavailable.has(share.shareId)) return false;
@@ -480,8 +497,20 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
   const loaded = acceptedConfirmed.length > 0 || incoming.length > 0
     || (!ownerChanged && previous.length > 0);
   const next = [...incoming, ...retained];
+  const activeIds = new Set(next.map(share => share.shareId));
+  const listedIds = new Set(snapshot.received.map(share => share.shareId));
+  const previousUnavailable = ownerChanged ? [] : receivedSnapshot.unavailableReceived ?? [];
+  const previousUnavailableIds = new Set(previousUnavailable.map(share => share.shareId));
+  const known = new Map([...previousUnavailable, ...(ownerChanged ? [] : previous), ...snapshot.received]
+    .map(share => [share.shareId, share]));
+  const unavailableReceived = [...known.values()].filter(share => !activeIds.has(share.shareId) && (
+    unavailable.has(share.shareId)
+    || listedIds.has(share.shareId) && !retentionLive(incomingRegionOf(share))
+    || previousUnavailableIds.has(share.shareId) && !confirmed.has(share.owner.region)
+  )).map(unavailableShare);
   setReceived(next, { clearEmpty: true, skipCatalogs: ownerChanged, ownerId,
-    ownerGeneration: snapshot.ownerStamp.ownerGeneration, loaded,
+    ownerGeneration: snapshot.ownerStamp.ownerGeneration, loaded: loaded || unavailableReceived.length > 0,
+    unavailableReceived,
     receivedChangeSequence: snapshot.receivedChangeSequence, retryCatalogShareIds,
     ...(refreshCatalogs ? { refreshShareIds: new Set(incoming.map(share => share.shareId)) } : {}) });
   armRegionRetentionTimer();
@@ -493,7 +522,9 @@ function applyReceivedSnapshotBudget(snapshot: ProviderShareReceivedSnapshot, re
   const next = previous.filter(share => retentionLive(retentionRegionOf(share, snapshot.shareBudgetRegions)));
   if (next.length !== previous.length) {
     setReceived(next, { clearEmpty: true,
-      ownerId: snapshot.ownerStamp.dataOwnerId, loaded: receivedSnapshot.loaded });
+      ownerId: snapshot.ownerStamp.dataOwnerId, loaded: receivedSnapshot.loaded,
+      unavailableReceived: [...(receivedSnapshot.unavailableReceived ?? []),
+        ...previous.filter(share => !retentionLive(retentionRegionOf(share, snapshot.shareBudgetRegions))).map(unavailableShare)] });
   } else {
     armRegionRetentionTimer();
   }
@@ -699,7 +730,12 @@ function getReceivedSnapshot(): ReceivedSnapshot {
   if (expiredReadSource !== receivedSnapshot || expiredReadKey !== liveKey) {
     expiredReadSource = receivedSnapshot;
     expiredReadKey = liveKey;
-    expiredReadSnapshot = { ...receivedSnapshot, received: live };
+    const unavailable = new Map((receivedSnapshot.unavailableReceived ?? []).map(share => [share.shareId, share]));
+    for (const share of receivedSnapshot.received) {
+      if (!retentionLive(retentionRegionOf(share))) unavailable.set(share.shareId, unavailableShare(share));
+    }
+    expiredReadSnapshot = { ...receivedSnapshot, received: live,
+      ...(unavailable.size ? { unavailableReceived: [...unavailable.values()] } : {}) };
   }
   return expiredReadSnapshot!;
 }

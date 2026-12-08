@@ -25,6 +25,7 @@ export default {
     'src/renderer/features/provider-share/providerShareStore': { partial: 'export const useProviderShareReceived = () => window.providerSourcesFixture.received;' },
   },
   cases: {
+    'unavailable-received': { about: 'Known unavailable shares keep a neutral row and open the existing read-error and retry view' },
     'narrow-key-editor': { about: 'Select a provider, edit and save a fixture API key at minimum width', viewport: { width: 360, height: 600 } },
     'custom-owner-scope': { about: 'Disconnect and delete a custom provider using a payload accepted by the Host contract' },
     'wide-key-editor': { about: 'Keep the provider list beside the editable details at ordinary width' },
@@ -51,6 +52,16 @@ export default {
     await page.getByTestId('provider-share-received').waitFor({ state: 'attached' });
   },
   async check(page, ui) {
+    if (ui.case === 'unavailable-received') {
+      const row = page.getByTestId('provider-share-unavailable-row');
+      await row.waitFor();
+      assert.ok((await row.innerText()).includes(await ui.t('providerShare.picker.unavailable')));
+      await row.click();
+      await page.getByText(await ui.t('newChat.modelSelector.remoteLoadFailed'), { exact: true }).waitFor();
+      assert.equal(await page.getByTestId('provider-share-received-detail').count(), 0);
+      await ui.capture('unavailable-share');
+      return;
+    }
     if (ui.case === 'custom-owner-scope') {
       await page.locator('[data-listed-source="local:fixture-api"]').getByRole('button').last().click();
       const disconnect = await ui.t('settings.providers.button.disconnect');

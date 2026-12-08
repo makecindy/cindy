@@ -5,6 +5,7 @@ import { ProvidersSection } from '../../../src/renderer/components/settings/Prov
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { normalizeProviderGroupConfig, type ProviderGroupDisplayRead } from '../../../src/shared/providerGroup';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
+import type { ReceivedSnapshot } from '../../../src/renderer/features/provider-share/providerShareStore';
 
 if (!crypto.randomUUID) {
   let sequence = 0;
@@ -64,6 +65,7 @@ const received = [{
   owner: { displayName: 'Alex', avatarUrl: null, region: 'global' },
   status: 'paused', hostOnline: true, hostCapable: true,
 }];
+const receivedState: ReceivedSnapshot = { received, loaded: true };
 const groupControl = { releaseMember: () => {}, releaseQuota: () => {} };
 const slowMember = new Promise<void>(resolve => { groupControl.releaseMember = resolve; });
 const slowQuota = new Promise<void>(resolve => { groupControl.releaseQuota = resolve; });
@@ -91,12 +93,16 @@ Object.assign(window, { providerSourcesFixture: {
   subscriptionControl,
   devices: [{ deviceId: 'fixture-host', name: 'Studio', platform: 'darwin' }],
   catalogs: new Map([['fixture-host', { providers: entries, loading: false, error: null }]]),
-  received: { received, loaded: true },
+  received: receivedState,
 } });
 
 mountPage({
   route: '/settings?tab=providers&connect=anthropic',
   host: ctx => {
+    if (ctx.case === 'unavailable-received') {
+      receivedState.unavailableReceived = received.map(({ shareId, providerLabel, owner }) => ({ shareId, providerLabel, owner }));
+      receivedState.received = [];
+    }
     if (ctx.case === 'received-note') {
       setDataOwnerGeneration('fixture-invitee');
       received.push({ ...received[0], shareId: 'fixture-second', memberId: 'second-member',

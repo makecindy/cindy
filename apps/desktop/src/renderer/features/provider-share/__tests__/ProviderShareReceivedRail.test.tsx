@@ -106,6 +106,21 @@ describe('ProviderSharePasteButton', () => {
 });
 
 describe('ProviderShareReceivedRailGroup', () => {
+  it('keeps an unavailable display row inspectable without exposing a received membership', () => {
+    const onSelect = vi.fn();
+    render(<ProviderShareSourceContext.Provider value={{ command, received: {
+      received: [], loaded: true,
+      unavailableReceived: [{ shareId: share.shareId, providerLabel: share.providerLabel, owner: share.owner }],
+    } }}>
+      <ProviderShareReceivedRailGroup selectedShareId={share.shareId} onSelect={onSelect} />
+    </ProviderShareSourceContext.Provider>);
+    const row = screen.getByTestId('provider-share-unavailable-row');
+    expect(row.textContent).toContain('providerShare.picker.unavailable');
+    expect(row.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(row);
+    expect(onSelect).toHaveBeenCalledWith(share.shareId);
+    expect(screen.queryByTestId('provider-share-received-row')).toBeNull();
+  });
   it('is hidden while nothing is shared with me', async () => {
     render(<ProviderShareReceivedRailGroup selectedShareId={null} onSelect={() => undefined} />);
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'received' }));

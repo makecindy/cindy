@@ -2558,8 +2558,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
   const [selectedRemoteKey, setSelectedRemoteKey] = useState<string | null>(null);
-  const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
-  const retryCatalogShareId = selectedShareId && retryCatalogShareIds?.has(selectedShareId) ? selectedShareId : null;
+  const { received: receivedShares, unavailableReceived, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
+  const retryCatalogShareId = selectedShareId && (retryCatalogShareIds?.has(selectedShareId)
+    || unavailableReceived?.some(share => share.shareId === selectedShareId)) ? selectedShareId : null;
   const selectedShare = selectedShareId
     ? receivedShares.find((share) => share.shareId === selectedShareId) ?? null
     : null;
@@ -2994,14 +2995,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       receivedShareWaitRef.current = null;
       return;
     }
-    const waiting = !receivedSharesLoaded || receivedShares.length === 0;
+    const waiting = !receivedSharesLoaded || (receivedShares.length === 0 && !unavailableReceived?.length);
     const userMoved = receivedShareWaitRef.current !== null && receivedShareWaitRef.current !== selectionKey;
     if (waiting && !userMoved) {
       receivedShareWaitRef.current ??= selectionKey;
       return;
     }
     receivedShareWaitRef.current = null;
-    if (!userMoved && receivedShares.some((share) => share.shareId === target)) {
+    if (!userMoved && (receivedShares.some((share) => share.shareId === target)
+      || unavailableReceived?.some(share => share.shareId === target))) {
       setShareManageProviderId(null);
       setShareManageRemote(null);
       setShareManageRemoteEngine(null);
@@ -3011,7 +3013,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_RECEIVED_PARAM);
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
+  }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, unavailableReceived, selectShare, selectionKey]);
   const pluginEnginesSettled = pageHooks.usePluginEnginesSettled(can('pluginEngines')) || !can('pluginEngines');
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3559,7 +3561,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
-  const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
+  const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? retryCatalogShareId;
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
     for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));

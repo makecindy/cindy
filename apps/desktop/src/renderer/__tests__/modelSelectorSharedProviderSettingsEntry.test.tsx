@@ -22,7 +22,9 @@ vi.mock('@/hooks/useAgentCapabilities', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useAgentCapabilities')>()),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
   useAgentCapabilities: () => ({
-    capabilities: { hasFastMode: false, effortLevels: [], availableModels: [] },
+    capabilities: { hasFastMode: false, effortLevels: [], availableModels: [
+      { id: 'a-model', displayName: 'a-model', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+    ] },
     loading: false,
     error: null,
   }),
@@ -68,11 +70,14 @@ function modelSource(key?: string): string | undefined {
   return key ? parseModelCatalogKey(key)?.agentDeviceId ?? key : undefined;
 }
 
-const shareState = vi.hoisted(() => ({ received: [] as Array<Record<string, unknown>> }));
+const shareState = vi.hoisted(() => ({
+  received: [] as Array<Record<string, unknown>>,
+  unavailableReceived: [] as Array<{ shareId: string; providerLabel: string; owner: { displayName: string; region: 'global'; avatarUrl: null } }>,
+}));
 vi.mock('@/features/provider-share/providerShareStore', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/provider-share/providerShareStore')>()),
   ensureProviderShareReceivedStarted: vi.fn(),
-  useProviderShareReceived: () => ({ received: shareState.received, loaded: true }),
+  useProviderShareReceived: () => ({ ...shareState, loaded: true }),
 }));
 
 vi.mock('@/hooks/useProviders', () => ({
@@ -166,6 +171,7 @@ beforeEach(() => {
   catalogs.shareLoading = false;
   catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: true, hidden: false }];
   shareState.received = [];
+  shareState.unavailableReceived = [];
   vi.clearAllMocks();
   resetEnginePrefs();
   resetFavorites();
@@ -177,6 +183,34 @@ afterEach(() => {
 });
 
 describe('模型面板底部「配置模型」', () => {
+  it('shows an error instead of loading or selectable cached models for an unavailable selected share', () => {
+    shareState.unavailableReceived = [{ shareId: 'abc', providerLabel: 'S Shared',
+      owner: { displayName: 'Owner', region: 'global', avatarUrl: null } }];
+    renderPanel({ selectedDeviceId: 'share:abc' }, { deviceId: 'share:abc', modelId: 's-model', currentProviderId: 's-shared' });
+    expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteLoadFailed');
+    expect(screen.queryByRole('option', { name: 's-model high' })).toBeNull();
+    expect(screen.queryByText('newChat.modelSelector.remoteLoading')).toBeNull();
+  });
+
+  it('lists unavailable source metadata alongside local models without turning it into a selectable source', () => {
+    shareState.unavailableReceived = [{ shareId: 'unlisted', providerLabel: 'Unreadable Share',
+      owner: { displayName: 'Owner', region: 'global', avatarUrl: null } }];
+    renderPanel();
+    const notice = screen.getByTestId('model-picker-unavailable-shares');
+    expect(notice.textContent).toContain('Unreadable Share');
+    expect(notice.textContent).toContain('providerShare.picker.unavailable');
+    expect(notice.querySelector('button')).toBeNull();
+    expect(screen.getByRole('option', { name: 'a-model high' })).toBeTruthy();
+  });
+  it('keeps a controlled computer catalog independent from local unavailable share metadata', () => {
+    shareState.unavailableReceived = [{ shareId: 'abc', providerLabel: 'Local Unavailable Share',
+      owner: { displayName: 'Owner', region: 'global', avatarUrl: null } }];
+    renderPanel({ selectedDeviceId: 'share:abc', catalogHostDeviceId: 'device-b' },
+      { deviceId: 'share:abc', modelId: 's-model', currentProviderId: 's-shared' });
+    expect(screen.getByRole('option', { name: 's-model high' })).toBeTruthy();
+    expect(screen.queryByTestId('model-picker-unavailable-shares')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
   it.each([undefined, 'device-b'])('keeps a first-load failed share browsable and retries on its catalog host (%s)', async (catalogHostDeviceId) => {
     catalogs.shareError = 'share catalog unavailable';
     const membership = Promise.withResolvers<{ ok: true }>();

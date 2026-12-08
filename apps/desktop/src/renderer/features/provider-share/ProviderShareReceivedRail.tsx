@@ -76,12 +76,12 @@ export function ProviderShareReceivedRailGroup({
   const { t } = useTranslation();
   const source = useProviderShareSource();
   const local = useProviderShareReceived();
-  const { received: all } = source?.received ?? local;
+  const { received: all, unavailableReceived = [] } = source?.received ?? local;
   const received = hiddenShareIds?.size
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
     : all;
   const names = useProviderShareDisplayNames(all, t);
-  if (received.length === 0) return null;
+  if (received.length === 0 && unavailableReceived.length === 0) return null;
 
   return (
     <div data-testid="provider-share-received" className="flex flex-col gap-0.5">
@@ -134,6 +134,21 @@ export function ProviderShareReceivedRailGroup({
           </Tip>
         );
       })}
+      {unavailableReceived.map(share => (
+        <button key={share.shareId} type="button" data-testid="provider-share-unavailable-row"
+          aria-current={selectedShareId === share.shareId}
+          aria-label={`${share.providerLabel} · ${t('providerShare.picker.unavailable')}`}
+          onClick={() => onSelect(share.shareId)}
+          className={cn('flex w-full items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+            selectedShareId === share.shareId ? 'bg-[var(--settings-menu-bg-selected)]' : 'hover:bg-[var(--settings-menu-bg-hover)]')}>
+          <ShareAvatar displayName={share.owner.displayName} avatarUrl={share.owner.avatarUrl} size="sm" />
+          <span className="flex min-w-0 flex-1 flex-col text-[var(--text-secondary)]">
+            <span className="truncate text-13 font-medium">{share.providerLabel}</span>
+            <span className="truncate text-11">{t('providerShare.picker.unavailable')}</span>
+          </span>
+          <StatusDot status="offline" />
+        </button>
+      ))}
     </div>
   );
 }

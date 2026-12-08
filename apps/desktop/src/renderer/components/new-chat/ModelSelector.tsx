@@ -1051,7 +1051,7 @@ function ModelSelectorContentView({
   const resolveCurrentSourceId = actualRoute ? actualSourceIdForModel : effectiveSourceIdForModel;
   const { t, i18n } = useTranslation();
   const favoritePluginModelCount = useFavoritePluginModelCount(pluginModels?.models ?? []);
-  const { received: receivedShares } = useProviderShareReceived();
+  const { received: receivedShares, unavailableReceived } = useProviderShareReceived();
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
   const draftActivePluginEngine = modelGroupsProp?.onAttach && !modelGroupsProp.managedMeta?.pendingSwitch
     ? pluginEngines?.active ?? null
@@ -1294,6 +1294,8 @@ function ModelSelectorContentView({
   );
   const unifiedPanel = useUnifiedPanel && (configurationEnabled === 'harness' || remoteAgent !== undefined || !(deviceId && remoteProviders.unsupported));
   const providersLoading = deviceId ? remoteProviders.loading : !providersOverride && localProviders.loading;
+  const selectedShareUnavailable = !remoteAgent?.catalogHostDeviceId && isProviderShareAgentDeviceId(deviceId)
+    && unavailableReceived?.some(share => providerShareAgentDeviceId(share.shareId) === deviceId);
   const remoteModelListStatus = resolveRemoteModelListStatus({
     deviceId,
     agentKind,
@@ -3108,6 +3110,9 @@ function ModelSelectorContentView({
     [cc.capabilities, codex.capabilities, pi.capabilities, onFastModeChange, onUnifiedSelect, fastModeConfigurable],
   );
 
+  if (selectedShareUnavailable) {
+    return <RemoteModelLoadNotice status="error" onRetry={retryRemoteModels} />;
+  }
   if (providersOverrideState && providersOverrideState.status !== 'ready') {
     return <RemoteModelLoadNotice status={providersOverrideState.status} onRetry={providersOverrideState.refresh} />;
   }
@@ -3318,6 +3323,15 @@ function ModelSelectorContentView({
         >
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
+          {!deviceId && !homeDeviceId && !remoteAgent?.catalogHostDeviceId && !!unavailableReceived?.length && (
+            <div role="status" data-testid="model-picker-unavailable-shares"
+              className="max-h-24 shrink-0 overflow-y-auto px-3 py-2 text-12 text-[var(--text-secondary)]">
+              {unavailableReceived.map(share => <div key={share.shareId} className="flex min-w-0 gap-2">
+                <span className="min-w-0 truncate">{share.providerLabel}</span>
+                <span className="shrink-0">{t('providerShare.picker.unavailable')}</span>
+              </div>)}
+            </div>
+          )}
           <MixedBalanceProvider
             config={rawHomeSourceRouteConfig}
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}

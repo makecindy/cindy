@@ -1424,6 +1424,23 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
 
   afterEach(() => resetProviderShareStoreForTests());
 
+  it('opens a known unavailable share from a deep link and shows its read error instead of local provider details', async () => {
+    stubReceived([]);
+    const { getDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    const owner = getDataOwnerGeneration();
+    window.electronAPI.providerShare.command = vi.fn(async () => ({
+      ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+      active: true, confirmedRegions: [], received: [share], unavailableShareIds: [share.shareId],
+    })) as unknown as typeof window.electronAPI.providerShare.command;
+    renderAt('?tab=providers&receivedShare=share-1');
+    await screen.findByText('newChat.modelSelector.remoteLoadFailed');
+    const row = screen.getByTestId('provider-share-unavailable-row');
+    expect(row.getAttribute('aria-current')).toBe('true');
+    expect(screen.queryByTestId('provider-share-received-detail')).toBeNull();
+    expect(screen.getByRole('button', { name: 'providerShare.received.retryModels' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+  });
+
   it.each(['local', 'shared'] as const)('keeps a newer %s provider selection after wizard refresh', async target => {
     stubReceived([{ ...share, providerLabel: 'Shared fixture' }]);
     providersState.providers = [
