@@ -35,6 +35,7 @@ const HOST_VISIBILITY_ATTRS = [
 
 function shouldReplaceElement(oldEl: Element, nextEl: Element): boolean {
   if (oldEl.hasAttribute('data-xdt-pr-tile')) return true;
+  if (oldEl.hasAttribute('data-xdt-busy-spinner')) return true;
   for (const attr of REPLACE_ON_ATTR_CHANGE) {
     if (oldEl.getAttribute(attr) !== nextEl.getAttribute(attr)) return true;
   }

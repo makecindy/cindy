@@ -50,6 +50,7 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   const srcDoc = frame.srcdoc;
   const body = screen.getByTitle('chat.ghostCall.mailPreview');
   const send = frame.contentDocument!.querySelector<HTMLElement>('[data-ghost-submit]')!;
+  const sendLabel = send.innerHTML;
   fireEvent.pointerDown(send);
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, state: 'syncing', status: 'Syncing' })} />);
   expect(frame.contentDocument!.querySelector('[data-ghost-submit]')).toBe(send);
@@ -68,6 +69,7 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   const sendAction = `mail:send:${mail.key}`;
   act(() => ingestCardPending(props.callId, { clickId: 'stableclick1', actionId: sendAction, label: 'Sending…', phase: 'pending' }));
   act(() => ingestCardPending(props.callId, null));
+  expect(send.innerHTML).toBe(sendLabel);
   const changed = { ...mail, fields: mail.fields.map(f => f.name === 'subject' ? { ...f, value: 'Other view edit' } : f) };
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...changed, state: 'syncing' })} />);
   expect((screen.getByLabelText('subject') as HTMLInputElement).disabled).toBe(false);
@@ -487,6 +489,9 @@ it('keeps Send and Send now processing past the short lock until the host report
 
     act(() => ingestCardPending(props.callId, { clickId: 'smoothnow1', actionId: nowAction, label: 'Sending…', phase: 'unconfirmed' }));
     expect(nowBtn().getAttribute('aria-busy')).toBeNull();
+    expect(nowBtn().textContent).toBe(countdown.pendingSend?.sendNowLabel);
+    expect(nowBtn().querySelector('[data-mail-progress] > span')).not.toBeNull();
+    expect(nowBtn().querySelector('[data-xdt-busy-spinner]')).toBeNull();
     expect(cancelBtn().getAttribute('aria-disabled')).toBeNull();
     expect(notice()).toBe('chat.ghostCall.actionUnconfirmed');
   } finally {
@@ -547,4 +552,49 @@ it('swaps a CSS-drawn button label for the processing text and restores it with 
   expect(button().getAttribute('aria-label')).toBe('Create PR');
   expect(button().querySelector('[data-xdt-busy-spinner]')).toBeNull();
   expect(button().getAttribute('aria-busy')).toBeNull();
+});
+
+it.each(['done', 'rejected', 'timeout'] as const)('restores the authored plugin buttons after %s without a new card', async (outcome) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+  const callId = `plugin-nested-label-${outcome}`;
+  const actionId = 'demo:run';
+  const label = 'Processing…';
+  render(<GhostToolCard callId={callId} ghostId="xd-sites" toolName="demo" toolInput={{}}
+    height={80} running={false} sessionId={callId}
+    html={'<button data-ghost-action="demo:run" data-ghost-pending-label="Processing…" style="pointer-events:auto">' +
+      '<span style="font-weight:600"><strong>Run demo</strong></span></button>' +
+      '<button data-ghost-action="demo:other" style="opacity:0.8">Other action</button>'} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  const button = doc.querySelector<HTMLButtonElement>('[data-ghost-action="demo:run"]')!;
+  const other = doc.querySelector<HTMLButtonElement>('[data-ghost-action="demo:other"]')!;
+  const content = button.innerHTML;
+
+  fireEvent.click(button);
+  await act(async () => {});
+  const pending = { clickId: 'nestedclick1', actionId, label, phase: 'pending' } as const;
+  act(() => ingestCardPending(callId, pending));
+  expect(button.textContent).toBe(label);
+  expect(button.querySelector('[data-xdt-busy-spinner]')).not.toBeNull();
+  expect(other.getAttribute('aria-disabled')).toBe('true');
+
+  act(() => ingestCardPending(callId, outcome === 'done' ? null : outcome === 'rejected'
+    ? { ...pending, phase: 'rejected', note: 'Not available' }
+    : { ...pending, phase: 'unconfirmed' }));
+  expect(button.innerHTML).toBe(content);
+  expect(button.hasAttribute('aria-busy')).toBe(false);
+  expect(button.hasAttribute('aria-disabled')).toBe(false);
+  expect(button.style.pointerEvents).toBe('auto');
+  expect(other.hasAttribute('aria-disabled')).toBe(false);
+  expect(other.style.opacity).toBe('0.8');
+  expect(screen.queryByRole('status')?.textContent ?? null).toBe(
+    outcome === 'done' ? null : outcome === 'rejected' ? 'Not available' : 'chat.ghostCall.actionUnconfirmed',
+  );
+  fireEvent.click(button);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenCalledTimes(2);
 });
