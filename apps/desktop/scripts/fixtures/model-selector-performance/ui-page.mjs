@@ -15,6 +15,7 @@ export default {
     large: { about: '200 models across two engines', data: { count: 200 } },
     stress: { about: '600 models across two engines', data: { count: 600 } },
     scale: { about: '2,000 models across two engines', data: { count: 2000 } },
+    'opening-click': { about: 'Click the same visible model coordinates across two opening frames', data: { count: 20 } },
     keyboard: { about: 'A selected model deep in a long list, keyboard traversal and Chinese search', data: { count: 200, keyboard: true } },
     threshold: { about: 'Favoriting from an open configuration keeps the anchor when crossing the virtualization threshold', data: { count: 79 } },
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
@@ -26,6 +27,30 @@ export default {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.case === 'opening-click') {
+      await trigger.click();
+      const target = page.locator('[role="option"][data-unified-anchor="model::openai::openai-model-1"]');
+      const point = await target.evaluate(row => {
+        const panel = row.closest('[data-morph-side]');
+        const transitions = panel.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition);
+        const fade = transitions.find(a => a.effect.target === panel && a.transitionProperty === 'opacity');
+        if (!fade) throw new Error('Expected an active opening transition');
+        for (const animation of transitions) {
+          animation.pause();
+          animation.currentTime = 85;
+        }
+        const rect = row.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row is outside the visible menu');
+        for (const animation of transitions) animation.currentTime = 145;
+        return { x, y };
+      });
+      await page.mouse.click(point.x, point.y);
+      await trigger.getByText('GPT Model 1 Coding', { exact: true }).waitFor();
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.data.compactionSwitch) {
       const list = page.getByRole('listbox');
       const progress = ui.role === 'before' ? null
@@ -269,9 +294,7 @@ export default {
         allShape = await readShape();
         assert.ok(Math.abs(timing.openingWidth - allShape.width) <= 1,
           `Opening targeted ${timing.openingWidth}px but the list settled at ${allShape.width}px`);
-        if (ui.data.count >= 80) {
-          assert.equal(timing.openingWidthInFlight, false, 'Large catalog mounted during the opening width transition');
-        }
+        assert.equal(timing.openingWidthInFlight, false, 'Selectable models moved during the opening transition');
         const filterBefore = await metrics();
         const filterFrameMs = await page.getByRole('button', { name: 'OpenAI', exact: true }).evaluate(async el => {
           const start = performance.now();
@@ -346,9 +369,9 @@ export default {
         await new Promise((resolve, reject) => {
           const tick = () => {
             if (document.querySelector('[data-morph-side]')?.getAnimations()
-              .some(animation => animation.transitionProperty === 'width'
+              .some(animation => animation.transitionProperty === 'opacity'
                 && animation.playState === 'running')) { resolve(); return; }
-            if (performance.now() - start > 5000) { reject(new Error('No opening width transition')); return; }
+            if (performance.now() - start > 5000) { reject(new Error('No opening opacity transition')); return; }
             requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -360,7 +383,7 @@ export default {
       await trigger.click();
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       assert.equal(await page.locator('[data-morph-side]').evaluate(el => el.getAnimations()
-        .some(animation => animation.transitionProperty === 'width')), false);
+        .some(animation => animation.transitionProperty === 'opacity' || animation.transitionProperty === 'width')), false);
       await page.keyboard.press('Escape');
       await page.locator('[data-morph-side]').waitFor({ state: 'detached' });
     } finally { await session.detach(); }
