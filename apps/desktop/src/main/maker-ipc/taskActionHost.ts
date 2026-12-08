@@ -29,8 +29,6 @@ type TaskActionSession = Pick<Session,
   'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & { readonly instanceId?: string };
 
 
-/** The live turn identifies a continuation, not consent. Only its existing
- * permission reviewer may approve the exact action against restored user intent. */
 function captureScheduledRuntime(
   sessionId: string,
   getSession: (id: string) => TaskActionSession | undefined,
@@ -67,7 +65,6 @@ function captureScheduledRuntime(
   };
 }
 
-/** Adapt the shared gate to Host facts. No transcript parsing or Agent-supplied approval fields. */
 export function createDesktopTaskActionAuthorizer(deps: {
   getUiLocale?: TaskActionScope['getUiLocale'];
   input(sessionId: string, forSelfRewind?: boolean): {
@@ -75,27 +72,22 @@ export function createDesktopTaskActionAuthorizer(deps: {
     ownerInput: boolean;
     automatic?: boolean;
     orcaSenderSessionId?: string;
-    /** Live runtime facts only; never persisted preferences or tool arguments. */
     permission?: {
       permissionMode: string;
       planModeEnabled?: boolean;
       isCurrent?: () => boolean;
     } | null;
     boundary: string;
-    /** The coordinator's in-memory /clear fence; it can be ahead of `sessions.cleared_at`. */
     clearBoundaryMs?: number | null;
-    /** Read lazily only for an exact self rewind; the coordinator owns these facts. */
     rewind?: { generation: number; signal: AbortSignal; locked: boolean; idle: boolean };
   };
   getSession(sessionId: string): TaskActionSession | undefined;
   confirm(sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation): Promise<boolean>;
 }): ToolCallAuthorizer {
   return isolateTaskActionAuthorizer(async (call) => {
-    // Per invocation: a concurrent automatic call must never inherit owner evidence.
     let admittedScope: TaskActionScope | null = null;
     let rejectedDecision: Awaited<ReturnType<ToolCallAuthorizer>> | null = null;
     const fingerprint = taskActionFingerprint(call);
-    // Fixed host descriptions only. Arguments and message contents stay out of diagnostics.
     const expired = (reason: string) => {
       log.info('Task action authorization expired', { sessionId: call.sessionId, tool: call.tool, reason });
       return new TaskActionAuthorizationError(reason);
@@ -131,7 +123,6 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const input = deps.input(sessionId, selfRewind);
         const scheduled = !caller.botId && caller.source !== 'bot' &&
           deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
-        // User-authored ordinary work retains the existing Agent permission flow.
         if (
           !caller.botId &&
           caller.source !== 'bot' &&
@@ -141,15 +132,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
           return null;
         if (caller.botId && (caller.botStatus !== 'active' || caller.archivedAt !== null))
           throw new Error('BOT_SESSION_INACTIVE');
-        // Teammates use the same task flow as ordinary tasks: any task can already open a
-        // Full Access task, so a teammate-only gate would protect nothing (2026-11-08).
         const ownerInput = input.ownerInput;
-        // All execution modes use the normal runtime permission flow, including
-        // automatic/resumed turns. Do not ask for owner consent a second time.
-        // Shared guests keep their own boundary.
-        // This is the Host admission snapshot, not an upstream approval receipt.
-        // Its revocation lifetime starts here; the approval-to-Host handoff keeps
-        // ordinary session semantics and is not made atomic by this gate.
         const permission = input.permission;
         const runtimePermissionApplies = caller.source !== 'shared'
           && ['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits'].includes(permission?.permissionMode ?? '')
@@ -161,13 +144,9 @@ export function createDesktopTaskActionAuthorizer(deps: {
             throw expired('The task permission changed.');
         };
         const useRuntimePermissions = ownerInput || runtimePermissionApplies;
-        // Retain scheduled-review recovery only when no live runtime decision can
-        // be reused. A current permission flow must never be reviewed twice.
         const runtime = !useRuntimePermissions && scheduled
           ? captureScheduledRuntime(sessionId, deps.getSession, expired)
           : null;
-        // A real Worker report continues its ordinary Lead's existing team. It
-        // cannot authorize helper writes to unrelated tasks or create a new team.
         const readOrcaTeam = async () => {
           if (
             caller.botId ||
@@ -205,15 +184,6 @@ export function createDesktopTaskActionAuthorizer(deps: {
         let rewindRevoked = false;
         let rewindFinished = false;
         let unwatchRewind: (() => void) | undefined;
-        // An admitted message outlives the turn that sent it. Delivery stops only on
-        // real revocation: account switch, sender cleared or deleted, companion paused
-        // or archived, or team changed. The sender's live
-        // Session incarnation, input generation and permission/Plan generation gate
-        // executing this call (assertCurrent), never an already queued message.
-        // The captured database client is the owner identity. A held app-session boundary alone
-        // proves nothing: a same-owner Ghost projection repair holds it too. While it is pending
-        // a delivery check cannot be answered, which is a failed check (kept for retry), not a
-        // revocation; once the client is replaced the next check proves the owner changed.
         const assertSameOwner = (revokedAs: string) => {
           if (db !== tryGetDbClient()) throw revokedAs === 'TASK_ACTION_AUTHORIZATION_EXPIRED'
             ? expired('The active account changed.') : new Error(revokedAs);
@@ -240,9 +210,6 @@ export function createDesktopTaskActionAuthorizer(deps: {
             throw expired('The sending teammate is inactive.');
           if (canRewind && (fresh.permissionMode !== caller.permissionMode || fresh.planModeEnabled !== caller.planModeEnabled))
             throw expired('The task permission or plan mode changed.');
-          // /clear moves the coordinator's fence before persisting cleared_at, and persisting may
-          // fail, so the sender's clear is also read from memory. A persisted boundary loaded late
-          // (restart) is no newer than what admission already saw in the database.
           const clearedInMemory = deps.input(sessionId).clearBoundaryMs;
           if (clearedInMemory != null && clearedInMemory > Math.max(input.clearBoundaryMs ?? 0, caller.clearedAt ?? 0))
             throw expired('The sending task was cleared.');
@@ -314,8 +281,6 @@ export function createDesktopTaskActionAuthorizer(deps: {
                 if (rewindPhase !== 'input') throw expired('The rewind state changed.');
                 const result = operation();
                 const next = deps.input(sessionId, true).rewind;
-                // Stop itself is synchronous. Capture its new abort fence before yielding;
-                // another Stop, /clear or input boundary must never be mistaken for ours.
                 if (!rewindSignal?.aborted || !next || next.signal === rewindSignal)
                   throw expired('The rewind state changed.');
                 rewindSignal = next.signal;
@@ -336,25 +301,18 @@ export function createDesktopTaskActionAuthorizer(deps: {
           } : {}),
         };
         if (useRuntimePermissions) {
-          // Owner requests and live execution modes use the normal Agent permission flow.
-          // Retain delivery evidence so queues and later deliveries work too.
           admittedScope = scope;
           return null;
         }
         if (runtime && !scope.delegated) {
-          // Session reuses Full Access / Auto / Ask and the owning task's restored
-          // user intent. Do not turn scheduled text into a fresh owner request.
           const review = await runtime.session.reviewHostPermissionAction({
             kind: 'other',
             description: JSON.stringify({
               toolName: `mcp__${call.server}__${call.tool}`,
               input: structuredClone(call.args),
-              // Host timing fact, not a grant: setup may have asked to wait
-              // for a trigger which has now occurred. Owner scope still applies.
               context: { source: 'scheduler', phase: 'triggered-continuation' },
             }),
           });
-          // A stale review must not open a confirmation for a newer task/input.
           const admission = await admitTaskAction(call, scope, fingerprint);
           if (!admission.ok) {
             rejectedDecision = admission;

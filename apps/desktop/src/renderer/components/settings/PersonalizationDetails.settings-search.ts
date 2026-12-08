@@ -1,7 +1,6 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 import { getComposerModifierShortcutLabel } from '@/voice-input/composerShortcut';
 
-/** Search metadata for cards rendered inside the long settings pages. */
 export const personalizationDetailsSettings = defineSettings({
   composerSendShortcutLabel: {
     id: 'settings.composer.sendShortcut.label',

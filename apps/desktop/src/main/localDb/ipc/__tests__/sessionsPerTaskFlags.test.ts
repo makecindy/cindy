@@ -1,16 +1,3 @@
-/**
- * 决定「这个任务要不要发提醒」的两列 per-session 标记在本机列表与通知链路上的口径回归:
- *
- * sessions.hidden_at(插件后台隐藏):
- * - local-db:sessions:list 排除隐藏任务,单任务读取仍返回(带 hiddenAt);
- * - setSessionHidden 是唯一宿主写入口:隐藏广播 hiddenAt patch 并收起灵动岛,
- *   恢复显示清列、刷新 updatedAt 并发「新建」推送让侧栏整体重拉。
- *
- * sessions.notifications_muted(消息免打扰):
- * - 经 local-db:sessions:update 写(strict 白名单外的通用入口),广播 patch 供多窗口收敛;
- * - 不 bump updated_at（纯偏好,不该把任务顶到列表最前）；
- * - 同步登记进 sessionFlagRegistry,供原生/系统通知路径免查库判定。
- */
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -28,7 +15,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -223,7 +209,6 @@ describe('plugin background tasks in the local task list', () => {
     expect(h.emitSessionCreated).not.toHaveBeenCalled();
     expect(isSessionHiddenSync('plugin-visible')).toBe(true);
     expect(await list()).toEqual(['visible']);
-    // Repeating the same state is a no-op without another broadcast.
     expect(await setSessionHidden({ sessionId: 'plugin-visible', hidden: true, now: 200 })).toBe(false);
     expect(h.tapWindowBroadcast).toHaveBeenCalledTimes(1);
   });
@@ -239,8 +224,6 @@ describe('plugin background tasks in the local task list', () => {
     expect(await list()).toEqual(['background', 'visible', 'plugin-visible']);
   });
 
-  // Unit regression (PR #14408): revealing a hidden archived task must set includeArchived so
-  // renderer refreshes the loaded archived bucket instead of treating it as an active creation.
   it('marks includeArchived when revealing an archived background task', async () => {
     expect(await setSessionHidden({ sessionId: 'background-archived', hidden: false, now: 600 })).toBe(true);
     expect(readRow('background-archived')).toEqual({ hidden_at: null, updated_at: 600 });
@@ -284,8 +267,6 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
       patch: { notificationsMuted: true },
     });
     expect(isSessionNotificationsMutedSync('visible')).toBe(true);
-    // 岛面要收起它（静音只挡展示面，事件摄取照旧）；具体口径由
-    // agentIslandSessionPatch.test.ts 钉。
     expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledWith('visible', {
       notificationsMuted: true,
     });
@@ -304,7 +285,6 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
       patch: { notificationsMuted: false },
     });
     expect(isSessionNotificationsMutedSync('visible')).toBe(false);
-    // 取消静音也要重发一次展示面，否则被抑制的任务回不来。
     expect(h.notifyAgentIslandSessionPatch).toHaveBeenCalledWith('visible', {
       notificationsMuted: false,
     });
@@ -321,22 +301,18 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
 
   it('keeps a stored mute when another flag is written while the index is still loading', async () => {
     h.sqlite!.prepare('UPDATE sessions SET notifications_muted = 1 WHERE id = ?').run('plugin-visible');
-    // 触发加载但不等它完成:紧接着的 hidden 写入落在加载窗口内。
     expect(isSessionHiddenSync('plugin-visible')).toBe(false);
     noteSessionHidden('plugin-visible', false);
 
     await list();
 
-    // 这一行被 hidden 改过，不得连带丢掉它原有的静音标记。
     await vi.waitFor(() => expect(isSessionNotificationsMutedSync('plugin-visible')).toBe(true));
   });
 
   it('rejects a non-boolean mute instead of storing it as true', async () => {
-    // renderer payload 不可信:字符串 "false" 进了 mapper 的 `!!` 会变成「已静音」。
     const before = readMute('visible');
     await expect(update('visible', { notificationsMuted: 'false' })).rejects.toThrow(/notificationsMuted/);
 
-    // 非法写入不得落库,也不得推进 updated_at。
     expect(readMute('visible')).toEqual(before);
     expect(isSessionNotificationsMutedSync('visible')).toBe(false);
   });
@@ -346,15 +322,10 @@ describe('persisted IM channel provenance (sessions.im_channel)', () => {
   const readImChannel = (id: string) =>
     (h.sqlite!.prepare('SELECT im_channel FROM sessions WHERE id = ?').get(id) as { im_channel: string | null }).im_channel;
 
-  // DB tier: setSessionImChannelInDb and persistPluginSessionImChannelInDb persist
-  // sessions.im_channel for official Slack and IM-relayed plugin tasks, upgrade generic 'im'
-  // to the concrete relay platform, and refuse to misclassify non-IM plugin tasks that already
-  // have an ordinary user message.
   it('persists official hook channel and guards plugin relay channel writes', async () => {
     await setSessionImChannelInDb('visible', ' slack ');
     expect(readImChannel('visible')).toBe('slack');
 
-    // Plugin task starting with generic 'im' upgrades to concrete relay platform once
     h.sqlite!.prepare("UPDATE sessions SET im_channel = 'im' WHERE id = 'plugin-visible'").run();
     expect(await persistPluginSessionImChannelInDb('plugin-visible', ' wechat ')).toBe(true);
     expect(readImChannel('plugin-visible')).toBe('wechat');
@@ -362,12 +333,10 @@ describe('persisted IM channel provenance (sessions.im_channel)', () => {
       sessionId: 'plugin-visible',
       patch: { imChannel: 'wechat' },
     });
-    // Repeating with the same or another platform is a no-op once a concrete channel is persisted
     expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
     expect(await persistPluginSessionImChannelInDb('plugin-visible', 'telegram')).toBe(false);
     expect(readImChannel('plugin-visible')).toBe('wechat');
 
-    // Plugin task that already has a non-relay user message must not be stamped as IM
     h.sqlite!.prepare("UPDATE sessions SET im_channel = NULL WHERE id = 'plugin-visible'").run();
     h.sqlite!.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('m1', 'c1', 'plugin-visible', 'user', '\"hello\"', '{\"sourcePlugin\":{\"pluginId\":\"ordinary\"}}', 10)",

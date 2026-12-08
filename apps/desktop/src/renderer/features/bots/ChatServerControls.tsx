@@ -22,7 +22,6 @@ const iconClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-ful
 
 let activeReactionPopover: ((open: boolean) => void) | undefined;
 
-// The timeline and thread can mount separate controls for the same message.
 function useReactionPopover() {
   const [open, setOpen] = useState(false);
   useEffect(() => () => {
@@ -44,7 +43,6 @@ function preserveNextReactionFocus(event: Event) {
   if (activeReactionPopover) event.preventDefault();
 }
 
-/** A message's reaction version: the room's reset version plus the message's own realtime changes. */
 export const messageReactionRevision = (group: Pick<BotGroupDetail, 'reactionRevision' | 'reactionRevisions'>, messageId: string) =>
   `${group.reactionRevision ?? 0}:${group.reactionRevisions?.[messageId] ?? 0}`;
 

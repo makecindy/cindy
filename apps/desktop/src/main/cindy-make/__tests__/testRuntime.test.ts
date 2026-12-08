@@ -297,7 +297,6 @@ describe('Cindy Make test IPC ownership and persistence', () => {
       await new Promise<void>((resolve) =>
         abort.addEventListener('abort', () => resolve(), { once: true }),
       );
-      // Even a late successful resolution must pass the build cancellation check.
     });
     await actCindyMakeTest('session', 'completion', 'build');
     await vi.waitFor(() => expect(signal).toBeDefined());
@@ -580,7 +579,6 @@ describe('Cindy Make test IPC ownership and persistence', () => {
     } finally {
       release();
       await queued;
-      // Wait behind the cancelled job to prove it cannot run later.
       await cindyMakeManager.withProject(
         makeSourceRoot(h.profile) + ':personal-build',
         async () => {},

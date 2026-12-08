@@ -12,7 +12,6 @@ import { DEFAULT_OPENAI_REALTIME_SPEED, guidedRealtimeOutput, type RealtimeVoice
 const SAMPLE_RATE = 24_000;
 const MAX_BYTES = SAMPLE_RATE * 2 * 60;
 
-/** One text turn on the selected realtime model. No audio input or companion context. */
 export class RealtimeVoicePreview {
   private socket?: WebSocket;
   private reader?: ReadableStreamDefaultReader<ArrayBuffer>;

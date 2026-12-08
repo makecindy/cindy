@@ -229,10 +229,6 @@ describe('useCollabProjectPolicy', () => {
   });
 
   it('skipQuery (remote) skips the project lookup but still honors the user/global setting', async () => {
-    // codex-connector P1 回归:远端会话跳过项目级查询 (getState 不带
-    // workingDir), 但用户级/全局级 collab 开关仍生效 — 此前 skipQuery 直接
-    // 按 enabled: eligible 静态放行, 全局禁用时 UI toggle 可用, 直到
-    // enableOrca 撞 main 的 PRECONDITION_FAILED。
     const getState = vi.fn().mockResolvedValue({ effectiveEnabled: false });
     (window as unknown as { electronAPI: { maker: { plugins: { getState: typeof getState } } } }).electronAPI = {
       maker: { plugins: { getState } },
@@ -313,11 +309,6 @@ describe('useCollabProjectPolicy', () => {
     expect(getState).toHaveBeenNthCalledWith(2, 'collab', workingDir, 'project');
   });
 
-  // ── device-link:项目级开关的真相在被控端(issue #1170)────────────────────────
-  // 此前一律查控制端本机:拿被控端的路径在自己的 fs 上找 `.cindy/plugins.json` 必然落空,
-  // 于是读到的是控制端自己的用户级开关,与被控端 main 的 assertCollabProjectEnabled 可能
-  // 相反 —— 入口据此置灰或放行都可能是错的,用户点下去才撞 PRECONDITION_FAILED。
-
   function stubDeviceLink(invoke: ReturnType<typeof vi.fn>, getState = vi.fn()) {
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       maker: { plugins: { getState } },
@@ -344,9 +335,7 @@ describe('useCollabProjectPolicy', () => {
       'project',
     ]);
     expect(getState).not.toHaveBeenCalled();
-    // 被控端说这个项目关了协同 → 入口置灰,而不是照控制端自己的开关放行。
     expect(result.current.enabled).toBe(false);
-    // 旧项目入口在 get-state channel 已存在时仍保持原行为；新握手只约束 dialogue。
     expect(result.current.unsupported).toBe(false);
   });
 
@@ -375,7 +364,6 @@ describe('useCollabProjectPolicy', () => {
   });
 
   it('device-link 对话:旧被控端未确认 workspaceKind 时 fail-closed 为 unsupported', async () => {
-    // 旧端已有 get-state channel，所以调用成功；但它忽略第三参且不支持 dialogue 最终授权。
     const invoke = vi.fn().mockResolvedValue({ effectiveEnabled: true });
     stubDeviceLink(invoke);
 
@@ -394,7 +382,6 @@ describe('useCollabProjectPolicy', () => {
   });
 
   it('同一路径串在两台设备上不串台(查询键含 deviceId)', async () => {
-    // 两台机器上完全可能出现同一个路径 —— 只按路径做查询键会把 A 的答案当成 B 的。
     const invoke = vi
       .fn()
       .mockResolvedValueOnce({ effectiveEnabled: true })
@@ -427,7 +414,6 @@ describe('useCollabProjectPolicy', () => {
     );
 
     await waitFor(() => expect(result.current.unsupported).toBe(true));
-    // 重试永远不会成功,所以不该落进 unavailable 那条「稍后重试」提示 / onDisabledActivate。
     expect(result.current.unavailable).toBe(false);
     expect(result.current.loading).toBe(false);
     expect(result.current.enabled).toBe(false);

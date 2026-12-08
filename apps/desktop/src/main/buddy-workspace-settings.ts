@@ -2,18 +2,17 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
 import { checkDialogueDirectoryWritable } from './dialogue-workspace-ipc.js';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
+import { BUDDY_WORKSPACE_SETTINGS_FILE, createWorkspaceDirectoryStore, writeWorkspaceDirectory } from './ownerDirectorySettingsCore.js';
 import { createLogger } from './logger.js';
 import { readBoundedFileNoFollow } from './utils/readBoundedFile.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { inside } from './workspace-migration/tree.js';
 import type { BuddyWorkspaceSettingsState } from '../shared/buddyWorkspaceSettings.js';
 
-export const BUDDY_WORKSPACE_SETTINGS_FILENAME = 'buddy-workspace-settings.json';
+export const BUDDY_WORKSPACE_SETTINGS_FILENAME = BUDDY_WORKSPACE_SETTINGS_FILE;
 
 interface Settings {
   directory: string | null;
-  /** Retained on reset for auditability; existing buddies remain in their prior locations. */
   previousDirectories: string[];
 }
 
@@ -27,29 +26,11 @@ function validDirectory(value: unknown): value is string {
   );
 }
 
-const store = createOverrideSettingsFile<Settings>({
+const store = createWorkspaceDirectoryStore({
   filePath: () => ownerScopedUserDataPath(BUDDY_WORKSPACE_SETTINGS_FILENAME),
-  defaults: { directory: null, previousDirectories: [] },
-  normalize: (raw) => {
-    const value = raw as Partial<Settings>;
-    return {
-      directory: validDirectory(value.directory) ? path.normalize(value.directory) : null,
-      previousDirectories: Array.isArray(value.previousDirectories)
-        ? [
-            ...new Set(
-              value.previousDirectories.filter(validDirectory).map((dir) => path.normalize(dir)),
-            ),
-          ]
-        : [],
-    };
-  },
   scopeKey: () => activeOwnerScopeKey(),
-  preserveUnreadableFile: true,
-  logLoadedValue: false,
-  maxBytes: 1024 * 1024,
-  log: createLogger('buddy-workspace-settings'),
-  label: 'buddy-workspace',
-});
+  log: createLogger('buddy-workspace'),
+}, 'buddy');
 
 export function customBuddyWorkspaceRoot(
   selected: string,
@@ -59,10 +40,6 @@ export function customBuddyWorkspaceRoot(
   return paths.join(selected, 'buddy-workspaces', ownerKey);
 }
 
-/**
- * Pure owner-scoped reader usable by `ensureBotWorkspaceDir` in both Desktop and headless hosts.
- * Returns null when no custom buddy workspace root is configured (or the file is absent/invalid).
- */
 export async function readBuddyWorkspaceRootForOwner(ownerRoot: string): Promise<string | null> {
   const filePath = path.join(ownerRoot, BUDDY_WORKSPACE_SETTINGS_FILENAME);
   const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024).catch(() => null);
@@ -84,7 +61,6 @@ export function readBuddyWorkspaceSettings(): BuddyWorkspaceSettingsState {
   };
 }
 
-/** Validate a user-selected custom buddy workspace root before persisting it. */
 export async function checkBuddyWorkspaceDirectoryWritable(
   ownerRoot: string,
   directory: string,
@@ -107,19 +83,6 @@ export async function checkBuddyWorkspaceDirectoryWritable(
   }
 }
 
-/** Only Main's native folder picker calls this; no arbitrary Renderer path input. */
 export async function writeBuddyWorkspaceDirectory(directory: string | null): Promise<void> {
-  if (directory !== null && !validDirectory(directory)) {
-    throw new Error('Invalid buddy workspace directory');
-  }
-  await store.updateAtomic(({ value }) => ({
-    directory,
-    previousDirectories: [
-      ...new Set([
-        ...value.previousDirectories,
-        ...(value.directory ? [value.directory] : []),
-        ...(directory ? [directory] : []),
-      ]),
-    ],
-  }));
+  await writeWorkspaceDirectory(store, 'buddy', directory);
 }

@@ -45,7 +45,6 @@ describe('resolveScriptCapabilityStatuses', () => {
       state: 'ghost-asleep',
       ghostName: 'XD Atlassian',
     });
-    // host 原生能力不受意识状态影响
     expect(statuses.find((s) => s.capability === 'sessions.dispatch')?.state).toBe('ok');
   });
 

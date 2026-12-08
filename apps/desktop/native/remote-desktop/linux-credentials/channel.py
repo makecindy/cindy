@@ -69,7 +69,7 @@ def public_key(value, ephemeral=False):
     if "kid" in value:
         uuid.UUID(value["kid"])
     result = jwk.JWK(**{k: value[k] for k in ("kty", "crv", "x", "y")})
-    result.get_op_key("verify")  # validate that the coordinates are on the curve
+    result.get_op_key("verify")
     return result
 
 

@@ -2,12 +2,6 @@ import { modelsWithoutStalePaymentUpsell } from '../../../desktop/src/main/model
 
 const CACHE_MS = 5 * 60_000;
 
-/**
- * The XD model list while the credentials are held, as the desktop's onStatusChange applies it
- * (model-access/index.ts 433–441, applyGatewayModels → setXdGatewayModels): failed clears the list but
- * keeps the last payment refusals, so a task that was refused cannot pass the route guard through the
- * failure; disabled, unsupported and idle clear both and do not fall back to the bundled embedding list.
- */
 const HELD_MODELS = Object.freeze({
   failed: Object.freeze({ authoritative: false, preservePaymentRequiredRoutes: true }),
   cleared: Object.freeze({ authoritative: false, suppressEmbeddingFallback: true }),
@@ -34,15 +28,10 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
   let flight = null;
   let activeIdentity = null;
   let activeKey = null;
-  // The account's credentials, as the desktop's onStatusChange reads them (see noteCredentialStatus):
-  // null while usable; 'failed' for a temporary sync failure of the same account (it keeps its local
-  // key and its last payment refusals); 'cleared' for disabled, unsupported or idle (no model access).
   let credentialHold = null;
   async function listProviders(options) {
     const initial = readOwner?.();
     const owner = { dataOwnerId: options.ownerId ?? null, ownerGeneration: initial?.generation ?? options.ownerGeneration ?? 0 };
-    // In-memory identity of this connection, only ever compared for equality.
-    // It is not a stored or verified secret, so it is not hashed.
     const identity = JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, options.gateway?.endpoint]);
     const key = JSON.stringify([identity, options.gateway?.credential]);
     const checkOwner = () => {
@@ -52,16 +41,9 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     };
     checkOwner();
     if (activeIdentity !== identity) {
-      // As the desktop's account boundary (model-access noteAuthState): another owner, generation or
-      // endpoint must not see this list, so clear it before awaiting the replacement. The first
-      // connection of the process has nothing to clear; like the desktop's cold start it keeps the
-      // bundled embedding fallback until a round succeeds.
       if (activeIdentity !== null) {
         cached = null;
         applyModels([], { authoritative: false, suppressEmbeddingFallback: true });
-        // Another owner's models and prices must not answer for this one. While a desktop holds the
-        // profile, that reset stays in memory: the price snapshot and ledger-currency files belong to
-        // the desktop then, and a read must not create or rewrite either (a GET can reach this branch).
         applyPricedModels?.(
           [],
           owner.dataOwnerId ?? undefined,
@@ -71,8 +53,6 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
       activeIdentity = identity;
     }
     if (activeKey !== key) {
-      // Only the gateway key changed: the same account rotated it. The desktop refetches after its
-      // credential sync and keeps the last list and payment refusals meanwhile; so does the Host.
       activeKey = key;
       if (cached) cached = { ...cached, at: -Infinity };
     }
@@ -81,24 +61,15 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
       if (activeKey !== key) throw new Error('PROVIDER_CONNECTION_CHANGED');
     };
     let error;
-    // No /models round while the credentials are held: the desktop starts one only on ok. Nor while a
-    // desktop that opens this profile runs (coexistence plan A): a round writes the price snapshot and
-    // ledger currency files the desktop shares, so the read answers from the list already held.
     if (options.gateway && !credentialHold && !isProfileHeld?.()
       && (!cached || Date.now() - cached.at >= CACHE_MS || options.force)) {
       if (flight?.key !== key) {
-        // As the desktop's runModelsSync: once a new request starts, the last list still shows but
-        // no longer proves that the account lacks a model; only this round's success restores that.
         markModelsUnknown?.();
         const pending = { key, promise: null };
         pending.promise = Promise.resolve().then(() => fetchModels(options.gateway)).then(models => {
           check();
-          // A round that ends after the credentials were held proves nothing for them: it is dropped,
-          // and the round after ok replaces it.
           if (credentialHold) return;
           if (isProfileHeld?.()) {
-            // The request crossed into a desktop hold. Keep the last list for reads but make the
-            // next read after release fetch again, even if this was a forced refresh of a fresh list.
             if (cached) cached = { ...cached, at: -Infinity };
             return;
           }
@@ -111,8 +82,6 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
       try { await flight.promise; }
       catch {
         check();
-        // A failed round must not leave the last success fresh: a later read would otherwise restore
-        // its authority without a successful round.
         if (cached) cached = { ...cached, at: -Infinity };
         error = 'Model access could not be refreshed. Try again.';
       }
@@ -121,11 +90,8 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     if (credentialHold) {
       applyModels([], HELD_MODELS[credentialHold]);
     } else if (error) {
-      // As the desktop's failed runModelsSync: the current list stays for display without stale
-      // payment advertising, non-authoritative, with its payment refusals.
       applyModels(modelsWithoutStalePaymentUpsell(readModels()), { authoritative: false, preservePaymentRequiredRoutes: true });
     } else {
-      // Between refreshes the last success stays authoritative, as on the desktop.
       applyModels(cached?.models ?? [], { authoritative: Boolean(cached), suppressEmbeddingFallback: !cached });
     }
     const providers = await readProviders(Boolean(options.gateway));

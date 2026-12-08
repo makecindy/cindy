@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 生产入口与可观察结果：usePickerPluginEngines 为非输入框模型选择器收集本机与远端插件引擎。
- * 规则依据：2026-11-27 全系统放开插件引擎；远端 hostDeviceId 必须按被控电脑的可用位置名单
- * (`useControlledModelLocations` + `controlledPluginEngineSources`) 经 `modelCatalogKey(id, hostDeviceId)`
- * 代读目录，且 `enabled=false`（如弹窗关闭）时必须停止远端分享与位置读取。
- * 覆盖缺口：此前 hostDeviceId 分支只读 rememberedIds 且用裸设备 ID；enabled=false 未门控分享查询。
- * 最小失败输入与 tier：unit（jsdom），分别传入 enabled=false+hostDeviceId 与 enabled=true+hostDeviceId。
- */
 import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

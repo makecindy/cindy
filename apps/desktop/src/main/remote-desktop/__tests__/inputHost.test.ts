@@ -17,7 +17,6 @@ const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-// The system cursor, which the local user can move between the viewer's batches.
 let cursor = { x: 0, y: 0 };
 const probe = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async (original) => {
@@ -37,8 +36,6 @@ vi.mock('electron', async () => ({
   },
 }));
 
-// Unit: repeated status requests used to launch one process each. A later OS
-// event must win over a pending helper reply, including after sleep or user switch.
 it('shares a macOS lock probe and invalidates reads across screen and power events', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('process', Object.create(process, {
@@ -96,8 +93,6 @@ function childProcess() {
   };
 }
 describe('native input lifecycle', () => {
-  // Unit regression for #11506: start() must not send Windows input-desktop errors
-  // to the Mac permission hint. Existing tests only handshook with ready.
   it.each([
     ['win32', 'error input_desktop 5\n', 'DESKTOP_INPUT_UNAVAILABLE'],
     ['darwin', 'permission\n', 'DESKTOP_ACCESSIBILITY_REQUIRED'],
@@ -236,8 +231,6 @@ describe('native input lifecycle', () => {
     }
   });
 
-  // Unit: the controller's editable-field check needs the actual native acknowledgement.
-  // Existing ownership tests did not observe when the caller's click finishes.
   it('completes a queued click only after the Agent and native injection finish', async () => {
     const c = childProcess();
     const host = new DesktopInputHost(vi.fn(), {
@@ -490,8 +483,6 @@ describe('native input lifecycle', () => {
     expect(c.child.stdin.write).not.toHaveBeenCalled();
     c.exit();
   });
-  // The controlled overlay passes the viewer's pointer through only while its batch is
-  // injected: a batch queued behind an unacknowledged one must not change it early.
   it('reports a batch’s pointer positions when its injection starts, not when queued', async () => {
     const c = childProcess();
     const pointer = vi.fn();
@@ -520,7 +511,6 @@ describe('native input lifecycle', () => {
     host.input([{ kind: 'move', x: 0.1, y: 0.1 }]);
     host.input([{ kind: 'key', code: 'KeyB', down: true }]);
     await flush();
-    // Only the first batch has started; it reports every position at once, before its write.
     expect(pointer.mock.calls).toEqual([
       [
         [
@@ -530,7 +520,6 @@ describe('native input lifecycle', () => {
         0,
       ],
     ]);
-    // The first batch is not finished until the helper acknowledges it.
     expect(settled).not.toHaveBeenCalled();
     c.child.stdout.emit('data', Buffer.from('ok\n'));
     await flush();
@@ -538,10 +527,7 @@ describe('native input lifecycle', () => {
     expect(pointer.mock.calls.at(-1)).toEqual([[{ x: 10, y: 10 }], 1]);
     c.child.stdout.emit('data', Buffer.from('ok\n'));
     await flush();
-    // A batch without pointer events never reports.
     expect(pointer).toHaveBeenCalledTimes(2);
-    // A wheel has no position: it reports the live system cursor, which the local user
-    // may have moved since the viewer's last batch, ahead of any positions in its batch.
     cursor = { x: 7, y: 8 };
     host.input([
       { kind: 'scroll', dx: 0, dy: 3 },
@@ -670,15 +656,21 @@ describe('代输入 window input', () => {
       spawn,
     });
     try {
-      // A display the screen does not know is fine: the window, not a display, is the target.
       await host.start('9', { windowId: 4242, pid: 77 });
       expect(spawn).toHaveBeenCalledWith('/test/helper', ['--window', '4242', '77']);
-      host.input([{ kind: 'button', button: 0, down: true, x: 0.25, y: 0.75 }]);
+      let delivered = false;
+      void host
+        .input([{ kind: 'button', button: 0, down: true, x: 0.25, y: 0.75 }])
+        ?.then((value) => (delivered = value));
       await flush();
       expect(c.child.stdin.write).toHaveBeenCalledWith(
         '[{"kind":"button","button":0,"down":true,"x":0.25,"y":0.75}]\n',
         expect.any(Function),
       );
+      expect(delivered).toBe(false);
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+      await flush();
+      expect(delivered).toBe(true);
     } finally {
       host.stop();
       c.exit();
@@ -704,7 +696,6 @@ describe('代输入 window input', () => {
   });
 });
 
-// GX102/X11: the existing helper lifecycle must also cover physical XTest input.
 it('starts an X11 helper with monitor geometry and releases held keys on teardown', async () => {
   vi.useFakeTimers();
   vi.stubEnv('DISPLAY', ':test');
@@ -739,9 +730,6 @@ it('starts an X11 helper with monitor geometry and releases held keys on teardow
   }
 });
 
-// GNOME Wayland (Ubuntu default): Mutter maps normalized points onto the selected
-// monitor's stream, so the helper must receive the connector and unmapped points.
-// A malformed connector must never reach the helper's arguments.
 it('starts the GNOME helper for one connector and forwards normalized points', async () => {
   vi.useFakeTimers();
   vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
@@ -781,11 +769,9 @@ it('maps an X11 display from scaled desktop coordinates and rejects ambiguous la
   );
   vi.stubEnv('DISPLAY', ':1');
   vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
-  expect(isX11Desktop('linux')).toBe(false); // XWayland is not X11 desktop access.
+  expect(isX11Desktop('linux')).toBe(false);
 });
 
-// Native X11 has two bounded client fences per character. A legal maximum-size
-// paste must fit the framing budget and advance only after each native ACK.
 it('streams a full X11 paste with one code point per acknowledged command', async () => {
   vi.useFakeTimers();
   vi.stubEnv('DISPLAY', ':test');
@@ -841,7 +827,6 @@ it('does not send the supported prefix when whole X11 text preflight is refused'
     host.input([{ kind: 'text', text: 'a中' }]);
     await flush();
     expect(JSON.parse(c.child.stdin.write.mock.calls[0][0])).toEqual([{ kind: 'text-check', text: 'a中' }]);
-    // The native helper exits without an ACK for unsupported text.
     c.exit();
     await flush();
     expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
@@ -883,9 +868,6 @@ it('drops queued X11 input if monitor geometry changes while an earlier batch is
   }
 });
 
-// 依据：B9 混合 DPI 多屏 X11 输入不能再直接拒绝，必须从 RandR 取得真实物理像素坐标并在拓扑变化时丢弃在途批次。
-// 覆盖缺口：已有 X11 输入测试仅覆盖单屏与同缩放多屏。最小失败输入：1x 左屏 + 2x 右屏配合 RandR 输出。
-// tier: unit。
 it('starts an X11 input helper on mixed-DPI monitors using RandR physical pixels and drops queued input on layout change', async () => {
   vi.useFakeTimers();
   vi.stubEnv('DISPLAY', ':test');
@@ -918,7 +900,6 @@ it('starts an X11 input helper on mixed-DPI monitors using RandR physical pixels
     host.input([{ kind: 'move', x: 0.5, y: 0.5 }]);
     await flush();
     host.input([{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }]);
-    // Layout change on the other monitor can shift X11 root origins -> fail closed without re-running xrandr.
     displays[0].bounds.width = 1280;
     c.child.stdout.emit('data', Buffer.from('ok\n'));
     await flush();

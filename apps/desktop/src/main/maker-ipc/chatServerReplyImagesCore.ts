@@ -16,7 +16,6 @@ const imageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#
 
 type ReplyImageReference = { url: string; start: number; identifier?: string; video?: boolean };
 
-/** Normalize only local file URLs; the existing importer still owns file authority. */
 function componentImageSource(src: string): string {
   if (!/^file:/i.test(src)) return src;
   try {
@@ -31,10 +30,6 @@ function componentImageSource(src: string): string {
   }
 }
 
-/** Collect final rendered references in display order, keeping Markdown scopes independent.
- * The Markdown AST still owns reference definitions and code-example exclusion; the
- * component parser owns patches, moves and removed subtrees.
- */
 function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof createBlobStore>['parseBlobUrl']): ReplyImageReference[] {
   const markdown = taskImageReferences(text);
   return splitRichAnswer(text).flatMap<ReplyImageReference>(part => {
@@ -61,14 +56,10 @@ function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof crea
   });
 }
 
-/** Feed exact references to the existing importer without exposing synthetic text.
- * Character references prevent source paths from injecting Markdown structure.
- */
 function imageReferenceMarkdown(refs: Array<{ url: string }>): string {
   return refs.map(ref => `![](<${ref.url.replace(/[&<>\\\r\n]/g, char => `&#${char.charCodeAt(0)};`)}>)`).join('\n');
 }
 
-/** Prepare only rendered, task-owned generated images. Never reads legacy caches. */
 export function createChatReplyImagePreparer(ports: {
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'parseBlobUrl' | 'readFile' | 'resolveSafe'>;
   materializeTaskImageTextResult: ReturnType<typeof createTaskImageDelivery>['materializeTaskImageTextResult'];
@@ -91,7 +82,6 @@ export function createChatReplyImagePreparer(ports: {
       assertCurrent();
       if (real) localSources.set(ref.url, real);
     }
-    // These references use the workdir file reader and already have upload descriptors.
     const fileOnly = new Map(relativeImageUrls.map(url => [url, url]));
     const fileOnlyAttachments = new Set<ChatUploadAttachment>();
     const inspected = new Set<string>();
@@ -102,9 +92,6 @@ export function createChatReplyImagePreparer(ports: {
         || (real !== undefined && file.sourcePaths?.includes(real)));
       if (!file) continue;
       inspected.add(ref.url);
-      // A shared PDF definition must not enter image import, while real images
-      // (including extensionless ones) retain the existing materialization path.
-      // The caller verifies live file authority before these bounded descriptor reads.
       if (localTaskImagePath(ref.url)) {
         if (!file.readBytes) throw new Error('ATTACHMENT_UNAVAILABLE');
         const bytes = await file.readBytes();

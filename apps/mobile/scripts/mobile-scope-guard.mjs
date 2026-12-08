@@ -7,8 +7,6 @@ import { fileURLToPath } from 'node:url';
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
 
-// Feedback confirmation is supported on same-account phones when the host
-// advertises remoteConfirmSupported. The old desktop-only exclusion is retired.
 const contentRules = [
   {
     roots: ['app'],

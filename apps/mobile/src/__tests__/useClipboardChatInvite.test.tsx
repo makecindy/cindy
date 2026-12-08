@@ -51,8 +51,6 @@ it('does not reread unchanged iOS contents or reopen a cancelled invitation', as
   await render(); close(); await state('background'); await state('active');
   expect(h.read).toHaveBeenCalledTimes(1); expect(getChatInviteIntent()).toBeNull();
 });
-// Unit regression from Dev UAT: another external invite overwrote the only
-// content-dedup key. The simple cancellation test never opens a second link.
 it.each(['ios', 'android'])('does not revive the previous clipboard after another invitation on %s', async os => {
   h.os = os;
   await render(); expect(getChatInviteIntent()?.link).toBe(canonical); close();
@@ -124,8 +122,6 @@ it('removes foreground listeners and ignores reads after unmounting', async () =
   expect(h.listeners.size).toBe(0); expect(getChatInviteIntent()).toBeNull();
 });
 
-// The real intent subscription must remember both the original share ID and the
-// resolved native target, without changing the existing clipboard hook.
 it('does not revive a manually resolved share after closing its preview', async () => {
   openManualChatInvite(); const id = getChatInviteIntent()!.id; await render();
   await act(async () => { setManualChatInviteLink(id, link); setManualChatInviteLink(id, `cindy://chat-invite/${'A'.repeat(43)}`); });

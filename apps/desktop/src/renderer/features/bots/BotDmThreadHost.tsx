@@ -1,8 +1,3 @@
-/**
- * The private chat's topics around its timeline: provides the topic list to the message bubbles
- * and shows the open topic beside the chat (docs/product-rules/cindy-bots-runtime.md「私聊话题」).
- * Only the companion's own main Chat on this computer has topics.
- */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -37,14 +32,11 @@ function topicTitle(text: string | undefined): string {
   return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line;
 }
 
-/** Group topics animate the panel open; the private chat renders it as soon as it is ready. */
 const NO_THREAD_OPEN_ANIMATION = () => {};
 
 export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, children }: {
-  /** False for read-only copies, history and channel routes: no topics there. */
   enabled: boolean;
   bot: BotChatIdentity;
-  /** The companion's main Chat (the timeline the topics hang off). */
   rootSessionId: string;
   mentions: readonly ComposerBotMention[];
   children: ReactNode;
@@ -85,7 +77,6 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       : null;
 
   const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
-  // Same drag handle and arrow-key sizing as group topics when rendered inline.
   const threadLayoutRef = useRef<HTMLDivElement>(null);
   const threadResize = useThreadPanelResize(
     threadLayoutRef,
@@ -151,9 +142,6 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     reload();
   }, [reload, setSearchParams]);
 
-  // A link or notification names the topic's Session: open it, or switch to it from another open
-  // topic, once its root is known. Each link value is followed once, so closing the panel (which
-  // drops the parameter a render later) sticks; once the parameter is gone the same link works again.
   const linked = searchParams.get(BOT_DM_THREAD_PARAM);
   const handledLink = useRef<string | null>(null);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;

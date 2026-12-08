@@ -133,9 +133,6 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
-  // Standard: a label write could still commit if its plugin was stopped while
-  // the worker was busy. One in-flight read and one queued write exercise the
-  // real admission queue and check the resulting database contents.
   it('rejects a revoked queued write before posting it to the worker', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
     try {
@@ -161,9 +158,6 @@ describe('WorkerThreadTransport', () => {
       useInlineWorker: true,
       maxInFlightRpcs: 1,
       maxQueuedRpcs: 1,
-      // Leave enough startup/scheduling headroom for Windows worker threads;
-      // the assertion below still verifies that queue wait consumes the
-      // request's total budget.
       rpcTimeoutMs: 500,
     });
     const diagnostics: unknown[] = [];
@@ -181,8 +175,6 @@ describe('WorkerThreadTransport', () => {
         message: expect.stringMatching(/RPC timeout: op="sleep" id=\d+/),
       });
       expect(Date.now() - startedAt).toBeLessThan(700);
-      // #12828: an already-posted, late response used to lose its timing
-      // when this same budget check removed the pending request.
       const id = Number((failure as Error).message.match(/id=(\d+)/)?.[1]);
       expect(diagnostics).toContainEqual(expect.objectContaining({
         event: 'rpc.timeout', id, queueMs: expect.any(Number), workerTiming: 'unknown',

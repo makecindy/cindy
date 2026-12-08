@@ -73,7 +73,6 @@ async function readExternalScreenshot(
   }
 }
 
-/** Resolve both browser backends into verified bytes without exposing file reads to the MCP package. */
 export async function resolveBrowserScreenshot(
   result: BrowserControlResult,
   options: BrowserScreenshotResolverOptions,

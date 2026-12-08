@@ -1,12 +1,3 @@
-/**
- * SSH execution backend for the workspace review panel.
- *
- * The renderer continues to send only a session id and structured review
- * requests. Main resolves the authoritative host/workdir from the session row,
- * then runs a fixed, read-only Git wrapper on that host. Paths and Git args are
- * base64-encoded positional data, never interpolated as shell syntax.
- */
-
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Stats } from 'node:fs';
 import path from 'node:path';
@@ -120,8 +111,6 @@ function encodeArg(value: string): string {
 }
 
 function shellQuoteBase64(value: string): string {
-  // Base64 cannot contain a single quote, but keep the assertion close to the
-  // command boundary so future encoding changes fail closed.
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error('invalid encoded SSH review argument');
   return `'${value}'`;
 }
@@ -199,9 +188,6 @@ export function assertReadOnlyRemoteGitArgs(
 
 function hardenedRemoteGitArgs(args: readonly string[]): readonly string[] {
   if (args[0] === 'diff' || args[0] === 'diff-tree' || args[0] === 'log') {
-    // Porcelain diff/log can enable repository-configured textconv or external
-    // diff helpers. Force both off on the controlled side even when callers do
-    // not request those flags explicitly.
     return [args[0], '--no-ext-diff', '--no-textconv', ...args.slice(1)];
   }
   return args;
@@ -216,8 +202,6 @@ function remoteWorkspacePathPrefixes(cwd: string): string[] {
   const prefixes: string[] = [];
   let candidate = normalized;
   while (candidate !== '/') {
-    // Avoid redacting generic mount roots such as `/Users` or `/srv`, which
-    // could hide unrelated paths in an otherwise ordinary Git diagnostic.
     if (candidate.split('/').filter(Boolean).length >= 2) prefixes.push(candidate);
     const parent = path.posix.dirname(candidate);
     if (parent === candidate) break;
@@ -366,7 +350,6 @@ function createGitBackend(host: SshReviewHost): GitExecutionBackend {
   };
 }
 
-/** Run one complete review request against the session's authoritative backend. */
 export async function withSessionReviewExecution<T>(
   sessionId: string,
   task: () => Promise<T>,
@@ -424,8 +407,6 @@ function statsLike(type: 'file' | 'directory', size: number, mtimeMs: number): S
     mtimeMs,
     isFile: () => type === 'file',
     isDirectory: () => type === 'directory',
-    // The remote file service follows symlinks only after enforcing realpath
-    // containment, so presenting the contained target as non-symlink is safe.
     isSymbolicLink: () => false,
   } as Stats;
 }
@@ -440,8 +421,6 @@ function decodeRemoteChunk(result: RemoteChunkResult, maxChunkBytes: number): Bu
   if (typeof result.dataBase64 !== 'string') {
     throw new Error('Remote review file service returned an invalid chunk');
   }
-  // Check the encoded response before decoding so a compromised or broken
-  // controlled side cannot force Main to allocate an arbitrarily large Buffer.
   const maxEncodedChars = Math.ceil(maxChunkBytes / 3) * 4;
   if (
     result.dataBase64.length > maxEncodedChars ||
@@ -537,16 +516,12 @@ export type SshPreviewReaderDeps = Pick<
 > &
   Pick<ImagePreviewReaderDeps, 'cache'>;
 
-/** Remote worktree reader used only for image/Markdown rich previews. */
 export function createSshPreviewReaderDeps(scope: ReviewScope): SshPreviewReaderDeps {
   const context = currentRemoteContext(scope);
   const repoRoot = scope.repoRoot;
   if (!repoRoot) throw new Error('SSH review repository is unavailable');
   return {
     lstat: (filePath) => readRemoteStat(context, repoRoot, filePath),
-    // The daemon's stat/read calls perform canonical realpath containment on
-    // the controlled side. Identity here prevents local fs.realpath from ever
-    // touching a POSIX path that belongs to the SSH host.
     realpath: async (filePath) => filePath,
     stat: (filePath) => readRemoteStat(context, repoRoot, filePath),
     readFile: (filePath) => readRemoteFile(

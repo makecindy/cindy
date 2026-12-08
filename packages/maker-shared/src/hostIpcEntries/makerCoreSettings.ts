@@ -33,7 +33,6 @@ const TOGGLE_WRITE_RESULT: HostIpcSchema = {
   },
 };
 
-/** Core Host runtime preference toggles: Git safety, session runtime fallback, and silent encrypted retry. Sorted by channel. */
 export const MAKER_CORE_SETTINGS_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:git-safety:get',

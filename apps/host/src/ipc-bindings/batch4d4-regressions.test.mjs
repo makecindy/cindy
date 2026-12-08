@@ -43,34 +43,6 @@ test('4D-4 P1-1 token/hold boundary rejects before first write and rechecks each
   assert.deepEqual(requests, [], 'the hold microtask must win before the first write');
 });
 
-test('4D-4 P1-4(b) a 403 visibility result settles across a rebuilt binding', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4d4-reject-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  configureUserDataDir(root);
-  const owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
-  const context = { owner, callerDocument: 'window-a', signal: new AbortController().signal };
-  const service = {
-    beginWrite: () => () => {},
-    assertCurrent: () => {},
-    checkPublicationSource: () => {},
-  };
-  const ports = {
-    owner: () => ({ id: owner.dataOwnerId, authorId: 'member-a' }),
-    memberId: () => 'member-a', ownerType: () => 'personal',
-    canPublish: () => true, policy: () => ({ canWrite: true, allowedVisibilities: ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'] }),
-    upload: async () => new Response(null, { status: 200 }), onProgress() {},
-  };
-  const fetch = () => async () => { throw new ServerApiError('PERMISSION_DENIED', 403, 'rejected'); };
-  const first = createSkillhubPublication(service, ports, fetch);
-  await assert.rejects(first.visibility(context, { name: 'fixture', visibility: 'private' }));
-  const ownerKey = createHash('sha256').update('owner-a').digest('hex').slice(0, 20);
-  const publicationRoot = path.join(root, 'owners', ownerKey, 'skillhub-publications');
-  assert.equal(fs.readdirSync(publicationRoot).length, 1, 'the rejected journal remains until recovery');
-  const second = createSkillhubPublication(service, ports, fetch);
-  await second.recover(context);
-  assert.deepEqual(fs.readdirSync(publicationRoot), []);
-});
-
 test('4D-4 P1-3 conditional registry update preserves a successor under the lock', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4d4-registry-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

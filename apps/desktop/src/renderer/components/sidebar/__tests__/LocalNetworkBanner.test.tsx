@@ -1,17 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：LocalNetworkBanner 与 LocalNetworkPermission 组件；只在缺本地网络许可且确实拖慢自己设备时提醒，
- *   「开启」先触发原生弹窗（不抢焦点跳系统设置），仍未获准时才提供「打开系统设置」「在访达中显示当前 App」与「在新窗口打开」，
- *   关闭后只有新证据（新的只走中转的设备、再次开启被控）才重新出现。
- * - Bug／规则依据：2026-11-22 两台同局域网 Mac 都没有本地网络许可，连接长期只走中转；
- *   2026-11-26 macOS 27.3 实测系统设置深链落到隐私首页且不支持拖入，需明确分步引导与访达定位当前 App。
- * - 现有覆盖缺口：此前未覆盖两步授权状态（prompted → openedSettings → separateWindowRetry）与访达定位按钮。
- * - 最小失败输入：access=denied 且 reminder=relayOnly、带 appBundlePath；两步点击仍 denied；关闭后同一设备集合再次推送；
- *   新增一台设备；关闭 controlEnabled 后同批设备转为 relayOnly；窗口隐藏后停止轮询。
- * - tier：unit（jsdom，注入 electronAPI，无真实等待）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalNetworkRequestOptions, LocalNetworkState } from '../../../../shared/localNetwork';
@@ -72,7 +60,6 @@ describe('LocalNetworkBanner', () => {
   it('stays hidden when access is granted or there is nothing slowed down', async () => {
     const api = installApi({ access: 'granted', reminder: null });
     render(<LocalNetworkBanner isCollapsed={false} />);
-    // The always-mounted sidebar must never probe by itself: a probe is what makes macOS prompt.
     await waitFor(() => expect(window.electronAPI.localNetwork.status).toHaveBeenCalledWith({ probe: false }));
     expect(screen.queryByRole('status')).toBeNull();
     api.push({ access: 'denied', reminder: null });
@@ -119,12 +106,10 @@ describe('LocalNetworkBanner', () => {
     render(<LocalNetworkBanner isCollapsed={false} />);
     expect(await screen.findByText('sidebar.localNetwork.relayOnly')).toBeTruthy();
 
-    // Step 1: click Allow -> probes for OS prompt, shows promptedHint + Open System Settings button.
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.localNetwork.allow' }));
     expect(await screen.findByText('settings.devices.localNetwork.promptedHint')).toBeTruthy();
     expect(api.request).toHaveBeenNthCalledWith(1);
 
-    // Step 2: click Open System Settings -> opens standard settings, reveals Finder button + separate-window retry.
     fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.openPermissionSettings' }));
     expect(await screen.findByText('settings.devices.localNetwork.settingsHint')).toBeTruthy();
     expect(api.request).toHaveBeenNthCalledWith(2, { openSettings: true });
@@ -133,7 +118,6 @@ describe('LocalNetworkBanner', () => {
     fireEvent.click(revealBtn);
     await waitFor(() => expect(api.showItemInFolder).toHaveBeenCalledWith({ filePath: appBundlePath }));
 
-    // Step 3: retry opens a fresh System Settings window.
     fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.openPermissionInNewWindow' }));
     await waitFor(() =>
       expect(api.request).toHaveBeenNthCalledWith(3, { openSettings: true, separateWindow: true }),
@@ -145,7 +129,6 @@ describe('LocalNetworkBanner', () => {
     render(<LocalNetworkBanner isCollapsed={false} />);
     fireEvent.click(await screen.findByRole('button', { name: 'sidebar.localNetwork.dismiss' }));
     expect(screen.queryByRole('status')).toBeNull();
-    // Ten minutes later Main reports the same devices as relay-only (review r4655121858).
     api.push({ access: 'denied', reminder: { reason: 'relayOnly', deviceIds: ['studio'] } });
     expect(screen.queryByRole('status')).toBeNull();
     api.push({ access: 'denied', reminder: { reason: 'controlEnabled', at: 2, deviceIds: ['studio'] } });
@@ -160,7 +143,6 @@ describe('LocalNetworkBanner', () => {
     act(() => window.dispatchEvent(new Event('focus')));
     expect(status).toHaveBeenLastCalledWith({ probe: true });
 
-    // Dismissed: the reminder is still in Main's state, but nothing is on screen (review r4655121845).
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.localNetwork.dismiss' }));
     act(() => window.dispatchEvent(new Event('focus')));
     expect(status).toHaveBeenLastCalledWith({ probe: false });
@@ -168,7 +150,6 @@ describe('LocalNetworkBanner', () => {
 });
 
 describe('LocalNetworkPermission', () => {
-  // Review r4655241779: with throttling off a minimized window keeps visibilityState 'visible'.
   it('stops probing while the window is hidden even if the document still reports visible', async () => {
     vi.useFakeTimers();
     installApi({ access: 'denied', reminder: null });

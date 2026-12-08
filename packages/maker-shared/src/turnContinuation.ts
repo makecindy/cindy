@@ -1,13 +1,3 @@
-/**
- * Shared lifecycle predicates for SDK turns that automatically continue.
- *
- * A provider may emit a `status(isRunning=false)` and `done` for the SDK turn
- * that just finished while a background task keeps the product turn alive.
- * Those boundary events carry `turnContinuationId`; consumers must keep their
- * product-level running/finalization state until a later boundary without a
- * claim arrives.
- */
-
 export interface TurnContinuationEventLike {
   type?: unknown;
   data?: unknown;

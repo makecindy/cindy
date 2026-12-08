@@ -77,10 +77,6 @@ beforeEach(async () => {
   migration0071.run(raw);
 });
 
-// Regression: reopening a group/topic/direct chat downloaded every image again because
-// createChatMedia only indexed server media IDs in memory. Existing tests covered device
-// transfers, not Chat Server IDs. Minimum input: one image, then recreate the service and
-// reopen its real SQLite ledger (unit tier with an isolated temporary DB, no real network).
 it('reuses a Chat Server image across service and database restart without downloading its bytes again', async () => {
   const api = vi.fn(async () => ({ name: 'image.png', type: 'image/png', size: png.length,
     url: 'https://download.example.test/first-signature' })) as unknown as ChatApi;
@@ -91,7 +87,7 @@ it('reuses a Chat Server image across service and database restart without downl
   const restored = await createChatMedia(api, () => true, 'https://chat.example.test').download('room', 'media');
   expect(restored).toEqual(first);
   expect(fetchMedia).toHaveBeenCalledTimes(1);
-  expect(api).toHaveBeenCalledTimes(2); // Permission is still checked before local reuse.
+  expect(api).toHaveBeenCalledTimes(2);
   expect(await listCacheBlobsByLru(state.db, 'remote-media')).toHaveLength(1);
 });
 
@@ -107,7 +103,7 @@ it('retains the actual Chat Server upload so reopening its sent image needs no d
   await fs.writeFile(source, Buffer.alloc(png.length));
   raw.close(); state.generation++; reopen();
   expect((await createChatMedia(api, () => true, chatEndpoint).download('room', 'media')).url).toBe(url);
-  expect(fetchMedia).toHaveBeenCalledTimes(1); // PUT only, never GET.
+  expect(fetchMedia).toHaveBeenCalledTimes(1);
   expect(fetchMedia.mock.calls[0][1].method).toBe('PUT');
 });
 
@@ -152,9 +148,6 @@ it('keeps Chat Server images out of automatic file eviction and lets manual imag
   expect(fetchMedia).toHaveBeenCalledTimes(2);
 });
 
-// PR #7442: a lookup started after cleanup's initial invalidation could publish a
-// stale hit or recreate the cleared index. Unit timing regression through the real
-// cleanup handler + downloader; existing cases only started reads before cleanup.
 it.each(['success', 'failure'] as const)('rejects an image lookup started during cleanup after its %s', async outcome => {
   const api = vi.fn(async () => chatMetadata()) as unknown as ChatApi;
   const service = createChatMedia(api, () => true, chatEndpoint);
@@ -184,9 +177,6 @@ it.each(['success', 'failure'] as const)('rejects an image lookup started during
   expect(await listAllBlobRecords(state.db)).toHaveLength(outcome === 'success' ? 0 : 1);
 });
 
-// PR #7442: end-generation invalidation misses writes committed during a multi-blob
-// clear. Unit regression: pause real cleanup after deleting its first file, complete
-// another cleanup, then try both the Chat Server read and the persistent put entry.
 it('fences reads and writes until every overlapping cleanup finishes', async () => {
   const service = createChatMedia(vi.fn(async () => chatMetadata()) as unknown as ChatApi, () => true, chatEndpoint);
   await service.download('room', 'media');
@@ -224,9 +214,6 @@ it('fences reads and writes until every overlapping cleanup finishes', async () 
   expect(fetchMedia).toHaveBeenCalledTimes(2);
 });
 
-// PR #7442 review: ordinary attachments have no persistent image index. Two reads of
-// one PDF must retain the original service-local reuse, including across image cleanup.
-// This unit fixture exercises the real downloader/filesystem; previous cases only used PNG.
 it('reuses ordinary Chat Server files across reads and image cleanup while rechecking access', async () => {
   const pdf = Buffer.from('%PDF-1.4 test');
   fetchMedia.mockImplementation(async () => new Response(new Uint8Array(pdf)));
@@ -286,7 +273,6 @@ it.each(['prepare', 'peer-queue'])('does not recreate the disk index after clear
   });
   peer.mockImplementationOnce(async (device, source, _invoke, _signal, _progress, captured) => {
     if (phase === 'peer-queue') invalidateRemoteMediaPersistentWrites();
-    // The cache adapter is created only after the delayed host reply / queue slot.
     const cache = remoteFileVersionCache(device, source, captured)!;
     await expect(cache.put(png)).rejects.toThrow('REMOTE_MEDIA_CACHE_CLEARED');
     return { ...metadata, path: '/consumer-copy', dispose: async () => {} };
@@ -310,8 +296,6 @@ it('reuses image bytes after closing and reopening the database, across login ge
   expect((await listCacheBlobsByLru(state.db, 'remote-media')).length).toBe(1);
 });
 
-// Existing DB-tier coverage only persisted downloaded images. Sent bytes must populate
-// that same index before any read from the host, and survive process/database restart.
 it.each(['oss', 'peer'] as const)('retains a sent %s image by the final content address across restart', async (transport) => {
   const metadata = { sha256: createHash('sha256').update(png).digest('hex'), size: png.length, mimeType: 'image/png' };
   const ref = transport === 'oss' ? buildAttachmentOssRef({ ...metadata, ossKey: 'uploads/image' })

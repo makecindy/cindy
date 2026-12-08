@@ -5,7 +5,6 @@ import { PluginProtocolError, isoDate, object, string } from './internal/parse.j
 
 export interface PluginCatalogCounts {
   all: number; public: number; organization: number; personal: number;
-  /** Subsets of public. Older catalog responses omit the publisher breakdown. */
   official?: number; community?: number;
 }
 export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope'], kind: string | null | undefined) {
@@ -16,7 +15,6 @@ export type PluginReadPage = Omit<ListPluginsResponse, 'removals'>;
 export type PluginCatalogFilter = 'official-model-engines';
 export interface PluginCatalogPage extends PluginReadPage {
   counts: PluginCatalogCounts | null;
-  /** Absent on older servers which ignore the optional catalog filter. */
   filterApplied?: PluginCatalogFilter;
 }
 export type PluginRecommendationPublishers = 'official' | 'public';
