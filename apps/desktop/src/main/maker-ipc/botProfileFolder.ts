@@ -508,7 +508,7 @@ function isRealLegacyDirectory(directory: string): boolean {
 const PROJECT_SKILLS_SLOT = 'workspace/.agents/skills';
 const isLegacySkillSlot = (relative: string) => BOT_SKILL_SLOTS.some(slot => slot === relative);
 
-function isRealSkillSlot(home: string, slot: string): boolean {
+export function isRealSkillSlot(home: string, slot: string): boolean {
   if (!isRealLegacyDirectory(home)) return false;
   let dir = home;
   return slot.split('/').every(part => {

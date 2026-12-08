@@ -289,6 +289,24 @@ test('Host keeps claimed legacy Home project skills visible until verified impor
   assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'project_tools')).body, body);
 });
 
+test('Host lists deferred legacy skills without following an old workspace link', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacyHome = botProfileDir(host.profile, projectBot);
+  const elsewhere = path.join(host.profile, 'old-workspace-target');
+  await writeShelfSkill(path.join(elsewhere, '.agents'), 'linked-skill', 'Do not read through the old link');
+  await writeShelfSkill(legacyHome, 'plain', 'Read the existing skill');
+  const link = path.join(legacyHome, 'workspace');
+  await fsp.symlink(elsewhere, link, process.platform === 'win32' ? 'junction' : 'dir');
+  await host.migrate();
+  assert.equal(fs.existsSync(teammateWorkspaceDir(host.root, projectBot)), false);
+  const beforeRead = host.fingerprint();
+  assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(skill => skill.slug), ['plain']);
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'plain')).body, 'Read the existing skill');
+  assert.equal(await host.invoke('skills:read', projectBot, 'linked-skill'), null);
+  assert.deepEqual(host.fingerprint(), beforeRead);
+});
+
 test('Host reads and updates migrated skills by their original directory names', { timeout: 60_000 }, async t => {
   const host = await fixture(t);
   await host.addBot(bot);

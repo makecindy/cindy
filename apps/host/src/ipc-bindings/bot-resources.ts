@@ -9,7 +9,7 @@ import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSki
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { botSkillSettingsDetail, botSkillSettingsSummary, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
 import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
-import { botProfileDir, migrateHostBotSkillHome, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHome, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { BOT_SKILL_SLOTS, isBotSkillTouched } from '../../../desktop/src/main/maker-ipc/botSkillMigrationState.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
@@ -140,10 +140,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const list = await listBotSkills(root, bot.botId, true, true, bot);
     const bySlug = new Map(list.map(item => [item.slug, item]));
     for (const legacy of homes) {
+      assertBotSkillDirectory(ports.profileDir, legacy);
       for (const slot of BOT_SKILL_SLOTS) {
         if (!bot.projectMode && slot.startsWith('workspace/')) continue;
+        if (!isRealSkillSlot(legacy, slot)) continue;
         const dir = path.join(legacy, slot);
-        assertBotSkillDirectory(ports.profileDir, dir);
         for (const item of await listBotSkillsInDirectory(dir, slot !== 'disabled-skills', true, slug =>
           !bySlug.has(slug) && !isBotSkillTouched(bot.home, slug, bot.workspace))) {
           if (!bySlug.has(item.slug)) bySlug.set(item.slug, item);
